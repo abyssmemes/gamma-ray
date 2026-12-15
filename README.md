@@ -40,6 +40,7 @@ node tools/frames.mjs
 - [Концепция Gamma-Ray](ENGINE-SDK.md) объясняет, как разделены регионы, подгрузка и навигация.
 - [Архитектура движка](design/runtime.md) описывает симуляцию, физику, рендер, сохранения и фантомы-записи.
 - [Проект SDK](design/sdk.md) охватывает создание, проверку и сборку мода.
+- [План графики](design/graphics.md) описывает свет, материалы, растительность, пыль, пыльцу и испытания после стриминга.
 - [План реализации](design/delivery.md) связывает этапы разработки с исходниками и критериями приёмки.
 - [Исследование Advanced X-Ray](SEAMLESS-COP.md) разбирает ограничения исходного движка.
 
@@ -58,7 +59,7 @@ cd gamma-ray
 
 ```sh
 node world-lab/world.mjs
-node --test world-lab/world.test.mjs check-ai.test.mjs tools/frames.test.mjs tools/road.test.mjs tools/seam.test.mjs
+node --test world-lab/world.test.mjs world-lab/air.test.mjs check-ai.test.mjs tools/frames.test.mjs tools/road.test.mjs tools/seam.test.mjs
 ```
 
 [Учебное задание](world-lab/README.md) показывает, как изменить разбиение карты и обнаружить ошибки в связях между участками. Утилита `check-ai.mjs` отдельно проверяет ограничения исходного формата навигации ЗП.

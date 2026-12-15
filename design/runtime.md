@@ -86,7 +86,9 @@
 
 <a id="weather"></a>
 
-### Свет, туман и вода на поверхностях
+### Свет, воздух, туман и вода на поверхностях
+
+[План графики](graphics.md) описывает освещение помещений, временное сглаживание, материалы и частицы. Плотность пыли и пыльцы зависит от места и погоды. Видимость частиц в прямом свете зависит от освещения и преград. Косметические эффекты используют отдельную последовательность случайных чисел.
 
 Работы относятся к [этапу 6](delivery.md#stage-6). В AXR уже есть [настройки мокрых поверхностей и низинного тумана](https://github.com/DanceManiac/Advanced-X-Ray-Public/blob/823d7af77653d6ecd817d848ca5492dcab061558/SourcesAXR/Layers/xrRender/xrRender_console.cpp#L1330), [проход дождя R4](https://github.com/DanceManiac/Advanced-X-Ray-Public/blob/823d7af77653d6ecd817d848ca5492dcab061558/SourcesAXR/Layers/xrRenderPC_R4/r4_R_rain.cpp) и [геометрия луж](https://github.com/DanceManiac/Advanced-X-Ray-Public/blob/823d7af77653d6ecd817d848ca5492dcab061558/SourcesAXR/Layers/xrRenderPC_R4/r3_puddles.cpp). Сначала измерить их вклад. В [Environment.cpp](https://github.com/DanceManiac/Advanced-X-Ray-Public/blob/823d7af77653d6ecd817d848ca5492dcab061558/SourcesAXR/xrEngine/Environment.cpp#L541) общий показатель влажности меняется фиксированным шагом за обновление. В новом расчёте использовать прошедшее игровое время.
 
