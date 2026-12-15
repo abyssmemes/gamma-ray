@@ -1,9 +1,17 @@
 #include "../xrCDB/GammaPass.h"
 #include "GameMtlLib.h"
+#include "GammaNavigation.inl"
+#include "GammaJourney.inl"
 namespace GammaPassWalk {
 static bool enabled(){static const bool on=!!strstr(Core.Params,"-gamma_yanov");return on;}
 struct Walk {
     FILE* trace=nullptr;
+    GammaNavigation::Route navigation;
+    bool navCheck=false;
+    GammaJourney::State courier;
+    GammaJourney::Events events;
+    unsigned lastTick=0;
+    bool track=false,keyDown=false;
     CObject* actor=nullptr;
     IGame_Level* level=nullptr;
     int ticks=0,last=0,shots=0;
@@ -24,6 +32,16 @@ struct Walk {
         if(!path){stop("no road");return;}
         if(!actor){
             actor=player;level=g_pGameLevel;
+            navCheck=smoke&&strstr(Core.Params,"-gamma_nav");
+            if(navCheck||!smoke){
+                const bool ready=GammaNavigation::build(base,*path,navigation);
+                lastTick=Device.dwTimeGlobal;
+                if(navCheck){
+                    bool resume=!!strstr(Core.Params,"-gamma_resume_journey");
+                    if(!ready||!(resume?GammaJourney::resume:GammaJourney::test)(navigation,player->Position()))stop("navigation failed");
+                    return;
+                }
+            }
             if(smoke){
                 trace=_fsopen("gamma-pass.csv","w",_SH_DENYWR);
                 if(!trace){stop("no trace");return;}
@@ -32,6 +50,7 @@ struct Walk {
         }
         if(level!=g_pGameLevel||actor!=player){stop("world changed");return;}
         ++ticks;
+        if(navCheck){if(ticks>=150)stop("navigation ready");return;}
         Fvector p=player->Position();
         float s=-p.z;
         const auto& dir=Device.vCameraDirection;
@@ -43,6 +62,25 @@ struct Walk {
         if(!smoke){
             auto* d=ImGui::GetForegroundDrawList();
             auto size=ImGui::GetIO().DisplaySize;
+            if(!navigation.nodes.empty()){
+                const bool held=!!pInput->iGetAsyncKeyState(DIK_HOME);
+                if(held&&!keyDown)track=!track;
+                keyDown=held;
+                while(Device.dwTimeGlobal-lastTick>=GammaJourney::tickMs){
+                    lastTick+=GammaJourney::tickMs;
+                    GammaJourney::step(navigation,courier,p,events);
+                }
+                if(track){
+                    Fvector target=GammaJourney::position(navigation,courier);
+                    char status[170];
+                    sprintf_s(status,"COURIER   /   NAV TEST     %.0f m     %s     %s",target.distance_to(p),
+                        courier.nearby?"NEAR":"FAR",courier.delivered?"DELIVERED":"EN ROUTE");
+                    d->AddText(ImVec2(size.x*.5f-150,77),IM_COL32(255,224,150,255),status);
+                    Fvector4 v;target.y+=1.6f;Device.mFullTransform.transform(v,target);
+                    if(v.w>.05f&&v.z>0&&v.z<v.w)
+                        d->AddCircle(ImVec2((1+v.x/v.w)*size.x*.5f,(1-v.y/v.w)*size.y*.5f),8,IM_COL32(255,212,116,240),16,2);
+                }
+            }
             float x=size.x*.5f;
             const char* label=s<444?"ZATON":s<618?"NORTH RIDGE":s<888?"SOUTH SLOPE":s<1048?"RAIL CROSSING":"YANOV";
             char text[140];

@@ -1,0 +1,166 @@
+#include "xrLevel.h"
+namespace GammaNavigation {
+// Native indices are local to level.ai. The connecting chain is sampled in
+// world space, independently of either level's grid origin or cell size.
+enum Region : unsigned { Zaton, Pass, Jupiter };
+struct Node { Region region;unsigned local;Fvector pos; };
+struct Graph {
+    IReader* reader=nullptr;
+    hdrNODES h{};
+    unsigned stride=0;
+    const NodeCompressed* nodes=nullptr;
+    Fvector shift{};
+    Region region;
+    explicit Graph(Region id):region(id){}
+    Graph(const Graph&)=delete;
+    Graph& operator=(const Graph&)=delete;
+    ~Graph(){if(reader)FS.r_close(reader);}
+    bool open(const GammaAtlas::World& w){
+        reader=FS.r_open("$game_levels$",region==Zaton?"zaton\\level.ai":"jupiter\\level.ai");
+        if(!reader||reader->length()<sizeof h)return false;
+        reader->r(&h,sizeof h);
+        if(h.version!=XRAI_CURRENT_VERSION||!h.count||!(h.size>0&&h.size_y>0)||
+            sizeof h+sizeof(NodeCompressed)*size_t(h.count)>reader->length())return false;
+        nodes=static_cast<const NodeCompressed*>(reader->pointer());
+        stride=iFloor((h.aabb.max.z-h.aabb.min.z)/h.size+EPS_L+1.5f);
+        if(region==Jupiter)shift=w.offset;
+        Msg("* Gamma nav: region %u vertices %u cell %.4f",unsigned(region),h.count,h.size);
+        return stride!=0;
+    }
+    Fvector position(unsigned id)const{
+        const auto& p=nodes[id].p;
+        Fvector v{h.aabb.min.x+h.size*p.x(stride),h.aabb.min.y+h.size_y*(float(p.y())/65535.f),
+                  h.aabb.min.z+h.size*p.z(stride)};
+        return v.add(shift);
+    }
+    bool linked(unsigned from,unsigned to)const{
+        for(u8 i=0;i<4;i++)if(nodes[from].link(i)==to)return true;
+        return false;
+    }
+    unsigned nearest(const Fvector& goal,float distance)const{
+        unsigned best=h.count;
+        float d2=distance*distance;
+        for(unsigned i=0;i<h.count;i++){
+            float d=goal.distance_to_sqr(position(i));
+            if(d<d2){d2=d;best=i;}
+        }
+        return best;
+    }
+};
+static bool solid(u16 mat){return !GMLib.GetMaterialByIdx(mat)->Flags.test(SGameMtl::flPassable);}
+static bool support(CDB::MODEL* base,Fvector& p){
+    CDB::COLLIDER ray;ray.ray_options(CDB::OPT_CULL);
+    Fvector eye=p;eye.y+=2;
+    ray.ray_query(base,eye,Fvector{0,-1,0},5);
+    float gap=3;
+    bool found=false;
+    for(auto* it=ray.r_begin();it!=ray.r_end();++it){
+        float d=_abs(it->range-2);
+        if(d>=gap||!solid(u16(it->material)))continue;
+        p.y=eye.y-it->range;gap=d;found=true;
+    }
+    return found;
+}
+static bool clear(CDB::MODEL* base,const Fvector& a,const Fvector& b){
+    Fvector delta;delta.sub(b,a);
+    float length=delta.magnitude();
+    if(length<.001f)return true;
+    if(length>2.f||_abs(delta.y)>.48f)return false;
+    delta.div(length);
+    CDB::COLLIDER ray;ray.ray_options(0);
+    for(float y:{.42f,1.f,1.65f})for(float side:{-.22f,0.f,.22f}){
+        Fvector eye{a.x+delta.z*side,a.y+y,a.z-delta.x*side};
+        ray.ray_query(base,eye,delta,length);
+        for(auto* it=ray.r_begin();it!=ray.r_end();++it)if(solid(u16(it->material)))return false;
+    }
+    return true;
+}
+struct Route {
+    std::vector<Node> nodes;
+    std::vector<float> distance;
+    unsigned gates[2]{};
+    float length()const{return distance.empty()?0.f:distance.back();}
+    Fvector point(float s)const{
+        if(s<=0)return nodes.front().pos;
+        if(s>=length())return nodes.back().pos;
+        auto b=std::upper_bound(distance.begin(),distance.end(),s)-distance.begin();
+        Fvector p;
+        return p.lerp(nodes[b-1].pos,nodes[b].pos,(s-distance[b-1])/(distance[b]-distance[b-1]));
+    }
+};
+// Search outwards from the destination within the untouched part of its map.
+// A gate must be reachable both ways. No adjacency is inferred from close
+// coordinates alone, even if there are multiple floors in the same cell.
+static bool approach(const Graph& g,const std::vector<Fvector>& road,CDB::MODEL* base,
+                     std::vector<Node>& local,int& attach){
+    bool south=g.region==Jupiter;
+    auto goal=south?road.back():road.front();
+    auto root=g.nearest(goal,12.f);
+    if(root==g.h.count){Msg("! Gamma nav: no terminal near %.2f",goal.z);return false;}
+    std::vector<unsigned> prev(g.h.count,g.h.count),queue{root};
+    prev[root]=root;
+    int best=-1;
+    unsigned gate=root;
+    float gap=FLT_MAX;
+    for(size_t k=0;k<queue.size();k++){
+        unsigned id=queue[k];
+        auto p=g.position(id);
+        int j=int(floorf((-p.z-348)*2+.5f));
+        if(j<0||j>=int(road.size()))continue;
+        if(_abs(p.x-road[j].x)>18)continue;
+        if(south?p.z>-890:p.z<-442)continue;
+        int score=south?int(road.size()-1)-j:j;
+        float d=p.distance_to_sqr(road[j]);
+        if(d<1.44f&&(score>best||(score==best&&d<gap))&&clear(base,p,road[j])){
+            attach=j;gate=id;best=score;gap=d;
+        }
+        for(u8 dir=0;dir<4;dir++){
+            unsigned next=g.nodes[id].link(dir);
+            if(next>=g.h.count||prev[next]!=g.h.count||!g.linked(next,id))continue;
+            prev[next]=id;queue.push_back(next);
+        }
+    }
+    Msg("* Gamma nav: region %u visited %u terminal %u gate %u sample %d",unsigned(g.region),unsigned(queue.size()),root,gate,attach);
+    if(best<4)return false;
+    for(unsigned id=gate;;id=prev[id]){
+        local.push_back({g.region,id,g.position(id)});
+        if(id==root)break;
+    }
+    if(!south)std::reverse(local.begin(),local.end());
+    return true;
+}
+static bool build(CDB::MODEL* base,const GammaPass::Road& guide,Route& result){
+    auto* world=GammaAtlas::current(base);
+    Graph north(Zaton),south(Jupiter);
+    if(!world||!north.open(*world)||!south.open(*world))return false;
+    std::vector<Fvector> road;
+    for(int i=0;i<=1424;i++){
+        auto k=guide.sample(348+i*.5f);
+        Fvector p{k.x,k.y,-k.s};
+        if(!support(base,p)){Msg("! Gamma nav: missing floor at %.2f",k.s);return false;}
+        road.push_back(p);
+    }
+    int a=-1,b=-1;
+    Route path;
+    std::vector<Node> exit;
+    if(!approach(north,road,base,path.nodes,a)||!approach(south,road,base,exit,b)||a>=b)return false;
+    path.gates[0]=unsigned(path.nodes.size());
+    for(int i=a;i<=b;i++)path.nodes.push_back({Pass,unsigned(i),road[i]});
+    path.gates[1]=unsigned(path.nodes.size());
+    path.nodes.insert(path.nodes.end(),exit.begin(),exit.end());
+    path.distance.push_back(0);
+    for(size_t i=1;i<path.nodes.size();i++){
+        const auto& first=path.nodes[i-1].pos;
+        const auto& second=path.nodes[i].pos;
+        if(!clear(base,first,second)){
+            Msg("! Gamma nav: blocked at %u %.2f %.2f %.2f to %.2f %.2f %.2f",unsigned(i),
+                first.x,first.y,first.z,second.x,second.y,second.z);
+            return false;
+        }
+        path.distance.push_back(path.distance.back()+first.distance_to(second));
+    }
+    Msg("* Gamma nav: path %u gates %u %u length %.3f",unsigned(path.nodes.size()),path.gates[0],path.gates[1],path.length());
+    result=std::move(path);
+    return true;
+}
+}

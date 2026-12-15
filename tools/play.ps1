@@ -11,6 +11,8 @@ param(
     [switch]$Jupiter,
     [switch]$Atlas,
     [switch]$Yanov,
+    [switch]$NavCheck,
+    [switch]$ResumeJourney,
     [switch]$Reverse,
     [switch]$FromBlender,
     [switch]$Lower,
@@ -24,6 +26,12 @@ param(
 )
 $ErrorActionPreference='Stop'
 if($Jupiter){$Terrain=$true}
+if($ResumeJourney){$NavCheck=$true}
+if($NavCheck){
+    if($Capture -or $Reverse -or $CreateShortcut){throw '-NavCheck runs the simulation without camera controls'}
+    $Yanov=$true
+    $Smoke=$true
+}
 if($Yanov){$Atlas=$true}
 if($Atlas -and ($Terrain -or $Road -or $Seam)){throw 'Choose Atlas or one of the smaller routes'}
 if($Atlas){$NewGame=$true}
@@ -133,6 +141,8 @@ if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
+if($NavCheck){$arguments+=' -gamma_nav'}
+if($ResumeJourney){$arguments+=' -gamma_resume_journey'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
 if($Lower){$arguments+=' -gamma_lower'}
@@ -197,7 +207,30 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
-    if($Yanov){
+    if($NavCheck){
+        $journey=Get-Item "$work\gamma-journey.csv"
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
+            Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if(!$log){throw 'Missing fresh navigation log'}
+        if($ResumeJourney){
+            $status=Select-String -Path $log.FullName -Pattern 'Gamma nav: resumed revision (\d+) initial (\d+) end (\d+) repeated 0$'
+            if(!$status -or !(Select-String -Path $log.FullName -SimpleMatch 'Gamma pass: navigation ready')){
+                throw 'Could not resume the courier from the previous session'
+            }
+            $checkpoint=(Get-Content "$work/gamma-journey.sav" -Raw).Trim().Split(' ')
+            $last=(Get-Content $journey.FullName -Tail 1).Split(',')
+            $groups=$status.Matches[0].Groups
+            if($groups[1].Value -ne $checkpoint[2] -or $groups[2].Value -ne $checkpoint[4] -or $groups[3].Value -ne $last[0]){
+                throw 'Checkpoint and resumed journey do not match'
+            }
+            Write-Host $status.Line
+            return
+        }
+        if($journey.LastWriteTimeUtc -lt $started){throw 'Missing fresh navigation trace'}
+        node "$PSScriptRoot/verify-nav.mjs" $journey.FullName $log.FullName
+        if($LASTEXITCODE){throw 'Yanov navigation verification failed'}
+    }
+    elseif($Yanov){
         $pass=Get-Item "$work\gamma-pass.csv"
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1

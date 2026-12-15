@@ -39,6 +39,8 @@ put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
 put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
+put('GammaNavigation.inl',readFileSync('engine/GammaNavigation.inl'));
+put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('../xrGame/GammaAtlasObjects.inl',readFileSync('engine/GammaAtlasObjects.inl'));
 put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
 put('GammaTerrainWalk.inl',readFileSync('engine/GammaTerrainWalk.inl'));
