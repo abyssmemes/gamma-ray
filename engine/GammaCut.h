@@ -23,11 +23,11 @@ struct Polygon {
 };
 struct Slice {
     Polygon inside,outside[4];
-    bool split(const Fvector& a,const Fvector& b,const Fvector& c){
+    bool split(const Fvector& a,const Fvector& b,const Fvector& c,const float* planes=limits,bool vertical=false){
         for(int s=0;s<4;s++){
             const float sign=s%2?-1.f:1.f;
-            if((axis(a,s)-limits[s])*sign<=0 && (axis(b,s)-limits[s])*sign<=0 &&
-               (axis(c,s)-limits[s])*sign<=0)return false;
+            if((axis(a,s)-planes[s])*sign<=0 && (axis(b,s)-planes[s])*sign<=0 &&
+               (axis(c,s)-planes[s])*sign<=0)return false;
         }
         inside={ {a,b,c},3 };
         for(int s=0;s<4;s++){
@@ -36,8 +36,8 @@ struct Slice {
             for(int i=0;i<inside.n;i++){
                 const auto& p=inside.v[i];
                 const auto& q=inside.v[(i+1)%inside.n];
-                float d=(axis(p,s)-limits[s])*(s%2?-1.f:1.f);
-                float e=(axis(q,s)-limits[s])*(s%2?-1.f:1.f);
+                float d=(axis(p,s)-planes[s])*(s%2?-1.f:1.f);
+                float e=(axis(q,s)-planes[s])*(s%2?-1.f:1.f);
                 if(d>=0)keep.v[keep.n++]=p;
                 if(d<=0)rest.v[rest.n++]=p;
                 if(d*e<0){
@@ -46,14 +46,14 @@ struct Slice {
                     if(d>0)r.lerp(p,q,d/(d-e));else r.lerp(q,p,e/(e-d));
                     if(p.x==q.x)r.x=p.x;
                     if(p.z==q.z)r.z=p.z;
-                    (s<2?r.x:r.z)=limits[s];
+                    (s<2?r.x:r.z)=planes[s];
                     keep.v[keep.n++]=rest.v[rest.n++]=r;
                 }
             }
             inside=keep;
             if(inside.n<3)return false;
         }
-        return _abs(inside.area())>1.e-9;
+        return vertical||_abs(inside.area())>1.e-9;
     }
 };
 

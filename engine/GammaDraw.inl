@@ -1,5 +1,6 @@
 #include "../../xrCDB/GammaSpatial.h"
 #include "../../xrCDB/GammaLand.h"
+#include "../../xrCDB/GammaPass.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 namespace GammaCutR4 { extern std::vector<Fvector> fragments; }
@@ -11,15 +12,15 @@ static const char shader[]=
 struct Vertex { Fvector p,n;unsigned material;float blend,tip; };
 // Render-only ground cover. A blade starts inside one triangle, so its base
 // follows that exact facet, even where the neighbouring grid belongs to another mesh.
-static void cover(std::vector<Vertex>& out,const Vertex* tri,unsigned seed){
+static void cover(std::vector<Vertex>& out,const Vertex* tri,unsigned seed,const GammaPass::Road* route=nullptr){
     auto random=[&](){seed=seed*1664525u+1013904223u;return float(seed>>8)/16777216.f;};
     const float a=random(),b=random()*(1-a),c=1-a-b;
     const Fvector& n=tri[0].n;
     Fvector p;p.mul(tri[0].p,a).mad(tri[1].p,b).mad(tri[2].p,c);
-    const float trail=255.7f+.34f*(p.z-494.f)+1.6f*sinf((494.f-p.z)*.136f);
+    const float trail=route?route->sample(-p.z).x:255.7f+.34f*(p.z-494.f)+1.6f*sinf((494.f-p.z)*.136f);
     const float edge=_abs(p.x-trail);
-    if(n.y<.81f || edge<1.58f || p.y<8 || (edge<2.1f && random()<.8f))return;
-    const float blend=tri[0].blend*a+tri[1].blend*b+tri[2].blend*c;
+    if(n.y<.81f || edge<(route?3.45f:1.58f) || (!route&&p.y<8) || (edge<2.1f && random()<.8f))return;
+    const float blend=route?.55f:tri[0].blend*a+tri[1].blend*b+tri[2].blend*c;
     const float patch=.5f+.25f*sinf(p.x*1.31f+p.z*.52f)+.25f*sinf(p.x*.83f-p.z*1.1f);
     if(random()>patch+.14f)return;
     const float height=(.12f+.23f*random()+.12f*blend)*(.45f+patch);
@@ -34,6 +35,39 @@ static void cover(std::vector<Vertex>& out,const Vertex* tri,unsigned seed){
     }
 }
 struct Frame { Fmatrix vp,view; };
+static void passGeometry(const GammaPass::Road& road,const GammaSpatial::Part& part,int index,
+    std::vector<Vertex>& vertices,Fbox& bounds){
+    const auto* v=part.model.get_verts();
+    bounds.invalidate();
+    auto append=[&](Fvector a,Fvector b,Fvector c,int id){
+        float s=-(a.z+b.z+c.z)/3.f;
+        if((s<600?0:s<750?1:2)!=index)return;
+        Fvector n;n.mknormal(a,b,c);
+        Vertex facet[3];
+        unsigned k=0;
+        for(auto p:{a,b,c}){
+            Fvector normal=n;
+            if(id>=0&&id<GammaPass::gridFaces){
+                const int stride=GammaPass::width;
+                int j=int(-p.z)-447,i=int(p.x)+129,r=j*stride+i;
+                if(i>0&&i+1<stride&&j>0&&j+1<GammaPass::depth)
+                    normal.set(v[r-1].y-v[r+1].y,2,v[r+stride].y-v[r-stride].y).normalize();
+            }
+            bounds.modify(p);
+            float x=p.x-road.sample(-p.z).x;
+            facet[k]={p,normal,8,x,0};vertices.push_back(facet[k++]);
+        }
+        if(id>=0&&id<GammaPass::gridFaces)cover(vertices,facet,unsigned(id)*2654435761u,&road);
+    };
+    for(int j=0;j<part.model.get_tris_count();j++){
+        if(part.surfaces[j]==9)continue;
+        const auto* t=part.model.get_tris()[j].verts;
+        append(v[t[0]],v[t[1]],v[t[2]],j);
+    }
+    const auto& f=GammaCutR4::fragments;
+    for(size_t j=0;j<f.size();j+=3)append(f[j],f[j+1],f[j+2],-1);
+    bounds.grow(.6f);
+}
 struct Bridge {
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11VertexShader> vs;
@@ -70,12 +104,15 @@ struct Bridge {
         D3D11_BUFFER_DESC b{};
         b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;b.ByteWidth=sizeof(Frame);b.Usage=D3D11_USAGE_DEFAULT;
         if(FAILED(dev->CreateBuffer(&b,nullptr,constants.GetAddressOf())))return false;
+        auto* route=GammaPass::road(model);
         for(int i=0;i<3;i++){
+            std::vector<Vertex> vertices;
+            if(route)passGeometry(*route,*GammaSpatial::part(model,1),i,vertices,bounds[i]);
+            else {
             auto* p=GammaSpatial::part(model,i);
             bounds[i]=p->bounds;
             const auto* v=p->model.get_verts();
             const auto* land=GammaLand::shading(model,i);
-            std::vector<Vertex> vertices;
             vertices.reserve(p->model.get_tris_count()*(land?15:3));
             for(int j=0;j<p->model.get_tris_count();++j){
                 const auto& tri=p->model.get_tris()[j];
@@ -109,6 +146,7 @@ struct Bridge {
                     }
                 };
                 append(GammaCutR4::fragments.data(),unsigned(GammaCutR4::fragments.size()));
+            }
             }
             count[i]=unsigned(vertices.size());
             b.BindFlags=D3D11_BIND_VERTEX_BUFFER;b.ByteWidth=sizeof(Vertex)*count[i];b.Usage=D3D11_USAGE_IMMUTABLE;
@@ -177,9 +215,10 @@ struct Bridge {
 static Bridge* active=nullptr;
 static bool failed=false;
 static void render(){
-    if(!g_pGameLevel||failed||(!strstr(Core.Params,"-gamma_seam")&&!strstr(Core.Params,"-gamma_land")))return;
+    if(!g_pGameLevel||failed||(!strstr(Core.Params,"-gamma_seam")&&!strstr(Core.Params,"-gamma_land")&&!strstr(Core.Params,"-gamma_yanov")))return;
     auto* model=g_pGameLevel->ObjectSpace.GetStaticModel();
     if(!GammaSpatial::part(model,0))return;
+    if(strstr(Core.Params,"-gamma_yanov")&&!GammaPass::road(model))return;
     if(!active){
         active=new Bridge;
         if(!RImplementation.o.dx10_gbuffer_opt||!active->create(model)){

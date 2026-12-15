@@ -38,6 +38,7 @@ function patch(name,edits) {
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
+put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
 put('../xrGame/GammaAtlasObjects.inl',readFileSync('engine/GammaAtlasObjects.inl'));
 put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
 put('GammaTerrainWalk.inl',readFileSync('engine/GammaTerrainWalk.inl'));
@@ -46,6 +47,7 @@ put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
 put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
 for(const name of ['GammaAtlas.h','GammaAtlas.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
+for(const name of ['GammaPass.h','GammaPass.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
 put('../xrCDB/GammaLand.h',readFileSync('engine/GammaLand.h'));
 put('../xrCDB/GammaLand.inl',readFileSync('engine/GammaLand.inl'));
 put('../xrCDB/GammaLink.inl',readFileSync('engine/GammaLink.inl'));
@@ -78,6 +80,17 @@ patch('../xrPhysics/PHSimpleCharacter.cpp',[
     '        if(!face.model)return false;\n        CDB::TRI* tri=face.triangle();']
 ]);
 const r4='../Layers/xrRenderPC_R4/';
+patch('../xrGame/Actor_Network.cpp',[
+  [/#include "pch_script.h"/,s=>s+'\n#include "../xrCDB/GammaAtlas.h"'],
+  [/if \(!CInventoryOwner::net_Spawn\(DC\)\)/,s=>String.raw`// Choose the initial road spawn before the actor and capsule are created.
+    if(E&&strstr(Core.Params,"-gamma_yanov")&&GammaAtlas::current(Level().ObjectSpace.GetStaticModel())){
+        E->o_Position.set(-119.f,19.82f,-348.f);
+        E->o_torso.yaw=-2.64f;
+        E->o_Angle.y=E->o_torso.yaw;
+        Msg("* Gamma pass: new actor on Zaton road");
+    }
+    `+s]
+]);
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
 put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
 put(r4+'GammaAtlasR4.inl',readFileSync('engine/GammaAtlasR4.inl'));
@@ -134,11 +147,11 @@ patch(r4+'r4_loader.cpp',[
   [/V->Load\(0,chunk,0\);/,s=>s+'\n        GammaAtlasR4::relocate(V,H.type);'],
   [/Visuals.clear\s*\(\);/,s=>s+'\n    GammaAtlasR4::release();'],
   [/xr_strcpy\s*\(n_tlist,delim\+1\);/,s=>s+
-    '\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)) GammaCutR4::shaders.push_back(i);'],
+    '\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && (GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)||GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))) GammaCutR4::shaders.push_back(i);'],
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
   [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? xr_new<GammaCutR4::Fixed>() : GammaAtlasR4::create(*this,H.type);'],
   [/LoadVisuals\s*\(chunk\);/,s=>s+'\n        GammaCutR4::fixed.clear();'],
-  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            GammaAtlasR4::vertices(!!_alternative,i,pData,vCount,vSize,dcl);\n            '+s],
+  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaAtlasR4::vertices(!!_alternative,i,pData,vCount,vSize,dcl);\n            GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            '+s],
   [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
   [/FS.r_close\s*\(geom\);\s*\}\s*\/\/ Visuals/,s=>s+'\n        GammaCutR4::finish();'],
   [/void CRender::LoadSectors\(IReader\* fs\)\s*\{/,s=>s+
@@ -173,7 +186,7 @@ const spatialHeader=[/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.h"'];
 patch('../xrCDB/xr_area.cpp',[
   [/#include "xr_area.h"/,s=>s+'\n#include "GammaAtlas.h"'],
   [/m_BoundingVolume.set\s*\(H.aabb\);/,s=>s+'\n    GammaAtlas::load(&Static,m_BoundingVolume,build_callback);'],
-  [/const bool bUseCache =/,s=>'GammaSpatial::prepare(&Static);\n\t'+s+' !strstr(Core.Params,"-gamma_land") &&']
+  [/const bool bUseCache =/,s=>'GammaSpatial::prepare(&Static);\n\t'+s+' !strstr(Core.Params,"-gamma_land") && !strstr(Core.Params,"-gamma_yanov") &&']
 ]);
 patch('../xrCDB/xrCDB.cpp',[
   [/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.inl"'],
@@ -206,6 +219,8 @@ patch('resource.rc',[
   [/"OriginalFilename", "xrEngine.exe"/,()=>'"OriginalFilename", "AdvancedXRay.exe"']
 ]);
 patch('x_ray.cpp',[
+  [/#define STALKER_PRESENCE_MUTEX "Local\\\\STALKER-COP"/,()=>
+    'const char* STALKER_PRESENCE_MUTEX = strstr(lpCmdLine,"-gamma_yanov") ? "Local\\\\GammaRay-Yanov" : "Local\\\\STALKER-COP";'],
   [/HWND CreateSplashWindow\(HINSTANCE hInst\)[\s\S]*?void SetSplashImage\([^)]*\)[\s\S]*?\n\}/,
     ()=>'#include "GammaSplash.inl"'],
   [/logoWindow = ShowSplash\(hInstance, nCmdShow\);\s*SendMessage\(logoWindow, WM_DESTROY, 0, 0\);/,s=>
@@ -243,6 +258,7 @@ patch('device.cpp',[
   [/m_pRender->End\(\);/,s=>'extern void GammaCaptureSeam(); GammaCaptureSeam();\n    '+s],
   [/void CRenderDevice::on_idle\s*\(\)/,s=>'#include "GammaWorld.inl"\n\n'+s],
   [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s+'\n    GammaWorld::onFrame(gammaSmoke);'],
+  [/if \(psDeviceFlags.test\(rsConstantFPS\)\)/,()=> 'if (psDeviceFlags.test(rsConstantFPS)||(strstr(Core.Params,"-gamma_yanov")&&strstr(Core.Params,"-gamma_smoke")))'],
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>
     'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !strstr(Core.Params, "-gamma_smoke"))'],
   [/const u64 frameStartTime = TimerGlobal.GetElapsed_ms\(\);/,s=>s+

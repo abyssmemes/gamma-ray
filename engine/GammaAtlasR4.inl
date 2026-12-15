@@ -91,6 +91,8 @@ static void shaders(CRender& r,IReader* file){
         auto split=entry.find('/');
         R_ASSERT(split!=std::string::npos);
         std::string textures=entry.substr(split+1);
+        if(GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel())&&textures.find("terrain\\terrain_jupiter,")==0)
+            GammaCutR4::shaders.push_back(i);
         for(size_t start=0;start<textures.size();){
             if(textures.compare(start,5,"lmap#")==0){
                 textures.insert(start,"jupiter\\");++mapped;
@@ -131,9 +133,13 @@ template<class Loader> void mount(CRender& r,Loader load){
     xr_delete(r.rmPortals);
     loading=w;
     shaders(r,file);
+    if(GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))GammaCutR4::scan(file,w->offset.z);
     auto* visuals=file->open_chunk(fsL_VISUALS);
     inspect(visuals);
     load(file,geom,fast,visuals);
+    if(GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel())){
+        GammaCutR4::finish(true);GammaCutR4::fixed.clear();
+    }
     visuals->close();FS.r_close(geom);FS.r_close(fast);FS.r_close(file);
     loading=nullptr;
     trees.clear();

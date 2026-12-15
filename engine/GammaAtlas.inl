@@ -18,7 +18,7 @@ void refresh(const CDB::MODEL* owner,const Placement* entries,unsigned count){
     catalog.assign(entries,entries+count);
 }
 const World* current(const CDB::MODEL* owner){
-    return owner&&owner==GammaSpatial::root&&GammaSpatial::partCount==1&&world.sectors?&world:nullptr;
+    return owner&&owner==GammaSpatial::root&&GammaSpatial::partCount<=2&&world.sectors?&world:nullptr;
 }
 static unsigned sectorCount(LPCSTR name){
     auto* file=FS.r_open("$game_levels$",name);
@@ -71,8 +71,10 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
     // for an authored connector, preserving all original triangles.
     w.offset.set(0,0,floorf((bounds.min.z-h.aabb.max.z-32.f)/16.f)*16.f);
     w.jupiter.set(w.global(h.aabb.min),w.global(h.aabb.max));
-    std::unique_ptr<GammaSpatial::Part[]> data(new GammaSpatial::Part[1]);
+    bool pass=owner==GammaPass::native[0];
+    std::unique_ptr<GammaSpatial::Part[]> data(new GammaSpatial::Part[pass?2:1]);
     auto& p=data[0];p.base=owner->get_tris_count();p.bounds=w.jupiter;
+    if(pass)GammaPass::native[1]=&p.model;
     struct Build {World* world;CDB::build_callback* materials;} args{&w,callback};
     p.model.build(v,h.vertcount,(CDB::TRI*)f,h.facecount,[](Fvector* v,int nv,CDB::TRI* t,int nt,void* ctx){
         auto& b=*static_cast<Build*>(ctx);
@@ -82,7 +84,8 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
     FS.r_close(file);
     bounds.modify(w.jupiter.min);bounds.modify(w.jupiter.max);
     world=w;
-    GammaSpatial::publish(owner,data.release(),1);
+    if(pass)GammaPass::build(data[1],p.base+p.model.get_tris_count());
+    GammaSpatial::publish(owner,data.release(),pass?2:1);
     Msg("* Gamma atlas: faces %d %u sectors %u %u shift %.3f",p.base,h.facecount,w.sectorBase,w.sectors,w.offset.z);
     for(auto& b:{w.zaton,w.jupiter})
         Msg("* Gamma atlas: box %.3f %.3f %.3f %.3f %.3f %.3f",b.min.x,b.min.y,b.min.z,b.max.x,b.max.y,b.max.z);

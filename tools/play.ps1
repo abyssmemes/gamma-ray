@@ -10,6 +10,7 @@ param(
     [switch]$Terrain,
     [switch]$Jupiter,
     [switch]$Atlas,
+    [switch]$Yanov,
     [switch]$Reverse,
     [switch]$FromBlender,
     [switch]$Lower,
@@ -23,10 +24,11 @@ param(
 )
 $ErrorActionPreference='Stop'
 if($Jupiter){$Terrain=$true}
+if($Yanov){$Atlas=$true}
 if($Atlas -and ($Terrain -or $Road -or $Seam)){throw 'Choose Atlas or one of the smaller routes'}
 if($Atlas){$NewGame=$true}
 if(($Seam -and $Road) -or ($Terrain -and ($Seam -or $Road))){throw 'Choose one route'}
-if($Reverse -and !($Terrain -and $Smoke)){throw '-Reverse requires -Terrain -Smoke'}
+if($Reverse -and !(($Terrain -or $Yanov) -and $Smoke)){throw '-Reverse requires -Terrain or -Yanov and -Smoke'}
 if($FromBlender -and !($Seam -or $Terrain)){throw '-FromBlender requires -Seam or -Terrain'}
 if($Lower -and !$Seam){throw '-Lower requires -Seam'}
 if($Capture -and !($Smoke -and ($Seam -or $Terrain -or $Atlas))){throw '-Capture requires a seam, terrain or Atlas smoke test'}
@@ -40,6 +42,10 @@ $root=Split-Path $PSScriptRoot
 $data="$root\Advanced-X-Ray\Game\CallOfPripyat"
 $bin="$root\.build\axr\OutputDirectory\Binaries\Release"
 $work="$root\.build\cop"
+if($Yanov){
+    if(!$GamePath -and (Test-Path "$work\resources")){$GamePath=Split-Path (Get-Item "$work\resources").LinkTarget}
+    $work="$root\.build\yanov"
+}
 if(!$GamePath -and (Test-Path "$work\resources")){
     $mount=Get-Item -LiteralPath "$work\resources"
     if($mount.LinkType -eq 'Junction'){$GamePath=Split-Path $mount.LinkTarget}
@@ -71,6 +77,7 @@ foreach($dir in 'levels','localization','resources','patches','mp','gamedata'){
     }
 }
 Copy-Item -LiteralPath "$data\fsgame.ltx" -Destination "$work\fsgame.ltx"
+if($Yanov){Copy-Item -LiteralPath "$root/worlds/yanov.route" -Destination "$work/yanov.route"}
 $cfg=if($Smoke){'gamma-smoke.ltx'}else{'user.ltx'}
 if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
     @('renderer renderer_r4','rs_fullscreen off','vid_mode 1280x720','snd_volume_music 0','snd_volume_eff 0','rs_v_sync off','keypress_on_start 0') |
@@ -125,6 +132,7 @@ if($Seam){$arguments+=' -gamma_seam'}
 if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
+if($Yanov){$arguments+=' -gamma_yanov'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
 if($Lower){$arguments+=' -gamma_lower'}
@@ -142,6 +150,7 @@ if($CreateShortcut){
     if($Terrain){$name='Gamma-Ray - Watershed'}
     if($Jupiter){$name='Gamma-Ray - Zaton to Jupiter'}
     if($Atlas){$name='Gamma-Ray - Atlas'}
+    if($Yanov){$name='Gamma-Ray - Yanov Pass'}
     if($FromBlender){$name+=' (Blender)'}
     $path="$root\out\$name.lnk"
     $shell=New-Object -ComObject WScript.Shell
@@ -188,7 +197,24 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
-    if($Atlas){
+    if($Yanov){
+        $pass=Get-Item "$work\gamma-pass.csv"
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
+            Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if(!$log -or $pass.LastWriteTimeUtc -lt $started){throw 'Missing fresh Yanov trace or log'}
+        $mode=if($Reverse){'Reverse'}else{'Forward'}
+        node "$PSScriptRoot/verify-pass.mjs" $pass.FullName $log.FullName $trace.FullName "$work/yanov.route" $mode
+        if($LASTEXITCODE){throw 'Yanov walk failed'}
+        if($Capture){
+            $out="$root/.build/pass"
+            $null=New-Item -ItemType Directory -Force -Path $out
+            $shots=@(Get-ChildItem "$work/mfs_userdata/screenshots" -File -Filter '*_(zaton).jpg' |
+                Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc)
+            if($shots.Count -ne 7){throw "Expected seven pass captures, found $($shots.Count)"}
+            foreach($i in 0..6){Copy-Item -LiteralPath $shots[$i].FullName -Destination "$out/walk-$i.jpg"}
+        }
+    }
+    elseif($Atlas){
         $walk=Get-Item "$work\gamma-atlas.csv"
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1

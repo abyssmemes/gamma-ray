@@ -46,7 +46,7 @@ Targets PS(V v){
         float flecks=lerp(noise(uvLand*25.5),.5,smoothstep(.012,.075,footprint));
         float sand=lerp(grit,.5,smoothstep(.003,.027,footprint));
         float marbling=noise(uvLand*.29)*.55+noise(uvLand*1.8)*.30+noise(uvLand*7)*.15;
-        float wet=smoothstep(.0,1.0,v.weights.x+(marbling-.5)*.75);
+        float wet=smoothstep(.0,1.0,(v.mat==8?.52:v.weights.x)+(marbling-.5)*.75);
         float3 needles=float3(.34,.282,.17);
         float3 moss=float3(.268,.296,.178);
         float3 meadow=lerp(needles,moss,wet)*(.65+.73*marbling);
@@ -59,6 +59,22 @@ Targets PS(V v){
         float spine=(1-smoothstep(.14,.65,abs(offset)))*smoothstep(.22,.68,marbling);
         gravel=lerp(gravel,meadow,spine*.86);
         base=lerp(meadow,gravel,road)*(.82+.25*sand+.12*(flecks-.5));
+        if(v.mat==8){
+            float station=-uvLand.y;
+            float approach=smoothstep(427,450,station)*(1-smoothstep(882,910,station));
+            float lane=abs(v.weights.x)*lerp(1.94,1,approach);
+            float edge=lane+.64*(marbling-.5)+.12*(flecks-.5);
+            float stripe=1-smoothstep(.04,.095,abs(lane-2.64));
+            float dash=(1-smoothstep(.035,.085,lane))*step(.55,frac(uvLand.y*.115));
+            float paint=approach*max(dash,stripe)*smoothstep(.35,.77,marbling+.17*sand);
+            float tyre=1-smoothstep(.12,.38,abs(abs(lane-1.36)-.82));
+            float3 asphalt=float3(.237,.229,.207)*(.67+.56*marbling+.32*(sand-.5)+.21*(flecks-.5)-.07*tyre);
+            float patch=smoothstep(.51,.58,noise(uvLand*.52)+.21*(flecks-.5));
+            asphalt=lerp(asphalt,gravel,.35*patch);
+            asphalt=lerp(asphalt,float3(.75,.69,.52),paint);
+            asphalt=lerp(gravel,asphalt,.25+.75*approach);
+            base=lerp(asphalt,lerp(gravel,meadow,smoothstep(3.05,4.9,edge)),smoothstep(2.76,3.29,edge));
+        }
         if(v.mat==7){
             base=lerp(float3(.53,.435,.22),float3(.347,.393,.175),wet);
             base*=(.36+.72*v.weights.y)*(.64+.7*marbling);

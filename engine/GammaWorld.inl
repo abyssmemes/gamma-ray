@@ -4,6 +4,7 @@
 #include "xr_input.h"
 #include <share.h>
 #include "GammaAtlasWalk.inl"
+#include "GammaPassWalk.inl"
 #include "GammaSeam.inl"
 
 namespace GammaWorld {
@@ -161,13 +162,15 @@ static void onFrame(bool smoke) {
     const char* world=pApp->Levels[pApp->Level_Current].folder;
     if(!world || (_stricmp(world,"zaton\\") && _stricmp(world,"zaton"))) return;
     if(auto* actor=g_pGameLevel->CurrentEntity()){
-        if(GammaAtlasWalk::enabled())GammaAtlasWalk::tour().update(actor,smoke);
+        if(GammaPassWalk::enabled())GammaPassWalk::walk().update(actor,smoke);
+        else if(GammaAtlasWalk::enabled())GammaAtlasWalk::tour().update(actor,smoke);
         else if(GammaTerrain::enabled()) GammaTerrain::walk().update(actor,smoke);
         else if(GammaSeam::enabled()) GammaSeam::walk().update(actor,smoke);
         else session().update(actor,smoke);
     }
 }
 static bool shouldStop(unsigned samples) {
+    if(GammaPassWalk::enabled())return GammaPassWalk::walk().done||samples>=17500;
     if(GammaAtlasWalk::enabled())return GammaAtlasWalk::tour().done||samples>=12000;
     if(GammaTerrain::enabled())return GammaTerrain::walk().done||samples>=14000;
     if(GammaSeam::enabled())return GammaSeam::walk().done||samples>=2600;

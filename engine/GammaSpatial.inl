@@ -7,6 +7,7 @@
 #include "GammaLink.inl"
 #include "GammaReplace.inl"
 #include "GammaAtlas.h"
+#include "GammaPass.inl"
 
 namespace GammaSpatial {
 static CDB::MODEL* pending=nullptr;
@@ -77,10 +78,12 @@ bool independentStorage(CDB::MODEL* owner){
     return !resolve(owner,next).model;
 }
 void prepare(CDB::MODEL* owner){
+    GammaPass::prepare(owner);
     if((strstr(Core.Params,"-gamma_seam")||strstr(Core.Params,"-gamma_land")) && strstr(FS.get_path("$level$")->m_Add,"zaton"))
         pending=owner;
 }
 void release(CDB::MODEL* owner){
+    GammaPass::release(owner);
     if(owner==pending)pending=nullptr;
     if(owner!=root)return;
     GammaAtlas::refresh(owner,nullptr,0);
@@ -169,6 +172,7 @@ void bindRoom(CDB::MODEL* owner,int sector,int firstPortal){
     }
 }
 static void replaceTerrain(CDB::MODEL* owner,Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
+    GammaPass::cut(owner,v,nv,t,nt);
     if(owner!=pending||root||!strstr(Core.Params,"-gamma_land"))return;
     GammaLand::Mesh mesh[3];
     std::unique_ptr<Part[]> ready(new Part[3]);

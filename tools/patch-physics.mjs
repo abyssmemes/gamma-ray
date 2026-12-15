@@ -67,7 +67,13 @@ export function patchPhysics(patch){
   // CDB results already carry the three positions and material in world space.
   for(const [file,lookup] of [['../Layers/xrRender/DetailManager_Decompress.cpp','xrc.r_begin()[tid]'],
                               ['../Layers/xrRenderPC_R4/light_GI.cpp','*R']]){
-    edit(file,s=>s
+    edit(file,s=>(file.includes('DetailManager_Decompress')?s
+      .replace('#include "DetailManager.h"','#include "DetailManager.h"\n#include "../../xrCDB/GammaPass.h"\n#include "../../xrEngine/IGame_Level.h"')
+      .replace('// Position (Y)',String.raw`if(strstr(Core.Params,"-gamma_yanov")&&g_pGameLevel&&Item_P.z<-350&&Item_P.z>-998){
+                auto* path=GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel());
+                if(path&&_abs(Item_P.x-path->sample(-Item_P.z).x)<(Item_P.z<-433&&Item_P.z>-902?3.55f:1.9f))continue;
+            }
+            // Position (Y)`):s)
       .replace(/CDB::TRI\*\s+tris\s*=[^;]+;\s*Fvector\*\s+verts\s*=[^;]+;/,'')
       .replace(/CDB::TRI&\s+T\s*= tris\[[^;]+;/,'auto& T='+lookup+';')
       .replace(/Fvector\s+Tv\[3\]\s*=\s*\{ verts\[[^;]+;/,'Fvector* Tv=T.verts;'));
