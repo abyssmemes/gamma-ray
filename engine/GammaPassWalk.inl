@@ -82,7 +82,7 @@ struct Walk {
                 float angle=atan2f(dir.z*delta.x-dir.x*delta.z,dir.x*delta.x+dir.z*delta.z);
                 int turn=int(std::clamp(angle*155.f,-85.f,85.f));
                 if(turn)level->IR_OnMouseMove(turn,0);
-                if(ticks==65||(!shots&&courier.delivered&&delta.magnitude()<4)){capture=true;if(courier.delivered)shots++;}
+                if(ticks==65||(!shots&&courier.delivered()&&delta.magnitude()<4)){capture=true;if(courier.delivered())shots++;}
             }
             if(ticks>=6000||presence.failed||presence.blocked>=20){
                 bool complete=!presence.failed&&events.delivered==1&&events.departures==1&&events.nearby==1&&
@@ -117,7 +117,7 @@ struct Walk {
                     Fvector target=GammaJourney::position(navigation,courier);
                     char status[170];
                     sprintf_s(status,"COURIER   /   NAV TEST     %.0f m     %s     %s",target.distance_to(p),
-                        courier.nearby?"NEAR":"FAR",courier.delivered?"DELIVERED":"EN ROUTE");
+                        courier.nearby?"NEAR":"FAR",courier.delivered()?"DELIVERED":"EN ROUTE");
                     d->AddText(ImVec2(size.x*.5f-150,77),IM_COL32(255,224,150,255),status);
                     Fvector4 v;target.y+=1.6f;Device.mFullTransform.transform(v,target);
                     if(v.w>.05f&&v.z>0&&v.z<v.w)

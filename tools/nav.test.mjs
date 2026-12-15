@@ -6,6 +6,7 @@ const log=[
   '* Gamma nav: region 0 vertices 1851251 cell 0.7000',
   '* Gamma nav: region 2 vertices 1486320 cell 0.7000',
   '* Gamma nav: path 1380 gates 171 1069 length 812.000',
+  '* Gamma nav: task 1497452034 assignee 1497452033 completed 10150',
   '* Gamma nav: journey revision 1234 ticks 20300 saves 6 delivered 1 far 1 near 1',
   '* Gamma pass: navigation ready',
 ].join('\n');
@@ -16,6 +17,10 @@ for(let i=1;i<=20300;i++){
     Math.min(6,Math.floor(i/3000))].join(','));
 }
 const csv=lines.join('\n');
+test('Task completion must match the courier, assignment and first station tick',()=>{
+  for(const field of ['1497452034','1497452033','10150'])
+    assert.throws(()=>verifyNavigation(csv,log.replace(field,'42')),/Invalid task record/);
+});
 test('Navigation audit counts one complete logical return',()=>{
   assert.equal(verifyNavigation(csv,log).deliveries,1);
 });

@@ -13,6 +13,9 @@ export function verifyCourier(log){
     assert(result,'Unexpected courier transition: '+line);
     return result.slice(1).map(Number);
   }
+  const pending=Math.ceil(Math.round(Number(path[1])*1000)/80)-1;
+  assert.deepEqual(take(/courier: waiting at (\d+) \(/),[pending]);
+  assert.deepEqual(take(/courier: task held (\d+)$/),[pending]);
   assert.deepEqual(take(/courier: corridor (\d+) steps deliveries (\d+)$/),[steps,1]);
   const visits=[];
   let stopped;

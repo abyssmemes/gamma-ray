@@ -17,6 +17,8 @@ export function verifyNavigation(csv,log){
   const [header,...lines]=csv.trim().split(/\r?\n/);
   check(header==='tick,id,travelMm,x,y,z,nearby,delivered,reloads'&&lines.length===ticks,'Invalid navigation trace');
   const length=Math.round(meters*1000);
+  const [job,actor,completed]=read(/Gamma nav: task (\d+) assignee (\d+) completed (\d+)/);
+  check(job===0x59414e02&&actor===0x59414e01&&completed===Math.ceil(length/80),'Invalid task record');
   check(ticks===Math.ceil(2*length/80),'Wrong journey duration');
   let last,near=1,changes=0,saves=0,atStation=false;
   for(const [i,line] of lines.entries()){

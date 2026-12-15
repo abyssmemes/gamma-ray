@@ -241,6 +241,15 @@ if($Smoke){
                 throw 'Could not resume the courier from the previous session'
             }
             $checkpoint=(Get-Content "$work/gamma-journey.sav" -Raw).Trim().Split(' ')
+            $pending=(Get-Content "$work/gamma-pending.sav" -Raw).Trim().Split(' ')
+            $job=Select-String -Path $log.FullName -Pattern 'Gamma nav: task (\d+) pending (\d+) completed (\d+) replay 1$'
+            if(!$job -or $checkpoint[0] -ne 'GRJ2' -or $pending[0] -ne 'GRJ2' -or
+                $pending[2] -ne $checkpoint[2] -or $pending[9] -ne '0' -or
+                $job.Matches[0].Groups[1].Value -ne $checkpoint[7] -or
+                $job.Matches[0].Groups[2].Value -ne $pending[4] -or
+                $job.Matches[0].Groups[3].Value -ne $checkpoint[9] -or
+                [int]$pending[4]+1 -ne [int]$checkpoint[9]){throw 'Inconsistent delivery replay'}
+            Write-Host $job.Line
             $last=(Get-Content $journey.FullName -Tail 1).Split(',')
             $groups=$status.Matches[0].Groups
             if($groups[1].Value -ne $checkpoint[2] -or $groups[2].Value -ne $checkpoint[4] -or $groups[3].Value -ne $last[0]){

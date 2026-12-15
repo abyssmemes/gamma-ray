@@ -3,9 +3,19 @@ namespace GammaJourney {
 using GammaNavigation::Route;
 // A single logical delivery. Positions are reconstructed from the stitched
 // graph. A snapshot does not contain level-local pointers or transient faces.
-constexpr unsigned courier=0x59414e01,version=1,tickMs=50,stepMm=80;
+constexpr unsigned courier=0x59414e01,delivery=0x59414e02,version=2,tickMs=50,stepMm=80;
+struct Task {
+    unsigned id=delivery,assignee=courier,completedAt=0;
+    bool complete(unsigned job,unsigned actor,unsigned tick){
+        if(completedAt||job!=id||actor!=assignee||!tick)return false;
+        completedAt=tick;
+        return true;
+    }
+};
 struct State {
-    unsigned id=courier,tick=0,travelMm=0,delivered=0,nearby=1;
+    unsigned id=courier,tick=0,travelMm=0,nearby=1;
+    Task task;
+    bool delivered()const{return task.completedAt!=0;}
 };
 static unsigned mix(unsigned hash,unsigned v){return (hash^v)*16777619u;}
 static unsigned revision(const Route& r){
@@ -28,47 +38,55 @@ static void step(const Route& r,State& state,const Fvector& observer,Events& eve
         ++state.tick;
         state.travelMm=std::min(2*size,state.travelMm+stepMm);
     }
-    if(state.travelMm>=size&&!state.delivered){
-        state.delivered=1;++events.delivered;
-    }
+    if(state.travelMm>=size&&state.task.complete(delivery,state.id,state.tick))++events.delivered;
     const auto d=position(r,state).distance_to_sqr(observer);
     if(state.nearby&&d>80*80){state.nearby=0;++events.departures;}
     else if(!state.nearby&&d<55*55){state.nearby=1;++events.nearby;}
 }
 static unsigned checksum(const State& s,unsigned rev){
     unsigned h=mix(2166136261u,rev);
-    for(unsigned n:{s.id,s.tick,s.travelMm,s.delivered,s.nearby})h=mix(h,n);
+    for(unsigned n:{s.id,s.tick,s.travelMm,s.nearby,s.task.id,s.task.assignee,s.task.completedAt})h=mix(h,n);
     return h;
 }
-static bool save(const Route& r,const State& s){
+static bool save(const Route& r,const State& s,const char* slot="gamma-journey.sav"){
     unsigned hash=revision(r);
     std::ofstream out("gamma-journey.tmp",std::ios::binary|std::ios::trunc);
-    out<<"GRJ1 "<<version<<' '<<hash<<' '<<s.id<<' '<<s.tick<<' '<<s.travelMm<<' '
-       <<s.delivered<<' '<<s.nearby<<' '<<checksum(s,hash)<<'\n';
+    out<<"GRJ2 "<<version<<' '<<hash<<' '<<s.id<<' '<<s.tick<<' '<<s.travelMm<<' '
+       <<s.nearby<<' '<<s.task.id<<' '<<s.task.assignee<<' '<<s.task.completedAt<<' '<<checksum(s,hash)<<'\n';
     out.close();
-    return !!out&&MoveFileExA("gamma-journey.tmp","gamma-journey.sav",MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+    return !!out&&MoveFileExA("gamma-journey.tmp",slot,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
 }
 static bool decode(std::istream& input,unsigned hash,unsigned size,State& dst){
     State s{};
     std::string tag,extra;
     unsigned v,rev,check;
-    if(!(input>>tag>>v>>rev>>s.id>>s.tick>>s.travelMm>>s.delivered>>s.nearby>>check)||input>>extra||
-       tag!="GRJ1"||v!=version||rev!=hash||s.id!=courier||s.nearby>1||
+    if(!(input>>tag>>v>>rev>>s.id>>s.tick>>s.travelMm>>s.nearby>>s.task.id>>s.task.assignee>>s.task.completedAt>>check)||input>>extra||
+       tag!="GRJ2"||v!=version||rev!=hash||s.id!=courier||s.nearby>1||
        s.tick>(2*size+stepMm-1)/stepMm||s.travelMm!=std::min(2*size,s.tick*stepMm)||
-       s.delivered!=unsigned(s.travelMm>=size)||checksum(s,rev)!=check)return false;
+       s.task.id!=delivery||s.task.assignee!=s.id||checksum(s,rev)!=check||
+       s.task.completedAt!=(s.travelMm>=size?(size+stepMm-1)/stepMm:0u))return false;
     dst=s;
     return true;
 }
-static bool load(const Route& r,State& dst){
-    std::ifstream in("gamma-journey.sav",std::ios::binary);
+static bool load(const Route& r,State& dst,const char* slot="gamma-journey.sav"){
+    std::ifstream in(slot,std::ios::binary);
     return decode(in,revision(r),length(r),dst);
 }
 static bool resume(const Route& r,const Fvector& observer){
     State s;Events events;
-    if(!load(r,s)||!s.delivered||s.nearby||s.travelMm>=2*length(r))return false;
+    State before;
+    Events replay;
+    if(!load(r,before,"gamma-pending.sav")||before.delivered()||before.travelMm+stepMm<length(r))return false;
+    if(before.task.complete(delivery,before.id+1,before.tick)||before.task.complete(delivery+1,before.id,before.tick))return false;
+    unsigned pending=before.tick;
+    step(r,before,observer,replay);
+    if(replay.delivered!=1||before.task.completedAt!=pending+1||
+       before.task.complete(delivery,before.id,before.tick))return false;
+    if(!load(r,s)||!s.delivered()||s.task.completedAt!=before.task.completedAt||s.nearby||s.travelMm>=2*length(r))return false;
     unsigned initial=s.tick;
     while(s.travelMm<2*length(r))step(r,s,observer,events);
     if(events.delivered||events.nearby!=1||!s.nearby||s.id!=courier)return false;
+    Msg("* Gamma nav: task %u pending %u completed %u replay %u",s.task.id,pending,s.task.completedAt,replay.delivered);
     Msg("* Gamma nav: resumed revision %u initial %u end %u repeated %u",revision(r),initial,s.tick,events.delivered);
     return true;
 }
@@ -87,6 +105,7 @@ static bool test(const Route& r,const Fvector& observer){
         step(r,reference,observer,base);
         step(r,restored,observer,events);
         if(snapshots<6&&restored.travelMm>=checkpoints[snapshots]){
+            if(snapshots==2&&!save(r,restored,"gamma-pending.sav"))return false;
             if(!save(r,restored))return false;
             State copy{};copy.id=0;
             std::ifstream stale("gamma-journey.sav");
@@ -94,14 +113,15 @@ static bool test(const Route& r,const Fvector& observer){
             restored=copy;++snapshots;
         }
         if(reference.tick!=restored.tick||reference.travelMm!=restored.travelMm||
-           reference.id!=restored.id||reference.nearby!=restored.nearby||reference.delivered!=restored.delivered)return false;
+           reference.id!=restored.id||reference.nearby!=restored.nearby||reference.task.completedAt!=restored.task.completedAt)return false;
         auto p=position(r,restored);
         if(p.distance_to(prev)>.082f)return false;
         prev=p;
         out<<restored.tick<<','<<restored.id<<','<<restored.travelMm<<','<<p.x<<','<<p.y<<','<<p.z<<','
-           <<restored.nearby<<','<<restored.delivered<<','<<snapshots<<'\n';
+           <<restored.nearby<<','<<restored.delivered()<<','<<snapshots<<'\n';
     }
     out.close();
+    Msg("* Gamma nav: task %u assignee %u completed %u",restored.task.id,restored.task.assignee,restored.task.completedAt);
     Msg("* Gamma nav: journey revision %u ticks %u saves %u delivered %u far %u near %u",revision(r),
         restored.tick,snapshots,events.delivered,events.departures,events.nearby);
     return !!out&&snapshots==6&&events.delivered==1&&base.delivered==1&&events.departures==1&&events.nearby==1;

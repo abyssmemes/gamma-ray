@@ -145,6 +145,11 @@ static bool corridor(CDB::MODEL* base,const Route& path){
     Presence probe;
     while(state.travelMm<2*GammaJourney::length(path)){
         auto observer=GammaJourney::position(path,state);
+        if(!state.delivered()&&state.travelMm+GammaJourney::stepMm>=GammaJourney::length(path)){
+            const unsigned tick=state.tick;
+            if(probe.advance(base,path,state,events,observer)||state.tick!=tick||state.delivered()||events.delivered)return false;
+            Msg("* Gamma courier: task held %u",tick);
+        }
         observer.x+=3.f;
         if(!probe.advance(base,path,state,events,observer)||!state.nearby)return false;
     }
