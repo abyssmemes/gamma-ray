@@ -1,0 +1,89 @@
+// Compiled into the engine, without the AXR precompiled header.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <cstring>
+#include <share.h>
+#pragma comment(lib, "d3d11.lib")
+
+namespace {
+using Microsoft::WRL::ComPtr;
+
+struct Trace {
+    FILE* out = nullptr;
+    LARGE_INTEGER frequency{}, start{};
+    unsigned rows = 0;
+    explicit Trace(const char* path) {
+        if (QueryPerformanceFrequency(&frequency) && (out = _fsopen(path, "wb", _SH_DENYWR)) != nullptr)
+            fputs("tick,world,objects,frame_us,renderer,paused\n", out);
+    }
+    ~Trace() { if (out) fclose(out); }
+    void begin() { if (out) QueryPerformanceCounter(&start); }
+    void finish(unsigned tick, const char* world, unsigned objects, int renderer, bool paused) {
+        if (!out) return;
+        LARGE_INTEGER end;
+        QueryPerformanceCounter(&end);
+        auto us = (end.QuadPart - start.QuadPart) * 1000000LL / frequency.QuadPart;
+        fprintf(out,"%u,\"",tick);
+        for (; *world; ++world) {
+            if (*world == '"') fputc('"',out);
+            fputc((*world == '\r' || *world == '\n') ? '_' : *world,out);
+        }
+        fprintf(out,"\",%u,%lld,%d,%d\n",objects,us,renderer,int(paused));
+        if ((rows++ % 60) == 0) fflush(out);
+    }
+};
+Trace& frameTrace() {
+    static Trace log("gamma-frames.csv");
+    return log;
+}
+}
+
+// Only called on the main thread when -gamma_trace is active.
+void GammaBeginFrame() { frameTrace().begin(); }
+void GammaEndFrame(unsigned tick, const char* world, unsigned objects, int renderer, bool paused) {
+    frameTrace().finish(tick,world,objects,renderer,paused);
+}
+
+// Boot diagnostic, before the splash, game archives and engine console.
+// Exercise a real hardware device and verify a GPU readback. No world is loaded.
+int GammaProbe() {
+    static_assert(sizeof(void*) == 8,"Gamma-Ray needs x64");
+    Trace trace("gamma-probe.csv");
+    if (!trace.out) return 10;
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
+              D3D11_SDK_VERSION,dev.GetAddressOf(),nullptr,ctx.GetAddressOf()))) return 11;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=desc.Height=16;
+    desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+    desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target,staging;
+    ComPtr<ID3D11RenderTargetView> view;
+    if (FAILED(dev->CreateTexture2D(&desc,nullptr,target.GetAddressOf()))) return 12;
+    if (FAILED(dev->CreateRenderTargetView(target.Get(),nullptr,view.GetAddressOf()))) return 13;
+    desc.Usage=D3D11_USAGE_STAGING;
+    desc.BindFlags=0;
+    desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev->CreateTexture2D(&desc,nullptr,staging.GetAddressOf()))) return 14;
+    for (unsigned i=0;i<3;++i) {
+        trace.begin();
+        const float rgba[]={float(i==0),float(i==1),float(i==2),1.f};
+        ctx->ClearRenderTargetView(view.Get(),rgba);
+        ctx->CopyResource(staging.Get(),target.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped))) return 15;
+        const auto* pixel=static_cast<const unsigned char*>(mapped.pData);
+        bool ok=true;
+        for (unsigned c=0;c<4;++c) ok &= pixel[c]==(c==i || c==3 ? 255 : 0);
+        ctx->Unmap(staging.Get(),0);
+        if (!ok) return 16;
+        trace.finish(i+1,"dx11-probe",0,0,false);
+    }
+    return ferror(trace.out) || fflush(trace.out) ? 17 : 0;
+}
