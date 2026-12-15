@@ -6,6 +6,9 @@ export function verifyContact(trace,log){
   const target=log.match(/Gamma contact: target (\d+)/)?.[1];
   assert(target&&BigInt(target)>=2n**32n&&log.includes('Gamma pass: contact ready'),'Incomplete approach');
   assert(log.includes('Gamma residents: enter '+target+' slot '),'Target not present');
+  const uses=[...log.matchAll(/Gamma Lua: use (\d+) handled (\d+)/g)];
+  assert(!log.includes('! Gamma Lua:')&&uses.length===1&&uses[0][1]===target&&uses[0][2]==='1',
+    'Expected one Lua interaction with the contacted resident');
   const [header,...rows]=trace.trim().split(/\r?\n/);
   assert.equal(header,'frame,target,x,y,z,nx,ny,nz,range,angle,key,contact,joints,depth');
   let previous,first,closest=Infinity,maxStep=0,maxDepth=0,held=0,consecutive=0,peak=0,contacts=0,back=0,clear=0;

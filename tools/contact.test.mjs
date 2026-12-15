@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {verifyContact} from './verify-contact.mjs';
 
 const target='9007199254740993';
-const log='* Gamma residents: enter '+target+' slot 31\n* Gamma contact: target '+target+'\n* Gamma pass: contact ready';
+const log='* Gamma residents: enter '+target+' slot 31\n* Gamma contact: target '+target+
+  '\n* Gamma Lua: use '+target+' handled 1\n* Gamma pass: contact ready';
 const header='frame,target,x,y,z,nx,ny,nz,range,angle,key,contact,joints,depth';
 const rows=Array.from({length:110},(_,i)=>{
   const back=i>=55,hit=!back&&i>=30;
@@ -13,6 +14,11 @@ const rows=Array.from({length:110},(_,i)=>{
 function trace(data){return [header,...data.map(row=>row.join(','))].join('\r\n');}
 test('A held contact can be released by backing away',()=>{
   assert.equal(verifyContact(trace(rows),log).contacts,75);
+});
+test('Only the contacted resident can receive the use event, once',()=>{
+  for(const messages of [log.replace('handled 1','handled 0'),log.replace('use '+target,'use 23'),
+    log.replace('Lua: use','Lua: ignored'),log+'\n* Gamma Lua: use '+target+' handled 1'])
+    assert.throws(()=>verifyContact(trace(rows),messages));
 });
 for(const [name,change] of [
   ['missing frame',data=>data.splice(12,1)],

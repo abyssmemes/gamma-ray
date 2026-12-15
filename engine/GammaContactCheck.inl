@@ -1,7 +1,7 @@
 // Station checkpoint diagnostic. Input goes through the normal key and
 // camera handlers. Neither actor nor resident is repositioned by the test.
 struct ContactCheck {
-    bool enabled=false,forward=false,back=false;
+    bool enabled=false,forward=false,back=false,used=false;
     u64 target=0;
     unsigned hold=0,retreat=0;
     void release(IGame_Level* level){
@@ -35,6 +35,11 @@ struct ContactCheck {
         if(ticks%30==0)fflush(trace);
         if(range<.35f)return "contact penetration";
         if(hits.id==target&&hits.count&&forward)++hold;
+        if(hold>=12&&!used){
+            level->IR_OnKeyboardPress(DIK_F);
+            level->IR_OnKeyboardRelease(DIK_F);
+            used=true;
+        }
         if(hold>=25){
             if(!back){
                 release(level);

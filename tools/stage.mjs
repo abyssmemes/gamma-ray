@@ -52,6 +52,12 @@ patch('../xrGame/level_script.cpp',[
   [/void CLevel::script_register\(lua_State \*L\)/,s=>'#include "GammaRegistryLua.inl"\n'+s],
   [/def\("get_saves_lock_status",\s*get_saves_lock_status\)\s*\];/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::exportScripts(L);']
 ]);
+patch('../xrGame/ActorInput.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaRegistry.h"'],
+  [/if \(!GameConstants::GetMultiItemPickup\(\)\)\s*m_bPickupMode = true;/,s=>
+    'if(strstr(Core.Params,"-gamma_yanov")&&!m_pUsableObject&&!m_pPersonWeLookingAt&&!m_pInvBoxWeLookingAt&&\n'+
+    '       !m_pObjectWeLookingAt&&!character_physics_support()->get_movement()->PHCapture()&&GammaRegistry::use())return;\n    '+s]
+]);
 patch('../xrGame/console_commands.cpp',[
   [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"'],
   [/if \(g_saves_locked\)/,s=>'if(strstr(Core.Params,"-gamma_yanov")&&!GammaSave::canSave())return;\n        '+s]
