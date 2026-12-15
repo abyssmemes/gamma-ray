@@ -23,11 +23,12 @@ struct Body final : ISpatial, IRenderable {
         ::Render->add_Visual(renderable.visual);
         ++draws;
     }
-    bool open(){
-        const char* name="actors\\stalker_neutral\\stalker_neutral_4";
+    bool open(const char* name=nullptr){
+        const bool resident=name!=nullptr;
+        if(!name)name="actors\\stalker_neutral\\stalker_neutral_4";
         string_path path;
         if(!FS.exist(path,"$game_meshes$",name,".ogf")){
-            Msg("! Gamma courier: missing model %s",name);return false;
+            Msg("! Gamma body: missing model %s",name);return false;
         }
         renderable.visual=::Render->model_Create(name);
         if(!renderable.visual)return false;
@@ -37,10 +38,10 @@ struct Body final : ISpatial, IRenderable {
         walk=motion->ID_Cycle_Safe("norm_walk_fwd_0");
         idle=motion->ID_Cycle_Safe("norm_idle_0");
         MotionID head=motion->ID_Cycle_Safe("head_idle_0");
-        MotionID torso=motion->ID_Cycle_Safe("norm_torso_0_walk_0");
+        MotionID torso=motion->ID_Cycle_Safe(resident?"norm_torso_0_idle_0":"norm_torso_0_walk_0");
         if(!torso.valid())torso=motion->ID_Cycle_Safe("norm_torso_0_idle_0");
         if(!torso.valid())torso=motion->ID_Cycle_Safe("norm_torso_0_aim_0");
-        Msg("* Gamma courier: cycles %d %d %d %d",int(walk.valid()),int(idle.valid()),int(head.valid()),int(torso.valid()));
+        if(!resident)Msg("* Gamma courier: cycles %d %d %d %d",int(walk.valid()),int(idle.valid()),int(head.valid()),int(torso.valid()));
         if(!walk.valid()||!idle.valid()||!head.valid()||!torso.valid())return false;
         foot=skeleton->LL_BoneID("bip01_l_foot");
         motion->PlayCycle(idle,FALSE);

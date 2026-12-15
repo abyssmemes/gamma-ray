@@ -42,6 +42,8 @@ put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
 put('GammaNavigation.inl',readFileSync('engine/GammaNavigation.inl'));
 put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('GammaCourier.inl',readFileSync('engine/GammaCourier.inl'));
+put('GammaResidents.h',readFileSync('engine/GammaResidents.h'));
+put('GammaResidents.inl',readFileSync('engine/GammaResidents.inl'));
 put('GammaSave.h',readFileSync('engine/GammaSave.h'));
 put('GammaSave.inl',readFileSync('engine/GammaSave.inl'));
 for(const name of ['GammaRegistry.h','GammaRegistry.inl','GammaRegistryLua.inl'])put('../xrGame/'+name,readFileSync('engine/'+name));

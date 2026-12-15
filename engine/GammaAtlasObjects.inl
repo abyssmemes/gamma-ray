@@ -2,6 +2,22 @@
 #include "alife_object_registry.h"
 #include "game_graph.h"
 #include "GammaRegistry.h"
+#include "../xrEngine/GammaResidents.h"
+#include "xrServer_Objects_ALife_Monsters.h"
+
+// A server slot can disappear, be reused or turn into a native client
+// between snapshots. Recheck only the small active set before posing.
+static bool GammaStillOffline(const GammaResidents::Record& row){
+    if(!ai().get_alife()||GammaRegistry::identity(row.slot)!=row.id)return false;
+    auto* obj=ai().alife().objects().object(row.slot,true);
+    if(!obj||obj->ID_Parent!=u16(-1)||obj->m_bOnline)return false;
+    auto* human=smart_cast<CSE_ALifeHumanStalker*>(obj);
+    if(!human||!human->g_Alive())return false;
+    const auto& graph=ai().game_graph();
+    if(!graph.valid_vertex_id(obj->m_tGraphID))return false;
+    const auto region=graph.vertex(obj->m_tGraphID)->level_id();
+    return !xr_strcmp(*graph.header().level(region).name(),"jupiter");
+}
 
 // Main thread, after the network update. Never move an offline server object
 // into another level's graph or publish pointers into the server registry.
@@ -15,6 +31,8 @@ static void GammaAtlasRefresh(CLevel& level){
     const auto& graph=ai().game_graph();
     const auto& registry=ai().alife().objects().objects();
     std::vector<GammaAtlas::Placement> entries;
+    std::vector<GammaResidents::Record> humans;
+    const bool yanov=!!strstr(Core.Params,"-gamma_yanov");
     entries.reserve(registry.size());
     for(const auto& kv:registry){
         auto* obj=kv.second;
@@ -30,8 +48,19 @@ static void GammaAtlasRefresh(CLevel& level){
         GammaAtlas::Placement entry{p,obj->ID,south,live!=nullptr,{}};
         if(obj->s_name.size())strncpy_s(entry.section,*obj->s_name,_TRUNCATE);
         entries.push_back(entry);
+        if(yanov&&south&&!live&&!obj->m_bOnline){
+            auto* human=smart_cast<CSE_ALifeHumanStalker*>(obj);
+            if(!human||!human->g_Alive())continue;
+            auto* visual=human->visual();
+            const char* model=visual?visual->get_visual():nullptr;
+            const u64 identity=GammaRegistry::identity(obj->ID);
+            if(!identity||!model||!*model||!_valid(obj->o_Angle.y))continue;
+            GammaResidents::Record row{identity,p,obj->o_Angle.y,obj->ID,{}};
+            if(strncpy_s(row.model,model,_TRUNCATE)==0)humans.push_back(row);
+        }
     }
     GammaAtlas::refresh(base,entries.data(),unsigned(entries.size()));
+    if(yanov)GammaResidents::publish(&level,humans.data(),u32(humans.size()),GammaStillOffline);
     if(strstr(Core.Params,"-gamma_smoke")&&strstr(Core.Params,"-gamma_world_")){
         static bool tested=false;
         if(tested)return;

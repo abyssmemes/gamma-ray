@@ -17,6 +17,7 @@ param(
     [switch]$WorldResume,
     [switch]$WorldReturn,
     [switch]$WorldReject,
+    [switch]$ResidentsCheck,
     [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$')][string]$LoadSlot,
     [switch]$ResumeJourney,
     [switch]$Reverse,
@@ -33,12 +34,12 @@ param(
 $ErrorActionPreference='Stop'
 if($Jupiter){$Terrain=$true}
 if($ResumeJourney){$NavCheck=$true}
-$worldRuns=[int]$WorldSave.IsPresent+[int]$WorldResume.IsPresent+[int]$WorldReturn.IsPresent+[int]$WorldReject.IsPresent
+$worldRuns=[int]$WorldSave.IsPresent+[int]$WorldResume.IsPresent+[int]$WorldReturn.IsPresent+[int]$WorldReject.IsPresent+[int]$ResidentsCheck.IsPresent
 if($LoadSlot -and (!$Yanov -or $worldRuns -or $Smoke -or $NewGame -or $CourierCheck -or $NavCheck -or $CreateShortcut)){
     throw 'Use -Yanov -LoadSlot name without other tests or -NewGame'
 }
 if($worldRuns){
-    if($worldRuns -gt 1 -or $NavCheck -or $CourierCheck -or $Reverse -or $Capture -or $CreateShortcut){
+    if($worldRuns -gt 1 -or $NavCheck -or $CourierCheck -or $Reverse -or ($Capture -and !$ResidentsCheck) -or $CreateShortcut){
         throw 'Run world save and restore separately from other tests'
     }
     $Yanov=$true
@@ -169,6 +170,7 @@ if($WorldSave){$arguments+=' -gamma_world_save'}
 if($WorldResume){$arguments+=' -gamma_world_resume'}
 if($WorldReturn){$arguments+=' -gamma_world_return'}
 if($WorldReject){$arguments+=' -gamma_stale_save'}
+if($ResidentsCheck){$arguments+=' -gamma_world_residents'}
 if($ResumeJourney){$arguments+=' -gamma_resume_journey'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
@@ -180,8 +182,8 @@ if($Road -and $StartId -and !$Smoke){$arguments+=' -gamma_catalog_start'}
 if($ReplayPick){$arguments+=' -gamma_replay_pick'}
 if($Smoke){$arguments+=' -i -gamma_smoke'}
 if($NewGame -or $Smoke){$arguments+=' -nogameintro'}else{$arguments+=' -nointro'}
-if($WorldResume -or $WorldReturn -or $WorldReject -or $LoadSlot){
-    $slotName=if($LoadSlot){$LoadSlot}elseif($WorldReturn){'gamma_station_check'}else{'gamma_pass_check'}
+if($WorldResume -or $WorldReturn -or $WorldReject -or $ResidentsCheck -or $LoadSlot){
+    $slotName=if($LoadSlot){$LoadSlot}elseif($WorldReturn -or $ResidentsCheck){'gamma_station_check'}else{'gamma_pass_check'}
     $inputSlot="$work/mfs_userdata/savedgames/$slotName.scop"
     if(!(Test-Path -LiteralPath $inputSlot -PathType Leaf)){throw "Missing Yanov slot $slotName"}
     if($WorldReject){
@@ -251,6 +253,17 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if(!$log){throw 'Missing fresh world log'}
+        if($ResidentsCheck){
+            node "$PSScriptRoot/verify-residents.mjs" $log.FullName
+            if($LASTEXITCODE){throw 'Resident visibility check failed'}
+            if($Capture){
+                $shots=@(Get-ChildItem "$work/mfs_userdata/screenshots" -File -Filter '*_(zaton).jpg' |
+                    Where-Object LastWriteTimeUtc -ge $started)
+                if($shots.Count -ne 1){throw 'Expected one fresh station capture'}
+                Copy-Item -LiteralPath $shots[0].FullName -Destination "$work/residents.jpg"
+            }
+            return
+        }
         if($WorldReject){
             $messages=Get-Content -LiteralPath $log.FullName -Raw
             if($messages -notmatch 'Gamma save: invalid state or route revision' -or
@@ -280,6 +293,10 @@ if($Smoke){
             node "$PSScriptRoot/verify-world-save.mjs" $evidence $station $log.FullName
         }
         if($LASTEXITCODE){throw 'World save verification failed'}
+        if($WorldReturn){
+            node "$PSScriptRoot/verify-residents.mjs" $station $log.FullName
+            if($LASTEXITCODE){throw 'Station residents did not survive the restart'}
+        }
     }
     elseif($CourierCheck){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
@@ -337,6 +354,10 @@ if($Smoke){
         $mode=if($Reverse){'Reverse'}else{'Forward'}
         node "$PSScriptRoot/verify-pass.mjs" $pass.FullName $log.FullName $trace.FullName "$work/yanov.route" $mode
         if($LASTEXITCODE){throw 'Yanov walk failed'}
+        if($Reverse){
+            node "$PSScriptRoot/verify-residents.mjs" $log.FullName
+            if($LASTEXITCODE){throw 'Yanov resident round trip failed'}
+        }
         if($Capture){
             $out="$root/.build/pass"
             $null=New-Item -ItemType Directory -Force -Path $out

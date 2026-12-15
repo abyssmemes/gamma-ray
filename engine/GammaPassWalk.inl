@@ -10,6 +10,7 @@ namespace GammaSave {
 static unsigned serial=0;
 static bool restore(const GammaNavigation::Route&,GammaJourney::State&);
 }
+#include "GammaResidents.inl"
 namespace GammaPassWalk {
 static bool enabled(){static const bool on=!!strstr(Core.Params,"-gamma_yanov");return on;}
 struct Walk {
@@ -20,6 +21,7 @@ struct Walk {
     GammaJourney::Events events;
     GammaCourier::Presence presence;
     bool bodyCheck=false;
+    bool residentCheck=false;
     bool worldCheck=false,resuming=false,station=false,sessionReady=false;
     bool rejected=false;
     unsigned session=0,writes=0;
@@ -60,12 +62,14 @@ struct Walk {
         auto* base=space.GetStaticModel();
         const auto* path=GammaPass::road(base);
         if(!path){stop("no road");return;}
+        GammaResidents::scene().step(base,player->Position());
         if(!actor){
             actor=player;level=g_pGameLevel;
             session=GammaSave::serial;
             navCheck=smoke&&strstr(Core.Params,"-gamma_nav");
             bodyCheck=smoke&&strstr(Core.Params,"-gamma_body");
-            station=smoke&&strstr(Core.Params,"-gamma_world_return");
+            residentCheck=smoke&&strstr(Core.Params,"-gamma_world_residents");
+            station=residentCheck||(smoke&&strstr(Core.Params,"-gamma_world_return"));
             resuming=station||(smoke&&(strstr(Core.Params,"-gamma_world_resume")||strstr(Core.Params,"-gamma_stale_save")));
             worldCheck=resuming||(smoke&&strstr(Core.Params,"-gamma_world_save"));
             if(navCheck||bodyCheck||worldCheck||!smoke){
@@ -107,6 +111,24 @@ struct Walk {
         ++ticks;
         if(navCheck){if(ticks>=150)stop("navigation ready");return;}
         Fvector p=player->Position();
+        if(residentCheck){
+            const auto* item=GammaResidents::scene().visible(base,Device.vCameraPosition);
+            if(item){
+                const auto& dir=Device.vCameraDirection;
+                Fvector delta;delta.sub(item->feet,p);
+                const float angle=atan2f(dir.z*delta.x-dir.x*delta.z,dir.x*delta.x+dir.z*delta.z);
+                int turn=int(std::clamp(angle*155.f,-85.f,85.f));
+                if(turn)level->IR_OnMouseMove(turn,0);
+                if(ticks>=140&&!shots&&_abs(angle)<.04f&&item->body->draws){
+                    Msg("* Gamma pass: visible resident %llu distance %.2f draws %u",
+                        item->source.id,delta.magnitude(),item->body->draws);
+                    capture=true;shots=ticks;
+                }
+            }
+            if(shots&&ticks-shots>15)stop("residents ready");
+            else if(ticks>=400)stop("residents failed");
+            return;
+        }
         if(worldCheck){
             const auto distance=GammaJourney::length(navigation);
             if(resuming&&ticks<=160){
@@ -273,6 +295,7 @@ struct Walk {
 static Walk& walk(){static Walk w;return w;}
 }
 void GammaReleaseCourier(IGame_Level* owner){
+    if(GammaResidents::scene().level==owner)GammaResidents::scene().clear();
     auto& w=GammaPassWalk::walk();
     if(w.level!=owner)return;
     w.reset();
