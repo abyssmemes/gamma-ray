@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gamma-Ray · Затон · Этап 6</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:3vh 3vw;background:#141613;color:#ece7da;font:16px/1.45 system-ui,sans-serif}
+main{max-width:min(1600px, max(920px,137vh));margin:auto}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,footer{justify-content:space-between}
+h1{font-size:clamp(20px,2vw,29px);margin:3px 0 0;font-weight:550}
+small{font:600 12px monospace;letter-spacing:.12em;color:#e5ab61}
+button{font:inherit;cursor:pointer;padding:8px 15px;color:inherit;border:1px solid #55574c;background:transparent;border-radius:4px}
+button[aria-pressed=true],button:hover{background:#eedcbb;color:#23251e;border-color:#eedcbb}
+figure{position:relative;aspect-ratio:16/9;margin:18px 0 10px;--cut:44%;background:#090b09}
+img,input{position:absolute;inset:0;width:100%;height:100%;margin:0}
+#before{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+input{opacity:0;cursor:ew-resize;touch-action:pan-y}
+figure:focus-within{outline:2px solid #efd198}
+i{position:absolute;top:0;bottom:0;left:var(--cut);width:2px;background:#f6e5c7;pointer-events:none;box-shadow:0 0 5px #19180f}
+i:after{content:"‹ ›";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:44px;height:44px;text-align:center;color:#231e17;background:#f6e5c7;border-radius:50%;font:600 24px/40px system-ui}
+footer button{font-size:14px;padding:5px 10px}span,p{font-size:14px;color:#b9bbae}
+p{max-width:95ch;margin:14px 0 0}strong{color:#f3d8ac}
+@media(max-width:650px){footer span{display:none}footer{gap:4px}footer button{font-size:12px}nav{gap:6px}button{font-size:14px}}
+</style>
+<main>
+<header><div><small>GAMMA-RAY / ЗАТОН</small><h1>Свет и погода · Этап 6</h1></div>
+<nav aria-label="Ракурс"><button aria-pressed="true" data-scene="Gallery">01 · Галерея</button><button data-scene="Bridge" aria-pressed="false">02 · Мост</button></nav></header>
+<figure>
+<img id="after" src="Gallery.png" alt="Концепт этапа 6">
+<img id="before" src="Gallery.jpg" alt="Кадр из сборки этапа 2">
+<i aria-hidden="true"></i>
+<input type="range" min="0" max="100" value="44" aria-label="Доля исходного кадра слева">
+</figure>
+<footer><button data-cut="100">Слева · Сборка</button><span>Перетащи разделитель или используй стрелки</span><button data-cut="50">Сравнить</button><button data-cut="0">Справа · Концепт</button></footer>
+<p id="note" aria-live="polite"></p>
+<p>Слева показан тестовый кадр DX11. Справа — иллюстрация из ImageGen с HUD «Вектор». Геометрия, растительность и детали материалов местами отличаются от исходной сцены.</p>
+</main>
+<script>
+const frame = document.querySelector('figure'), slider = document.querySelector('input');
+const notes = {
+ Gallery:'<strong>Утро под мостом.</strong> В тени видна фактура бетона. Пыль заметна в луче у левой опоры. За проёмом туман разделяет ближние и дальние деревья.',
+ Bridge:'<strong>После мороси.</strong> В углублениях асфальт отражает небо, бордюр остаётся матовым, на перилах видны узкие блики. За мостом туман собирается в низине.'
+};
+function split(n){
+ slider.value=n;
+ frame.style.setProperty('--cut',slider.value+'%');
+ document.querySelector('i').hidden=+slider.value===0||+slider.value===100;
+}
+function show(scene){
+ document.querySelector('#after').src=scene+'.png';
+ document.querySelector('#before').src=scene+'.jpg';
+ document.querySelector('#note').innerHTML=notes[scene];
+ for(const button of document.querySelectorAll('[data-scene]')) button.setAttribute('aria-pressed',String(scene===button.dataset.scene));
+}
+slider.oninput=()=>split(slider.value);
+for(const button of document.querySelectorAll('[data-cut]')) button.onclick=()=>split(button.dataset.cut);
+for(const button of document.querySelectorAll('[data-scene]')) button.onclick=()=>show(button.dataset.scene);
+show('Gallery');
+</script>
+</html>
