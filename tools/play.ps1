@@ -9,6 +9,7 @@ param(
     [switch]$Seam,
     [switch]$Terrain,
     [switch]$Jupiter,
+    [switch]$Atlas,
     [switch]$Reverse,
     [switch]$FromBlender,
     [switch]$Lower,
@@ -22,11 +23,13 @@ param(
 )
 $ErrorActionPreference='Stop'
 if($Jupiter){$Terrain=$true}
+if($Atlas -and ($Terrain -or $Road -or $Seam)){throw 'Choose Atlas or one of the smaller routes'}
+if($Atlas){$NewGame=$true}
 if(($Seam -and $Road) -or ($Terrain -and ($Seam -or $Road))){throw 'Choose one route'}
 if($Reverse -and !($Terrain -and $Smoke)){throw '-Reverse requires -Terrain -Smoke'}
 if($FromBlender -and !($Seam -or $Terrain)){throw '-FromBlender requires -Seam or -Terrain'}
 if($Lower -and !$Seam){throw '-Lower requires -Seam'}
-if($Capture -and !($Smoke -and ($Seam -or $Terrain))){throw '-Capture requires a seam or terrain smoke test'}
+if($Capture -and !($Smoke -and ($Seam -or $Terrain -or $Atlas))){throw '-Capture requires a seam, terrain or Atlas smoke test'}
 if($NoGeometryCache -and !$Smoke){throw '-NoGeometryCache requires -Smoke'}
 if($Side -and !($Smoke -and ($Seam -or $Terrain))){throw '-Side requires a seam or terrain smoke test'}
 if($CreateShortcut -and ($Smoke -or $PrepareOnly)){throw 'Choose either shortcut creation or a test run'}
@@ -121,6 +124,7 @@ if($Road){$arguments+=' -gamma_road'}
 if($Seam){$arguments+=' -gamma_seam'}
 if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
+if($Atlas){$arguments+=' -gamma_atlas'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
 if($Lower){$arguments+=' -gamma_lower'}
@@ -137,6 +141,7 @@ if($CreateShortcut){
     $name=if($Lower){'Gamma-Ray - Gallery'}elseif($Seam){'Gamma-Ray - Bridge'}elseif($Road){'Gamma-Ray - Crossing'}elseif($NewGame){'Gamma-Ray - Zaton'}else{'Gamma-Ray'}
     if($Terrain){$name='Gamma-Ray - Watershed'}
     if($Jupiter){$name='Gamma-Ray - Zaton to Jupiter'}
+    if($Atlas){$name='Gamma-Ray - Atlas'}
     if($FromBlender){$name+=' (Blender)'}
     $path="$root\out\$name.lnk"
     $shell=New-Object -ComObject WScript.Shell
@@ -183,6 +188,22 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($Atlas){
+        $walk=Get-Item "$work\gamma-atlas.csv"
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
+            Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if(!$log -or $walk.LastWriteTimeUtc -lt $started){throw 'Missing fresh Atlas trace or log'}
+        node "$PSScriptRoot/verify-atlas.mjs" $walk.FullName $log.FullName
+        if($LASTEXITCODE){throw 'Atlas verification failed'}
+        if($Capture){
+            $out="$root/.build/atlas"
+            $null=New-Item -ItemType Directory -Force -Path $out
+            $shots=@(Get-ChildItem "$work/mfs_userdata/screenshots" -File -Filter '*_(zaton).jpg' |
+                Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc)
+            if($shots.Count -ne 3){throw "Expected three Atlas captures, found $($shots.Count)"}
+            foreach($i in 0..2){Copy-Item -LiteralPath $shots[$i].FullName -Destination "$out/site-$i.jpg"}
+        }
+    }
     if($Terrain){
         $walk=Get-Item "$work\gamma-land.csv"
         if($walk.LastWriteTimeUtc -lt $started){throw 'No fresh terrain trace'}

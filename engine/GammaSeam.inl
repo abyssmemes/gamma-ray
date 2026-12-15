@@ -161,6 +161,10 @@ struct Walk {
 static Walk& walk(){static Walk w;return w;}
 }
 void GammaCaptureSeam(){
+    if(GammaAtlasWalk::enabled()&&GammaAtlasWalk::tour().capture&&strstr(Core.Params,"-gamma_capture")){
+        GammaAtlasWalk::tour().capture=false;
+        Render->Screenshot(IRender_interface::SM_NORMAL,"atlas");
+    }
     if(GammaTerrain::enabled()&&GammaTerrain::walk().capture&&strstr(Core.Params,"-gamma_capture")){
         GammaTerrain::walk().capture=false;
         ++GammaTerrain::walk().shots;

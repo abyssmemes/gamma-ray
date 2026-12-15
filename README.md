@@ -31,11 +31,14 @@ node tools/frames.mjs
 ./tools/play.ps1 -Seam -Lower -CreateShortcut
 ./tools/play.ps1 -Terrain -CreateShortcut
 ./tools/play.ps1 -Jupiter -CreateShortcut
+./tools/play.ps1 -Atlas -CreateShortcut
 ```
 
 **Gamma-Ray - Watershed** открывает маршрут по рельефу. [Правка высот в Blender и проверка перехода](design/terrain.md).
 
 **Gamma-Ray - Zaton to Jupiter** запускает тест соединения двух участков ландшафта из установленного классического ЗП. Идите прямо с северного участка через седловину. Игровые объекты и симуляция остаются на Затоне. [Границы эксперимента и проверка](design/terrain.md).
+
+**Gamma-Ray - Atlas** загружает целиком статические сцены Затона и «Юпитера» в общих координатах. F6 и F7 переносят персонажа в две точки «Юпитера», F8 возвращает на Затон. Home показывает метки реестра A-Life. Пеший переход между полными картами и общая симуляция NPC ещё в работе. [Устройство режима и испытания](design/atlas.md).
 
 **Gamma-Ray - Bridge** запускает верхнюю дорогу, **Gamma-Ray - Gallery** открывает нижний проход. [Секторы, порталы и проверка мостовых секций](design/stage2.md).
 

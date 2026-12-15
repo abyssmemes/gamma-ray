@@ -99,6 +99,12 @@ export function patchPhysics(patch){
       const resolve=id=>'GammaSpatial::resolve('+model+','+id+')';
       s=s.replace(/#include\s+"(?:stdafx|pch_script)\.h"/i,'$&\n#include "'+include+'"');
       if(!s.includes(include))throw Error('Missing include in '+file);
+      if(file===game+'Level.cpp'){
+        if(!/void CLevel::OnFrame\s*\(\)/.test(s)||!s.includes('m_ph_commander_scripts->update'))
+          throw Error('Missing level update hook');
+        s=s.replace(/void CLevel::OnFrame\s*\(\)/,'#include "GammaAtlasObjects.inl"\n$&')
+          .replace(/m_ph_commander_scripts->update\s*\(\);/,'$&\n    GammaAtlasRefresh(*this);');
+      }
       if(file.endsWith('/wallmark_manager.cpp')){
         s=s.replace(/CDB::TRI\*\s+T_array\s*=[^;]+;\s*Fvector\*\s+V_array\s*=[^;]+;/,'')
           .replace(/CDB::TRI\*\s+_t\s*= T_array \+ Res->id;/,

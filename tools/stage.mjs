@@ -37,12 +37,15 @@ function patch(name,edits) {
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
+put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
+put('../xrGame/GammaAtlasObjects.inl',readFileSync('engine/GammaAtlasObjects.inl'));
 put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
 put('GammaTerrainWalk.inl',readFileSync('engine/GammaTerrainWalk.inl'));
 put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
 put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
 put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
+for(const name of ['GammaAtlas.h','GammaAtlas.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
 put('../xrCDB/GammaLand.h',readFileSync('engine/GammaLand.h'));
 put('../xrCDB/GammaLand.inl',readFileSync('engine/GammaLand.inl'));
 put('../xrCDB/GammaLink.inl',readFileSync('engine/GammaLink.inl'));
@@ -77,6 +80,43 @@ patch('../xrPhysics/PHSimpleCharacter.cpp',[
 const r4='../Layers/xrRenderPC_R4/';
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
 put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
+put(r4+'GammaAtlasR4.inl',readFileSync('engine/GammaAtlasR4.inl'));
+put(r4+'GammaFoliage.inl',readFileSync('engine/GammaFoliage.inl'));
+put('../Layers/xrRender/GammaLights.inl',readFileSync('engine/GammaLights.inl'));
+patch('../Layers/xrRender/Light_DB.cpp',[
+  [/#include "light_db.h"/,s=>s+'\n#include "../../xrCDB/GammaAtlas.h"\n#include "../../xrEngine/IGame_Level.h"'],
+  [/R_ASSERT2\(sun_original && sun_adapted,"Where is sun\?"\);/,s=>s+'\n#include "GammaLights.inl"']
+]);
+patch('../Layers/xrRender/DetailManager.cpp',[
+  [/if \(!FS.exist\("\$level\$","level.details"\)\)/,()=>String.raw`float shift=0;
+#if RENDER==R_R4
+    extern float GammaDetailShift(CDetailManager*);
+    shift=GammaDetailShift(this);
+#endif
+    auto path=shift?"$game_levels$":"$level$";
+    auto name=shift?"jupiter\\level.details":"level.details";
+    if (!FS.exist(path,name))`],
+  [/FS.update_path\s*\(fn,"\$level\$","level.details"\);/,()=>'FS.update_path(fn,path,name);'],
+  [/dtFS->r_chunk_safe\s*\(0,&dtH,sizeof\(dtH\)\);/,s=>s+'\n    dtH.offs_z-=int(shift/dm_slot_size);']
+]);
+patch(r4+'r4.cpp',[
+  [/#include "r4.h"/,s=>s+'\nnamespace GammaAtlasR4 {void mountDetails(CRender&);void selectDetails(CRender&);void unloadDetails(CRender&);}'],
+  [/Details->Unload\(\);/,s=>'GammaAtlasR4::unloadDetails(*this);\n        '+s],
+  [/Details->Load\(\);/,s=>s+'\n        GammaAtlasR4::mountDetails(*this);'],
+  [/if \(ps_r2_ls_flags.test\(R2FLAG_EXP_MT_CALC\) && g_pGameLevel\)/,s=>'GammaAtlasR4::selectDetails(*this);\n    '+s]
+]);
+patch(r4+'r2_R_sun.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaAtlasR4 {bool sunRegion(unsigned);}'],
+  [/[\s\S]+/,s=>{
+    const re=/if \(vol>largest_sector_vol\)/g;
+    if(s.match(re)?.length!==3)throw Error('Missing sun sector loops');
+    return s.replace(re,'if (vol>largest_sector_vol && GammaAtlasR4::sunRegion(s))');
+  }]
+]);
+patch('../Layers/xrRenderDX10/dx10Texture.cpp',[
+  [/if \(FS.exist\(fn,"\$level\$",\s*fname,\s*".dds"\)\)/,s=>
+    'if(!strncmp(fname,"jupiter\\\\lmap#",13)&&FS.exist(fn,"$game_levels$",fname,".dds"))goto _DDS;\n    '+s]
+]);
 put(r4+'GammaPortals.inl',readFileSync('engine/GammaPortals.inl'));
 put(r4+'GammaBridge.inc',Buffer.from('R"gr(\n'+readFileSync('engine/GammaBridge.hlsl','utf8')+'\n)gr"\n'));
 patch(r4+'r4_rendertarget_phase_scene.cpp',[
@@ -84,20 +124,28 @@ patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
 ]);
 patch(r4+'r4_loader.cpp',[
-  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"\n#include "GammaCutR4.inl"'],
+  [/Details->Unload\s*\(\);/,s=>'GammaAtlasR4::unloadDetails(*this);\n    '+s],
+  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"\n#include "GammaCutR4.inl"\n#include "GammaAtlasR4.inl"'],
+  [/LoadSectors\s*\(fs\);/,s=>s+
+    '\n    GammaAtlasR4::mount(*this,[this](IReader* second,CStreamReader* geom,CStreamReader* fast,IReader* visuals){'+
+    '\n        LoadBuffers(geom,FALSE);LoadSWIs(geom);LoadBuffers(fast,TRUE);LoadVisuals(visuals);LoadSectors(second);\n    });\n    GammaAtlasR4::mountDetails(*this);'],
+  [/fs->r\s*\(&P,sizeof\(P\)\);/,s=>s+
+    '\n            if(GammaAtlasR4::loading)for(auto& v:P.vertices)v.add(GammaAtlasR4::loading->offset);'],
+  [/V->Load\(0,chunk,0\);/,s=>s+'\n        GammaAtlasR4::relocate(V,H.type);'],
+  [/Visuals.clear\s*\(\);/,s=>s+'\n    GammaAtlasR4::release();'],
   [/xr_strcpy\s*\(n_tlist,delim\+1\);/,s=>s+
     '\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)) GammaCutR4::shaders.push_back(i);'],
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
-  [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? xr_new<GammaCutR4::Fixed>() : Models->Instance_Create(H.type);'],
+  [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? xr_new<GammaCutR4::Fixed>() : GammaAtlasR4::create(*this,H.type);'],
   [/LoadVisuals\s*\(chunk\);/,s=>s+'\n        GammaCutR4::fixed.clear();'],
-  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            '+s],
+  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            GammaAtlasR4::vertices(!!_alternative,i,pData,vCount,vSize,dcl);\n            '+s],
   [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
   [/FS.r_close\s*\(geom\);\s*\}\s*\/\/ Visuals/,s=>s+'\n        GammaCutR4::finish();'],
   [/void CRender::LoadSectors\(IReader\* fs\)\s*\{/,s=>s+
     '\n    auto* gammaBase=g_pGameLevel->ObjectSpace.GetStaticModel();'+
     '\n    const bool gammaRoom=GammaSpatial::room(gammaBase)!=nullptr;'],
   [/xr_new<CSector>\s*\(\)/,s=>'gammaRoom ? xr_new<GammaPortals::Sector>() : '+s],
-  [/const bool use_cache = /,s=>s+'!gammaRoom && '],
+  [/const bool use_cache = /,s=>s+'!gammaRoom && !GammaAtlasR4::loading && '],
   [/if \(do_rebuild\)\s*\{\s*if \(CL.getTS\(\) < 2\)/,s=>
     'if(gammaRoom) GammaPortals::install(*this, CL, gammaBase);\n\t\t'+s],
   [/void CRender::level_Unload\(\)\s*\{/,s=>s+'\n    GammaCutR4::fragments.clear();\n    extern void GammaReleaseBridge(); GammaReleaseBridge();']
@@ -117,12 +165,14 @@ patch(r4+'r2_sector_detect.cpp',[
     '\n        if(room && int(pTri->sector)==room->inside && !room->contains(P))return getSector(room->outside);\n        '+s]
 ]);
 patch(r4+'r4_R_render.cpp',[
-  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaPortals {void observe(CRender&);}'],
+  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaPortals {void observe(CRender&);}\nnamespace GammaAtlasR4 {void visible(CRender&);}'],
+  [/\/\/ Traverse frustums/,s=>'if(phase==PHASE_NORMAL)GammaAtlasR4::visible(*this);\n        '+s],
   [/CPortalTraverser::VQ_FADE\s*\);/,s=>s+'\n        if(phase==PHASE_NORMAL)GammaPortals::observe(*this);']
 ]);
 const spatialHeader=[/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.h"'];
 patch('../xrCDB/xr_area.cpp',[
-  [/#include "xr_area.h"/,s=>s+'\n#include "GammaSpatial.h"'],
+  [/#include "xr_area.h"/,s=>s+'\n#include "GammaAtlas.h"'],
+  [/m_BoundingVolume.set\s*\(H.aabb\);/,s=>s+'\n    GammaAtlas::load(&Static,m_BoundingVolume,build_callback);'],
   [/const bool bUseCache =/,s=>'GammaSpatial::prepare(&Static);\n\t'+s+' !strstr(Core.Params,"-gamma_land") &&']
 ]);
 patch('../xrCDB/xrCDB.cpp',[

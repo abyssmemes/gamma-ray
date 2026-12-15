@@ -3,6 +3,7 @@
 #include "xr_object.h"
 #include "xr_input.h"
 #include <share.h>
+#include "GammaAtlasWalk.inl"
 #include "GammaSeam.inl"
 
 namespace GammaWorld {
@@ -155,17 +156,19 @@ struct Session {
 };
 static Session& session() { static Session s; return s; }
 static void onFrame(bool smoke) {
-    if((!enabled() && !GammaSeam::enabled() && !GammaTerrain::enabled()) || !g_pGameLevel || !g_pGameLevel->bReady || Device.dwPrecacheFrame || Device.Paused()) return;
+    if((!enabled() && !GammaSeam::enabled() && !GammaTerrain::enabled() && !GammaAtlasWalk::enabled()) || !g_pGameLevel || !g_pGameLevel->bReady || Device.dwPrecacheFrame || Device.Paused()) return;
     if(!pApp || pApp->Level_Current>=pApp->Levels.size()) return;
     const char* world=pApp->Levels[pApp->Level_Current].folder;
     if(!world || (_stricmp(world,"zaton\\") && _stricmp(world,"zaton"))) return;
     if(auto* actor=g_pGameLevel->CurrentEntity()){
-        if(GammaTerrain::enabled()) GammaTerrain::walk().update(actor,smoke);
+        if(GammaAtlasWalk::enabled())GammaAtlasWalk::tour().update(actor,smoke);
+        else if(GammaTerrain::enabled()) GammaTerrain::walk().update(actor,smoke);
         else if(GammaSeam::enabled()) GammaSeam::walk().update(actor,smoke);
         else session().update(actor,smoke);
     }
 }
 static bool shouldStop(unsigned samples) {
+    if(GammaAtlasWalk::enabled())return GammaAtlasWalk::tour().done||samples>=12000;
     if(GammaTerrain::enabled())return GammaTerrain::walk().done||samples>=14000;
     if(GammaSeam::enabled())return GammaSeam::walk().done||samples>=2600;
     return enabled() ? (session().failed || session().finished || samples>=2700) : samples>=120;

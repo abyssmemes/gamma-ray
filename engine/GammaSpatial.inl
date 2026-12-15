@@ -6,11 +6,13 @@
 #include "GammaLand.inl"
 #include "GammaLink.inl"
 #include "GammaReplace.inl"
+#include "GammaAtlas.h"
 
 namespace GammaSpatial {
 static CDB::MODEL* pending=nullptr;
 static CDB::MODEL* root=nullptr;
 static Part* parts=nullptr;
+static int partCount=0;
 static std::unique_ptr<Part[]> prepared;
 static Room gallery{};
 static std::atomic<unsigned> view{0};
@@ -28,14 +30,17 @@ const Room* room(const CDB::MODEL* owner){
 }
 static std::atomic<unsigned> drawCount{0};
 unsigned draws(int add){return drawCount.fetch_add(add,std::memory_order_relaxed);}
+static void publish(CDB::MODEL* owner,Part* meshes,int count){
+    parts=meshes;partCount=count;drawCount.store(0);root=owner;
+}
 const Part* part(const CDB::MODEL* owner,int i){
-    return owner && owner==root && i>=0 && i<3 ? parts+i : nullptr;
+    return owner && owner==root && i>=0 && i<partCount ? parts+i : nullptr;
 }
 FaceRef resolve(CDB::MODEL* owner,int face){
     if(!owner||face<0)return {nullptr,-1,-1};
     if(face<owner->get_tris_count())return {owner,-1,face};
     if(owner==root){
-        for(int i=2;i>=0;--i){
+        for(int i=partCount-1;i>=0;--i){
             auto& p=parts[i];
             if(face>=p.base && face-p.base<p.model.get_tris_count())return {&p.model,i,face-p.base};
         }
@@ -51,7 +56,7 @@ static bool owns(const CDB::MODEL& m,const CDB::TRI* tri){
 Fvector* verticesFor(CDB::MODEL* owner,const CDB::TRI* tri){
     if(!owner||!tri)return nullptr;
     if(owns(*owner,tri))return owner->get_verts();
-    if(owner==root)for(int i=0;i<3;i++){
+    if(owner==root)for(int i=0;i<partCount;i++){
         auto& m=parts[i].model;
         if(owns(m,tri))return m.get_verts();
     }
@@ -60,7 +65,7 @@ Fvector* verticesFor(CDB::MODEL* owner,const CDB::TRI* tri){
 bool independentStorage(CDB::MODEL* owner){
     if(!owner||owner!=root||resolve(owner,-1).model)return false;
     int next=owner->get_tris_count();
-    for(int i=0;i<3;i++){
+    for(int i=0;i<partCount;i++){
         const auto& p=parts[i];
         if(p.base!=next||owner->get_verts()==p.model.get_verts())return false;
         for(int j=0;j<p.model.get_tris_count();++j){
@@ -78,10 +83,11 @@ void prepare(CDB::MODEL* owner){
 void release(CDB::MODEL* owner){
     if(owner==pending)pending=nullptr;
     if(owner!=root)return;
+    GammaAtlas::refresh(owner,nullptr,0);
     root=nullptr;
     gallery=Room{};recordView(0);supports.store(0);
     delete[] parts;
-    parts=nullptr;
+    parts=nullptr;partCount=0;
     GammaLand::rim.clear();
     GammaLand::clear();
 }
@@ -193,7 +199,7 @@ void attach(CDB::MODEL* owner){
             prepared[i].base=next;
             next+=prepared[i].model.get_tris_count();
         }
-        parts=prepared.release();drawCount.store(0);root=owner;
+        publish(owner,prepared.release(),3);
         return;
     }
     CDB::COLLIDER ground;
@@ -216,7 +222,7 @@ void attach(CDB::MODEL* owner){
         p.base=next;
         next+=p.model.get_tris_count();
     }
-    parts=ready.release();drawCount.store(0);root=owner;
+    publish(owner,ready.release(),3);
     readRoom(int(hit.sector));
     Msg("* Gamma seam: terrain %d faces, packages %d faces, sector %d",
         owner->get_tris_count(),next-owner->get_tris_count(),int(hit.sector));
@@ -236,7 +242,7 @@ void ray(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const Fvector& o,c
     Fvector end;end.mad(o,d,length);
     Fbox area;area.set(o,o);area.modify(end);area.grow(.001f);
     const bool nearest=(mode&CDB::OPT_ONLYNEAREST)!=0;
-    for(int i=0;i<3;i++){
+    for(int i=0;i<partCount;i++){
         const auto& p=parts[i];
         if(!nearest && (mode&CDB::OPT_ONLYFIRST) && out.r_count())break;
         if(!area.intersect(p.bounds))continue;
@@ -248,7 +254,7 @@ void ray(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const Fvector& o,c
 void box(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const Fvector& centre,const Fvector& radius){
     if(root!=m)return;
     Fbox area;area.setb(centre,radius);
-    for(int i=0;i<3;i++){
+    for(int i=0;i<partCount;i++){
         const auto& p=parts[i];
         if((mode&CDB::OPT_ONLYFIRST)&&out.r_count())break;
         if(!area.intersect(p.bounds))continue;
@@ -258,7 +264,7 @@ void box(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const Fvector& cen
 }
 void frustum(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const CFrustum& f){
     if(root!=m)return;
-    for(int i=0;i<3;i++){
+    for(int i=0;i<partCount;i++){
         const auto& p=parts[i];
         if((mode&CDB::OPT_ONLYFIRST)&&out.r_count())break;
         u32 mask=f.getMask();
@@ -268,3 +274,4 @@ void frustum(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const CFrustum
     }
 }
 }
+#include "GammaAtlas.inl"
