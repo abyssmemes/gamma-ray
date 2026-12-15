@@ -9,25 +9,34 @@ function sample(log,pattern){
   assert(data.every(Number.isFinite),'Invalid checkpoint values');
   return data;
 }
+function registry(log,action){
+  const [objects,links,actor,inventory,time,hash]=sample(log,new RegExp(
+    'Gamma registry: '+action+' objects (\\d+) links (\\d+) actor (\\d+) inventory (\\d+) time (\\d+) hash (\\d+)'));
+  assert(objects>=10000&&links>=inventory&&inventory>0&&links<objects&&actor>=2**32&&time>0,
+    'Missing A-Life objects, player or attached inventory');
+  return {objects,links,actor,inventory,time,hash};
+}
 function slot(log,name){
   // Pair a GRW1 record with the following native save, skipping autosaves.
   const writes=[];
   let pending=[];
   for(const line of log.split(/\r?\n/)){
-    if(line.includes('Gamma save: wrote'))pending.push(line);
+    if(line.includes('Gamma save: wrote')||line.includes('Gamma registry: saved'))pending.push(line);
     if(/Game .*\.scop is successfully saved/.test(line)){
       if(line.includes('Game '+name+'.scop is successfully saved'))writes.push(pending);
       pending=[];
     }
   }
-  assert(writes.length===1&&writes[0].length===1,'Missing or ambiguous checkpoint');
-  const [id,tick,completed,x,y,z]=sample(writes[0][0],/Gamma save: wrote id (\d+) tick (\d+) completed (\d+) actor ([-\d.]+) ([-\d.]+) ([-\d.]+)/);
-  return {name,id,tick,completed,x,y,z};
+  assert(writes.length===1&&writes[0].length===2,'Missing or ambiguous checkpoint');
+  const [id,tick,completed,x,y,z]=sample(writes[0][1],/Gamma save: wrote id (\d+) tick (\d+) completed (\d+) actor ([-\d.]+) ([-\d.]+) ([-\d.]+)/);
+  return {name,id,tick,completed,x,y,z,registry:registry(writes[0][0],'saved')};
 }
 function restore(log,checkpoint,end,expected){
   const {name,id,tick,completed,x,y,z}=checkpoint;
   assert(!log.includes('! Gamma save:')&&!log.includes('new actor on Zaton road'),'Unexpected spawn');
   assert(log.includes('Game '+name+' is successfully loaded'),'Wrong native file');
+  assert(log.includes('Gamma registry: slot reuse 70000'),'Missing slot reuse test');
+  assert.deepEqual(registry(log,'loaded'),checkpoint.registry);
   const [bytes]=sample(log,/Gamma save: read (\d+) bytes/);
   assert(bytes>0&&bytes<=256,'Invalid chunk');
   assert.deepEqual(sample(log,/Gamma save: restored id (\d+) tick (\d+) completed (\d+)/),[id,tick,completed]);
@@ -50,6 +59,8 @@ export function verifyWorldSave(save,resume,back){
   assert(resume.includes('Gamma pass: station saved'),'Station not reached');
   const station=slot(resume,'gamma_station_check');
   assert(station.id===pass.id&&station.tick===end&&station.completed===arrival,'Wrong station state');
+  assert(station.registry.actor===pass.registry.actor&&station.registry.time>pass.registry.time,
+    'Actor identity changed or clock stopped during walk');
   assert(Math.hypot(station.x+30,station.z+1060)<4,'Save is outside Yanov');
   result.station=station;
   if(back===undefined)return result;

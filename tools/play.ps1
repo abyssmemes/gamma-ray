@@ -188,6 +188,8 @@ if($WorldResume -or $WorldReturn -or $WorldReject -or $LoadSlot){
         $priorHash=(Get-FileHash -LiteralPath $inputSlot).Hash
         $probeSlot="$work/mfs_userdata/savedgames/gamma_rejected_check.scop"
         if(Test-Path -LiteralPath $probeSlot){throw 'Rejection test requires an unused gamma_rejected_check slot'}
+        $preview=[IO.Path]::ChangeExtension($probeSlot,'dds')
+        $previewTime=[IO.File]::GetLastWriteTimeUtc($preview)
     }
     $arguments+=" -start server($slotName/single/alife/load) client(localhost)"
 }
@@ -254,10 +256,11 @@ if($Smoke){
             if($messages -notmatch 'Gamma save: invalid state or route revision' -or
                $messages -notmatch 'Gamma save: no validated world, save skipped' -or
                $messages -notmatch 'Gamma pass: restore rejected' -or $messages -match 'Gamma save: restored' -or
-               (Test-Path -LiteralPath $probeSlot) -or (Get-FileHash -LiteralPath $inputSlot).Hash -ne $priorHash){
+               (Test-Path -LiteralPath $probeSlot) -or (Get-FileHash -LiteralPath $inputSlot).Hash -ne $priorHash -or
+               [IO.File]::GetLastWriteTimeUtc($preview) -ne $previewTime){
                 throw 'Failed to reject incompatible save safely'
             }
-            Write-Host 'Stale route rejected. Source slot unchanged, no invalid slot created.'
+            Write-Host 'Stale route rejected. Source slot and preview unchanged, no invalid slot created.'
             return
         }
         $evidence="$work/gamma-world-save.log"

@@ -44,16 +44,32 @@ put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('GammaCourier.inl',readFileSync('engine/GammaCourier.inl'));
 put('GammaSave.h',readFileSync('engine/GammaSave.h'));
 put('GammaSave.inl',readFileSync('engine/GammaSave.inl'));
+for(const name of ['GammaRegistry.h','GammaRegistry.inl'])put('../xrGame/'+name,readFileSync('engine/'+name));
+patch('../xrGame/console_commands.cpp',[
+  [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"'],
+  [/if \(g_saves_locked\)/,s=>'if(strstr(Core.Params,"-gamma_yanov")&&!GammaSave::canSave())return;\n        '+s]
+]);
+patch('../xrGame/alife_simulator_base2.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaRegistry.h"'],
+  [/\bobjects\(\)\.add\s*\(object\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::bind(object->ID);'],
+  [/\bobjects\(\)\.remove\s*\(object->ID\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::release(object->ID);']
+]);
+patch('../xrGame/alife_object_registry.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaRegistry.h"'],
+  [/\+\+object_count;/,s=>s+'\n    GammaRegistry::capture(object->ID,object->ID_Parent,*object->s_name);']
+]);
 patch('../xrGame/alife_storage_manager.cpp',[
-  [/#include "script_vars_storage.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"'],
+  [/#include "script_vars_storage.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.inl"'],
+  [/objects\(\)\.save\s*\(stream\);/,s=>'if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::begin();\n        '+s],
+  [/objects\(\)\.load\s*\(source\);/,s=>s+'\n    const bool gammaValid=!strstr(Core.Params,"-gamma_yanov")||GammaRegistry::read(source,objects().objects(),time_manager().game_time());'],
   [/xr_strcpy\s*\(g_last_saved_game,\s*save_name\);\s*string_path\s+save;/,()=> 'string_path save;'],
-  [/g_ScriptVars\.save\s*\(stream\);/,s=>s+'\n        if(strstr(Core.Params,"-gamma_yanov")&&!GammaSave::write(stream)){\n'+
+  [/g_ScriptVars\.save\s*\(stream\);/,s=>s+'\n        if(strstr(Core.Params,"-gamma_yanov")&&(!GammaRegistry::write(stream,time_manager().game_time())||!GammaSave::write(stream))){\n'+
     '            xr_strcpy(m_save_name,save);\n            return;\n        }\n        xr_strcpy(g_last_saved_game,save_name);'],
-  [/g_ScriptVars\.load\s*\(source\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaSave::read(source);']
+  [/g_ScriptVars\.load\s*\(source\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaSave::read(source,gammaValid);']
 ]);
 patch('../xrGame/alife_update_manager.cpp',[
-  [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"'],
-  [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov"))GammaSave::newGame();\n        '+s]
+  [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
+  [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
 ]);
 patch('IGame_Level.cpp',[
   [/IGame_Level::~IGame_Level\s*\(\)\s*\{/,s=>s+'\n    extern void GammaReleaseCourier(IGame_Level*);GammaReleaseCourier(this);']

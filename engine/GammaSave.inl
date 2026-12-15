@@ -10,9 +10,13 @@ void newGame(){
     pending.clear();
     ++serial;
 }
-void read(IReader& stream){
+void read(IReader& stream,bool validRegistry){
     newGame();
     fromSave=true;
+    if(!validRegistry){
+        Msg("! Gamma save: invalid identity registry");
+        return;
+    }
     u32 bytes=stream.find_chunk(chunk);
     if(!bytes||bytes>256||stream.tell()>stream.length()||bytes>stream.length()-stream.tell()){
         Msg("! Gamma save: missing or invalid world chunk");
@@ -33,12 +37,18 @@ static bool restore(const GammaNavigation::Route& route,GammaJourney::State& sta
     Msg("* Gamma save: restored id %u tick %u completed %u",state.id,state.tick,state.task.completedAt);
     return true;
 }
-bool write(IWriter& stream){
+bool canSave(){
     auto& w=GammaPassWalk::walk();
-    if(!w.sessionReady||w.session!=serial||!w.actor||w.level!=g_pGameLevel){
+    if(!w.sessionReady||w.session!=serial||!w.actor||w.level!=g_pGameLevel||!g_pGameLevel||
+       g_pGameLevel->CurrentEntity()!=w.actor){
         Msg("! Gamma save: no validated world, save skipped");
         return false;
     }
+    return true;
+}
+bool write(IWriter& stream){
+    if(!canSave())return false;
+    auto& w=GammaPassWalk::walk();
     std::ostringstream output;
     GammaJourney::encode(output,w.navigation,w.courier);
     const auto data=output.str();
