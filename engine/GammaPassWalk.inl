@@ -3,6 +3,13 @@
 #include "GammaNavigation.inl"
 #include "GammaJourney.inl"
 #include "GammaCourier.inl"
+#include "GammaSave.h"
+#include "XR_IOConsole.h"
+#include <sstream>
+namespace GammaSave {
+static unsigned serial=0;
+static bool restore(const GammaNavigation::Route&,GammaJourney::State&);
+}
 namespace GammaPassWalk {
 static bool enabled(){static const bool on=!!strstr(Core.Params,"-gamma_yanov");return on;}
 struct Walk {
@@ -13,6 +20,10 @@ struct Walk {
     GammaJourney::Events events;
     GammaCourier::Presence presence;
     bool bodyCheck=false;
+    bool worldCheck=false,resuming=false,station=false,sessionReady=false;
+    bool rejected=false;
+    unsigned session=0,writes=0;
+    int requested=0;
     unsigned lastTick=0;
     bool track=false,keyDown=false;
     CObject* actor=nullptr;
@@ -21,6 +32,11 @@ struct Walk {
     float best=0;
     bool done=false,moving=false,capture=false,returning=false;
     ~Walk(){if(trace)fclose(trace);}
+    void reset(){
+        presence.hide();
+        if(trace)fclose(trace);
+        *this=Walk{};
+    }
     void stop(const char* status){
         if(moving&&level==g_pGameLevel)level->IR_OnKeyboardRelease(DIK_W);
         if(trace){fclose(trace);trace=nullptr;}
@@ -28,6 +44,17 @@ struct Walk {
         done=true;
     }
     void update(CObject* player,bool smoke){
+        if(actor&&session!=GammaSave::serial)reset();
+        if(rejected){
+            if(smoke){
+                if(++ticks==60)Console->Execute("save gamma_rejected_check");
+                if(ticks==160)stop("restore rejected");
+            }else{
+                ImGui::GetForegroundDrawList()->AddText(ImVec2(24,110),IM_COL32(255,170,110,255),
+                    "YANOV / Incompatible route or checkpoint. Saving disabled. Start a new session.");
+            }
+            return;
+        }
         if(done)return;
         auto& space=g_pGameLevel->ObjectSpace;
         auto* base=space.GetStaticModel();
@@ -35,14 +62,29 @@ struct Walk {
         if(!path){stop("no road");return;}
         if(!actor){
             actor=player;level=g_pGameLevel;
+            session=GammaSave::serial;
             navCheck=smoke&&strstr(Core.Params,"-gamma_nav");
             bodyCheck=smoke&&strstr(Core.Params,"-gamma_body");
-            if(navCheck||bodyCheck||!smoke){
+            station=smoke&&strstr(Core.Params,"-gamma_world_return");
+            resuming=station||(smoke&&(strstr(Core.Params,"-gamma_world_resume")||strstr(Core.Params,"-gamma_stale_save")));
+            worldCheck=resuming||(smoke&&strstr(Core.Params,"-gamma_world_save"));
+            if(navCheck||bodyCheck||worldCheck||!smoke){
                 const bool ready=GammaNavigation::build(base,*path,navigation);
                 lastTick=Device.dwTimeGlobal;
-                if(!navCheck&&ready){
+                if(!ready){rejected=!smoke;stop("navigation failed");return;}
+                if(ready&&GammaSave::loading()){
+                    if(!GammaSave::restore(navigation,courier)){
+                        rejected=!smoke||strstr(Core.Params,"-gamma_stale_save");
+                        if(!rejected)stop("restore failed");
+                        return;
+                    }
+                }else if(!navCheck&&ready){
                     // Leave the shared starting cell free for the player.
                     for(unsigned i=0;i<60;i++)GammaJourney::step(navigation,courier,player->Position(),events);
+                }
+                sessionReady=ready&&!navCheck&&!bodyCheck;
+                if(resuming&&(!GammaSave::loading()||courier.delivered()!=station)){
+                    stop("missing save");return;
                 }
                 if(bodyCheck){
                     if(!ready||!GammaCourier::corridor(base,navigation))stop("corridor failed");
@@ -65,6 +107,42 @@ struct Walk {
         ++ticks;
         if(navCheck){if(ticks>=150)stop("navigation ready");return;}
         Fvector p=player->Position();
+        if(worldCheck){
+            const auto distance=GammaJourney::length(navigation);
+            if(resuming&&ticks<=160){
+                for(int i=0;i<100&&courier.travelMm<2*GammaJourney::length(navigation);i++)
+                    GammaJourney::step(navigation,courier,p,events);
+                if(ticks==160){
+                    Msg("* Gamma save: resumed tick %u deliveries %u actor %.3f %.3f %.3f",
+                        courier.tick,events.delivered,p.x,p.y,p.z);
+                    if(events.delivered!=unsigned(!station)||courier.travelMm!=2*distance){stop("resume failed");return;}
+                    returning=station;last=ticks;best=-p.z;
+                }
+                return;
+            }
+            if(requested){
+                if(ticks==requested+30){
+                    writes=0;
+                    Console->Execute(resuming?"save gamma_station_check":"save gamma_pass_check");
+                }
+                if(ticks>=requested+60&&writes)stop(resuming?"station saved":"world saved");
+                else if(ticks>=requested+300)stop("save failed");
+                return;
+            }
+            if(!station&&-p.z>=(resuming?1059.6f:620.f)){
+                if(moving)level->IR_OnKeyboardRelease(DIK_W);
+                moving=false;requested=ticks;
+                return;
+            }
+            if(!resuming){
+                // Freeze the accelerated simulation one step before delivery.
+                for(int i=0;i<8&&courier.travelMm+GammaJourney::stepMm<distance;i++)
+                    GammaJourney::step(navigation,courier,p,events);
+            }else if(station){
+                presence.advance(base,navigation,courier,events,p);
+                presence.show(navigation,courier,1.f);
+            }
+        }
         if(bodyCheck){
             unsigned elapsed=Device.dwTimeGlobal-lastTick;
             if(!courier.nearby){
@@ -173,7 +251,14 @@ struct Walk {
             if(moving)level->IR_OnKeyboardRelease(DIK_W);
             moving=false;returning=true;last=ticks;best=s;return;
         }
-        if(returning&&s<=348.5f){stop("returned");return;}
+        if(returning&&s<=348.5f){
+            if(station){
+                Msg("* Gamma save: home id %u deliveries %u bodies %u draws %u",courier.id,events.delivered,
+                    presence.created,presence.body?presence.body->draws:0);
+                if(!presence.body||!presence.body->draws||events.delivered){stop("home failed");return;}
+            }
+            stop("returned");return;
+        }
         if(ticks-last>190||ticks>=17000||p.y<-8){capture=true;stop("stalled");return;}
         int turn=int(std::clamp(angle*155.f,-85.f,85.f));
         if(turn)level->IR_OnMouseMove(turn,0);
@@ -190,7 +275,6 @@ static Walk& walk(){static Walk w;return w;}
 void GammaReleaseCourier(IGame_Level* owner){
     auto& w=GammaPassWalk::walk();
     if(w.level!=owner)return;
-    w.presence.hide();
-    if(w.trace)fclose(w.trace);
-    w=GammaPassWalk::Walk{};
+    w.reset();
 }
+#include "GammaSave.inl"

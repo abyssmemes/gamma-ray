@@ -13,6 +13,11 @@ param(
     [switch]$Yanov,
     [switch]$NavCheck,
     [switch]$CourierCheck,
+    [switch]$WorldSave,
+    [switch]$WorldResume,
+    [switch]$WorldReturn,
+    [switch]$WorldReject,
+    [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$')][string]$LoadSlot,
     [switch]$ResumeJourney,
     [switch]$Reverse,
     [switch]$FromBlender,
@@ -28,6 +33,17 @@ param(
 $ErrorActionPreference='Stop'
 if($Jupiter){$Terrain=$true}
 if($ResumeJourney){$NavCheck=$true}
+$worldRuns=[int]$WorldSave.IsPresent+[int]$WorldResume.IsPresent+[int]$WorldReturn.IsPresent+[int]$WorldReject.IsPresent
+if($LoadSlot -and (!$Yanov -or $worldRuns -or $Smoke -or $NewGame -or $CourierCheck -or $NavCheck -or $CreateShortcut)){
+    throw 'Use -Yanov -LoadSlot name without other tests or -NewGame'
+}
+if($worldRuns){
+    if($worldRuns -gt 1 -or $NavCheck -or $CourierCheck -or $Reverse -or $Capture -or $CreateShortcut){
+        throw 'Run world save and restore separately from other tests'
+    }
+    $Yanov=$true
+    $Smoke=$true
+}
 if($CourierCheck){
     if($NavCheck -or $Reverse -or $CreateShortcut){throw 'Run -CourierCheck separately from other checks'}
     $Yanov=$true
@@ -149,6 +165,10 @@ if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
 if($NavCheck){$arguments+=' -gamma_nav'}
 if($CourierCheck){$arguments+=' -gamma_body'}
+if($WorldSave){$arguments+=' -gamma_world_save'}
+if($WorldResume){$arguments+=' -gamma_world_resume'}
+if($WorldReturn){$arguments+=' -gamma_world_return'}
+if($WorldReject){$arguments+=' -gamma_stale_save'}
 if($ResumeJourney){$arguments+=' -gamma_resume_journey'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
@@ -160,7 +180,18 @@ if($Road -and $StartId -and !$Smoke){$arguments+=' -gamma_catalog_start'}
 if($ReplayPick){$arguments+=' -gamma_replay_pick'}
 if($Smoke){$arguments+=' -i -gamma_smoke'}
 if($NewGame -or $Smoke){$arguments+=' -nogameintro'}else{$arguments+=' -nointro'}
-if($NewGame -or $Smoke){$arguments+=' -start server(all/single/alife/new) client(localhost)'}
+if($WorldResume -or $WorldReturn -or $WorldReject -or $LoadSlot){
+    $slotName=if($LoadSlot){$LoadSlot}elseif($WorldReturn){'gamma_station_check'}else{'gamma_pass_check'}
+    $inputSlot="$work/mfs_userdata/savedgames/$slotName.scop"
+    if(!(Test-Path -LiteralPath $inputSlot -PathType Leaf)){throw "Missing Yanov slot $slotName"}
+    if($WorldReject){
+        $priorHash=(Get-FileHash -LiteralPath $inputSlot).Hash
+        $probeSlot="$work/mfs_userdata/savedgames/gamma_rejected_check.scop"
+        if(Test-Path -LiteralPath $probeSlot){throw 'Rejection test requires an unused gamma_rejected_check slot'}
+    }
+    $arguments+=" -start server($slotName/single/alife/load) client(localhost)"
+}
+elseif($NewGame -or $Smoke){$arguments+=' -start server(all/single/alife/new) client(localhost)'}
 if($CreateShortcut){
     $null=New-Item -ItemType Directory -Path "$root\out" -Force
     $name=if($Lower){'Gamma-Ray - Gallery'}elseif($Seam){'Gamma-Ray - Bridge'}elseif($Road){'Gamma-Ray - Crossing'}elseif($NewGame){'Gamma-Ray - Zaton'}else{'Gamma-Ray'}
@@ -214,7 +245,40 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
-    if($CourierCheck){
+    if($worldRuns){
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
+            Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if(!$log){throw 'Missing fresh world log'}
+        if($WorldReject){
+            $messages=Get-Content -LiteralPath $log.FullName -Raw
+            if($messages -notmatch 'Gamma save: invalid state or route revision' -or
+               $messages -notmatch 'Gamma save: no validated world, save skipped' -or
+               $messages -notmatch 'Gamma pass: restore rejected' -or $messages -match 'Gamma save: restored' -or
+               (Test-Path -LiteralPath $probeSlot) -or (Get-FileHash -LiteralPath $inputSlot).Hash -ne $priorHash){
+                throw 'Failed to reject incompatible save safely'
+            }
+            Write-Host 'Stale route rejected. Source slot unchanged, no invalid slot created.'
+            return
+        }
+        $evidence="$work/gamma-world-save.log"
+        $station="$work/gamma-world-station.log"
+        if(!$WorldReturn){
+            $saved=if($WorldSave){'gamma_pass_check'}else{'gamma_station_check'}
+            $slot=Get-Item -LiteralPath "$work/mfs_userdata/savedgames/$saved.scop"
+            if($slot.LastWriteTimeUtc -lt $started -or !$slot.Length){throw 'No fresh native save'}
+        }
+        if($WorldSave){
+            node "$PSScriptRoot/verify-world-save.mjs" $log.FullName
+            if(!$LASTEXITCODE){Copy-Item -LiteralPath $log.FullName -Destination $evidence}
+        }elseif($WorldResume){
+            node "$PSScriptRoot/verify-world-save.mjs" $evidence $log.FullName
+            if(!$LASTEXITCODE){Copy-Item -LiteralPath $log.FullName -Destination $station}
+        }else{
+            node "$PSScriptRoot/verify-world-save.mjs" $evidence $station $log.FullName
+        }
+        if($LASTEXITCODE){throw 'World save verification failed'}
+    }
+    elseif($CourierCheck){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if(!$log){throw 'Missing fresh courier log'}

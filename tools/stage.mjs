@@ -42,6 +42,19 @@ put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
 put('GammaNavigation.inl',readFileSync('engine/GammaNavigation.inl'));
 put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('GammaCourier.inl',readFileSync('engine/GammaCourier.inl'));
+put('GammaSave.h',readFileSync('engine/GammaSave.h'));
+put('GammaSave.inl',readFileSync('engine/GammaSave.inl'));
+patch('../xrGame/alife_storage_manager.cpp',[
+  [/#include "script_vars_storage.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"'],
+  [/xr_strcpy\s*\(g_last_saved_game,\s*save_name\);\s*string_path\s+save;/,()=> 'string_path save;'],
+  [/g_ScriptVars\.save\s*\(stream\);/,s=>s+'\n        if(strstr(Core.Params,"-gamma_yanov")&&!GammaSave::write(stream)){\n'+
+    '            xr_strcpy(m_save_name,save);\n            return;\n        }\n        xr_strcpy(g_last_saved_game,save_name);'],
+  [/g_ScriptVars\.load\s*\(source\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaSave::read(source);']
+]);
+patch('../xrGame/alife_update_manager.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"'],
+  [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov"))GammaSave::newGame();\n        '+s]
+]);
 patch('IGame_Level.cpp',[
   [/IGame_Level::~IGame_Level\s*\(\)\s*\{/,s=>s+'\n    extern void GammaReleaseCourier(IGame_Level*);GammaReleaseCourier(this);']
 ]);
@@ -87,9 +100,9 @@ patch('../xrPhysics/PHSimpleCharacter.cpp',[
 ]);
 const r4='../Layers/xrRenderPC_R4/';
 patch('../xrGame/Actor_Network.cpp',[
-  [/#include "pch_script.h"/,s=>s+'\n#include "../xrCDB/GammaAtlas.h"'],
+  [/#include "pch_script.h"/,s=>s+'\n#include "../xrCDB/GammaAtlas.h"\n#include "../xrEngine/GammaSave.h"'],
   [/if \(!CInventoryOwner::net_Spawn\(DC\)\)/,s=>String.raw`// Choose the initial road spawn before the actor and capsule are created.
-    if(E&&strstr(Core.Params,"-gamma_yanov")&&GammaAtlas::current(Level().ObjectSpace.GetStaticModel())){
+    if(E&&strstr(Core.Params,"-gamma_yanov")&&!GammaSave::loading()&&GammaAtlas::current(Level().ObjectSpace.GetStaticModel())){
         E->o_Position.set(-119.f,19.82f,-348.f);
         E->o_torso.yaw=-2.64f;
         E->o_Angle.y=E->o_torso.yaw;

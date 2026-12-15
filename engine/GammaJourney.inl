@@ -48,11 +48,14 @@ static unsigned checksum(const State& s,unsigned rev){
     for(unsigned n:{s.id,s.tick,s.travelMm,s.nearby,s.task.id,s.task.assignee,s.task.completedAt})h=mix(h,n);
     return h;
 }
-static bool save(const Route& r,const State& s,const char* slot="gamma-journey.sav"){
+static void encode(std::ostream& out,const Route& r,const State& s){
     unsigned hash=revision(r);
-    std::ofstream out("gamma-journey.tmp",std::ios::binary|std::ios::trunc);
     out<<"GRJ2 "<<version<<' '<<hash<<' '<<s.id<<' '<<s.tick<<' '<<s.travelMm<<' '
        <<s.nearby<<' '<<s.task.id<<' '<<s.task.assignee<<' '<<s.task.completedAt<<' '<<checksum(s,hash)<<'\n';
+}
+static bool save(const Route& r,const State& s,const char* slot="gamma-journey.sav"){
+    std::ofstream out("gamma-journey.tmp",std::ios::binary|std::ios::trunc);
+    encode(out,r,s);
     out.close();
     return !!out&&MoveFileExA("gamma-journey.tmp",slot,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
 }
