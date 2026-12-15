@@ -6,12 +6,22 @@ param(
     [switch]$PrepareOnly,
     [switch]$CreateShortcut,
     [switch]$Road,
+    [switch]$Seam,
+    [switch]$FromBlender,
+    [switch]$Lower,
+    [switch]$Capture,
+    [ValidateSet('Left','Right')][string]$Side,
     [string]$StartId,
     [switch]$ReplayPick,
     [switch]$EditorCheck,
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
+if($Seam -and $Road){throw 'Choose -Seam or -Road'}
+if($FromBlender -and !$Seam){throw '-FromBlender requires -Seam'}
+if($Lower -and !$Seam){throw '-Lower requires -Seam'}
+if($Capture -and !($Smoke -and $Seam)){throw '-Capture requires -Seam -Smoke'}
+if($Side -and !($Smoke -and $Seam)){throw '-Side requires -Seam -Smoke'}
 if($CreateShortcut -and ($Smoke -or $PrepareOnly)){throw 'Choose either shortcut creation or a test run'}
 if($StartId -and !$Road){throw '-StartId requires -Road'}
 if($ReplayPick -and !($Road -and $Smoke)){throw '-ReplayPick requires -Road -Smoke'}
@@ -56,6 +66,17 @@ if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
     @('renderer renderer_r4','rs_fullscreen off','vid_mode 1280x720','snd_volume_music 0','snd_volume_eff 0','rs_v_sync off','keypress_on_start 0') |
         Set-Content -Encoding ascii -LiteralPath "$work\mfs_userdata\$cfg"
 }
+if($Seam){
+    $NewGame=$true
+    if($FromBlender){
+        foreach($i in 0..2){
+            if(!(Test-Path "$work/gamma-custom-$i.grp")){throw 'Export the scene first with tools/bridge.ps1 -Export'}
+        }
+    }else{
+        node "$PSScriptRoot/seam.mjs" $work "$root/.build/bridge"
+        if($LASTEXITCODE){throw 'Bridge generation failed'}
+    }
+}
 if($Road){
     $NewGame=$true
     $catalog=if($Smoke){'gamma-road-test.grc'}else{'gamma-road.grc'}
@@ -83,6 +104,11 @@ foreach($file in 'AdvancedXRay.exe','xrGame.dll','xrRender_R4.dll','xrParticles.
 }
 $arguments="-ltx $cfg -gamma_trace -nosound -noprefetch"
 if($Road){$arguments+=' -gamma_road'}
+if($Seam){$arguments+=' -gamma_seam'}
+if($FromBlender){$arguments+=' -gamma_custom'}
+if($Lower){$arguments+=' -gamma_lower'}
+if($Capture){$arguments+=' -gamma_capture -ss_jpg'}
+if($Side){$arguments+=' -gamma_'+$Side.ToLowerInvariant()}
 if($Road -and $StartId -and !$Smoke){$arguments+=' -gamma_catalog_start'}
 if($ReplayPick){$arguments+=' -gamma_replay_pick'}
 if($Smoke){$arguments+=' -i -gamma_smoke'}
@@ -90,7 +116,8 @@ if($NewGame -or $Smoke){$arguments+=' -nogameintro'}else{$arguments+=' -nointro'
 if($NewGame -or $Smoke){$arguments+=' -start server(all/single/alife/new) client(localhost)'}
 if($CreateShortcut){
     $null=New-Item -ItemType Directory -Path "$root\out" -Force
-    $name=if($Road){'Gamma-Ray - Crossing'}elseif($NewGame){'Gamma-Ray - Zaton'}else{'Gamma-Ray'}
+    $name=if($Lower){'Gamma-Ray - Gallery'}elseif($Seam){'Gamma-Ray - Bridge'}elseif($Road){'Gamma-Ray - Crossing'}elseif($NewGame){'Gamma-Ray - Zaton'}else{'Gamma-Ray'}
+    if($FromBlender){$name+=' (Blender)'}
     $path="$root\out\$name.lnk"
     $shell=New-Object -ComObject WScript.Shell
     $link=$shell.CreateShortcut($path)
@@ -136,6 +163,14 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($Seam){
+        $walk=Get-Item "$work\gamma-seam.csv"
+        if($walk.LastWriteTimeUtc -lt $started){throw 'No fresh seam trace'}
+        $layer=if($Lower){'Gallery'}else{'Bridge'}
+        $angle=if($Side){(Get-Culture).TextInfo.ToTitleCase($Side.ToLowerInvariant())}else{'Straight'}
+        node "$PSScriptRoot/verify-seam.mjs" $walk.FullName $layer $angle
+        if($LASTEXITCODE){throw 'Seam verification failed'}
+    }
     if($Road){
         $walk=Get-Item "$work\gamma-road.csv"
         if($walk.LastWriteTimeUtc -lt $started){throw 'No fresh road trace'}

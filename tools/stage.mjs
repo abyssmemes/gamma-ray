@@ -36,7 +36,37 @@ function patch(name,edits) {
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
+put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
 put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
+put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
+put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
+const r4='../Layers/xrRenderPC_R4/';
+put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
+put(r4+'GammaBridge.inc',Buffer.from('R"gr(\n'+readFileSync('engine/GammaBridge.hlsl','utf8')+'\n)gr"\n'));
+patch(r4+'r4_rendertarget_phase_scene.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "../../xrEngine/IGame_Level.h"\n#include "GammaDraw.inl"'],
+  [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
+]);
+patch(r4+'r4_loader.cpp',[
+  [/void CRender::level_Unload\(\)\s*\{/,s=>s+'\n    extern void GammaReleaseBridge(); GammaReleaseBridge();']
+]);
+const spatialHeader=[/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.h"'];
+patch('../xrCDB/xr_area.cpp',[
+  [/#include "xr_area.h"/,s=>s+'\n#include "GammaSpatial.h"'],
+  [/const bool bUseCache =/,s=>'GammaSpatial::prepare(&Static);\n\t'+s]
+]);
+patch('../xrCDB/xrCDB.cpp',[
+  [/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.inl"'],
+  [/MODEL::~MODEL\(\)\s*\{/,s=>s+'\n    GammaSpatial::release(this);'],
+  [/status = S_READY;\s*\}/,()=> 'status = S_READY;\n    GammaSpatial::attach(this,verts,verts_count,tris,tris_count);\n}'],
+  [/tree->Load\(rstream\);\s*status = S_READY;/,s=>s+'\n    GammaSpatial::attach(this,verts,verts_count,tris,tris_count);'],
+  [/bool MODEL::serialize\([^\n]+\n\{/,s=>s+'\n    if(GammaSpatial::part(this,0)) return false;']
+]);
+for(const [query,args] of [['ray','r_start,r_dir,r_range'],['box','b_center,b_dim'],['frustum','F']]){
+  patch('../xrCDB/xrCDB_'+query+'.cpp',[spatialHeader,
+    [/\}\s*$/,()=> '    GammaSpatial::'+query+'(*this,m_def,'+query+'_mode,'+args+');\n}\n']
+  ]);
+}
 put('gamma-ray.ico',readFileSync('branding/gamma-ray.ico'));
 put('GammaSplash.inl',readFileSync('engine/GammaSplash.inl'));
 put('gamma-splash.png',readFileSync('branding/splash.png'));
@@ -89,6 +119,7 @@ patch('Rain.cpp',['snd_Wind','snd_Ambient','snd_RainOnMask'].map(sound=>[
   calls=>'if ('+sound+'._feedback()) {\n                '+calls+'\n            }'
 ]));
 patch('device.cpp',[
+  [/m_pRender->End\(\);/,s=>'extern void GammaCaptureSeam(); GammaCaptureSeam();\n    '+s],
   [/void CRenderDevice::on_idle\s*\(\)/,s=>'#include "GammaWorld.inl"\n\n'+s],
   [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s+'\n    GammaWorld::onFrame(gammaSmoke);'],
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>

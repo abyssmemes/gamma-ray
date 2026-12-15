@@ -6,7 +6,7 @@
 
 Gamma-Ray — проект новой ветки Advanced X-Ray и SDK для авторов модификаций. Цель проекта — единый бесшовный мир, в котором NPC продолжают свой маршрут через границы районов, а авторы могут менять размер чанков без переделки квестов.
 
-**[Этап 1 — Crossing](design/stage1.md).** В редакторе можно передвинуть точку, назначить старт и проверить маршрут в движке x64 с DX11. На Затоне из классического «Зова Припяти» 1.6.02 игрок проходит два логических района и два участка графа путевых точек. Весь маршрут остаётся в памяти одной локации. Объединение геометрии разных карт и стриминг ещё впереди.
+**[Этап 2 — мост и галерея](design/stage2.md).** На Затоне из классического «Зова Припяти» 1.6.02 движок x64 с DX11 загружает три секции испытательного моста. По ним можно пройти сверху и снизу, изменить модель в Blender и проверить её в игре. Все секции находятся в памяти одной локации. Объединение разных карт и стриминг ещё впереди.
 
 ## Сборка и запуск на Windows
 
@@ -27,7 +27,11 @@ node tools/frames.mjs
 ./tools/play.ps1 -NewGame -CreateShortcut
 ./tools/play.ps1 -Road -CreateShortcut
 ./tools/edit-road.ps1 -CreateShortcut
+./tools/play.ps1 -Seam -CreateShortcut
+./tools/play.ps1 -Seam -Lower -CreateShortcut
 ```
+
+**Gamma-Ray - Bridge** запускает верхнюю дорогу, **Gamma-Ray - Gallery** открывает нижний проход. [Редактирование в Blender и проверка стыков](design/stage2.md).
 
 Откройте **Gamma-Ray - Road Editor**, выберите точку и сохраните маршрут. Затем запустите **Gamma-Ray - Crossing**. Для автоматической проверки редактора и двух запусков движка выполните `./tools/test-road.ps1 -Edited`. [Инструкция и результаты испытаний](design/stage1.md).
 
@@ -54,7 +58,7 @@ cd gamma-ray
 
 ```sh
 node world-lab/world.mjs
-node --test world-lab/world.test.mjs check-ai.test.mjs tools/frames.test.mjs tools/road.test.mjs
+node --test world-lab/world.test.mjs check-ai.test.mjs tools/frames.test.mjs tools/road.test.mjs tools/seam.test.mjs
 ```
 
 [Учебное задание](world-lab/README.md) показывает, как изменить разбиение карты и обнаружить ошибки в связях между участками. Утилита `check-ai.mjs` отдельно проверяет ограничения исходного формата навигации ЗП.

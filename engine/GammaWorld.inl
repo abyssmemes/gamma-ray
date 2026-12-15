@@ -3,6 +3,7 @@
 #include "xr_object.h"
 #include "xr_input.h"
 #include <share.h>
+#include "GammaSeam.inl"
 
 namespace GammaWorld {
 using GammaRoad::Catalog;
@@ -154,13 +155,17 @@ struct Session {
 };
 static Session& session() { static Session s; return s; }
 static void onFrame(bool smoke) {
-    if(!enabled() || !g_pGameLevel || !g_pGameLevel->bReady || Device.dwPrecacheFrame || Device.Paused()) return;
+    if((!enabled() && !GammaSeam::enabled()) || !g_pGameLevel || !g_pGameLevel->bReady || Device.dwPrecacheFrame || Device.Paused()) return;
     if(!pApp || pApp->Level_Current>=pApp->Levels.size()) return;
     const char* world=pApp->Levels[pApp->Level_Current].folder;
     if(!world || (_stricmp(world,"zaton\\") && _stricmp(world,"zaton"))) return;
-    if(auto* actor=g_pGameLevel->CurrentEntity()) session().update(actor,smoke);
+    if(auto* actor=g_pGameLevel->CurrentEntity()){
+        if(GammaSeam::enabled()) GammaSeam::walk().update(actor,smoke);
+        else session().update(actor,smoke);
+    }
 }
 static bool shouldStop(unsigned samples) {
+    if(GammaSeam::enabled())return GammaSeam::walk().done||samples>=2600;
     return enabled() ? (session().failed || session().finished || samples>=2700) : samples>=120;
 }
 }
