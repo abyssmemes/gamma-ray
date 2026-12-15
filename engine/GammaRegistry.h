@@ -5,5 +5,7 @@ namespace GammaRegistry {
     void bind(u16 slot);
     void release(u16 slot);
     u64 identity(u16 slot);
+    u16 resolve(u64 id);
+    void testScripts(u16 zaton,u16 jupiter,u16 child);
     void capture(u16 slot,u16 parent,const char* section);
 }

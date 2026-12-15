@@ -10,6 +10,15 @@ constexpr u16 none=0xffff;
 struct Index {
     u64 next=first;
     std::map<u16,u64> bySlot;
+    std::map<u64,u16> byId;
+    u16 resolve(u64 id)const{
+        const auto it=byId.find(id);
+        return it==byId.end()?none:it->second;
+    }
+    void release(u16 slot){
+        byId.erase(find(slot));
+        bySlot.erase(slot);
+    }
     u64 find(u16 slot)const{
         const auto it=bySlot.find(slot);
         return it==bySlot.end()?0:it->second;
@@ -17,7 +26,7 @@ struct Index {
     u64 issue(u16 slot){
         if(slot==none||next==u64(-1))return 0;
         const auto result=bySlot.emplace(slot,next);
-        if(result.second)++next;
+        if(result.second){byId.emplace(next,slot);++next;}
         return result.first->second;
     }
 };
@@ -35,8 +44,9 @@ void newGame(){
     capturing=false;
 }
 void bind(u16 slot){live.issue(slot);}
-void release(u16 slot){live.bySlot.erase(slot);}
+void release(u16 slot){live.release(slot);}
 u64 identity(u16 slot){return live.find(slot);}
+u16 resolve(u64 id){return live.resolve(id);}
 
 static u32 mix(u32 hash,u64 value){
     hash=(hash^u32(value))*16777619u;
@@ -107,7 +117,7 @@ static bool write(IWriter& stream,u64 clock){
 // Validate the owner graph, time and types before replacing the active index.
 static bool read(IReader& stream,const CALifeObjectRegistry::OBJECT_REGISTRY& objects,u64 clock){
     const u32 bytes=stream.find_chunk(chunk);
-    if(bytes<24||stream.tell()>stream.length()||bytes>stream.length()-stream.tell())return false;
+    if(bytes<24||stream.tell()>stream.length()||bytes>u32(stream.length()-stream.tell()))return false;
     Index restored;
     restored.next=stream.r_u64();
     const u64 time=stream.r_u64();
@@ -123,14 +133,17 @@ static bool read(IReader& stream,const CALifeObjectRegistry::OBJECT_REGISTRY& ob
         if(obj.ID!=row.slot||type(*obj.s_name)!=row.section)return false;
         const u64 parent=restored.find(obj.ID_Parent);
         if((obj.ID_Parent!=none&&!parent)||parent!=row.owner||!audit.add(row,restored.next)||
-           !restored.bySlot.emplace(row.slot,row.id).second)return false;
+           !restored.bySlot.emplace(row.slot,row.id).second||
+           !restored.byId.emplace(row.id,row.slot).second)return false;
     }
     if(!audit.actor||stream.r_u32()!=audit.hash)return false;
     if(strstr(Core.Params,"-gamma_smoke")){
         Index probe;
         for(unsigned i=0;i<70000;++i){
             if(probe.issue(7)!=first+i||probe.find(7)!=first+i)return false;
-            probe.bySlot.erase(7);
+            if(probe.resolve(first+i)!=7)return false;
+            probe.release(7);
+            if(probe.resolve(first+i)!=none)return false;
         }
         Msg("* Gamma registry: slot reuse 70000");
     }

@@ -2,19 +2,28 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
-function sample(log,pattern){
+function fields(log,pattern){
   const rows=log.split(/\r?\n/).map(line=>line.match(pattern)).filter(Boolean);
   assert.equal(rows.length,1,'Expected exactly one '+pattern);
-  const data=rows[0].slice(1).map(Number);
+  return rows[0].slice(1);
+}
+function sample(log,pattern){
+  const data=fields(log,pattern).map(Number);
   assert(data.every(Number.isFinite),'Invalid checkpoint values');
   return data;
 }
 function registry(log,action){
-  const [objects,links,actor,inventory,time,hash]=sample(log,new RegExp(
+  const [count,edges,actor,items,time,sum]=fields(log,new RegExp(
     'Gamma registry: '+action+' objects (\\d+) links (\\d+) actor (\\d+) inventory (\\d+) time (\\d+) hash (\\d+)'));
-  assert(objects>=10000&&links>=inventory&&inventory>0&&links<objects&&actor>=2**32&&time>0,
+  const objects=Number(count),links=Number(edges),inventory=Number(items),hash=Number(sum);
+  assert(objects>=10000&&links>=inventory&&inventory>0&&links<objects&&BigInt(actor)>=2n**32n&&BigInt(time)>0n,
     'Missing A-Life objects, player or attached inventory');
   return {objects,links,actor,inventory,time,hash};
+}
+function scripting(log,actor){
+  const ids=[...log.matchAll(/Gamma Lua: actor ([0-9a-f]{16}) regions 2 owner 1/g)];
+  assert(ids.length===1&&!log.includes('! Gamma Lua:')&&
+    BigInt('0x'+ids[0][1])===BigInt(actor),'Wrong persistent player identity in Lua');
 }
 function slot(log,name){
   // Pair a GRW1 record with the following native save, skipping autosaves.
@@ -37,6 +46,7 @@ function restore(log,checkpoint,end,expected){
   assert(log.includes('Game '+name+' is successfully loaded'),'Wrong native file');
   assert(log.includes('Gamma registry: slot reuse 70000'),'Missing slot reuse test');
   assert.deepEqual(registry(log,'loaded'),checkpoint.registry);
+  scripting(log,checkpoint.registry.actor);
   const [bytes]=sample(log,/Gamma save: read (\d+) bytes/);
   assert(bytes>0&&bytes<=256,'Invalid chunk');
   assert.deepEqual(sample(log,/Gamma save: restored id (\d+) tick (\d+) completed (\d+)/),[id,tick,completed]);
@@ -51,6 +61,7 @@ export function verifyWorldSave(save,resume,back){
   const [meters]=sample(save,/Gamma nav: path \d+ gates \d+ \d+ length ([\d.]+)/);
   const length=Math.round(meters*1000),arrival=Math.ceil(length/80),end=Math.ceil(length*2/80);
   const pass=slot(save,'gamma_pass_check');
+  scripting(save,pass.registry.actor);
   assert(length>700000&&pass.id===0x59414e01&&pass.tick===arrival-1&&pass.completed===0,'Expected pending delivery');
   assert(pass.z<=-619&&pass.z>=-625,'Save is outside the pass');
   const result={pass};
@@ -59,7 +70,7 @@ export function verifyWorldSave(save,resume,back){
   assert(resume.includes('Gamma pass: station saved'),'Station not reached');
   const station=slot(resume,'gamma_station_check');
   assert(station.id===pass.id&&station.tick===end&&station.completed===arrival,'Wrong station state');
-  assert(station.registry.actor===pass.registry.actor&&station.registry.time>pass.registry.time,
+  assert(station.registry.actor===pass.registry.actor&&BigInt(station.registry.time)>BigInt(pass.registry.time),
     'Actor identity changed or clock stopped during walk');
   assert(Math.hypot(station.x+30,station.z+1060)<4,'Save is outside Yanov');
   result.station=station;

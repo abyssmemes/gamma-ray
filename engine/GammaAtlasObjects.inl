@@ -1,6 +1,7 @@
 #include "../xrCDB/GammaAtlas.h"
 #include "alife_object_registry.h"
 #include "game_graph.h"
+#include "GammaRegistry.h"
 
 // Main thread, after the network update. Never move an offline server object
 // into another level's graph or publish pointers into the server registry.
@@ -31,4 +32,20 @@ static void GammaAtlasRefresh(CLevel& level){
         entries.push_back(entry);
     }
     GammaAtlas::refresh(base,entries.data(),unsigned(entries.size()));
+    if(strstr(Core.Params,"-gamma_smoke")&&strstr(Core.Params,"-gamma_world_")){
+        static bool tested=false;
+        if(tested)return;
+        u16 north=0xffff,south=0xffff,child=0xffff;
+        for(const auto& entry:entries){
+            if(entry.id==0)continue;
+            if(entry.south)south=u16(entry.id);else north=u16(entry.id);
+            if(north!=0xffff&&south!=0xffff)break;
+        }
+        for(const auto& kv:registry)
+            if(kv.second&&kv.second->ID_Parent==0){child=kv.first;break;}
+        if(north!=0xffff&&south!=0xffff&&child!=0xffff){
+            GammaRegistry::testScripts(north,south,child);
+            tested=true;
+        }
+    }
 }

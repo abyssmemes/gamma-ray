@@ -44,7 +44,11 @@ put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('GammaCourier.inl',readFileSync('engine/GammaCourier.inl'));
 put('GammaSave.h',readFileSync('engine/GammaSave.h'));
 put('GammaSave.inl',readFileSync('engine/GammaSave.inl'));
-for(const name of ['GammaRegistry.h','GammaRegistry.inl'])put('../xrGame/'+name,readFileSync('engine/'+name));
+for(const name of ['GammaRegistry.h','GammaRegistry.inl','GammaRegistryLua.inl'])put('../xrGame/'+name,readFileSync('engine/'+name));
+patch('../xrGame/level_script.cpp',[
+  [/void CLevel::script_register\(lua_State \*L\)/,s=>'#include "GammaRegistryLua.inl"\n'+s],
+  [/def\("get_saves_lock_status",\s*get_saves_lock_status\)\s*\];/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::exportScripts(L);']
+]);
 patch('../xrGame/console_commands.cpp',[
   [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"'],
   [/if \(g_saves_locked\)/,s=>'if(strstr(Core.Params,"-gamma_yanov")&&!GammaSave::canSave())return;\n        '+s]
