@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "world": "crossing",
+  "bounds": [-256,-128,256,128],
+  "chunkSize": 128,
+  "regions": [
+    { "id": "floodplain", "rect": [-256,-128,32,128] },
+    { "id": "plateau", "rect": [32,-128,256,128] }
+  ],
+  "navTiles": [
+    { "id": "west", "rect": [-256,-128,64,128] },
+    { "id": "east", "rect": [64,-128,256,128] }
+  ],
+  "passages": [
+    { "id": "crossing_01", "from": "west", "to": "east", "a": [63.5,0,16], "b": [64.5,0,16] }
+  ],
+  "entities": [
+    { "id": "guide", "position": [-10,0,16] },
+    { "id": "station", "position": [150,0,16] }
+  ]
+}
