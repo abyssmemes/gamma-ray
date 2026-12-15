@@ -1,6 +1,6 @@
 # План реализации и приёмки
 
-[Обзор](../ENGINE-SDK.md) · [Архитектура](runtime.md) · [SDK](sdk.md) · [Результаты этапа 0](stage0.md)
+[Обзор](../ENGINE-SDK.md) · [Архитектура](runtime.md) · [SDK](sdk.md) · [Результаты этапа 0](stage0.md) · [Этап 1 и проверка Crossing](stage1.md)
 
 ## Очерёдность
 

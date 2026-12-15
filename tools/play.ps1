@@ -5,10 +5,17 @@ param(
     [switch]$NewGame,
     [switch]$PrepareOnly,
     [switch]$CreateShortcut,
+    [switch]$Road,
+    [string]$StartId,
+    [switch]$ReplayPick,
+    [switch]$EditorCheck,
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
 if($CreateShortcut -and ($Smoke -or $PrepareOnly)){throw 'Choose either shortcut creation or a test run'}
+if($StartId -and !$Road){throw '-StartId requires -Road'}
+if($ReplayPick -and !($Road -and $Smoke)){throw '-ReplayPick requires -Road -Smoke'}
+if($EditorCheck -and !($Road -and $Smoke)){throw '-EditorCheck requires -Road -Smoke'}
 $root=Split-Path $PSScriptRoot
 $data="$root\Advanced-X-Ray\Game\CallOfPripyat"
 $bin="$root\.build\axr\OutputDirectory\Binaries\Release"
@@ -49,17 +56,41 @@ if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
     @('renderer renderer_r4','rs_fullscreen off','vid_mode 1280x720','snd_volume_music 0','snd_volume_eff 0','rs_v_sync off','keypress_on_start 0') |
         Set-Content -Encoding ascii -LiteralPath "$work\mfs_userdata\$cfg"
 }
+if($Road){
+    $NewGame=$true
+    $catalog=if($Smoke){'gamma-road-test.grc'}else{'gamma-road.grc'}
+    $scenePath="$root/worlds/road.json"
+    if($EditorCheck){$scenePath="$root/.build/editor-test/road.json"}
+    elseif(!$Smoke -and (Test-Path -LiteralPath "$work/road.json")){$scenePath="$work/road.json"}
+    $options=@($scenePath,"$work/$catalog")
+    if($StartId){$options+=$StartId}
+    node "$PSScriptRoot/road.mjs" @options
+    if($LASTEXITCODE){throw 'Road compilation failed'}
+    if($EditorCheck -and !$StartId -and !$ReplayPick){
+        $edited="$root/.build/editor-test"
+        $chosen=(Get-Content -Raw -LiteralPath "$edited/gamma-road.start").Trim()
+        if((Get-FileHash "$edited/gamma-road.grc").Hash -ne (Get-FileHash "$work/$catalog").Hash){
+            throw 'Editor export differs from the recompiled road'
+        }
+        if($chosen -ne ((Get-Content "$work/$catalog" -First 1) -split ' ')[4]){
+            throw 'Editor start differs from catalog'
+        }
+    }
+}
 if($PrepareOnly){Write-Host "Prepared $work";return}
 foreach($file in 'AdvancedXRay.exe','xrGame.dll','xrRender_R4.dll','xrParticles.dll'){
     if(!(Test-Path -LiteralPath "$bin\$file")){throw "Build $file first"}
 }
 $arguments="-ltx $cfg -gamma_trace -nosound -noprefetch"
+if($Road){$arguments+=' -gamma_road'}
+if($Road -and $StartId -and !$Smoke){$arguments+=' -gamma_catalog_start'}
+if($ReplayPick){$arguments+=' -gamma_replay_pick'}
 if($Smoke){$arguments+=' -i -gamma_smoke'}
 if($NewGame -or $Smoke){$arguments+=' -nogameintro'}else{$arguments+=' -nointro'}
 if($NewGame -or $Smoke){$arguments+=' -start server(all/single/alife/new) client(localhost)'}
 if($CreateShortcut){
     $null=New-Item -ItemType Directory -Path "$root\out" -Force
-    $name=if($NewGame){'Gamma-Ray - Zaton'}else{'Gamma-Ray'}
+    $name=if($Road){'Gamma-Ray - Crossing'}elseif($NewGame){'Gamma-Ray - Zaton'}else{'Gamma-Ray'}
     $path="$root\out\$name.lnk"
     $shell=New-Object -ComObject WScript.Shell
     $link=$shell.CreateShortcut($path)
@@ -105,4 +136,14 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($Road){
+        $walk=Get-Item "$work\gamma-road.csv"
+        if($walk.LastWriteTimeUtc -lt $started){throw 'No fresh road trace'}
+        $pick=(Get-Content -Raw "$work\gamma-road-test.start").Trim()
+        if(!$ReplayPick -and $pick -ne ((Get-Content "$work/$catalog" -First 1) -split ' ')[4]){
+            throw 'Saved selection does not match catalog start'
+        }
+        node "$PSScriptRoot/verify-road.mjs" $scenePath $walk.FullName $pick
+        if($LASTEXITCODE){throw 'Road verification failed'}
+    }
 }

@@ -35,6 +35,8 @@ function patch(name,edits) {
   put(name,Buffer.from(src,'latin1'));
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
+put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
+put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
 put('gamma-ray.ico',readFileSync('branding/gamma-ray.ico'));
 put('GammaSplash.inl',readFileSync('engine/GammaSplash.inl'));
 put('gamma-splash.png',readFileSync('branding/splash.png'));
@@ -87,6 +89,8 @@ patch('Rain.cpp',['snd_Wind','snd_Ambient','snd_RainOnMask'].map(sound=>[
   calls=>'if ('+sound+'._feedback()) {\n                '+calls+'\n            }'
 ]));
 patch('device.cpp',[
+  [/void CRenderDevice::on_idle\s*\(\)/,s=>'#include "GammaWorld.inl"\n\n'+s],
+  [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s+'\n    GammaWorld::onFrame(gammaSmoke);'],
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>
     'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !strstr(Core.Params, "-gamma_smoke"))'],
   [/const u64 frameStartTime = TimerGlobal.GetElapsed_ms\(\);/,s=>s+
@@ -102,7 +106,7 @@ patch('device.cpp',[
     '            ? pApp->Levels[pApp->Level_Current].folder : "menu";\n'+
     '        GammaEndFrame(dwFrame, world ? world : "unknown", ready ? g_pGameLevel->Objects.o_count() : 0, g_current_renderer, !!Paused());\n'+
     '        static unsigned samples = 0;\n'+
-    '        if (gammaSmoke && ready && !dwPrecacheFrame && !Paused() && g_pGameLevel->Objects.o_count() && ++samples == 120) {\n'+
+    '        if (gammaSmoke && ready && !dwPrecacheFrame && !Paused() && g_pGameLevel->Objects.o_count() && GammaWorld::shouldStop(++samples)) {\n'+
     '            Engine.Event.Defer("KERNEL:disconnect");\n'+
     '            Engine.Event.Defer("KERNEL:quit");\n'+
     '        }\n'+

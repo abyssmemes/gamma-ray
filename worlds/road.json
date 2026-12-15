@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "world": "crossing",
+  "level": "zaton",
+  "bounds": [224, 512, 288, 576],
+  "chunkSize": 8,
+  "regions": [
+    {"id":"ridge", "rect":[224,548,288,576]},
+    {"id":"valley", "rect":[224,512,288,548]}
+  ],
+  "navTiles": [
+    {"id":"north", "rect":[224,545,288,576]},
+    {"id":"south", "rect":[224,512,288,545]}
+  ],
+  "passages": [
+    {"id":"ford","from":"north","to":"south","a":[254.69,19.53,545.62],"b":[254.36,19.47,544.51]}
+  ],
+  "entities": [
+    {"id":"origin", "uuid":"81d4a680-bbf7-4580-b589-29c5c8cf618a","position":[256.24,19.81,550.824]},
+    {"id":"gate", "uuid":"5e64abac-57f4-4842-ac45-a6d2a93f59ed","position":[255.703,19.712,549]},
+    {"id":"rise", "uuid":"6168362a-400a-4b19-a896-6adeb8c1221f","position":[255.102,19.602,547]},
+    {"id":"ford_in", "uuid":"f1553f9e-2ac7-43ff-8fd8-0fc9a1bad647","position":[254.69,19.53,545.62]},
+    {"id":"ford_out", "uuid":"2cc006ba-0f51-480d-84b8-0a37880fac59","position":[254.36,19.47,544.51]},
+    {"id":"bend", "uuid":"9e773a41-9067-49f9-b590-ad0d085c7957","position":[253.91,19.38,543.01]},
+    {"id":"finish", "uuid":"83663224-7ce0-4e95-9db2-b651acbcd2a1","position":[253.32,19.25,541.04]}
+  ],
+  "start":"5e64abac-57f4-4842-ac45-a6d2a93f59ed",
+  "finish":"83663224-7ce0-4e95-9db2-b651acbcd2a1",
+  "links":[
+    ["81d4a680-bbf7-4580-b589-29c5c8cf618a","5e64abac-57f4-4842-ac45-a6d2a93f59ed"],
+    ["5e64abac-57f4-4842-ac45-a6d2a93f59ed","6168362a-400a-4b19-a896-6adeb8c1221f"],
+    ["6168362a-400a-4b19-a896-6adeb8c1221f","f1553f9e-2ac7-43ff-8fd8-0fc9a1bad647"],
+    ["f1553f9e-2ac7-43ff-8fd8-0fc9a1bad647","2cc006ba-0f51-480d-84b8-0a37880fac59"],
+    ["2cc006ba-0f51-480d-84b8-0a37880fac59","9e773a41-9067-49f9-b590-ad0d085c7957"],
+    ["9e773a41-9067-49f9-b590-ad0d085c7957","83663224-7ce0-4e95-9db2-b651acbcd2a1"]
+  ]
+}
