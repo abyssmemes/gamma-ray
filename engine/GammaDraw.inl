@@ -2,6 +2,7 @@
 #include "../../xrCDB/GammaLand.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+namespace GammaCutR4 { extern std::vector<Fvector> fragments; }
 namespace GammaDraw {
 using Microsoft::WRL::ComPtr;
 static const char shader[]=
@@ -44,6 +45,7 @@ struct Bridge {
     ComPtr<ID3D11Query> coverage;
     bool sampled=false,confirmed=false;
     unsigned count[3]{};
+    Fbox bounds[3];
     bool compile(const char* stage,const char* target,ID3DBlob** out){
         ComPtr<ID3DBlob> err;
         HRESULT hr=D3DCompile(shader,sizeof(shader)-1,"GammaBridge",nullptr,nullptr,stage,target,
@@ -70,6 +72,7 @@ struct Bridge {
         if(FAILED(dev->CreateBuffer(&b,nullptr,constants.GetAddressOf())))return false;
         for(int i=0;i<3;i++){
             auto* p=GammaSpatial::part(model,i);
+            bounds[i]=p->bounds;
             const auto* v=p->model.get_verts();
             const auto* land=GammaLand::shading(model,i);
             std::vector<Vertex> vertices;
@@ -90,6 +93,22 @@ struct Bridge {
                 ab.sub(v[tri.verts[1]],v[tri.verts[0]]);ac.sub(v[tri.verts[2]],v[tri.verts[0]]);
                 n.crossproduct(ab,ac).normalize_safe();
                 for(auto k:tri.verts)vertices.push_back(Vertex{v[k],n,p->surfaces[j],0,0});
+            }
+            if(land){
+                auto append=[&](const Fvector* f,unsigned size){
+                    for(unsigned j=0;j<size;j+=3){
+                        float z=(f[j].z+f[j+1].z+f[j+2].z)/3;
+                        if((z>=480?0:z>=464?1:2)!=i)continue;
+                        Fvector n;n.mknormal(f[j],f[j+1],f[j+2]);
+                        for(int k=0;k<3;++k){
+                            const auto& pt=f[j+k];
+                            bounds[i].modify(pt);
+                            float t=std::clamp((480.f-pt.z)/16.f,0.f,1.f);
+                            vertices.push_back({pt,n,6,t*t*(3-2*t),0});
+                        }
+                    }
+                };
+                append(GammaCutR4::fragments.data(),unsigned(GammaCutR4::fragments.size()));
             }
             count[i]=unsigned(vertices.size());
             b.BindFlags=D3D11_BIND_VERTEX_BUFFER;b.ByteWidth=sizeof(Vertex)*count[i];b.Usage=D3D11_USAGE_IMMUTABLE;
@@ -143,7 +162,7 @@ struct Bridge {
         if(measure)ctx->Begin(coverage.Get());
         for(int i=0;i<3;i++){
             u32 mask=f.getMask();
-            if(!f.testAABB(&GammaSpatial::part(model,i)->bounds.min.x,mask))continue;
+            if(!f.testAABB(&bounds[i].min.x,mask))continue;
             ctx->IASetVertexBuffers(0,1,vb[i].GetAddressOf(),&stride,&offset);
             ctx->Draw(count[i],0);++submitted;
         }

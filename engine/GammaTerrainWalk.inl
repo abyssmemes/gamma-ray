@@ -1,7 +1,42 @@
 #include "../xrCDB/GammaLand.h"
+#include "../xrCDB/GammaCut.h"
 
 namespace GammaTerrain {
 static bool enabled(){static const bool on=strstr(Core.Params,"-gamma_land")!=nullptr;return on;}
+static bool probeCut(CDB::MODEL* base){
+    CDB::COLLIDER ray;ray.ray_options(0);
+    auto floor=[&](float x,float z,float& height){
+        ray.ray_query(base,Fvector{x,60,z},Fvector{0,-1,0},100);
+        bool found=false;
+        for(auto* it=ray.r_begin();it!=ray.r_end();++it){
+            if(it->material!=7&&it->material!=57)continue;
+            float y=60-it->range;
+            if(found&&_abs(y-height)>.001f)return false;
+            if(x>216&&x<280&&z>400&&z<544&&GammaSpatial::resolve(base,it->id).package<0)return false;
+            found=true;height=y;
+        }
+        return found;
+    };
+    for(int x=208;x<288;x++)for(int z=392;z<552;z++){
+        float y;
+        if(!floor(x+.137f,z+.369f,y)){Msg("! Gamma cut: bad ground %d %d",x,z);return false;}
+    }
+    float gap=0;
+    for(int loop=0;loop<2;loop++){
+        const float inner[]={216,280,400,544};
+        const float* edge=loop?inner:GammaCut::limits;
+        for(int s=0;s<4;s++){
+            int k=s<2?2:0;
+            for(float t=edge[k]+.23f;t<edge[k+1];t+=.5f){
+                float a,b,l=edge[s]-.002f,r=edge[s]+.002f;
+                if(!floor(s<2?l:t,s<2?t:l,a)||!floor(s<2?r:t,s<2?t:r,b))return false;
+                gap=std::max(gap,_abs(a-b));
+            }
+        }
+    }
+    Msg("* Gamma cut: 12800 columns, 1792 edge pairs, max delta %.6f",gap);
+    return gap<.05f;
+}
 static int probeEdges(CDB::MODEL* base){
     CDB::COLLIDER ray;ray.ray_options(CDB::OPT_ONLYNEAREST);
     int probes=0;
@@ -33,7 +68,7 @@ struct Walk {
     CObject* actor=nullptr;
     IGame_Level* level=nullptr;
     int ticks=0,side=0,strafe=0,probes=0,shots=0;
-    bool done=false,reverse=false,capture=false;
+    bool done=false,reverse=false,capture=false,link=false;
     ~Walk(){if(trace)fclose(trace);}
     void stop(const char* why){
         if(why)Msg("! Gamma terrain: %s",why);
@@ -50,6 +85,8 @@ struct Walk {
             }
             probes=probeEdges(base);
             if(probes!=1024){stop("open terrain edge");return;}
+            if(smoke&&!probeCut(base)){stop("bad ground replacement");return;}
+            link=strstr(Core.Params,"-gamma_link")!=nullptr;
             actor=player;level=g_pGameLevel;
             reverse=!!strstr(Core.Params,"-gamma_reverse");
             side=strstr(Core.Params,"-gamma_left")?DIK_A:strstr(Core.Params,"-gamma_right")?DIK_D:0;
@@ -62,7 +99,8 @@ struct Walk {
             pose.c.set(x,45-ray.r_begin()->range+.08f,z);
             trace=_fsopen("gamma-land.csv","w",_SH_DENYWR);
             if(!trace){stop("trace creation failed");return;}
-            fprintf(trace,"tick,actor,x,y,z,cameraY,package,localFace,surface,box,sector,contacts,cached,draws,probes\n");
+            fprintf(trace,"tick,actor,x,y,z,cameraY,package,localFace,surface,box,sector,contacts,cached,draws,probes%s\n",
+                link?",ya,yb,yc":"");
             actor->ForceTransform(pose);
             return;
         }
@@ -88,15 +126,21 @@ struct Walk {
             if(i>=0)box|=1<<i;
         }
         const auto support=GammaSpatial::supportMask();
-        fprintf(trace,"%u,%u,%.5f,%.5f,%.5f,%.5f,%d,%d,%.5f,%d,%d,%u,%u,%u,%d\n",
+        fprintf(trace,"%u,%u,%.5f,%.5f,%.5f,%.5f,%d,%d,%.5f,%d,%d,%u,%u,%u,%d",
             Device.dwFrame,unsigned(actor->ID()),p.x,p.y,p.z,Device.vCameraPosition.y,part,local,
             floorY,box,sector,support&7u,(support>>3)&7u,GammaSpatial::draws(),probes);
+        if(link&&part>=0){
+            const auto& m=GammaSpatial::part(base,part)->model;
+            for(auto i:m.get_tris()[local].verts)fprintf(trace,",%.6f",m.get_verts()[i].y);
+        }
+        fputc('\n',trace);
         if(ticks%60==0)fflush(trace);
         if(!smoke){
             auto* d=ImGui::GetForegroundDrawList();
             char label[196];
-            sprintf_s(label,"GAMMA-RAY   /   WATERSHED\n%s    X %.1f    Z %.1f\nHeight %.2f m    Face %d    Box %d",
-                part==0?"Pine ridge":part==1?"Saddle":part==2?"Reed basin":"Zaton",p.x,p.z,floorY,local,box);
+            sprintf_s(label,"GAMMA-RAY   /   %s\n%s    X %.1f    Z %.1f\nHeight %.2f m    Face %d    Box %d",
+                link?"ZATON - JUPITER":"WATERSHED",
+                part==0?(link?"Zaton":"Pine ridge"):part==1?"Saddle":part==2?(link?"Jupiter":"Reed basin"):"Zaton",p.x,p.z,floorY,local,box);
             d->AddRectFilled(ImVec2(20,20),ImVec2(351,94),IM_COL32(14,31,34,225),6);
             d->AddText(ImVec2(34,33),IM_COL32(245,211,146,255),label);
             return;

@@ -45,6 +45,8 @@ put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
 put('../xrCDB/GammaLand.h',readFileSync('engine/GammaLand.h'));
 put('../xrCDB/GammaLand.inl',readFileSync('engine/GammaLand.inl'));
+put('../xrCDB/GammaLink.inl',readFileSync('engine/GammaLink.inl'));
+for(const name of ['GammaReplace.inl','GammaCut.h'])put('../xrCDB/'+name,readFileSync('engine/'+name));
 put('../xrSound/GammaOcclusion.h',readFileSync('engine/GammaOcclusion.h'));
 put('../xrSound/GammaOcclusion.inl',readFileSync('engine/GammaOcclusion.inl'));
 patch('../xrSound/SoundRender_Emitter.cpp',[
@@ -74,6 +76,7 @@ patch('../xrPhysics/PHSimpleCharacter.cpp',[
 ]);
 const r4='../Layers/xrRenderPC_R4/';
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
+put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
 put(r4+'GammaPortals.inl',readFileSync('engine/GammaPortals.inl'));
 put(r4+'GammaBridge.inc',Buffer.from('R"gr(\n'+readFileSync('engine/GammaBridge.hlsl','utf8')+'\n)gr"\n'));
 patch(r4+'r4_rendertarget_phase_scene.cpp',[
@@ -81,7 +84,15 @@ patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
 ]);
 patch(r4+'r4_loader.cpp',[
-  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"'],
+  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"\n#include "GammaCutR4.inl"'],
+  [/xr_strcpy\s*\(n_tlist,delim\+1\);/,s=>s+
+    '\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)) GammaCutR4::shaders.push_back(i);'],
+  [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
+  [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? xr_new<GammaCutR4::Fixed>() : Models->Instance_Create(H.type);'],
+  [/LoadVisuals\s*\(chunk\);/,s=>s+'\n        GammaCutR4::fixed.clear();'],
+  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            '+s],
+  [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
+  [/FS.r_close\s*\(geom\);\s*\}\s*\/\/ Visuals/,s=>s+'\n        GammaCutR4::finish();'],
   [/void CRender::LoadSectors\(IReader\* fs\)\s*\{/,s=>s+
     '\n    auto* gammaBase=g_pGameLevel->ObjectSpace.GetStaticModel();'+
     '\n    const bool gammaRoom=GammaSpatial::room(gammaBase)!=nullptr;'],
@@ -89,7 +100,7 @@ patch(r4+'r4_loader.cpp',[
   [/const bool use_cache = /,s=>s+'!gammaRoom && '],
   [/if \(do_rebuild\)\s*\{\s*if \(CL.getTS\(\) < 2\)/,s=>
     'if(gammaRoom) GammaPortals::install(*this, CL, gammaBase);\n\t\t'+s],
-  [/void CRender::level_Unload\(\)\s*\{/,s=>s+'\n    extern void GammaReleaseBridge(); GammaReleaseBridge();']
+  [/void CRender::level_Unload\(\)\s*\{/,s=>s+'\n    GammaCutR4::fragments.clear();\n    extern void GammaReleaseBridge(); GammaReleaseBridge();']
 ]);
 patch(r4+'r2_sector_detect.cpp',[
   [/#include "r4.h"/,s=>s+'\n#include "../../xrCDB/GammaSpatial.h"'],
@@ -112,10 +123,11 @@ patch(r4+'r4_R_render.cpp',[
 const spatialHeader=[/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.h"'];
 patch('../xrCDB/xr_area.cpp',[
   [/#include "xr_area.h"/,s=>s+'\n#include "GammaSpatial.h"'],
-  [/const bool bUseCache =/,s=>'GammaSpatial::prepare(&Static);\n\t'+s]
+  [/const bool bUseCache =/,s=>'GammaSpatial::prepare(&Static);\n\t'+s+' !strstr(Core.Params,"-gamma_land") &&']
 ]);
 patch('../xrCDB/xrCDB.cpp',[
   [/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.inl"'],
+  [/\/\/ Release data pointers/,s=>'GammaSpatial::replaceTerrain(this,verts,verts_count,tris,tris_count);\n    '+s],
   [/MODEL::~MODEL\(\)\s*\{/,s=>s+'\n    GammaSpatial::release(this);'],
   [/status = S_READY;\s*\}/,()=> 'status = S_READY;\n    GammaSpatial::attach(this);\n}'],
   [/tree->Load\(rstream\);\s*status = S_READY;/,s=>s+'\n    GammaSpatial::attach(this);']

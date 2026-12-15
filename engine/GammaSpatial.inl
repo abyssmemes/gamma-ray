@@ -4,11 +4,14 @@
 #include <fstream>
 #include <memory>
 #include "GammaLand.inl"
+#include "GammaLink.inl"
+#include "GammaReplace.inl"
 
 namespace GammaSpatial {
 static CDB::MODEL* pending=nullptr;
 static CDB::MODEL* root=nullptr;
 static Part* parts=nullptr;
+static std::unique_ptr<Part[]> prepared;
 static Room gallery{};
 static std::atomic<unsigned> view{0};
 static std::atomic<unsigned> supports{0};
@@ -79,6 +82,7 @@ void release(CDB::MODEL* owner){
     gallery=Room{};recordView(0);supports.store(0);
     delete[] parts;
     parts=nullptr;
+    GammaLand::rim.clear();
     GammaLand::clear();
 }
 static bool readPart(Part& p,int index,unsigned material,unsigned sector){
@@ -158,25 +162,53 @@ void bindRoom(CDB::MODEL* owner,int sector,int firstPortal){
         }
     }
 }
+static void replaceTerrain(CDB::MODEL* owner,Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
+    if(owner!=pending||root||!strstr(Core.Params,"-gamma_land"))return;
+    GammaLand::Mesh mesh[3];
+    std::unique_ptr<Part[]> ready(new Part[3]);
+    GammaLand::clear();
+    for(int i=0;i<3;++i){
+        if(!GammaLand::load(mesh[i],i,7,115)){
+            Msg("! Gamma cut: rejected package %d",i);GammaLand::clear();return;
+        }
+    }
+    if(!GammaLand::aligned(mesh)||(strstr(Core.Params,"-gamma_link")&&
+        (!GammaLink::join(mesh,v,t,nt)||!GammaLand::aligned(mesh)))){
+        Msg("! Gamma cut: rejected terrain join");GammaLand::clear();return;
+    }
+    for(int i=0;i<3;i++)mesh[i].build(ready[i]);
+    if(!GammaLand::replace(ready.get(),v,nv,t,nt)){
+        Msg("! Gamma cut: keeping native surface");GammaLand::clear();return;
+    }
+    prepared=std::move(ready);
+}
 void attach(CDB::MODEL* owner){
     if(owner!=pending)return;
     pending=nullptr;
     if(root)return;
+    if(strstr(Core.Params,"-gamma_land")){
+        if(!prepared)return;
+        int next=owner->get_tris_count();
+        for(int i=0;i<3;i++){
+            prepared[i].base=next;
+            next+=prepared[i].model.get_tris_count();
+        }
+        parts=prepared.release();drawCount.store(0);root=owner;
+        return;
+    }
     CDB::COLLIDER ground;
     ground.ray_options(CDB::OPT_ONLYNEAREST|CDB::OPT_CULL);
     ground.ray_query(owner,Fvector{255.703f,27.f,549.f},Fvector{0,-1,0},20);
     if(!ground.r_count()){Msg("! Gamma seam: no terrain");return;}
     const auto& hit=*ground.r_begin();
     std::unique_ptr<Part[]> ready(new Part[3]);
-    const bool land=strstr(Core.Params,"-gamma_land")!=nullptr;
-    auto read=land?GammaLand::load:readPart;
     GammaLand::clear();
     // External query IDs occupy disjoint ranges. Nothing is appended to
     // the terrain's arrays. BVHs, triangles and vertices stay package-local.
     int next=owner->get_tris_count();
     for(int i=0;i<3;++i){
         Part& p=ready[i];
-        if(!read(p,i,unsigned(hit.material),unsigned(hit.sector))){
+        if(!readPart(p,i,unsigned(hit.material),unsigned(hit.sector))){
             GammaLand::clear();
             Msg("! Gamma seam: rejected package %d",i);return;
         }
@@ -184,11 +216,8 @@ void attach(CDB::MODEL* owner){
         p.base=next;
         next+=p.model.get_tris_count();
     }
-    if(land&&!GammaLand::aligned(ready.get())){
-        GammaLand::clear();Msg("! Gamma terrain: incompatible edges");return;
-    }
     parts=ready.release();drawCount.store(0);root=owner;
-    if(!land)readRoom(int(hit.sector));
+    readRoom(int(hit.sector));
     Msg("* Gamma seam: terrain %d faces, packages %d faces, sector %d",
         owner->get_tris_count(),next-owner->get_tris_count(),int(hit.sector));
 }

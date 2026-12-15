@@ -8,6 +8,7 @@ param(
     [switch]$Road,
     [switch]$Seam,
     [switch]$Terrain,
+    [switch]$Jupiter,
     [switch]$Reverse,
     [switch]$FromBlender,
     [switch]$Lower,
@@ -20,6 +21,7 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
+if($Jupiter){$Terrain=$true}
 if(($Seam -and $Road) -or ($Terrain -and ($Seam -or $Road))){throw 'Choose one route'}
 if($Reverse -and !($Terrain -and $Smoke)){throw '-Reverse requires -Terrain -Smoke'}
 if($FromBlender -and !($Seam -or $Terrain)){throw '-FromBlender requires -Seam or -Terrain'}
@@ -118,6 +120,7 @@ $arguments="-ltx $cfg -gamma_trace -nosound -noprefetch"
 if($Road){$arguments+=' -gamma_road'}
 if($Seam){$arguments+=' -gamma_seam'}
 if($Terrain){$arguments+=' -gamma_land'}
+if($Jupiter){$arguments+=' -gamma_link'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
 if($Lower){$arguments+=' -gamma_lower'}
@@ -133,6 +136,7 @@ if($CreateShortcut){
     $null=New-Item -ItemType Directory -Path "$root\out" -Force
     $name=if($Lower){'Gamma-Ray - Gallery'}elseif($Seam){'Gamma-Ray - Bridge'}elseif($Road){'Gamma-Ray - Crossing'}elseif($NewGame){'Gamma-Ray - Zaton'}else{'Gamma-Ray'}
     if($Terrain){$name='Gamma-Ray - Watershed'}
+    if($Jupiter){$name='Gamma-Ray - Zaton to Jupiter'}
     if($FromBlender){$name+=' (Blender)'}
     $path="$root\out\$name.lnk"
     $shell=New-Object -ComObject WScript.Shell
@@ -184,7 +188,11 @@ if($Smoke){
         if($walk.LastWriteTimeUtc -lt $started){throw 'No fresh terrain trace'}
         $direction=if($Reverse){'Reverse'}else{'Forward'}
         $angle=if($Side){[cultureinfo]::InvariantCulture.TextInfo.ToTitleCase($Side.ToLowerInvariant())}else{'Straight'}
-        node "$PSScriptRoot/verify-terrain.mjs" $walk.FullName $terrainPrefix $direction $angle
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
+            Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if(!$log){throw 'Missing terrain load log'}
+        $mode=if($Jupiter){'Jupiter'}else{'Watershed'}
+        node "$PSScriptRoot/verify-terrain.mjs" $walk.FullName $terrainPrefix $direction $angle $mode $log.FullName
         if($LASTEXITCODE){throw 'Terrain verification failed'}
     }
     if($Seam){

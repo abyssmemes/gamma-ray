@@ -1,14 +1,16 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Capture,[switch]$FromBlender)
+param([switch]$Capture,[switch]$FromBlender,[switch]$Jupiter)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $report="$root/.build/terrain-runs"
+if($Jupiter){$report+='/jupiter'}
 if($FromBlender){$report+='/blender'}
 $null=New-Item -ItemType Directory -Force -Path $report
 foreach($way in 'Forward','Reverse'){
     foreach($side in 'Straight','Left','Right'){
         $options=@{Terrain=$true;Smoke=$true;Reverse=($way -eq 'Reverse');FromBlender=$FromBlender.IsPresent}
+        if($Jupiter){$options.Jupiter=$true}
         if($side -ne 'Straight'){$options.Side=$side}
         if($Capture -and $side -eq 'Straight' -and $way -eq 'Forward'){$options.Capture=$true}
         $start=[datetime]::UtcNow

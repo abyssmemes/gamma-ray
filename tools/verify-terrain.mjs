@@ -2,12 +2,32 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {validateTerrain} from './terrain.mjs';
 const check=(ok,msg)=>{if(!ok)throw Error(msg);};
-function height(bytes,id,x,z){
+export function verifyCut(log,link=false){
+  const area=+log.match(/Gamma cut: \d+ native faces, ([\d.]+) square metres/)?.[1];
+  const projected={normal:0,fast:0};
+  for(const [,pass,value] of log.matchAll(/Gamma R4 cut: (normal|fast) buffer \d+ faces \d+ area ([-\d.]+)/g))
+    projected[pass]+=+value;
+  check([area,...Object.values(projected)].every(n=>Math.abs(n-12800)<.05),'Ground coverage mismatch');
+  for(const pass of ['Gamma cut','Gamma R4 cut'])
+    check(+log.match(new RegExp(pass+': (\\d+) transition triangles'))?.[1]>832,'Missing transition mesh in '+pass);
+  const delta=+log.match(/Gamma cut: 12800 columns, 1792 edge pairs, max delta ([\d.]+)/)?.[1];
+  check(delta<.05,'Missing or open perimeter');
+  check(log.includes('Gamma link: Zaton 216 544 Jupiter 160 576 samples 16641+16641')===link,'Unexpected map sources');
+  return {area,edgeDeltaMm:+(delta*1000).toFixed(2),link};
+}
+function height(bytes,id,x,z,live){
   const nv=bytes.readUInt32LE(8),nt=bytes.readUInt32LE(12);
   check(Number.isInteger(id)&&id>=0&&id<nt,'Invalid face ID');
-  const [a,b,c]=[0,4,8].map(k=>{
+  const [a,b,c]=[0,4,8].map((k,j)=>{
     const index=bytes.readUInt32LE(16+nv*12+id*16+k);
-    return [0,4,8].map(n=>bytes.readFloatLE(16+12*index+n));
+    const point=[0,4,8].map(n=>bytes.readFloatLE(16+12*index+n));
+    if(live){
+      const y=live.heights[j];
+      check(y>-16&&y<45&&(!live.seen.has(index)||live.seen.get(index)===y),'Inconsistent vertex height');
+      live.seen.set(index,y);
+      point[1]=y;
+    }
+    return point;
   });
   const cross=(u,v,x,z)=>(v[0]-u[0])*(z-u[2])-(v[2]-u[2])*(x-u[0]);
   const det=cross(a,b,c[0],c[2]);
@@ -19,10 +39,11 @@ function height(bytes,id,x,z){
   }
   return result;
 }
-export function verifyTerrain(csv,parts,reverse=false,side='Straight'){
+export function verifyTerrain(csv,parts,reverse=false,side='Straight',link=false){
   validateTerrain(parts);
   const [header,...lines]=csv.trim().split(/\r?\n/);
-  check(header==='tick,actor,x,y,z,cameraY,package,localFace,surface,box,sector,contacts,cached,draws,probes','Invalid land trace');
+  check(header==='tick,actor,x,y,z,cameraY,package,localFace,surface,box,sector,contacts,cached,draws,probes'+(link?',ya,yb,yc':''),'Invalid land trace');
+  const seen=parts.map(()=>new Map());
   const keys=header.split(',');
   const rows=lines.map(line=>{
     const fields=line.split(',');
@@ -39,7 +60,7 @@ export function verifyTerrain(csv,parts,reverse=false,side='Straight'){
     check(r.probes===1024,'Missing boundary ray'+at);
     check(Number.isInteger(r.package)&&r.package>=0&&r.package<3,'Missing ground package'+at);
     check((r.box&(1<<r.package))!==0,'Missing collision candidates'+at);
-    const ground=height(parts[r.package],r.localFace,r.x,r.z);
+    const ground=height(parts[r.package],r.localFace,r.x,r.z,link?{seen:seen[r.package],heights:[r.ya,r.yb,r.yc]}:null);
     check(Math.abs(ground-r.surface)<.001,'Face height mismatch'+at);
     const gap=Math.abs(r.y-ground);
     check(gap<.12&&r.cameraY-r.y>1&&r.cameraY-r.y<2.1,'Lost support or camera'+at);
@@ -69,7 +90,9 @@ export function verifyTerrain(csv,parts,reverse=false,side='Straight'){
     contacts:last.contacts,cached:last.cached,edgeRays:first.probes};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const [file,prefix,way,side]=process.argv.slice(2);
-  console.log(JSON.stringify(verifyTerrain(readFileSync(file,'utf8'),
-    [0,1,2].map(i=>readFileSync(prefix+i+'.grt')),way==='Reverse',side)));
+  const [file,prefix,way,side,mode,log]=process.argv.slice(2);
+  const link=mode==='Jupiter';
+  const cut=log?verifyCut(readFileSync(log,'utf8'),link):undefined;
+  console.log(JSON.stringify({...verifyTerrain(readFileSync(file,'utf8'),
+    [0,1,2].map(i=>readFileSync(prefix+i+'.grt')),way==='Reverse',side,link),cut}));
 }

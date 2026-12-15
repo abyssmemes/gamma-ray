@@ -7,7 +7,17 @@ const Surface* shading(const CDB::MODEL* owner,int i){
 static void clear(){
     for(auto& r:rows)std::vector<Surface>().swap(r);
 }
-static bool load(GammaSpatial::Part& p,int index,unsigned material,unsigned sector){
+struct Mesh {
+    std::vector<Fvector> vertices;
+    std::vector<CDB::TRI> faces;
+    void build(GammaSpatial::Part& p){
+        p.bounds.invalidate();
+        for(const auto& v:vertices)p.bounds.modify(v);
+        p.surfaces.assign(faces.size(),6);
+        p.model.build(vertices.data(),int(vertices.size()),faces.data(),int(faces.size()),nullptr,nullptr,false);
+    }
+};
+static bool load(Mesh& mesh,int index,unsigned material,unsigned sector){
     const unsigned width=129,depth=index==1?33:129;
     const float north=index==0?544.f:index==1?480.f:464.f;
     const std::string prefix=strstr(Core.Params,"-gamma_custom")?"gamma-sculpt-":"gamma-land-";
@@ -17,16 +27,13 @@ static bool load(GammaSpatial::Part& p,int index,unsigned material,unsigned sect
     if(!in.read((char*)h,sizeof h)||memcmp(h,"GRT1",4)||h[1]!=unsigned(index)||
        h[2]!=width*depth||h[3]!=2*(width-1)*(depth-1))return false;
     static_assert(sizeof(Fvector)==12 && sizeof(Surface)==16,"GRT1 layout");
-    std::vector<Fvector> vertices(h[2]);
-    std::vector<CDB::TRI> faces(h[3]);
+    auto& vertices=mesh.vertices;vertices.resize(h[2]);
+    auto& faces=mesh.faces;faces.resize(h[3]);
     if(!in.read((char*)vertices.data(),vertices.size()*sizeof(Fvector)))return false;
-    p.bounds.invalidate();
     for(unsigned k=0;k<h[2];k++){
         const auto& v=vertices[k];
         if(v.x!=216.f+.5f*(k%width)||v.z!=north-.5f*(k/width)||!(v.y>-16&&v.y<45))return false;
-        p.bounds.modify(v);
     }
-    p.surfaces.assign(h[3],6);
     for(unsigned k=0;k<h[3];k++){
         const unsigned a=k/2+(k/2)/(width-1);
         unsigned f[4];
@@ -41,14 +48,13 @@ static bool load(GammaSpatial::Part& p,int index,unsigned material,unsigned sect
     for(const auto& s:attrs){
         if(!(s.blend>=0 && s.blend<=1 && s.normal.y>0 && _abs(s.normal.square_magnitude()-1)<.0001f))return false;
     }
-    p.model.build(vertices.data(),int(vertices.size()),faces.data(),int(faces.size()),nullptr,nullptr,false);
     return true;
 }
-static bool aligned(const GammaSpatial::Part* p){
+static bool aligned(const Mesh* p){
     for(int i=1;i<3;i++){
-        const auto& left=p[i-1].model;
-        const auto* a=left.get_verts()+left.get_verts_count()-129;
-        const auto* b=p[i].model.get_verts();
+        const auto& left=p[i-1].vertices;
+        const auto* a=left.data()+left.size()-129;
+        const auto* b=p[i].vertices.data();
         if(memcmp(a,b,129*sizeof(Fvector))||
            memcmp(rows[i-1].data()+rows[i-1].size()-129,rows[i].data(),129*sizeof(Surface)))return false;
         for(int j=0;j<129;j++)
