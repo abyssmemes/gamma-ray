@@ -38,10 +38,13 @@ function patch(name,edits) {
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
+put('GammaTerrainWalk.inl',readFileSync('engine/GammaTerrainWalk.inl'));
 put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
 put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
 put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
+put('../xrCDB/GammaLand.h',readFileSync('engine/GammaLand.h'));
+put('../xrCDB/GammaLand.inl',readFileSync('engine/GammaLand.inl'));
 put('../xrSound/GammaOcclusion.h',readFileSync('engine/GammaOcclusion.h'));
 put('../xrSound/GammaOcclusion.inl',readFileSync('engine/GammaOcclusion.inl'));
 patch('../xrSound/SoundRender_Emitter.cpp',[

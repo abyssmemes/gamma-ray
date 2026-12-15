@@ -1,4 +1,5 @@
 #include "../../xrCDB/GammaSpatial.h"
+#include "../../xrCDB/GammaLand.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 namespace GammaDraw {
@@ -6,7 +7,31 @@ using Microsoft::WRL::ComPtr;
 static const char shader[]=
 #include "GammaBridge.inc"
 ;
-struct Vertex { Fvector p,n;unsigned material; };
+struct Vertex { Fvector p,n;unsigned material;float blend,tip; };
+// Render-only ground cover. A blade starts inside one triangle, so its base
+// follows that exact facet, even where the neighbouring grid belongs to another mesh.
+static void cover(std::vector<Vertex>& out,const Vertex* tri,unsigned seed){
+    auto random=[&](){seed=seed*1664525u+1013904223u;return float(seed>>8)/16777216.f;};
+    const float a=random(),b=random()*(1-a),c=1-a-b;
+    const Fvector& n=tri[0].n;
+    Fvector p;p.mul(tri[0].p,a).mad(tri[1].p,b).mad(tri[2].p,c);
+    const float trail=255.7f+.34f*(p.z-494.f)+1.6f*sinf((494.f-p.z)*.136f);
+    const float edge=_abs(p.x-trail);
+    if(n.y<.81f || edge<1.58f || p.y<8 || (edge<2.1f && random()<.8f))return;
+    const float blend=tri[0].blend*a+tri[1].blend*b+tri[2].blend*c;
+    const float patch=.5f+.25f*sinf(p.x*1.31f+p.z*.52f)+.25f*sinf(p.x*.83f-p.z*1.1f);
+    if(random()>patch+.14f)return;
+    const float height=(.12f+.23f*random()+.12f*blend)*(.45f+patch);
+    for(int k=0;k<6;k++){
+        const float angle=random()*6.283185f,dx=cosf(angle),dz=sinf(angle);
+        const float half=.011f+random()*.017f;
+        Fvector l=p,r=p,t=p;
+        l.x+=dx*half;l.z+=dz*half;r.x-=dx*half;r.z-=dz*half;
+        l.y-=.012f;r.y-=.012f;
+        t.y+=height*(.45f+.6f*random());t.x+=height*(.13f+dz*.48f);t.z-=height*dx*.48f;
+        out.push_back({l,n,7,blend,0});out.push_back({r,n,7,blend,0});out.push_back({t,n,7,blend,1});
+    }
+}
 struct Frame { Fmatrix vp,view; };
 struct Bridge {
     ComPtr<ID3D11DeviceContext> ctx;
@@ -36,22 +61,35 @@ struct Bridge {
         D3D11_INPUT_ELEMENT_DESC elements[]={
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"COLOR",0,DXGI_FORMAT_R32_UINT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0}
+            {"COLOR",0,DXGI_FORMAT_R32_UINT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,28,D3D11_INPUT_PER_VERTEX_DATA,0}
         };
-        if(FAILED(dev->CreateInputLayout(elements,3,vert->GetBufferPointer(),vert->GetBufferSize(),layout.GetAddressOf())))return false;
+        if(FAILED(dev->CreateInputLayout(elements,4,vert->GetBufferPointer(),vert->GetBufferSize(),layout.GetAddressOf())))return false;
         D3D11_BUFFER_DESC b{};
         b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;b.ByteWidth=sizeof(Frame);b.Usage=D3D11_USAGE_DEFAULT;
         if(FAILED(dev->CreateBuffer(&b,nullptr,constants.GetAddressOf())))return false;
         for(int i=0;i<3;i++){
             auto* p=GammaSpatial::part(model,i);
             const auto* v=p->model.get_verts();
+            const auto* land=GammaLand::shading(model,i);
             std::vector<Vertex> vertices;
+            vertices.reserve(p->model.get_tris_count()*(land?15:3));
             for(int j=0;j<p->model.get_tris_count();++j){
                 const auto& tri=p->model.get_tris()[j];
+                if(land){
+                    Vertex facet[3];
+                    for(int k=0;k<3;k++){
+                        unsigned id=tri.verts[k];
+                        facet[k]={v[id],land[id].normal,6,land[id].blend,0};
+                        vertices.push_back(facet[k]);
+                    }
+                    cover(vertices,facet,(unsigned(j)+81937u*i)*2654435761u);
+                    continue;
+                }
                 Fvector ab,ac,n;
                 ab.sub(v[tri.verts[1]],v[tri.verts[0]]);ac.sub(v[tri.verts[2]],v[tri.verts[0]]);
                 n.crossproduct(ab,ac).normalize_safe();
-                for(auto k:tri.verts)vertices.push_back(Vertex{v[k],n,p->surfaces[j]});
+                for(auto k:tri.verts)vertices.push_back(Vertex{v[k],n,p->surfaces[j],0,0});
             }
             count[i]=unsigned(vertices.size());
             b.BindFlags=D3D11_BIND_VERTEX_BUFFER;b.ByteWidth=sizeof(Vertex)*count[i];b.Usage=D3D11_USAGE_IMMUTABLE;
@@ -120,7 +158,7 @@ struct Bridge {
 static Bridge* active=nullptr;
 static bool failed=false;
 static void render(){
-    if(!g_pGameLevel||!strstr(Core.Params,"-gamma_seam")||failed)return;
+    if(!g_pGameLevel||failed||(!strstr(Core.Params,"-gamma_seam")&&!strstr(Core.Params,"-gamma_land")))return;
     auto* model=g_pGameLevel->ObjectSpace.GetStaticModel();
     if(!GammaSpatial::part(model,0))return;
     if(!active){

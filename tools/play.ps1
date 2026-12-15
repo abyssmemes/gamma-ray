@@ -7,6 +7,8 @@ param(
     [switch]$CreateShortcut,
     [switch]$Road,
     [switch]$Seam,
+    [switch]$Terrain,
+    [switch]$Reverse,
     [switch]$FromBlender,
     [switch]$Lower,
     [switch]$Capture,
@@ -18,12 +20,13 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
-if($Seam -and $Road){throw 'Choose -Seam or -Road'}
-if($FromBlender -and !$Seam){throw '-FromBlender requires -Seam'}
+if(($Seam -and $Road) -or ($Terrain -and ($Seam -or $Road))){throw 'Choose one route'}
+if($Reverse -and !($Terrain -and $Smoke)){throw '-Reverse requires -Terrain -Smoke'}
+if($FromBlender -and !($Seam -or $Terrain)){throw '-FromBlender requires -Seam or -Terrain'}
 if($Lower -and !$Seam){throw '-Lower requires -Seam'}
-if($Capture -and !($Smoke -and $Seam)){throw '-Capture requires -Seam -Smoke'}
+if($Capture -and !($Smoke -and ($Seam -or $Terrain))){throw '-Capture requires a seam or terrain smoke test'}
 if($NoGeometryCache -and !$Smoke){throw '-NoGeometryCache requires -Smoke'}
-if($Side -and !($Smoke -and $Seam)){throw '-Side requires -Seam -Smoke'}
+if($Side -and !($Smoke -and ($Seam -or $Terrain))){throw '-Side requires a seam or terrain smoke test'}
 if($CreateShortcut -and ($Smoke -or $PrepareOnly)){throw 'Choose either shortcut creation or a test run'}
 if($StartId -and !$Road){throw '-StartId requires -Road'}
 if($ReplayPick -and !($Road -and $Smoke)){throw '-ReplayPick requires -Road -Smoke'}
@@ -68,6 +71,14 @@ if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
     @('renderer renderer_r4','rs_fullscreen off','vid_mode 1280x720','snd_volume_music 0','snd_volume_eff 0','rs_v_sync off','keypress_on_start 0') |
         Set-Content -Encoding ascii -LiteralPath "$work\mfs_userdata\$cfg"
 }
+if($Terrain){
+    $NewGame=$true
+    $terrainPrefix=if($FromBlender){"$work/gamma-sculpt-"}else{"$work/gamma-land-"}
+    $terrainOptions=@($work)
+    if($FromBlender){$terrainOptions+="$root/.build/terrain/edited.json"}
+    node "$PSScriptRoot/terrain.mjs" @terrainOptions
+    if($LASTEXITCODE){throw 'Terrain compilation failed'}
+}
 if($Seam){
     $NewGame=$true
     node "$PSScriptRoot/seam.mjs" $work "$root/.build/bridge"
@@ -106,6 +117,8 @@ foreach($file in 'AdvancedXRay.exe','xrGame.dll','xrRender_R4.dll','xrParticles.
 $arguments="-ltx $cfg -gamma_trace -nosound -noprefetch"
 if($Road){$arguments+=' -gamma_road'}
 if($Seam){$arguments+=' -gamma_seam'}
+if($Terrain){$arguments+=' -gamma_land'}
+if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
 if($Lower){$arguments+=' -gamma_lower'}
 if($Capture){$arguments+=' -gamma_capture -ss_jpg'}
@@ -119,6 +132,7 @@ if($NewGame -or $Smoke){$arguments+=' -start server(all/single/alife/new) client
 if($CreateShortcut){
     $null=New-Item -ItemType Directory -Path "$root\out" -Force
     $name=if($Lower){'Gamma-Ray - Gallery'}elseif($Seam){'Gamma-Ray - Bridge'}elseif($Road){'Gamma-Ray - Crossing'}elseif($NewGame){'Gamma-Ray - Zaton'}else{'Gamma-Ray'}
+    if($Terrain){$name='Gamma-Ray - Watershed'}
     if($FromBlender){$name+=' (Blender)'}
     $path="$root\out\$name.lnk"
     $shell=New-Object -ComObject WScript.Shell
@@ -165,6 +179,14 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($Terrain){
+        $walk=Get-Item "$work\gamma-land.csv"
+        if($walk.LastWriteTimeUtc -lt $started){throw 'No fresh terrain trace'}
+        $direction=if($Reverse){'Reverse'}else{'Forward'}
+        $angle=if($Side){[cultureinfo]::InvariantCulture.TextInfo.ToTitleCase($Side.ToLowerInvariant())}else{'Straight'}
+        node "$PSScriptRoot/verify-terrain.mjs" $walk.FullName $terrainPrefix $direction $angle
+        if($LASTEXITCODE){throw 'Terrain verification failed'}
+    }
     if($Seam){
         $walk=Get-Item "$work\gamma-seam.csv"
         if($walk.LastWriteTimeUtc -lt $started){throw 'No fresh seam trace'}

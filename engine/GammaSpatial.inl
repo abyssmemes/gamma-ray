@@ -3,6 +3,7 @@
 #include <atomic>
 #include <fstream>
 #include <memory>
+#include "GammaLand.inl"
 
 namespace GammaSpatial {
 static CDB::MODEL* pending=nullptr;
@@ -68,7 +69,7 @@ bool independentStorage(CDB::MODEL* owner){
     return !resolve(owner,next).model;
 }
 void prepare(CDB::MODEL* owner){
-    if(strstr(Core.Params,"-gamma_seam") && strstr(FS.get_path("$level$")->m_Add,"zaton"))
+    if((strstr(Core.Params,"-gamma_seam")||strstr(Core.Params,"-gamma_land")) && strstr(FS.get_path("$level$")->m_Add,"zaton"))
         pending=owner;
 }
 void release(CDB::MODEL* owner){
@@ -78,6 +79,7 @@ void release(CDB::MODEL* owner){
     gallery=Room{};recordView(0);supports.store(0);
     delete[] parts;
     parts=nullptr;
+    GammaLand::clear();
 }
 static bool readPart(Part& p,int index,unsigned material,unsigned sector){
     struct Face { unsigned a,b,c,m; };
@@ -166,20 +168,27 @@ void attach(CDB::MODEL* owner){
     if(!ground.r_count()){Msg("! Gamma seam: no terrain");return;}
     const auto& hit=*ground.r_begin();
     std::unique_ptr<Part[]> ready(new Part[3]);
+    const bool land=strstr(Core.Params,"-gamma_land")!=nullptr;
+    auto read=land?GammaLand::load:readPart;
+    GammaLand::clear();
     // External query IDs occupy disjoint ranges. Nothing is appended to
     // the terrain's arrays. BVHs, triangles and vertices stay package-local.
     int next=owner->get_tris_count();
     for(int i=0;i<3;++i){
         Part& p=ready[i];
-        if(!readPart(p,i,unsigned(hit.material),unsigned(hit.sector))){
+        if(!read(p,i,unsigned(hit.material),unsigned(hit.sector))){
+            GammaLand::clear();
             Msg("! Gamma seam: rejected package %d",i);return;
         }
         if(p.model.get_tris_count()>INT_MAX-next)return;
         p.base=next;
         next+=p.model.get_tris_count();
     }
+    if(land&&!GammaLand::aligned(ready.get())){
+        GammaLand::clear();Msg("! Gamma terrain: incompatible edges");return;
+    }
     parts=ready.release();drawCount.store(0);root=owner;
-    readRoom(int(hit.sector));
+    if(!land)readRoom(int(hit.sector));
     Msg("* Gamma seam: terrain %d faces, packages %d faces, sector %d",
         owner->get_tris_count(),next-owner->get_tris_count(),int(hit.sector));
 }

@@ -1,6 +1,7 @@
 #include "../xrCDB/GammaSpatial.h"
 #include "../xrCDB/frustum.h"
 #include "../xrSound/GammaOcclusion.h"
+#include "GammaTerrainWalk.inl"
 
 namespace GammaSeam {
 // Exercise the same xrSound routine used for emitters, with no audio device.
@@ -160,6 +161,11 @@ struct Walk {
 static Walk& walk(){static Walk w;return w;}
 }
 void GammaCaptureSeam(){
+    if(GammaTerrain::enabled()&&GammaTerrain::walk().capture&&strstr(Core.Params,"-gamma_capture")){
+        GammaTerrain::walk().capture=false;
+        ++GammaTerrain::walk().shots;
+        Render->Screenshot(IRender_interface::SM_NORMAL,"terrain");
+    }
     if(GammaSeam::enabled()&&GammaSeam::walk().capture&&strstr(Core.Params,"-gamma_capture")){
         GammaSeam::walk().captured=true;
         Render->Screenshot(IRender_interface::SM_NORMAL,"bridge");
