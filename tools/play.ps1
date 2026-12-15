@@ -18,6 +18,7 @@ param(
     [switch]$WorldReturn,
     [switch]$WorldReject,
     [switch]$ResidentsCheck,
+    [switch]$ContactCheck,
     [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$')][string]$LoadSlot,
     [switch]$ResumeJourney,
     [switch]$Reverse,
@@ -34,12 +35,12 @@ param(
 $ErrorActionPreference='Stop'
 if($Jupiter){$Terrain=$true}
 if($ResumeJourney){$NavCheck=$true}
-$worldRuns=[int]$WorldSave.IsPresent+[int]$WorldResume.IsPresent+[int]$WorldReturn.IsPresent+[int]$WorldReject.IsPresent+[int]$ResidentsCheck.IsPresent
+$worldRuns=[int]$WorldSave.IsPresent+[int]$WorldResume.IsPresent+[int]$WorldReturn.IsPresent+[int]$WorldReject.IsPresent+[int]$ResidentsCheck.IsPresent+[int]$ContactCheck.IsPresent
 if($LoadSlot -and (!$Yanov -or $worldRuns -or $Smoke -or $NewGame -or $CourierCheck -or $NavCheck -or $CreateShortcut)){
     throw 'Use -Yanov -LoadSlot name without other tests or -NewGame'
 }
 if($worldRuns){
-    if($worldRuns -gt 1 -or $NavCheck -or $CourierCheck -or $Reverse -or ($Capture -and !$ResidentsCheck) -or $CreateShortcut){
+    if($worldRuns -gt 1 -or $NavCheck -or $CourierCheck -or $Reverse -or ($Capture -and !($ResidentsCheck -or $ContactCheck)) -or $CreateShortcut){
         throw 'Run world save and restore separately from other tests'
     }
     $Yanov=$true
@@ -171,6 +172,7 @@ if($WorldResume){$arguments+=' -gamma_world_resume'}
 if($WorldReturn){$arguments+=' -gamma_world_return'}
 if($WorldReject){$arguments+=' -gamma_stale_save'}
 if($ResidentsCheck){$arguments+=' -gamma_world_residents'}
+if($ContactCheck){$arguments+=' -gamma_world_contact'}
 if($ResumeJourney){$arguments+=' -gamma_resume_journey'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
@@ -182,8 +184,8 @@ if($Road -and $StartId -and !$Smoke){$arguments+=' -gamma_catalog_start'}
 if($ReplayPick){$arguments+=' -gamma_replay_pick'}
 if($Smoke){$arguments+=' -i -gamma_smoke'}
 if($NewGame -or $Smoke){$arguments+=' -nogameintro'}else{$arguments+=' -nointro'}
-if($WorldResume -or $WorldReturn -or $WorldReject -or $ResidentsCheck -or $LoadSlot){
-    $slotName=if($LoadSlot){$LoadSlot}elseif($WorldReturn -or $ResidentsCheck){'gamma_station_check'}else{'gamma_pass_check'}
+if($WorldResume -or $WorldReturn -or $WorldReject -or $ResidentsCheck -or $ContactCheck -or $LoadSlot){
+    $slotName=if($LoadSlot){$LoadSlot}elseif($WorldReturn -or $ResidentsCheck -or $ContactCheck){'gamma_station_check'}else{'gamma_pass_check'}
     $inputSlot="$work/mfs_userdata/savedgames/$slotName.scop"
     if(!(Test-Path -LiteralPath $inputSlot -PathType Leaf)){throw "Missing Yanov slot $slotName"}
     if($WorldReject){
@@ -253,14 +255,22 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if(!$log){throw 'Missing fresh world log'}
-        if($ResidentsCheck){
-            node "$PSScriptRoot/verify-residents.mjs" $log.FullName
-            if($LASTEXITCODE){throw 'Resident visibility check failed'}
+        if($ResidentsCheck -or $ContactCheck){
+            if($ContactCheck){
+                $contact=Get-Item "$work/gamma-contact.csv"
+                if($contact.LastWriteTimeUtc -lt $started){throw 'Missing fresh contact trace'}
+                node "$PSScriptRoot/verify-contact.mjs" $contact.FullName $log.FullName
+                if($LASTEXITCODE){throw 'Resident physics contact failed'}
+            }else{
+                node "$PSScriptRoot/verify-residents.mjs" $log.FullName
+                if($LASTEXITCODE){throw 'Resident visibility check failed'}
+            }
             if($Capture){
                 $shots=@(Get-ChildItem "$work/mfs_userdata/screenshots" -File -Filter '*_(zaton).jpg' |
                     Where-Object LastWriteTimeUtc -ge $started)
                 if($shots.Count -ne 1){throw 'Expected one fresh station capture'}
-                Copy-Item -LiteralPath $shots[0].FullName -Destination "$work/residents.jpg"
+                $imageName=if($ContactCheck){'contact.jpg'}else{'residents.jpg'}
+                Copy-Item -LiteralPath $shots[0].FullName -Destination "$work/$imageName"
             }
             return
         }

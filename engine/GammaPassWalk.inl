@@ -1,4 +1,5 @@
 #include "../xrCDB/GammaPass.h"
+#include "../xrCDB/GammaContact.h"
 #include "GameMtlLib.h"
 #include "GammaNavigation.inl"
 #include "GammaJourney.inl"
@@ -12,6 +13,7 @@ static bool restore(const GammaNavigation::Route&,GammaJourney::State&);
 }
 #include "GammaResidents.inl"
 namespace GammaPassWalk {
+#include "GammaContactCheck.inl"
 static bool enabled(){static const bool on=!!strstr(Core.Params,"-gamma_yanov");return on;}
 struct Walk {
     FILE* trace=nullptr;
@@ -20,6 +22,9 @@ struct Walk {
     GammaJourney::State courier;
     GammaJourney::Events events;
     GammaCourier::Presence presence;
+    ContactCheck check;
+    GammaContact::Hits hits;
+    CDB::MODEL* collision=nullptr;
     bool bodyCheck=false;
     bool residentCheck=false;
     bool worldCheck=false,resuming=false,station=false,sessionReady=false;
@@ -34,12 +39,25 @@ struct Walk {
     float best=0;
     bool done=false,moving=false,capture=false,returning=false;
     ~Walk(){if(trace)fclose(trace);}
+    void syncContacts(){
+        if(!collision)return;
+        GammaContact::Frame frame;
+        if(!done&&!rejected){
+            if(presence.body)frame.add(courier.id,presence.body->renderable.xform.c);
+            for(const auto& pair:GammaResidents::scene().active){
+                if(pair.second.body)frame.add(pair.first,pair.second.feet);
+            }
+        }
+        hits=GammaContact::publish(collision,frame);
+    }
     void reset(){
+        if(collision)GammaContact::clear(collision);
         presence.hide();
         if(trace)fclose(trace);
         *this=Walk{};
     }
     void stop(const char* status){
+        check.release(level);
         if(moving&&level==g_pGameLevel)level->IR_OnKeyboardRelease(DIK_W);
         if(trace){fclose(trace);trace=nullptr;}
         Msg("* Gamma pass: %s frame %d progress %.2f",status,ticks,best);
@@ -65,11 +83,13 @@ struct Walk {
         GammaResidents::scene().step(base,player->Position());
         if(!actor){
             actor=player;level=g_pGameLevel;
+            collision=base;
             session=GammaSave::serial;
             navCheck=smoke&&strstr(Core.Params,"-gamma_nav");
             bodyCheck=smoke&&strstr(Core.Params,"-gamma_body");
             residentCheck=smoke&&strstr(Core.Params,"-gamma_world_residents");
-            station=residentCheck||(smoke&&strstr(Core.Params,"-gamma_world_return"));
+            check.enabled=smoke&&strstr(Core.Params,"-gamma_world_contact");
+            station=check.enabled||residentCheck||(smoke&&strstr(Core.Params,"-gamma_world_return"));
             resuming=station||(smoke&&(strstr(Core.Params,"-gamma_world_resume")||strstr(Core.Params,"-gamma_stale_save")));
             worldCheck=resuming||(smoke&&strstr(Core.Params,"-gamma_world_save"));
             if(navCheck||bodyCheck||worldCheck||!smoke){
@@ -89,6 +109,12 @@ struct Walk {
                 sessionReady=ready&&!navCheck&&!bodyCheck;
                 if(resuming&&(!GammaSave::loading()||courier.delivered()!=station)){
                     stop("missing save");return;
+                }
+                if(check.enabled){
+                    trace=_fsopen("gamma-contact.csv","w",_SH_DENYWR);
+                    if(!trace){stop("no contact trace");return;}
+                    fprintf(trace,"frame,target,x,y,z,nx,ny,nz,range,angle,key,contact,joints,depth\n");
+                    return;
                 }
                 if(bodyCheck){
                     if(!ready||!GammaCourier::corridor(base,navigation))stop("corridor failed");
@@ -111,6 +137,11 @@ struct Walk {
         ++ticks;
         if(navCheck){if(ticks>=150)stop("navigation ready");return;}
         Fvector p=player->Position();
+        if(check.enabled){
+            const auto* status=check.step(level,base,p,ticks,hits,trace,capture);
+            if(status)stop(status);
+            return;
+        }
         if(residentCheck){
             const auto* item=GammaResidents::scene().visible(base,Device.vCameraPosition);
             if(item){

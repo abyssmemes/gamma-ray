@@ -1,4 +1,5 @@
 #include "GammaSpatial.h"
+#include "GammaContact.inl"
 #include "frustum.h"
 #include <atomic>
 #include <fstream>

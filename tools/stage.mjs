@@ -39,6 +39,7 @@ put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
 put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
+put('GammaContactCheck.inl',readFileSync('engine/GammaContactCheck.inl'));
 put('GammaNavigation.inl',readFileSync('engine/GammaNavigation.inl'));
 put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('GammaCourier.inl',readFileSync('engine/GammaCourier.inl'));
@@ -87,6 +88,12 @@ put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
 put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
 put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
+for(const name of ['GammaContact.h','GammaContact.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
+put('../xrPhysics/GammaActorContact.inl',readFileSync('engine/GammaActorContact.inl'));
+patch('../xrPhysics/PHActorCharacter.cpp',[
+  [/#include "PhysicsCommon.h"/,s=>s+'\n#include "PHWorld.h"\n#include "../xrCDB/xr_area.h"\n#include "../xrCDB/GammaContact.h"'],
+  [/inherited::PhTune\(\s*step\s*\);/,s=>s+'\n#include "GammaActorContact.inl"']
+]);
 for(const name of ['GammaAtlas.h','GammaAtlas.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
 for(const name of ['GammaPass.h','GammaPass.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
 put('../xrCDB/GammaLand.h',readFileSync('engine/GammaLand.h'));
