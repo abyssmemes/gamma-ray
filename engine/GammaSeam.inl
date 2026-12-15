@@ -30,7 +30,7 @@ struct Walk {
     IGame_Level* level=nullptr;
     FILE* trace=nullptr;
     bool done=false,lower=false,capture=false,captured=false;
-    int side=0,ticks=0;
+    int side=0,ticks=0,packageFaces=0;
     ~Walk(){if(trace)fclose(trace);}
     void stop(const char* reason){
         if(reason)Msg("! Gamma seam: %s",reason);
@@ -46,11 +46,22 @@ struct Walk {
         const auto* room=GammaSpatial::room(base);
         if(!room||room->inside<0){stop("missing gallery sector");return;}
         if(!actor){
+            if(!GammaSpatial::independentStorage(base)){stop("invalid package ownership");return;}
+            for(int i=0;i<3;i++){
+                const auto* part=GammaSpatial::part(base,i);
+                packageFaces+=part->model.get_tris_count();
+                auto zero=GammaSpatial::resolve(base,part->base);
+                auto other=GammaSpatial::resolve(base,GammaSpatial::part(base,(i+1)%3)->base);
+                if(zero.local!=0 || other.local!=0 || zero.sharesMesh(other) ||
+                   !zero.sharesMesh(GammaSpatial::resolve(base,part->base+1))){
+                    stop("ambiguous local face");return;
+                }
+            }
             lower=strstr(Core.Params,"-gamma_lower")!=nullptr;
             side=strstr(Core.Params,"-gamma_left")?DIK_A:strstr(Core.Params,"-gamma_right")?DIK_D:0;
             trace=_fsopen("gamma-seam.csv","w",_SH_DENYWR);
             if(!trace){stop("trace creation failed");return;}
-            fprintf(trace,"tick,actor,x,y,z,s,lateral,cameraY,package,surface,ceiling,boxMask,visible,sector,draws,occlusion,cameraS,cameraU,cameraSector,exterior,interior,view,probes\n");
+            fprintf(trace,"tick,actor,x,y,z,s,lateral,cameraY,package,surface,ceiling,boxMask,visible,sector,draws,occlusion,cameraS,cameraU,cameraSector,exterior,interior,view,probes,terrainFaces,packageFaces,floorId,localFace,contacts,cached\n");
             actor=player;level=g_pGameLevel;
             Fmatrix pose=player->XFORM();
             pose.c.set(255.703f,lower?20.63f:24.28f,549.f);
@@ -71,12 +82,13 @@ struct Walk {
         auto package=[&](int face){return GammaSpatial::resolve(base,face).package;};
         Fvector origin=p;origin.y+=1.2f;
         collide::rq_result hit{};
-        int which=-1,sector=-1;
+        int which=-1,sector=-1,floorId=-1,localFace=-1;
         float y=-100,ceiling=-100;
         if(space.RayPick(origin,Fvector{0,-1,0},3,collide::rqtStatic,hit,nullptr)){
             auto ref=GammaSpatial::resolve(base,hit.element);
             if(!ref.model){stop("unresolved floor");return;}
             y=origin.y-hit.range;which=ref.package;
+            floorId=hit.element;localFace=ref.local;
             sector=ref.triangle()->sector;
         }
         if(space.RayPick(origin,Fvector{0,1,0},5,collide::rqtStatic,hit,nullptr)&&package(hit.element)>=0)
@@ -113,9 +125,11 @@ struct Walk {
                 occlusion=matched&&!query.r_count()&&testSoundPath(query,base,*room)?1:0;
             }else occlusion=0;
         }
-        fprintf(trace,"%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%d,%d,%d,%u,%d,%.5f,%.5f,%d,%d,%d,%u,%u\n",
+        const unsigned support=GammaSpatial::supportMask();
+        fprintf(trace,"%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%d,%d,%d,%u,%d,%.5f,%.5f,%d,%d,%d,%u,%u,%d,%d,%d,%d,%u,%u\n",
             Device.dwFrame,unsigned(actor->ID()),p.x,p.y,p.z,s,u,camera.y,which,y,ceiling,box,visible,sector,GammaSpatial::draws(),occlusion,
-            cameraS,cameraU,cameraSector,room->outside,room->inside,view,room->probes);
+            cameraS,cameraU,cameraSector,room->outside,room->inside,view,room->probes,
+            base->get_tris_count(),packageFaces,floorId,localFace,support&7u,(support>>3)&7u);
         if(ticks%60==0)fflush(trace);
         if(!smoke){
             char text[192];

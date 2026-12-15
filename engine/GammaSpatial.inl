@@ -10,6 +10,13 @@ static CDB::MODEL* root=nullptr;
 static Part* parts=nullptr;
 static Room gallery{};
 static std::atomic<unsigned> view{0};
+static std::atomic<unsigned> supports{0};
+void recordSupport(int package,bool cached){
+    if(package<0||package>=3)return;
+    const unsigned bit=1u<<package;
+    supports.fetch_or(bit|(cached?bit<<3:0),std::memory_order_relaxed);
+}
+unsigned supportMask(){return supports.load(std::memory_order_relaxed);}
 void recordView(unsigned v){view.store(v,std::memory_order_relaxed);}
 unsigned lastView(){return view.load(std::memory_order_relaxed);}
 const Room* room(const CDB::MODEL* owner){
@@ -21,14 +28,44 @@ const Part* part(const CDB::MODEL* owner,int i){
     return owner && owner==root && i>=0 && i<3 ? parts+i : nullptr;
 }
 FaceRef resolve(CDB::MODEL* owner,int face){
-    if(!owner||face<0||face>=owner->get_tris_count())return {nullptr,-1,-1};
+    if(!owner||face<0)return {nullptr,-1,-1};
+    if(face<owner->get_tris_count())return {owner,-1,face};
     if(owner==root){
         for(int i=2;i>=0;--i){
             auto& p=parts[i];
-            if(face>=p.base)return {&p.model,i,face-p.base};
+            if(face>=p.base && face-p.base<p.model.get_tris_count())return {&p.model,i,face-p.base};
         }
     }
-    return {owner,-1,face};
+    return {nullptr,-1,-1};
+}
+static bool owns(const CDB::MODEL& m,const CDB::TRI* tri){
+    const auto address=reinterpret_cast<uintptr_t>(tri);
+    const auto start=reinterpret_cast<uintptr_t>(m.get_tris());
+    return address>=start && (address-start)%sizeof(CDB::TRI)==0 &&
+        (address-start)/sizeof(CDB::TRI)<size_t(m.get_tris_count());
+}
+Fvector* verticesFor(CDB::MODEL* owner,const CDB::TRI* tri){
+    if(!owner||!tri)return nullptr;
+    if(owns(*owner,tri))return owner->get_verts();
+    if(owner==root)for(int i=0;i<3;i++){
+        auto& m=parts[i].model;
+        if(owns(m,tri))return m.get_verts();
+    }
+    return nullptr;
+}
+bool independentStorage(CDB::MODEL* owner){
+    if(!owner||owner!=root||resolve(owner,-1).model)return false;
+    int next=owner->get_tris_count();
+    for(int i=0;i<3;i++){
+        const auto& p=parts[i];
+        if(p.base!=next||owner->get_verts()==p.model.get_verts())return false;
+        for(int j=0;j<p.model.get_tris_count();++j){
+            const auto face=resolve(owner,next++);
+            if(face.model!=&p.model||face.package!=i||face.local!=j||owns(*owner,face.triangle())||
+               verticesFor(owner,face.triangle())!=face.vertices())return false;
+        }
+    }
+    return !resolve(owner,next).model;
 }
 void prepare(CDB::MODEL* owner){
     if(strstr(Core.Params,"-gamma_seam") && strstr(FS.get_path("$level$")->m_Add,"zaton"))
@@ -38,7 +75,7 @@ void release(CDB::MODEL* owner){
     if(owner==pending)pending=nullptr;
     if(owner!=root)return;
     root=nullptr;
-    gallery=Room{};recordView(0);
+    gallery=Room{};recordView(0);supports.store(0);
     delete[] parts;
     parts=nullptr;
 }
@@ -108,7 +145,7 @@ static void readRoom(int sector){
 void bindRoom(CDB::MODEL* owner,int sector,int firstPortal){
     if(!room(owner)||sector<0||sector>=65535)return;
     gallery.inside=sector;gallery.firstPortal=firstPortal;
-    // Tag surfaces by their inward side. Keep local and legacy face data in sync.
+    // Each sector tag lives only on its owning mesh.
     for(int i=0;i<3;i++){
         auto& p=parts[i];auto* v=p.model.get_verts();
         for(int j=0;j<p.model.get_tris_count();j++){
@@ -116,11 +153,10 @@ void bindRoom(CDB::MODEL* owner,int sector,int firstPortal){
             const auto &a=v[tri.verts[0]],&b=v[tri.verts[1]],&c=v[tri.verts[2]];
             Fvector n,q;n.mknormal(a,b,c);q.add(a,b).add(c).mul(1.f/3).mad(n,.003f);
             tri.sector=gallery.contains(q)?sector:gallery.outside;
-            owner->get_tris()[p.base+j].sector=tri.sector;
         }
     }
 }
-void attach(CDB::MODEL* owner,Fvector*& verts,int& nv,CDB::TRI*& tris,int& nt){
+void attach(CDB::MODEL* owner){
     if(owner!=pending)return;
     pending=nullptr;
     if(root)return;
@@ -128,38 +164,24 @@ void attach(CDB::MODEL* owner,Fvector*& verts,int& nv,CDB::TRI*& tris,int& nt){
     ground.ray_options(CDB::OPT_ONLYNEAREST|CDB::OPT_CULL);
     ground.ray_query(owner,Fvector{255.703f,27.f,549.f},Fvector{0,-1,0},20);
     if(!ground.r_count()){Msg("! Gamma seam: no terrain");return;}
-    const auto& hit=tris[ground.r_begin()->id];
+    const auto& hit=*ground.r_begin();
     std::unique_ptr<Part[]> ready(new Part[3]);
-    int vCount=nv,tCount=nt;
+    // External query IDs occupy disjoint ranges. Nothing is appended to
+    // the terrain's arrays. BVHs, triangles and vertices stay package-local.
+    int next=owner->get_tris_count();
     for(int i=0;i<3;++i){
         Part& p=ready[i];
         if(!readPart(p,i,unsigned(hit.material),unsigned(hit.sector))){
             Msg("! Gamma seam: rejected package %d",i);return;
         }
-        p.base=tCount;
-        vCount+=p.model.get_verts_count();
-        tCount+=p.model.get_tris_count();
+        if(p.model.get_tris_count()>INT_MAX-next)return;
+        p.base=next;
+        next+=p.model.get_tris_count();
     }
-    // Legacy xrPhysics keeps integer face IDs and indexes raw arrays. Provide a
-    // read-only compatibility tail AFTER building the base tree. Each new BVH
-    // uses its own vertices and local face indices. Never serialize this tail.
-    auto* v=CALLOC(Fvector,vCount);
-    auto* t=CALLOC(CDB::TRI,tCount);
-    memcpy(v,verts,sizeof(Fvector)*nv);
-    memcpy(t,tris,sizeof(CDB::TRI)*nt);
-    for(int i=0;i<3;++i){
-        const auto& m=ready[i].model;
-        memcpy(v+nv,m.get_verts(),sizeof(Fvector)*m.get_verts_count());
-        for(int j=0;j<m.get_tris_count();++j){
-            auto& face=t[nt++];face=m.get_tris()[j];
-            for(auto& vi:face.verts)vi+=nv;
-        }
-        nv+=m.get_verts_count();
-    }
-    CFREE(verts);CFREE(tris);verts=v;tris=t;
     parts=ready.release();drawCount.store(0);root=owner;
-    readRoom(int(t[nt-1].sector));
-    Msg("* Gamma seam: 3 resident models, %d faces, terrain sector %d",nt-parts[0].base,int(t[nt-1].sector));
+    readRoom(int(hit.sector));
+    Msg("* Gamma seam: terrain %d faces, packages %d faces, sector %d",
+        owner->get_tris_count(),next-owner->get_tris_count(),int(hit.sector));
 }
 
 static void append(CDB::COLLIDER& out,CDB::COLLIDER& q,int base,bool nearest){

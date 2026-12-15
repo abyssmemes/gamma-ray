@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mesh,encode,cuts,toWorld,levels,colors,roomText,gallery} from './seam.mjs';
-import {verifySeam,headerLine} from './verify-seam.mjs';
+import {verifySeam,headerLine,decodePackages} from './verify-seam.mjs';
 
 test('Three GRP2 packages are deterministic and all indexed faces have area',()=>{
   for(let i=0;i<3;i++){
@@ -44,12 +44,39 @@ function trace(change=()=>{},lower=false){
     const box=Math.abs(s-4)<.4?3:Math.abs(s-9)<.4?6:1<<p;
     const sector=lower&&p===1?118:115;
     const view=!lower?9:i<=40?27:i<=90?39:9;
-    const row=[i,0,x,lower?20.55:y,z,s,0,lower?22:25.8,p,lower?20.55:24.2,lower?23.82:-100,box,7,sector,i+1,1,s,0,sector,115,118,view,15];
+    const mask=(2<<p)-1;
+    const row=[i,0,x,lower?20.55:y,z,s,0,lower?22:25.8,p,lower?20.55:24.2,lower?23.82:-100,box,7,sector,i+1,1,s,0,sector,115,118,view,15,
+      100,30,100+p*10+2,2,mask,mask];
     change(row,i);
     rows.push(row.join(','));
   }
   return rows.join('\n');
 }
+test('Equal local face IDs stay separate and geometric hits cannot substitute for solver contacts',()=>{
+  const run=verifySeam(trace(),'Bridge');
+  assert.equal(run.cached,7);
+  assert.equal(run.terrainFaces,100);
+  for(const [col,value] of [[23,130],[24,4],[25,99],[26,-1],[27,1],[28,0]]){
+    assert.throws(()=>verifySeam(trace((row,i)=>{if(i===60)row[col]=value;}),'Bridge'));
+  }
+  assert.throws(()=>verifySeam(trace(r=>r[28]=0),'Bridge'),/cached contacts/);
+  assert.throws(()=>verifySeam(trace(r=>r[25]=102),'Bridge'),/Overlapping package/);
+});
+test('The reported local triangle must contain the feet in the original GRP2 mesh',()=>{
+  const buffers=[0,1,2].map(i=>encode(i,mesh(i)));
+  const packs=decodePackages(buffers);
+  const path=wrong=>trace((row,i)=>{
+    const p=row[8];
+    const local=Number(row[5]<(cuts[p]+cuts[p+1])/2);
+    row[24]=packs.reduce((n,pack)=>n+pack.faces.length,0);
+    row[26]=wrong&&i===49?1-local:local;
+    row[25]=row[23]+packs[p].offset+row[26];
+  });
+  assert.equal(verifySeam(path(false),'Bridge','Straight',packs).contacts,7);
+  assert.throws(()=>verifySeam(path(true),'Bridge','Straight',packs),/outside GRP2/);
+  assert.throws(()=>decodePackages([...buffers].reverse()),/identity/);
+  assert.throws(()=>decodePackages([buffers[0].subarray(0,33),...buffers.slice(1)]),/size/);
+});
 test('An occupied room needs an independent camera sector and a visible exit',()=>{
   assert.deepEqual(verifySeam(trace(undefined,true),'Gallery').sectors,[115,118,115]);
   for(const [column,value] of [[13,115],[18,115],[20,115],[21,9],[21,6],[22,11]]){

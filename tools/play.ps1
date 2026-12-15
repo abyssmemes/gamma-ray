@@ -10,6 +10,7 @@ param(
     [switch]$FromBlender,
     [switch]$Lower,
     [switch]$Capture,
+    [switch]$NoGeometryCache,
     [ValidateSet('Left','Right')][string]$Side,
     [string]$StartId,
     [switch]$ReplayPick,
@@ -21,6 +22,7 @@ if($Seam -and $Road){throw 'Choose -Seam or -Road'}
 if($FromBlender -and !$Seam){throw '-FromBlender requires -Seam'}
 if($Lower -and !$Seam){throw '-Lower requires -Seam'}
 if($Capture -and !($Smoke -and $Seam)){throw '-Capture requires -Seam -Smoke'}
+if($NoGeometryCache -and !$Smoke){throw '-NoGeometryCache requires -Smoke'}
 if($Side -and !($Smoke -and $Seam)){throw '-Side requires -Seam -Smoke'}
 if($CreateShortcut -and ($Smoke -or $PrepareOnly)){throw 'Choose either shortcut creation or a test run'}
 if($StartId -and !$Road){throw '-StartId requires -Road'}
@@ -107,6 +109,7 @@ if($Seam){$arguments+=' -gamma_seam'}
 if($FromBlender){$arguments+=' -gamma_custom'}
 if($Lower){$arguments+=' -gamma_lower'}
 if($Capture){$arguments+=' -gamma_capture -ss_jpg'}
+if($NoGeometryCache){$arguments+=' -no_cdb_cache'}
 if($Side){$arguments+=' -gamma_'+$Side.ToLowerInvariant()}
 if($Road -and $StartId -and !$Smoke){$arguments+=' -gamma_catalog_start'}
 if($ReplayPick){$arguments+=' -gamma_replay_pick'}
@@ -167,7 +170,8 @@ if($Smoke){
         if($walk.LastWriteTimeUtc -lt $started){throw 'No fresh seam trace'}
         $layer=if($Lower){'Gallery'}else{'Bridge'}
         $angle=if($Side){(Get-Culture).TextInfo.ToTitleCase($Side.ToLowerInvariant())}else{'Straight'}
-        node "$PSScriptRoot/verify-seam.mjs" $walk.FullName $layer $angle
+        $prefix=if($FromBlender){"$work/gamma-custom-"}else{"$work/gamma-seam-"}
+        node "$PSScriptRoot/verify-seam.mjs" $walk.FullName $layer $angle $prefix
         if($LASTEXITCODE){throw 'Seam verification failed'}
     }
     if($Road){

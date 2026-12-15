@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
+import {patchPhysics} from './patch-physics.mjs';
 
 process.chdir(fileURLToPath(new URL('..',import.meta.url)));
 const revision='823d7af77653d6ecd817d848ca5492dcab061558';
@@ -113,10 +114,10 @@ patch('../xrCDB/xr_area.cpp',[
 patch('../xrCDB/xrCDB.cpp',[
   [/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.inl"'],
   [/MODEL::~MODEL\(\)\s*\{/,s=>s+'\n    GammaSpatial::release(this);'],
-  [/status = S_READY;\s*\}/,()=> 'status = S_READY;\n    GammaSpatial::attach(this,verts,verts_count,tris,tris_count);\n}'],
-  [/tree->Load\(rstream\);\s*status = S_READY;/,s=>s+'\n    GammaSpatial::attach(this,verts,verts_count,tris,tris_count);'],
-  [/bool MODEL::serialize\([^\n]+\n\{/,s=>s+'\n    if(GammaSpatial::part(this,0)) return false;']
+  [/status = S_READY;\s*\}/,()=> 'status = S_READY;\n    GammaSpatial::attach(this);\n}'],
+  [/tree->Load\(rstream\);\s*status = S_READY;/,s=>s+'\n    GammaSpatial::attach(this);']
 ]);
+patchPhysics(patch);
 for(const [query,args] of [['ray','r_start,r_dir,r_range'],['box','b_center,b_dim'],['frustum','F']]){
   patch('../xrCDB/xrCDB_'+query+'.cpp',[spatialHeader,
     [/\}\s*$/,()=> '    GammaSpatial::'+query+'(*this,m_def,'+query+'_mode,'+args+');\n}\n']
