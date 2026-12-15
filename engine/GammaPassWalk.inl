@@ -2,6 +2,7 @@
 #include "GameMtlLib.h"
 #include "GammaNavigation.inl"
 #include "GammaJourney.inl"
+#include "GammaCourier.inl"
 namespace GammaPassWalk {
 static bool enabled(){static const bool on=!!strstr(Core.Params,"-gamma_yanov");return on;}
 struct Walk {
@@ -10,6 +11,8 @@ struct Walk {
     bool navCheck=false;
     GammaJourney::State courier;
     GammaJourney::Events events;
+    GammaCourier::Presence presence;
+    bool bodyCheck=false;
     unsigned lastTick=0;
     bool track=false,keyDown=false;
     CObject* actor=nullptr;
@@ -33,9 +36,19 @@ struct Walk {
         if(!actor){
             actor=player;level=g_pGameLevel;
             navCheck=smoke&&strstr(Core.Params,"-gamma_nav");
-            if(navCheck||!smoke){
+            bodyCheck=smoke&&strstr(Core.Params,"-gamma_body");
+            if(navCheck||bodyCheck||!smoke){
                 const bool ready=GammaNavigation::build(base,*path,navigation);
                 lastTick=Device.dwTimeGlobal;
+                if(!navCheck&&ready){
+                    // Leave the shared starting cell free for the player.
+                    for(unsigned i=0;i<60;i++)GammaJourney::step(navigation,courier,player->Position(),events);
+                }
+                if(bodyCheck){
+                    if(!ready||!GammaCourier::corridor(base,navigation))stop("corridor failed");
+                    lastTick=Device.dwTimeGlobal;
+                    return;
+                }
                 if(navCheck){
                     bool resume=!!strstr(Core.Params,"-gamma_resume_journey");
                     if(!ready||!(resume?GammaJourney::resume:GammaJourney::test)(navigation,player->Position()))stop("navigation failed");
@@ -52,6 +65,35 @@ struct Walk {
         ++ticks;
         if(navCheck){if(ticks>=150)stop("navigation ready");return;}
         Fvector p=player->Position();
+        if(bodyCheck){
+            unsigned elapsed=Device.dwTimeGlobal-lastTick;
+            if(!courier.nearby){
+                for(int i=0;i<80&&!courier.nearby;i++)presence.advance(base,navigation,courier,events,p);
+                lastTick=Device.dwTimeGlobal;
+            }else while(elapsed>=GammaJourney::tickMs&&courier.nearby){
+                presence.advance(base,navigation,courier,events,p);
+                lastTick+=GammaJourney::tickMs;
+                elapsed-=GammaJourney::tickMs;
+            }
+            presence.show(navigation,courier,float((Device.dwTimeGlobal-lastTick)%GammaJourney::tickMs)/GammaJourney::tickMs);
+            if(presence.body){
+                Fvector delta;delta.sub(presence.feet,p);
+                const auto& dir=Device.vCameraDirection;
+                float angle=atan2f(dir.z*delta.x-dir.x*delta.z,dir.x*delta.x+dir.z*delta.z);
+                int turn=int(std::clamp(angle*155.f,-85.f,85.f));
+                if(turn)level->IR_OnMouseMove(turn,0);
+                if(ticks==65||(!shots&&courier.delivered&&delta.magnitude()<4)){capture=true;if(courier.delivered)shots++;}
+            }
+            if(ticks>=6000||presence.failed||presence.blocked>=20){
+                bool complete=!presence.failed&&events.delivered==1&&events.departures==1&&events.nearby==1&&
+                    presence.body&&presence.feet.distance_to(p)<1.15f;
+                presence.hide();
+                Msg("* Gamma courier: id %u tick %u created %u retired %u deliveries %u",courier.id,courier.tick,
+                    presence.created,presence.retired,events.delivered);
+                stop(complete?"body ready":"body failed");
+            }
+            return;
+        }
         float s=-p.z;
         const auto& dir=Device.vCameraDirection;
         const auto& cam=Device.vCameraPosition;
@@ -68,8 +110,9 @@ struct Walk {
                 keyDown=held;
                 while(Device.dwTimeGlobal-lastTick>=GammaJourney::tickMs){
                     lastTick+=GammaJourney::tickMs;
-                    GammaJourney::step(navigation,courier,p,events);
+                    presence.advance(base,navigation,courier,events,p);
                 }
+                presence.show(navigation,courier,float(Device.dwTimeGlobal-lastTick)/GammaJourney::tickMs);
                 if(track){
                     Fvector target=GammaJourney::position(navigation,courier);
                     char status[170];
@@ -143,4 +186,11 @@ struct Walk {
     }
 };
 static Walk& walk(){static Walk w;return w;}
+}
+void GammaReleaseCourier(IGame_Level* owner){
+    auto& w=GammaPassWalk::walk();
+    if(w.level!=owner)return;
+    w.presence.hide();
+    if(w.trace)fclose(w.trace);
+    w=GammaPassWalk::Walk{};
 }

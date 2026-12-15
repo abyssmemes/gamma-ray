@@ -24,9 +24,10 @@ static Fvector position(const Route& r,const State& state){
 struct Events {unsigned delivered=0,departures=0,nearby=0;};
 static void step(const Route& r,State& state,const Fvector& observer,Events& events){
     const unsigned size=length(r);
-    if(state.travelMm==2*size)return;
-    ++state.tick;
-    state.travelMm=std::min(2*size,state.travelMm+stepMm);
+    if(state.travelMm<2*size){
+        ++state.tick;
+        state.travelMm=std::min(2*size,state.travelMm+stepMm);
+    }
     if(state.travelMm>=size&&!state.delivered){
         state.delivered=1;++events.delivered;
     }

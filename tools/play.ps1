@@ -12,6 +12,7 @@ param(
     [switch]$Atlas,
     [switch]$Yanov,
     [switch]$NavCheck,
+    [switch]$CourierCheck,
     [switch]$ResumeJourney,
     [switch]$Reverse,
     [switch]$FromBlender,
@@ -27,6 +28,11 @@ param(
 $ErrorActionPreference='Stop'
 if($Jupiter){$Terrain=$true}
 if($ResumeJourney){$NavCheck=$true}
+if($CourierCheck){
+    if($NavCheck -or $Reverse -or $CreateShortcut){throw 'Run -CourierCheck separately from other checks'}
+    $Yanov=$true
+    $Smoke=$true
+}
 if($NavCheck){
     if($Capture -or $Reverse -or $CreateShortcut){throw '-NavCheck runs the simulation without camera controls'}
     $Yanov=$true
@@ -142,6 +148,7 @@ if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
 if($NavCheck){$arguments+=' -gamma_nav'}
+if($CourierCheck){$arguments+=' -gamma_body'}
 if($ResumeJourney){$arguments+=' -gamma_resume_journey'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
@@ -207,7 +214,23 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
-    if($NavCheck){
+    if($CourierCheck){
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
+            Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if(!$log){throw 'Missing fresh courier log'}
+        node "$PSScriptRoot/verify-courier.mjs" $log.FullName
+        if($LASTEXITCODE){throw 'Courier verification failed'}
+        if($Capture){
+            $out="$root/.build/courier"
+            $null=New-Item -ItemType Directory -Force -Path $out
+            $shots=@(Get-ChildItem "$work/mfs_userdata/screenshots" -File -Filter '*_(zaton).jpg' |
+                Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc)
+            if($shots.Count -ne 2){throw "Expected two courier captures, found $($shots.Count)"}
+            Copy-Item -LiteralPath $shots[0].FullName -Destination "$out/outbound.jpg"
+            Copy-Item -LiteralPath $shots[1].FullName -Destination "$out/return.jpg"
+        }
+    }
+    elseif($NavCheck){
         $journey=Get-Item "$work\gamma-journey.csv"
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
