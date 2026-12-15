@@ -1,7 +1,7 @@
 // Design test for stage 6. Unitless authoring weights, not a GPU particle system.
 import {pathToFileURL} from 'node:url';
 import {readFileSync} from 'node:fs';
-import {levels,cuts} from '../tools/seam.mjs';
+import {levels,cuts,gallery as volume} from '../tools/seam.mjs';
 const sat=x=>Math.min(1,Math.max(0,x));
 function smooth(a,b,x){
   const t=sat((x-a)/(b-a));
@@ -22,11 +22,11 @@ export function air({interior=0,shelter=0,dustSource=0,foliage=0,bloom=0,
     wind:wind.map(x=>x*(1-.94*interior)*(1-.55*shelter))};
 }
 
-// Approximate volume used only to validate the two captured camera paths.
-// Actual SDK volumes and shadow visibility will replace these authoring inputs.
+// Shared GRV1 geometry, artistic falloff inside the two doorways.
 export function gallery(s,u,y){
-  const under=s>=cuts[0]&&s<cuts.at(-1)&&Math.abs(u)<4.5&&y>=levels[0]&&y<levels[1]-.38;
-  const room=under?smooth(2,5,s)*(1-smooth(8,11,s))*.65:0;
+  const under=s>=cuts[0]&&s<cuts.at(-1)&&Math.abs(u)<4.5&&y>=levels[0]&&y<volume.ceiling;
+  const room=under&&Math.abs(u)<volume.width?
+    smooth(volume.start,volume.start+1,s)*(1-smooth(volume.end-1,volume.end,s))*.65:0;
   return {interior:room,shelter:+under,dustSource:.8,foliage:0,bloom:0};
 }
 
@@ -35,9 +35,12 @@ export function sampleRoute(file){
   const fields=header.split(',');
   const samples=lines.map(line=>{
     const values=line.split(',').map(Number);
-    const [s,u,y]=['s','lateral','cameraY'].map(k=>values[fields.indexOf(k)]);
+    const [s,u,y]=['cameraS','cameraU','cameraY'].map(k=>values[fields.indexOf(k)]);
     if(![s,u,y].every(Number.isFinite))throw Error('Missing camera coordinates');
-    return air({...gallery(s,u,y),light:.9,transmission:.85,humidity:.35,wind:[1,0]});
+    const profile=gallery(s,u,y);
+    if(profile.interior>0 && values[fields.indexOf('cameraSector')]!==values[fields.indexOf('interior')])
+      throw Error('Dust source outside the R4 room');
+    return air({...profile,light:.9,transmission:.85,humidity:.35,wind:[1,0]});
   });
   if(!samples.length)throw Error('Empty camera route');
   return {frames:samples.length,peakDust:Math.max(...samples.map(p=>p.dust)),

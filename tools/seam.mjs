@@ -4,7 +4,20 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 export const cuts=[-4,4,9,16];
 export const levels=[20.55,24.2];
-export const toWorld=([x,y,s])=>[255.703-.96*x-.28*s,y,549+.28*x-.96*s].map(Math.fround);
+export const gallery={origin:[255.703,549],forward:[-.28,-.96],width:3.5,
+  start:cuts[1],end:cuts[2],floor:levels[0],ceiling:levels[1]-.38,
+  windowStart:cuts[1]+.95,windowEnd:cuts[2]-.95,sill:levels[0]+.95,lintel:levels[0]+2.35};
+export function toWorld([x,y,s]){
+  const {origin:[a,b],forward:[dx,dz]}=gallery;
+  return [a+dz*x+dx*s,y,b-dx*x+dz*s].map(Math.fround);
+}
+export function roomText(r=gallery){
+  const fields=[...r.origin,...r.forward,r.width,r.start,r.end,r.floor,r.ceiling,r.windowStart,r.windowEnd,r.sill,r.lintel];
+  if(fields.length!==13||!fields.every(Number.isFinite)||Math.abs(Math.hypot(...r.forward)-1)>1e-6||
+     !(r.width>0&&r.start<r.windowStart&&r.windowStart<r.windowEnd&&r.windowEnd<r.end&&
+       r.floor<r.sill&&r.sill<r.lintel&&r.lintel<r.ceiling))throw Error('Invalid room or window bounds');
+  return 'GRV1 '+fields.join(' ')+'\n';
+}
 export const colors=['545653','847c6d','763f2c','d59943','394340','a4a28a'];
 export function mesh(index){
   const a=cuts[index], b=cuts[index+1], [floor,top]=levels;
@@ -35,9 +48,11 @@ export function mesh(index){
     }
     // A covered gallery with a pair of openings in the side walls.
     if(index===1){
-      for(const [l,r] of [[a,a+.95],[b-.95,b]])block(...pair(3.5,4.4),floor,top-.75,l,r,1);
-      block(...pair(3.5,4.4),floor,floor+.95,a+.95,b-.95,1);
-      block(...pair(3.5,4.4),floor+2.35,top-.75,a+.95,b-.95,1);
+      const {width,windowStart:l,windowEnd:r,sill,lintel,ceiling}=gallery;
+      for(const [start,end] of [[a,l],[r,b]])block(...pair(width,4.4),floor,top-.75,start,end,1);
+      block(...pair(width,4.4),floor,sill,l,r,1);
+      block(...pair(width,4.4),lintel,top-.75,l,r,1);
+      block(...pair(width,3.67),top-.75,ceiling,a,b,1);
     }else{
       block(...pair(3.62,4.3),floor-2,top-.75,a+.5,a+1.2,1);
       block(...pair(3.62,4.3),floor-2,top-.75,b-1.2,b-.5,1);
@@ -56,6 +71,7 @@ export function encode(index,{vertices,faces}){
 }
 export function build(dir,exportDir){
   mkdirSync(dir,{recursive:true});
+  writeFileSync(join(dir,'gamma-gallery.grv'),roomText());
   const obj=['mtllib Crossing.mtl'],mtl=[];
   colors.forEach((hex,i)=>mtl.push('newmtl surface'+i,'Kd '+hex.match(/../g).map(x=>parseInt(x,16)/255).join(' ')));
   let offset=1;

@@ -68,13 +68,12 @@ if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
 }
 if($Seam){
     $NewGame=$true
+    node "$PSScriptRoot/seam.mjs" $work "$root/.build/bridge"
+    if($LASTEXITCODE){throw 'Bridge generation failed'}
     if($FromBlender){
         foreach($i in 0..2){
             if(!(Test-Path "$work/gamma-custom-$i.grp")){throw 'Export the scene first with tools/bridge.ps1 -Export'}
         }
-    }else{
-        node "$PSScriptRoot/seam.mjs" $work "$root/.build/bridge"
-        if($LASTEXITCODE){throw 'Bridge generation failed'}
     }
 }
 if($Road){

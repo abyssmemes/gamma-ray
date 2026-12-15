@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mesh,encode,cuts,toWorld,levels,colors} from './seam.mjs';
-import {verifySeam} from './verify-seam.mjs';
+import {mesh,encode,cuts,toWorld,levels,colors,roomText,gallery} from './seam.mjs';
+import {verifySeam,headerLine} from './verify-seam.mjs';
 
 test('Three GRP2 packages are deterministic and all indexed faces have area',()=>{
   for(let i=0;i<3;i++){
@@ -36,18 +36,31 @@ test('Both levels meet exactly at both boundaries, without a vertical cap inside
   }
 });
 
-function trace(change=()=>{}){
-  const rows=['tick,actor,x,y,z,s,lateral,cameraY,package,surface,ceiling,boxMask,visible,sector,draws,occlusion'];
+function trace(change=()=>{},lower=false){
+  const rows=[headerLine];
   for(let i=0;i<=110;i++){
     const s=i/10,[x,y,z]=toWorld([0,24.2,s]);
     const p=s<4?0:s<9?1:2;
     const box=Math.abs(s-4)<.4?3:Math.abs(s-9)<.4?6:1<<p;
-    const row=[i,0,x,y,z,s,0,25.8,p,24.2,-100,box,7,115,i+1,1];
+    const sector=lower&&p===1?118:115;
+    const view=!lower?9:i<=40?27:i<=90?39:9;
+    const row=[i,0,x,lower?20.55:y,z,s,0,lower?22:25.8,p,lower?20.55:24.2,lower?23.82:-100,box,7,sector,i+1,1,s,0,sector,115,118,view,15];
     change(row,i);
     rows.push(row.join(','));
   }
   return rows.join('\n');
 }
+test('An occupied room needs an independent camera sector and a visible exit',()=>{
+  assert.deepEqual(verifySeam(trace(undefined,true),'Gallery').sectors,[115,118,115]);
+  for(const [column,value] of [[13,115],[18,115],[20,115],[21,9],[21,6],[22,11]]){
+    assert.throws(()=>verifySeam(trace((r,i)=>{if(i===55)r[column]=value;},true),'Gallery'));
+  }
+});
+test('Invalid portal dimensions and skewed axes stop compilation',()=>{
+  assert.ok(roomText().startsWith('GRV1 '));
+  for(const edit of [{width:0},{windowStart:2},{windowEnd:10},{sill:19},{lintel:25},{forward:[1,1]}])
+    assert.throws(()=>roomText({...gallery,...edit}));
+});
 test('Acceptance rejects holes, wrong floors, missing visibility, sector changes and unrendered geometry',()=>{
   assert.equal(verifySeam(trace(),'Bridge').frames,111);
   for(const [column,value] of [[1,99],[3,19],[7,22],[8,0],[9,20.55],[10,23.82],[11,0],[13,42],[15,0]]){

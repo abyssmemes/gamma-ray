@@ -39,16 +39,71 @@ put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
 put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
 put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
+put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
+put('../xrSound/GammaOcclusion.h',readFileSync('engine/GammaOcclusion.h'));
+put('../xrSound/GammaOcclusion.inl',readFileSync('engine/GammaOcclusion.inl'));
+patch('../xrSound/SoundRender_Emitter.cpp',[
+  [/memset\(occluder, 0, sizeof\(Fvector\)\);/,()=>'memset(occluder, 0, sizeof(occluder));']
+]);
+patch('../xrSound/SoundRender_Core_Processor.cpp',[
+  [/#include "SoundRender_Source.h"/,s=>s+'\n#include "GammaOcclusion.inl"'],
+  [/range = dir\.magnitude\s*\(\);\s*dir\.div\s*\(range\);\s*if \(0 != geom_MODEL\)/,s=>
+    s.replace('dir.div','if(range<=EPS)return occ_value;\n\tdir.div')],
+  [/bool bNeedFullTest = true;[\s\S]*?if \(0 != geom_SOM\)/,()=>
+    'if(GammaAudio::obstruction(geom_DB,geom_MODEL,base,dir,range,occ)!=GammaAudio::Hit::Clear)\n'+
+    '            occ_value=psSoundOcclusionScale;\n        if (0 != geom_SOM)']
+]);
+patch('../xrCDB/xr_area_raypick.cpp',[
+  [/CDB::TRI&\s+T\s*=\s*Static\.get_tris\(\) \[ R->id \];[\s\S]*?cache->verts\[2\]\.set\s*\(V\[T\.verts\[2\]\]\);/,
+    ()=>'for(int i=0;i<3;i++)cache->verts[i]=R->verts[i];']
+]);
+patch('../xrPhysics/PHSimpleCharacter.cpp',[
+  [/#include "CalculateTriangle.h"/,s=>s+'\n#include "../xrCDB/GammaSpatial.h"'],
+  [/CalculateInitTriangle\( inl_ph_world\(\)\.ObjectSpace\(\)\.GetStaticTris\(\)\+tri_id,[^\n]+\n\s*Fvector\* verts=inl_ph_world\(\)\.ObjectSpace\(\)\.GetStaticVerts\(\);/,()=>
+    'auto face=GammaSpatial::resolve(inl_ph_world().ObjectSpace().GetStaticModel(),tri_id);\n'+
+    '    if(!face.model)return false;\n    const Fvector* verts=face.vertices();\n'+
+    '    CalculateInitTriangle(face.triangle(),tri,verts);'],
+  [/CDB::TRI\s*\* tri\s*= inl_ph_world\(\)\.ObjectSpace\(\)\.GetStaticTris\( \) \+ R\.element;/,()=>
+    'auto face=GammaSpatial::resolve(inl_ph_world().ObjectSpace().GetStaticModel(),R.element);\n'+
+    '        if(!face.model)return false;\n        CDB::TRI* tri=face.triangle();']
+]);
 const r4='../Layers/xrRenderPC_R4/';
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
+put(r4+'GammaPortals.inl',readFileSync('engine/GammaPortals.inl'));
 put(r4+'GammaBridge.inc',Buffer.from('R"gr(\n'+readFileSync('engine/GammaBridge.hlsl','utf8')+'\n)gr"\n'));
 patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../../xrEngine/IGame_Level.h"\n#include "GammaDraw.inl"'],
   [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
 ]);
 patch(r4+'r4_loader.cpp',[
+  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"'],
+  [/void CRender::LoadSectors\(IReader\* fs\)\s*\{/,s=>s+
+    '\n    auto* gammaBase=g_pGameLevel->ObjectSpace.GetStaticModel();'+
+    '\n    const bool gammaRoom=GammaSpatial::room(gammaBase)!=nullptr;'],
+  [/xr_new<CSector>\s*\(\)/,s=>'gammaRoom ? xr_new<GammaPortals::Sector>() : '+s],
+  [/const bool use_cache = /,s=>s+'!gammaRoom && '],
+  [/if \(do_rebuild\)\s*\{\s*if \(CL.getTS\(\) < 2\)/,s=>
+    'if(gammaRoom) GammaPortals::install(*this, CL, gammaBase);\n\t\t'+s],
   [/void CRender::level_Unload\(\)\s*\{/,s=>s+'\n    extern void GammaReleaseBridge(); GammaReleaseBridge();']
+]);
+patch(r4+'r2_sector_detect.cpp',[
+  [/#include "r4.h"/,s=>s+'\n#include "../../xrCDB/GammaSpatial.h"'],
+  [/IRender_Sector\* CRender::detectSector\(const Fvector& P\)\s*\{/,s=>s+
+    '\n    if(g_pGameLevel){'+
+    '\n        auto* room=GammaSpatial::room(g_pGameLevel->ObjectSpace.GetStaticModel());'+
+    '\n        if(room && room->inside>=0 && room->contains(P))return getSector(room->inside);'+
+    '\n    }'],
+  [/CDB::TRI\*\s*pTri\s*= g_pGameLevel->ObjectSpace.GetStaticTris\(\)\+ID;/,()=>
+    'auto face=GammaSpatial::resolve(g_pGameLevel->ObjectSpace.GetStaticModel(),ID);\n'+
+    '        if(!face.model)return nullptr;\n        auto* pTri=face.triangle();'],
+  [/return getSector\(pTri->sector\);/,s=>
+    'auto* room=GammaSpatial::room(g_pGameLevel->ObjectSpace.GetStaticModel());'+
+    '\n        if(room && int(pTri->sector)==room->inside && !room->contains(P))return getSector(room->outside);\n        '+s]
+]);
+patch(r4+'r4_R_render.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaPortals {void observe(CRender&);}'],
+  [/CPortalTraverser::VQ_FADE\s*\);/,s=>s+'\n        if(phase==PHASE_NORMAL)GammaPortals::observe(*this);']
 ]);
 const spatialHeader=[/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.h"'];
 patch('../xrCDB/xr_area.cpp',[

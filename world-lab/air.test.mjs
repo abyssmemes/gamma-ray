@@ -27,6 +27,8 @@ test('Deck and gallery share XZ, materials stay independent across package bound
   assert.ok(air(gallery(6,0,22)).dust>0);
   assert.equal(air(gallery(6,0,25.8)).dust,0);
   assert.equal(air(gallery(6,0,25.8)).pollen,0);
+  assert.equal(air(gallery(6,3.8,22)).dust,0);
+  assert.equal(air(gallery(3.9,0,22)).dust,0);
   for(const s of cuts.slice(1,-1)){
     const before=air(gallery(s-.001,0,22)),after=air(gallery(s+.001,0,22));
     assert.ok(Math.abs(before.dust-after.dust)<.001);
