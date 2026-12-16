@@ -36,6 +36,7 @@ function patch(name,edits) {
   put(name,Buffer.from(src,'latin1'));
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
+put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
 put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
@@ -311,9 +312,23 @@ patch('Rain.cpp',['snd_Wind','snd_Ambient','snd_RainOnMask'].map(sound=>[
   calls=>'if ('+sound+'._feedback()) {\n                '+calls+'\n            }'
 ]));
 patch('device.cpp',[
+  [/void CRenderDevice::SecondaryThreadProc\(void\* context\)/,s=>'#include "GammaThreadTrace.inl"\n'+s],
+  [/for \(u32 pit = 0; pit < device.seqParallel.size\(\); pit\+\+\)/,()=>
+    'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().receive(unsigned(device.seqParallel.size()));\n'+
+    '        u32 pit=0;\n        for (; pit < device.seqParallel.size(); pit++)'],
+  [/device\.seqParallel\[pit\]\(\);/,s=>'{\n'+
+    '            const auto before=GammaThreadTrace::enabled()?GammaThreadTrace::stamp():0;\n'+
+    '            '+s+'\n            if(before)GammaThreadTrace::trace().job(pit,GammaThreadTrace::stamp()-before);\n        }'],
+  [/device.seqParallel.clear\(\);/,s=>
+    'if(GammaThreadTrace::enabled()){auto& t=GammaThreadTrace::trace();t.parallelEnd=GammaThreadTrace::stamp();t.executed=pit;}\n        '+s],
+  [/device.seqFrameMT.Process\(rp_Frame\);/,s=>s+'\n        if(GammaThreadTrace::enabled())GammaThreadTrace::trace().finish=GammaThreadTrace::stamp();'],
+  [/syncProcessFrame\.Set\(\);/,s=>'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().send();\n            '+s],
   [/m_pRender->End\(\);/,s=>'extern void GammaCaptureSeam(); GammaCaptureSeam();\n    '+s],
   [/void CRenderDevice::on_idle\s*\(\)/,s=>'#include "GammaWorld.inl"\n\n'+s],
-  [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s+'\n    GammaWorld::onFrame(gammaSmoke);'],
+  [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s+
+    '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldStart=GammaThreadTrace::stamp();'+
+    '\n    GammaWorld::onFrame(gammaSmoke);'+
+    '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldEnd=GammaThreadTrace::stamp();'],
   [/if \(psDeviceFlags.test\(rsConstantFPS\)\)/,()=> 'if (psDeviceFlags.test(rsConstantFPS)||(strstr(Core.Params,"-gamma_yanov")&&strstr(Core.Params,"-gamma_smoke")))'],
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>
     'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !strstr(Core.Params, "-gamma_smoke"))'],
@@ -322,7 +337,9 @@ patch('device.cpp',[
     '    static const bool gammaTrace = gammaSmoke || strstr(Core.Params, "-gamma_trace") != nullptr;\n'+
     '    if (gammaSmoke) b_is_Active = TRUE;\n'+
     '    extern void GammaBeginFrame();\n    if (gammaTrace) GammaBeginFrame();'],
-  [/syncFrameDone\.Wait\(\);[^\r\n]*/,s=>s+'\n'+
+  [/syncFrameDone\.Wait\(\);[^\r\n]*/,s=>
+    'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().wait=GammaThreadTrace::stamp();\n    '+s+'\n'+
+    '    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().end(dwFrame);\n'+
     '    if (gammaTrace) {\n'+
     '        extern void GammaEndFrame(unsigned,const char*,unsigned,int,bool);\n'+
     '        const bool ready = g_pGameLevel && g_pGameLevel->bReady;\n'+

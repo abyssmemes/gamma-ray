@@ -19,6 +19,7 @@ param(
     [switch]$WorldReject,
     [switch]$GateSave,
     [switch]$GateResume,
+    [switch]$ThreadProbe,
     [switch]$ResidentsCheck,
     [switch]$ContactCheck,
     [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$')][string]$LoadSlot,
@@ -35,6 +36,12 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
+if($ThreadProbe){
+    if($Capture){throw 'Run -ThreadProbe without screenshots'}
+    $Yanov=$true
+    $Reverse=$true
+    $Smoke=$true
+}
 if($Jupiter){$Terrain=$true}
 if($ResumeJourney){$NavCheck=$true}
 $worldRuns=@($WorldSave,$WorldResume,$WorldReturn,$WorldReject,$ResidentsCheck,$ContactCheck,$GateSave,$GateResume).Where({$_.IsPresent}).Count
@@ -167,6 +174,7 @@ if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
+if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($NavCheck){$arguments+=' -gamma_nav'}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
@@ -381,6 +389,12 @@ if($Smoke){
         $mode=if($Reverse){'Reverse'}else{'Forward'}
         node "$PSScriptRoot/verify-pass.mjs" $pass.FullName $log.FullName $trace.FullName "$work/yanov.route" $mode
         if($LASTEXITCODE){throw 'Yanov walk failed'}
+        if($ThreadProbe){
+            $profile=Get-Item "$work/gamma-threads.csv"
+            if($profile.LastWriteTimeUtc -lt $started){throw 'Missing fresh thread trace'}
+            node "$PSScriptRoot/thread-report.mjs" $profile.FullName $trace.FullName $pass.FullName "$work/thread-report.json"
+            if($LASTEXITCODE){throw 'Incomplete thread or memory trace'}
+        }
         if($Reverse){
             node "$PSScriptRoot/verify-residents.mjs" $log.FullName
             if($LASTEXITCODE){throw 'Yanov resident round trip failed'}
