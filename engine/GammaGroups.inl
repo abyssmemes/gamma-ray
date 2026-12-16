@@ -56,7 +56,7 @@ static Instance makeInstance(const Entry& e,const Placement& t){
     const Vec h=(e.hi+e.lo*(-1.f))*.5f;
     const float a=std::abs(t.c),b=std::abs(t.s);
     // Match swayingPosition, including the vertical arc of the tip.
-    const Vec radius{a*h.x+b*h.z+.41f,scale*h.y+.11f,b*h.x+a*h.z+.41f};
+    const Vec radius{a*h.x+b*h.z+.80f,scale*h.y+.26f,b*h.x+a*h.z+.80f};
     return {t.origin,scale,t.c,t.s,0,0,center,0,radius,0};
 }
 template<class Fn> void visit(const Region& group,int level,Fn fn){

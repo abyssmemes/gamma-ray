@@ -210,7 +210,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float);
+    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+48;
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     GammaMemory::Owner owner{budget,1};
@@ -407,7 +407,7 @@ struct Renderer {
         prepare(cam,view,cull);
         scene.streamTextures(device.Get(),context.Get(),view,!swap,lists);
         context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
-        weather.begin(context.Get(),view,stream,scene,heights.Get(),indices,
+        weather.begin(context.Get(),view,constants.Get(),!cam.fly,stream,scene,heights.Get(),indices,
             stream.changes+scene.uploads+scene.drops+scene.sceneVersion);
         if(scene.textures.wind&&weather.data.climate.w>0){
             scene.needsDispatch=true;
@@ -733,6 +733,52 @@ static void inspectMeter(Renderer& r){
     check(dark>0&&dark<.1f&&bright<0&&bright>-.2f,"exposure adaptation");
     check(sample(.004f,false)==0,"manual exposure reset");
 }
+// Probe the real UAV without rendering an entire scene for each spring step.
+static void inspectGrass(Renderer& r){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth=Weather::grassBytes;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> staging;
+    dx(r.device->CreateBuffer(&desc,nullptr,&staging));
+    auto displacement=[&](){
+        ctx->CopyResource(staging.Get(),w.grass.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        dx(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped));
+        // World position (-73.75, -780), one cell to the right of the feet.
+        constexpr UINT probeIndex=((-295)&63)+64*((-3120)&63);
+        float amount=static_cast<float*>(mapped.pData)[probeIndex*8+2];
+        ctx->Unmap(staging.Get(),0);
+        return amount;
+    };
+    Camera actor;
+    actor.x=-74;actor.z=-780;actor.y=1.78f;actor.yaw=1.5707963f;
+    auto step=[&](int tick,bool walk){
+        auto v=actor.view(tick/30.f,1.78f,0,0);
+        ctx->UpdateSubresource(r.constants.Get(),0,nullptr,&v,0,0);
+        w.data.climate.w=2;w.data.clock.x=1.f/30;
+        w.updateGrass(ctx,v,r.constants.Get(),true,walk);
+    };
+    for(int i=0;i<12;++i)step(i,true);
+    float held=displacement();
+    check(held>.5f&&held<.65f,"grass contact");
+    step(11,true);
+    check(displacement()==held,"duplicate grass step");
+    actor.x+=4;
+    step(12,false);
+    check(displacement()>.4f,"grass trail behind camera");
+    actor.yaw=-actor.yaw;
+    step(13,false);
+    check(displacement()>.3f,"grass turn");
+    for(int i=14;i<67;++i)step(i,false);
+    check(std::abs(displacement())<.002f,"grass recovery");
+    actor.x=-74;
+    step(67,true);
+    check(displacement()>.05f,"grass re-entry");
+    actor.x+=16;
+    step(68,false);
+    check(displacement()==0,"grass window alias");
+}
 static void inspectAir(Renderer& r){
     auto& w=r.weather;
     auto ctx=r.context.Get();
@@ -770,6 +816,10 @@ static void inspectAir(Renderer& r){
         read(w.disjoint.Get(),&result,sizeof result);
         UINT64 stamps[6]{};
         for(int i=0;i<6;++i)read(w.timing[i].Get(),&stamps[i],sizeof(UINT64));
+        UINT64 grassEnd=0;
+        read(w.grassEnd.Get(),&grassEnd,sizeof grassEnd);
+        double grassMs=result.Disjoint||!result.Frequency?-1.:1000.*(grassEnd-stamps[0])/result.Frequency;
+        stamps[0]=grassEnd;
         auto ms=[&](int i){return result.Disjoint||!result.Frequency?-1.:1000.*(stamps[i+1]-stamps[i])/result.Frequency;};
         std::string file=std::string("horizon-")+names[k]+".bmp";
         r.snapshot(file.c_str());
@@ -797,9 +847,9 @@ static void inspectAir(Renderer& r){
             check(moved,"air impulse");
         }
         char row[600];
-        sprintf_s(row,"%s{\"name\":\"%s\",\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
+        sprintf_s(row,"%s{\"name\":\"%s\",\"grassMs\":%.4f,\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
             "\"particleMs\":%.4f,\"outputMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
-            json.back()=='['?"":",",names[k],ms(0),ms(1),ms(2),ms(3),ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
+            json.back()=='['?"":",",names[k],grassMs,ms(0),ms(1),ms(2),ms(3),ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
         json+=row;
         if(k==0){
             // Keep the initial measurement. Report subsequent GPU frame times
@@ -837,6 +887,7 @@ static void inspectAir(Renderer& r){
         }
     }
     inspectMeter(r);
+    inspectGrass(r);
     check(!fopen_s(&f,"weather.json","wb"),"weather report");
     fprintf(f,"%s]}\n",json.c_str());check(!fclose(f),"weather report flush");
 }
@@ -903,7 +954,8 @@ static int run(bool probe,bool airTest,bool film){
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&argc>=2,"expected Horizon arguments");
-        if(film&&argc>2&&wcscmp(args[argc-1],L"--still")==0){
+        r.weather.contactDemo=film&&argc>2&&wcscmp(args[argc-1],L"--contact")==0;
+        if(r.weather.contactDemo||(film&&argc>2&&wcscmp(args[argc-1],L"--still")==0)){
             stationary=true;--argc;
         }
         // Optional capture pose, in metres and degrees. Validate before streaming.

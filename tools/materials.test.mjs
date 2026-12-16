@@ -53,6 +53,27 @@ test('porosity is a material flag and does not allocate another texture plane',t
   assert.equal(b.readUInt32LE(pos+8),512|1|4);
   assert.equal(b.length-pos-32,3*8);
 });
+test('GRM3 grass packs per-stem pivots in local centimetres and reserves zero for unmarked meshes',t=>{
+  const {pack,out,write,obj}=setup(t);
+  write('source.json',JSON.stringify({version:3,objects:[{mesh:'wall.obj',position:[4,0,2],yaw:45,scale:2,proxy:false}]}));
+  const plant='newmtl brick\nmap_Kd base.png\ngr_grass 1\n';
+  const face='f 1/1 2/2 3/3\n';
+  write('wall.mtl',plant);
+  assert.throws(pack,/requires gr_wind/);
+  write('wall.mtl',plant+'gr_wind 1\ngr_canopy 1');
+  assert.throws(pack,/without gr_canopy/);
+  write('wall.mtl',plant+'gr_wind 1');
+  write('wall.obj',obj+'#gr_root 1.28 0\n'+face);
+  assert.throws(pack,/root X Z/);
+  write('wall.obj',obj+'#gr_root -.29 .16\n'+face+'#gr_root 0 -1.27\n'+face+'#gr_root\n'+face);
+  pack();
+  const data=readFileSync(out),base=16+36+36+24;
+  for(let i=0;i<9;i++){
+    const start=base+i*32;
+    assert.deepEqual([data[start+15],data[start+19]],[[99,112],[128,255],[0,0]][Math.floor(i/3)]);
+  }
+  assert.equal(data.readUInt32LE(base+9*32+4+8),1024|128|1);
+});
 test('bad UV, damaged PNG and inconsistent resolutions do not leave a partial GRM',t=>{
   const {pack,out,write,base,obj}=setup(t);
   const bad=Buffer.from(base);bad[bad.length-1]^=1;

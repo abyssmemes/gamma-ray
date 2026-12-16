@@ -8,6 +8,81 @@ float3 rotatePlacement(float3 p,PlacementInput t){
     float2 r=t.rotation;
     return float3(r.x*p.x+r.y*p.z,t.originScale.w*p.y,r.x*p.z-r.y*p.x);
 }
+// Two damped springs per 25 cm patch. Each thread owns its wrapped cell,
+// including when the window moves. No neighbour reads until the VS pass.
+struct GrassState {float4 pose;float4 velocity;}; // wind XY, contact ZW
+RWStructuredBuffer<GrassState> grassWrite:register(u0);
+StructuredBuffer<GrassState> grassRead:register(t18);
+uint grassIndex(int2 cell){return (cell.x&63)+64*(cell.y&63);}
+float marginOutsideView(float2 d){
+    // Horizontal frustum widened for the vertical span of the plants.
+    float z=dot(d,forwardAxis.xz)+abs(forwardAxis.y)*2.5;
+    return max(-z,abs(dot(d,rightAxis.xz))-rightAxis.w*max(0,z));
+}
+float2 windBend(float2 p,bool woody){
+    float phase=dot(p,float2(.81,1.43));
+    float delay=(woody?.48:.07)+.055*sin(phase);
+    float2 movement=movingWind(float3(p.x,0,p.y),camera.w-delay);
+    float2 flutter=float2(sin(phase*2+camera.w*4.1),cos(phase*1.73-camera.w*3.55));
+    movement+=flutter*(woody?.16:.37)*breeze.w*saturate(length(breeze.xy));
+    return movement*((woody?.38:.32)/sqrt(6.25+dot(movement,movement)));
+}
+[numthreads(8,8,1)]
+void grassCS(uint3 id:SV_DispatchThreadID){
+    int2 cell=int2(floor(camera.xy*4))+int2(id.xy)-32;
+    int2 old=cell-int2(grassGrid.xy);
+    uint address=grassIndex(cell);
+    bool fresh=grassGrid.z>0||any(old< -32)||any(old>=32);
+    GrassState s=(GrassState)0;
+    if(!fresh)s=grassWrite[address];
+    float2 p=cell*.25,d=p-camera.xy;
+    float r2=dot(d,d);
+    bool nearView=r2<7.5*7.5&&(r2<3*3||marginOutsideView(d)<2.5);
+    float2 delta=p-grassBody.xz;
+    bool recovering=dot(s.pose.zw,s.pose.zw)+.01*dot(s.velocity.zw,s.velocity.zw)>1e-7;
+    if(!nearView){
+        s.pose.xy=0;s.velocity.xy=float2(1000,0); // initialise from wind on re-entry
+        if(!recovering){s.pose.zw=0;s.velocity.zw=0;grassWrite[address]=s;return;}
+    }
+    float2 wind=0;
+    if(nearView){
+        wind=windBend(p,false);
+        if(fresh||s.velocity.x>999){s.pose.xy=wind;s.velocity.xy=0;}
+    }
+    float dt=clockAir.x*.25;
+    float2 travel=grassTravel.xy;
+    float2 direction=travel/max(.001,length(travel));
+    float moving=saturate(length(travel)/max(.001,clockAir.x));
+    [unroll]for(int i=0;i<4;++i){
+        if(nearView){
+            s.velocity.xy+=dt*(64*(wind-s.pose.xy)-9*s.velocity.xy);
+            s.pose.xy+=dt*s.velocity.xy;
+        }
+        if(recovering||dot(delta,delta)<6){
+            // Sweep the moving body. Release behind the heel instead of
+            // reversing the stalk as soon as the centre passes over it.
+            float2 gap=delta+travel*(.75-.25*i);
+            float radius=length(gap);
+            bool touching=radius<grassBody.w&&dot(gap,direction)>lerp(-1.,-.08,moving);
+            float2 push=0;
+            if(touching){
+                float2 outward=gap+direction*(.18*moving);
+                push=.62*(1-smoothstep(.16,grassBody.w,radius))*outward/max(.08,length(outward));
+            }
+            float k=touching?26:8;
+            s.velocity.zw+=dt*(k*k*(push-s.pose.zw)-(touching?40:8)*s.velocity.zw);
+            s.pose.zw+=dt*s.velocity.zw;
+        }
+    }
+    grassWrite[address]=s;
+}
+float4 sampleGrass(float2 p){
+    int2 c=int2(floor(p*4));
+    float2 f=frac(p*4);
+    float4 a=lerp(grassRead[grassIndex(c)].pose,grassRead[grassIndex(c+int2(1,0))].pose,f.x);
+    float4 b=lerp(grassRead[grassIndex(c+int2(0,1))].pose,grassRead[grassIndex(c+1)].pose,f.x);
+    return lerp(a,b,f.y);
+}
 float3 swayingPosition(Building v,PlacementInput t,out float2 tilt){
     float3 world=rotatePlacement(v.position,t)+t.originScale.xyz;
     tilt=0;
@@ -18,17 +93,38 @@ float3 swayingPosition(Building v,PlacementInput t,out float2 tilt){
         float span=woody?5.2:1.78;
         float f=saturate((h-start)/span);
         float flex=f*f*(3-2*f);
-        float phase=dot(world.xz,float2(.81,1.43));
-        float delay=(woody?.48:.07)+.055*sin(phase);
-        float2 movement=movingWind(world,camera.w-delay);
-        float2 flutter=float2(sin(phase*2+camera.w*4.1),cos(phase*1.73-camera.w*3.55));
-        movement+=flutter*(woody?.16:.37)*breeze.w*saturate(length(breeze.xy));
-        float2 bend=movement*((woody?.38:.32)/sqrt(6.25+dot(movement,movement)));
+        float slope=6*f*(1-f)/span;
+        float2 bend=windBend(world.xz,woody);
+        [branch]if(response.w>0&&grassGrid.w>0){
+            float2 root=world.xz;
+            if(v.normal.w>0){
+                float2 pivot=(float2(v.normal.w,v.color.a)*255-128)*.01;
+                root=t.originScale.xz+rotatePlacement(float3(pivot.x,0,pivot.y),t).xz;
+            }
+            float2 d=root-camera.xy;
+            float range=length(d);
+            float weight=(1-smoothstep(4.5,7,range))*
+                (1-smoothstep(1,1.9,marginOutsideView(d))*smoothstep(1.6,2.5,range));
+            [branch]if(weight>0){
+                float4 state=sampleGrass(root);
+                float level=1-smoothstep(.4,1.1,abs(t.originScale.y-grassBody.y));
+                float2 contact=state.zw*level;
+                // Loaded shoots lean from the base and retain a sloping tip.
+                float load=weight*smoothstep(.015,.32,length(contact));
+                float gain=rcp(1+.44*h);
+                flex=lerp(flex,min(1.22,h*gain),load);
+                slope=lerp(slope,h*gain<1.22?gain*gain:0,load);
+                float2 target=state.xy*(1-saturate(length(contact)*1.55))+contact;
+                target*=min(1,.64*rsqrt(max(.0001,dot(target,target))));
+                bend=lerp(bend,target,weight);
+            }
+        }
         world.xz+=bend*flex;
         // Lower the tip as the stalk bends and rotate the shading normal
         // with the local slope. The foot remains fixed even in strong wind.
-        world.y-=dot(bend,bend)*flex*flex/(2*max(.65,h));
-        tilt=bend*(6*f*(1-f)/span);
+        float horizontal2=dot(bend,bend)*flex*flex;
+        world.y-=horizontal2/max(.01,h+sqrt(max(0,h*h-horizontal2)));
+        tilt=bend*slope;
     }
     return world-camera.xzy;
 }

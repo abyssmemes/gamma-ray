@@ -5,12 +5,13 @@ import {existsSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {once} from 'node:events';
 
-if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark|--light] [--still]');
+if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark|--light|--contact] [--still]');
 const root=resolve(process.argv[2]);
 const exe=resolve('.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe');
 const poses=new Map([
   ['--bark',['Bark','-75.2','1.78','-778.25','-33','5','34']],
   ['--detail',['Foliage','-72.54','1.78','-779.1','39','-4','39']],
+  ['--contact',['Contact','-72.54','1.78','-779.1','39','-4','39']],
   ['--light',['Light','-74','1.78','-780','-21','2','39']]
 ]);
 const args=process.argv.slice(3);
@@ -20,7 +21,8 @@ if(selected.length>1)throw Error('Choose one camera per take');
 if(args.some(a=>a.startsWith('--')&&a!=='--still'&&!poses.has(a)))throw Error('Unknown camera option');
 const [name,...pose]=poses.get(selected[0])??['Marsh'];
 const view=pose.length?['--view',...pose]:[];
-if(still)view.push('--still');
+if(name==='Contact')view.push('--contact');
+else if(still)view.push('--still');
 const ffmpeg=resolve(args.find(a=>!a.startsWith('--'))??'.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');
 const files=['terrain/basin.grh','scenes/marsh.grm','environment.grw'].map(name=>join(root,name));
 const dest=join(root,name+(still?'-fixed':'')+'.mp4');

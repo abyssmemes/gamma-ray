@@ -75,6 +75,9 @@ cbuffer Weather : register(b3){
     float4 water;    // horizon strength, storm cover, low fog, ripples
     float4 beam,beamAxis,beamTint; // position/radius, direction/length, tint/power
     float4 crowns[8]; // nearby GRM3 crowns, world centre and influence radius
+    float4 grassGrid; // previous centre (integer cell XZ), reset, enabled
+    float4 grassBody; // feet XYZ, influence radius (zero in free flight)
+    float4 grassTravel; // XZ distance travelled since the previous step
 };
 #define sun daylight.xyz
 Texture2D<float> shelter:register(t14);

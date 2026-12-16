@@ -7,7 +7,7 @@ cbuffer Surface : register(b1) {
     float4 factors; // roughness, metallic, ready, resident top mip
     float4 emission;
     float4 averageColour;
-    float4 response; // wind, canopy, porous, reserved
+    float4 response; // wind, canopy, porous, grass
 };
 struct SurfacePixel {
     float4 clip:SV_Position;

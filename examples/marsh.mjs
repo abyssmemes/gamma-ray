@@ -88,6 +88,7 @@ write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(name==='twig')text+='\nmap_Kd bark.png\ngr_wind 1';
   if(name==='fernScan')text+='\ngr_cutout 1\ngr_wind 1';
   if(grass.includes(name))text+='\nmap_Kd reed.png\ngr_wind 1';
+  if(blade||name==='catkin'||name==='typha'||grass.includes(name))text+='\ngr_grass 1';
   if(name==='amber')text+='\nKe .109 .057 .002';
   if(name==='lamp')text+='\nKe 3.2 .14 .01';
   return text;
@@ -519,7 +520,7 @@ place('ancient',-3.88,0,3.81,.94,0);
 place('ancient',-3.56,0,4.52,.72,29);
 place('pale',3.67,0,3.11,1,0);
 if(height){
-  for(let i=0;i<2;i++)mesh('rush'+i,()=>shoreReeds(tri,i));
+  for(let i=0;i<2;i++)mesh('rush'+i,()=>shoreReeds(tri,i,(x,z)=>lines.push('#gr_root '+num(x)+' '+num(-z))));
   place('rush0',2.38,0,2.84,.99,122);
   place('rush1',3.34,0,3.55,.96,34);
   place('rush1',-3.19,0,4.42,1.01,127);

@@ -26,7 +26,7 @@ export function reedMaps(write){
   }
 }
 
-export function shoreReeds(tri,variant){
+export function shoreReeds(tri,variant,root){
   const rand=randomStream(7743+variant*5658),range=(a,b)=>a+(b-a)*rand();
   function patch(m,fn,columns,rows){
     let last;
@@ -46,6 +46,7 @@ export function shoreReeds(tri,variant){
   }
   for(let plant=0;plant<10;plant++){
     const x=range(-.61,.61),z=range(-.41,.41);
+    root(x,z);
     const h=range(.89,1.65),yaw=rand()*tau,tilt=range(.02,.21);
     if(plant<3){
       const length=range(.14,.234),radius=range(.013,.022);

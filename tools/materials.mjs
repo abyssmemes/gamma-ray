@@ -46,7 +46,7 @@ export function png(path){
 }
 const names=['map_Kd','norm','map_Pr','map_Pm','map_AO','map_Ke'];
 export function property(mat,library,key,args){
-  if(key==='gr_wind'||key==='gr_canopy'||key==='gr_cutout'||key==='gr_porous'){
+  if(key==='gr_wind'||key==='gr_canopy'||key==='gr_cutout'||key==='gr_porous'||key==='gr_grass'){
     check(args.length===1&&/^[01]$/.test(args[0]),'Expected 0 or 1 for '+key);
     mat[key.slice(3)]=args[0]==='1';
   }else if(key==='Pr'||key==='Pm'){
@@ -129,6 +129,7 @@ export class Materials {
     for(const mat of this.items){
       const images=names.map(name=>mat.maps?.[name]?(this.images?.get(mat.maps[name])??png(mat.maps[name])):null);
       if(mat.wind||mat.canopy)check(images[0],"Wind requires a diffuse map");
+      if(mat.grass)check(mat.wind&&!mat.canopy,"Grass requires gr_wind without gr_canopy");
       if(mat.porous)check(images[0],"Porous material requires a diffuse map");
       if(mat.cutout)check(images[0]?.channels===4&&!images[4],'Cutout needs RGBA without separate AO');
       const first=images.find(Boolean);
@@ -147,7 +148,7 @@ export class Materials {
       }
       const header=Buffer.alloc(32);
       header.writeUInt32LE(w,0);header.writeUInt32LE(h,4);
-      const flags=(mat.cutout?64:0)|(mat.wind?128:0)|(mat.canopy?256:0)|(mat.porous?512:0);
+      const flags=(mat.cutout?64:0)|(mat.wind?128:0)|(mat.canopy?256:0)|(mat.porous?512:0)|(mat.grass?1024:0);
       header.writeUInt32LE(images.reduce((mask,m,i)=>m?mask|(1<<i):mask,flags),8);
       const rough=mat.Pr??(images[2]?1:mat.ns?(2/(mat.ns+2))**.25:.7);
       const metal=mat.Pm??(images[3]?1:0);

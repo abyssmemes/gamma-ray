@@ -9,7 +9,7 @@ function requireValue(ok,message){if(!ok)throw Error(message);}
 function lines(file,fn){
   const text=readFileSync(file,'utf8').replace(/^\uFEFF/,'');
   for(const [i,line] of text.split(/\r?\n/).entries()){
-    const [op,...args]=line.split('#')[0].trim().split(/\s+/);
+    const [op,...args]=line.replace(/^\s*#gr_root\b/,'gr_root').split('#')[0].trim().split(/\s+/);
     if(op)try{fn(op,args);}catch(e){throw Error(file+' line '+(i+1)+' '+e.message);}
   }
 }
@@ -35,7 +35,12 @@ function index(items,id){
 function model(path,materials,resources){
   const points=[],normals=[],coords=[],tris=[],palette=new Map();
   let material={color:[.6,.6,.6],ks:0,ns:0};
+  let root;
   lines(path,(op,a)=>{
+    if(op==='gr_root'){
+      requireValue(!a.length||a.length===2&&a.every(x=>Math.abs(Number(x))<=1.27),'Expected root X Z within ±1.27 m');
+      root=a.length?a.map(Number):undefined;
+    }
     if(op==='mtllib'){
       let current;
       const library=resolve(dirname(path),a.join(' '));
@@ -94,7 +99,7 @@ function model(path,materials,resources){
         const [u,v,w]=tri.map(pt=>pt.uv);
         requireValue(Math.abs((v[0]-u[0])*(w[1]-u[1])-(v[1]-u[1])*(w[0]-u[0]))>1e-10,'Degenerate normal map UVs');
       }
-      for(const {p,n,uv} of tri)tris.push({p,n:n??normal,material,uv});
+      for(const {p,n,uv} of tri)tris.push({p,n:n??normal,material,uv,root});
     }
   });
   requireValue(tris.length>0&&tris.length<=196608,'Empty or oversized OBJ');
@@ -109,7 +114,7 @@ function bake(list,cell,item,materials){
   const bytes=Buffer.alloc(list.length*(materials?32:20));
   let off=0;
   let previous,id;
-  for(const {p,n,material,uv} of list){
+  for(const {p,n,material,uv,root} of list){
     rotate(p).forEach((v,i)=>{
       const value=Math.fround(v*scale+position[i]);
       requireValue(Math.abs(value)<=10000&&Math.abs(value-position[i])<=256,'Split large meshes into local pieces');
@@ -118,9 +123,12 @@ function bake(list,cell,item,materials){
       bytes.writeFloatLE(value,off);off+=4;
     });
     for(const v of rotate(n))bytes[off++]=Math.round(127.5*(v+1));
-    bytes[off++]=Math.round(255*Math.sqrt(material.ns/1000));
+    // The PBR path has no per-vertex Ns/Ks. Encode a local pivot in cm,
+    // reserving zero for imported grass without authored roots. Flip OBJ Z.
+    const grass=materials&&material.grass;
+    bytes[off++]=grass?(root?128+Math.round(root[0]*100):0):Math.round(255*Math.sqrt(material.ns/1000));
     for(const v of material.color)bytes[off++]=Math.round(255*v);
-    bytes[off++]=Math.round(255*material.ks);
+    bytes[off++]=grass?(root?128-Math.round(root[1]*100):0):Math.round(255*material.ks);
     if(materials){
       if(material!==previous){id=materials.id(material);previous=material;}
       bytes.writeFloatLE(uv?.[0]??0,off);
