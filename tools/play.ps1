@@ -17,6 +17,8 @@ param(
     [switch]$WorldResume,
     [switch]$WorldReturn,
     [switch]$WorldReject,
+    [switch]$GateSave,
+    [switch]$GateResume,
     [switch]$ResidentsCheck,
     [switch]$ContactCheck,
     [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$')][string]$LoadSlot,
@@ -35,7 +37,7 @@ param(
 $ErrorActionPreference='Stop'
 if($Jupiter){$Terrain=$true}
 if($ResumeJourney){$NavCheck=$true}
-$worldRuns=[int]$WorldSave.IsPresent+[int]$WorldResume.IsPresent+[int]$WorldReturn.IsPresent+[int]$WorldReject.IsPresent+[int]$ResidentsCheck.IsPresent+[int]$ContactCheck.IsPresent
+$worldRuns=@($WorldSave,$WorldResume,$WorldReturn,$WorldReject,$ResidentsCheck,$ContactCheck,$GateSave,$GateResume).Where({$_.IsPresent}).Count
 if($LoadSlot -and (!$Yanov -or $worldRuns -or $Smoke -or $NewGame -or $CourierCheck -or $NavCheck -or $CreateShortcut)){
     throw 'Use -Yanov -LoadSlot name without other tests or -NewGame'
 }
@@ -168,6 +170,8 @@ if($Yanov){$arguments+=' -gamma_yanov'}
 if($NavCheck){$arguments+=' -gamma_nav'}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
+if($GateSave){$arguments+=' -gamma_gate_save'}
+if($GateResume){$arguments+=' -gamma_gate_resume'}
 if($WorldResume){$arguments+=' -gamma_world_resume'}
 if($WorldReturn){$arguments+=' -gamma_world_return'}
 if($WorldReject){$arguments+=' -gamma_stale_save'}
@@ -184,8 +188,8 @@ if($Road -and $StartId -and !$Smoke){$arguments+=' -gamma_catalog_start'}
 if($ReplayPick){$arguments+=' -gamma_replay_pick'}
 if($Smoke){$arguments+=' -i -gamma_smoke'}
 if($NewGame -or $Smoke){$arguments+=' -nogameintro'}else{$arguments+=' -nointro'}
-if($WorldResume -or $WorldReturn -or $WorldReject -or $ResidentsCheck -or $ContactCheck -or $LoadSlot){
-    $slotName=if($LoadSlot){$LoadSlot}elseif($WorldReturn -or $ResidentsCheck -or $ContactCheck){'gamma_station_check'}else{'gamma_pass_check'}
+if($WorldResume -or $WorldReturn -or $WorldReject -or $ResidentsCheck -or $ContactCheck -or $GateResume -or $LoadSlot){
+    $slotName=if($LoadSlot){$LoadSlot}elseif($GateResume){'gamma_gate_check'}elseif($WorldReturn -or $ResidentsCheck -or $ContactCheck){'gamma_station_check'}else{'gamma_pass_check'}
     $inputSlot="$work/mfs_userdata/savedgames/$slotName.scop"
     if(!(Test-Path -LiteralPath $inputSlot -PathType Leaf)){throw "Missing Yanov slot $slotName"}
     if($WorldReject){
@@ -255,6 +259,19 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if(!$log){throw 'Missing fresh world log'}
+        if($GateSave -or $GateResume){
+            $gateLog="$work/gamma-gate-save.log"
+            if($GateSave){
+                $slot=Get-Item -LiteralPath "$work/mfs_userdata/savedgames/gamma_gate_check.scop"
+                if(!$slot.Length -or $slot.LastWriteTimeUtc -lt $started){throw 'No fresh gate checkpoint'}
+                node "$PSScriptRoot/verify-gates.mjs" $log.FullName
+                if(!$LASTEXITCODE){Copy-Item -LiteralPath $log.FullName -Destination $gateLog}
+            }else{
+                node "$PSScriptRoot/verify-gates.mjs" $gateLog $log.FullName
+            }
+            if($LASTEXITCODE){throw 'Route access verification failed'}
+            return
+        }
         if($ResidentsCheck -or $ContactCheck){
             if($ContactCheck){
                 $contact=Get-Item "$work/gamma-contact.csv"
@@ -337,7 +354,7 @@ if($Smoke){
             $checkpoint=(Get-Content "$work/gamma-journey.sav" -Raw).Trim().Split(' ')
             $pending=(Get-Content "$work/gamma-pending.sav" -Raw).Trim().Split(' ')
             $job=Select-String -Path $log.FullName -Pattern 'Gamma nav: task (\d+) pending (\d+) completed (\d+) replay 1$'
-            if(!$job -or $checkpoint[0] -ne 'GRJ2' -or $pending[0] -ne 'GRJ2' -or
+            if(!$job -or $checkpoint[0] -ne 'GRJ3' -or $pending[0] -ne 'GRJ3' -or
                 $pending[2] -ne $checkpoint[2] -or $pending[9] -ne '0' -or
                 $job.Matches[0].Groups[1].Value -ne $checkpoint[7] -or
                 $job.Matches[0].Groups[2].Value -ne $pending[4] -or

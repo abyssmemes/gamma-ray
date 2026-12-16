@@ -1,4 +1,5 @@
 #include "GammaRegistry.h"
+#include "GammaAccessLua.inl"
 #include "../xrCDB/GammaContact.h"
 
 // Stable IDs always cross the Lua boundary as 16 hex digits. Passing all 64
@@ -135,6 +136,8 @@ bool use(){
 static void exportScripts(lua_State* L){
     lua_getglobal(L,"level");
     lua_pushcfunction(L,scriptId);lua_setfield(L,-2,"gamma_id");
+    lua_pushcfunction(L,routeInfo);lua_setfield(L,-2,"gamma_route");
+    lua_pushcfunction(L,setLink);lua_setfield(L,-2,"gamma_set_link");
     lua_pushcfunction(L,scriptSlot);lua_setfield(L,-2,"gamma_slot");
     lua_pushcfunction(L,scriptOwner);lua_setfield(L,-2,"gamma_owner");
     lua_pushcfunction(L,scriptFeet);lua_setfield(L,-2,"gamma_near_position");

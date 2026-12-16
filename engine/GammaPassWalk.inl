@@ -14,6 +14,7 @@ static bool restore(const GammaNavigation::Route&,GammaJourney::State&);
 #include "GammaResidents.inl"
 namespace GammaPassWalk {
 #include "GammaContactCheck.inl"
+#include "GammaGateCheck.inl"
 static bool enabled(){static const bool on=!!strstr(Core.Params,"-gamma_yanov");return on;}
 struct Walk {
     FILE* trace=nullptr;
@@ -23,6 +24,7 @@ struct Walk {
     GammaJourney::Events events;
     GammaCourier::Presence presence;
     ContactCheck check;
+    GateCheck gate;
     GammaContact::Hits hits;
     CDB::MODEL* collision=nullptr;
     bool bodyCheck=false;
@@ -92,7 +94,9 @@ struct Walk {
             station=check.enabled||residentCheck||(smoke&&strstr(Core.Params,"-gamma_world_return"));
             resuming=station||(smoke&&(strstr(Core.Params,"-gamma_world_resume")||strstr(Core.Params,"-gamma_stale_save")));
             worldCheck=resuming||(smoke&&strstr(Core.Params,"-gamma_world_save"));
-            if(navCheck||bodyCheck||worldCheck||!smoke){
+            gate.enabled=smoke&&strstr(Core.Params,"-gamma_gate_");
+            gate.resume=gate.enabled&&strstr(Core.Params,"-gamma_gate_resume");
+            if(navCheck||bodyCheck||worldCheck||gate.enabled||!smoke){
                 const bool ready=GammaNavigation::build(base,*path,navigation);
                 lastTick=Device.dwTimeGlobal;
                 if(!ready){rejected=!smoke;stop("navigation failed");return;}
@@ -137,6 +141,7 @@ struct Walk {
         ++ticks;
         if(navCheck){if(ticks>=150)stop("navigation ready");return;}
         Fvector p=player->Position();
+        if(gate.enabled&&gate.update(*this,base,p))return;
         if(check.enabled){
             const auto* status=check.step(level,base,p,ticks,hits,trace,capture);
             if(status)stop(status);
@@ -248,7 +253,9 @@ struct Walk {
                     Fvector target=GammaJourney::position(navigation,courier);
                     char status[170];
                     sprintf_s(status,"COURIER   /   NAV TEST     %.0f m     %s     %s",target.distance_to(p),
-                        courier.nearby?"NEAR":"FAR",courier.delivered()?"DELIVERED":"EN ROUTE");
+                        courier.nearby?"NEAR":"FAR",GammaJourney::waiting(navigation,courier)?
+                        (GammaJourney::waiting(navigation,courier)==1?"WAIT NORTH":"WAIT SOUTH"):
+                        (courier.delivered()?"DELIVERED":"EN ROUTE"));
                     d->AddText(ImVec2(size.x*.5f-150,77),IM_COL32(255,224,150,255),status);
                     Fvector4 v;target.y+=1.6f;Device.mFullTransform.transform(v,target);
                     if(v.w>.05f&&v.z>0&&v.z<v.w)
@@ -332,3 +339,4 @@ void GammaReleaseCourier(IGame_Level* owner){
     w.reset();
 }
 #include "GammaSave.inl"
+#include "GammaAccess.inl"

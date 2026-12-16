@@ -26,6 +26,7 @@ static void GammaAtlasRefresh(CLevel& level){
     auto* base=level.ObjectSpace.GetStaticModel();
     const auto* world=GammaAtlas::current(base);
     if(!world)return;
+    if(strstr(Core.Params,"-gamma_smoke")&&strstr(Core.Params,"-gamma_gate_"))GammaRegistry::gateScript();
     unsigned count=0;
     if(Device.dwFrame%30&&GammaAtlas::objects(base,count))return;
     const auto& graph=ai().game_graph();
