@@ -487,40 +487,52 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
     float tail=(distance-span)*fogLayer.x;
     return light+through*lerp(tint*.55,colour,exp(-tail));
 }
-float3 waterMirror(float3 sky,float3 origin,float3 r,float dist){
+// Fade before the filter footprint runs off the cached image. A clamped
+// border texel would otherwise stretch into a bright stripe during pans.
+float mirrorCoverage(float2 uv){
+    float2 inset=min(uv,1-uv)*viewport.xy;
+    return smoothstep(2,16,min(inset.x,inset.y));
+}
+float3 waterMirror(float3 sky,float3 origin,float3 r){
     float4 base=mirrorProject(origin);
-    float2 uv=base.xy/base.w*float2(.5,-.5)+.5;
-    // Reversed depth gives the fraction of the ray beyond the water.
-    // A post touching the water stays attached while its crown can move.
-    float fraction=saturate(1-base.w*mirrorZ.SampleLevel(frameFilter,uv,0)/.15);
+    float2 uv=base.xy/max(.001,base.w)*float2(.5,-.5)+.5;
     float3 mirrored=r*float3(1,-1,1);
-    // The direction term has no translation. Correct the point on
-    // the ray before projecting, using the cached depth estimate.
-    float4 image=mirrorProject(origin*(1-fraction)+(mirrored*dist-mirrorStep.xyz)*fraction);
-    float2 offset=image.xy/max(.001,image.w)*float2(.5,-.5)+.5-uv;
-    float2 edge=min(uv,1-uv);
-    float2 sampleUV=uv+clamp(offset,-.035,.035)*smoothstep(0,.045,edge);
-    float4 scene=mirrorColour.SampleLevel(frameFilter,sampleUV,0);
-    // Inverse depth is zero on sky texels. Divide by coverage before
-    // recovering the path length, otherwise fine twigs get a bright halo.
-    float z=mirrorZ.SampleLevel(frameFilter,sampleUV,0);
-    // A rough patch spans more than one mirror texel. Filter coverage
-    // and inverse depth together, keeping the contact point in place.
-    float radius=fraction*saturate(water.w*length(breeze.xy)*.58);
-    [branch]if(radius>.04){
-        float2 stepUV=float2(.68,1.65)*radius/viewport.xy;
-        scene=.50*scene+.25*(mirrorColour.SampleLevel(frameFilter,sampleUV-stepUV,0)+
-                             mirrorColour.SampleLevel(frameFilter,sampleUV+stepUV,0));
-        z=.50*z+.25*(mirrorZ.SampleLevel(frameFilter,sampleUV-stepUV,0)+
-                     mirrorZ.SampleLevel(frameFilter,sampleUV+stepUV,0));
-    }
+    // Interpolate in projected space from the water contact to the ray's
+    // vanishing point. Translation affects only the contact, even on a
+    // sloping wave. Inverse depth is linear in this parameter.
+    float4 direction=mirrorProject(mirrored-mirrorStep.xyz);
+    float2 vanishing=direction.xy/max(.001,direction.w)*float2(.5,-.5)+.5;
+    // One thin reed in the contact estimate must not swing an entire
+    // reflected wave between near and far depths as the grid moves.
+    float2 spread=float2(.83,-.62)/viewport.xy;
+    float contactZ=.5*(mirrorZ.SampleLevel(frameFilter,uv-spread,0)+
+                        mirrorZ.SampleLevel(frameFilter,uv+spread,0));
+    float fraction=saturate(1-base.w*contactZ/.15);
+    float2 sampleUV=lerp(uv,vanishing,fraction);
+    float valid=mirrorCoverage(sampleUV)*smoothstep(.01,.10,min(base.w,direction.w));
+    // Cover both axes of the half-resolution raster. A single diagonal
+    // leaves bright pinholes that change on refresh during sideways motion.
+    // Average associated RGB, coverage and reversed depth with equal weights.
+    float radius=.79+fraction*(.19+.45*saturate(water.w*length(breeze.xy)*.58));
+    float2 a=float2(.94,.54)*radius/viewport.xy;
+    float2 b=float2(-.54,.94)*radius/viewport.xy;
+    float4 scene=.25*(mirrorColour.SampleLevel(frameFilter,sampleUV-a,0)+
+                      mirrorColour.SampleLevel(frameFilter,sampleUV+a,0)+
+                      mirrorColour.SampleLevel(frameFilter,sampleUV-b,0)+
+                      mirrorColour.SampleLevel(frameFilter,sampleUV+b,0));
+    float z=.25*(mirrorZ.SampleLevel(frameFilter,sampleUV-a,0)+
+                 mirrorZ.SampleLevel(frameFilter,sampleUV+a,0)+
+                 mirrorZ.SampleLevel(frameFilter,sampleUV-b,0)+
+                 mirrorZ.SampleLevel(frameFilter,sampleUV+b,0));
+    scene*=valid;
+    z*=valid;
     float3 skyFill=lerp(sky,linearRGB(mistRGB.rgb)*skyScale.rgb,.105);
     // Fade distant silhouettes with their reflected depth, not the
     // distance of the patch of water. Retain the sky underneath.
     float fade=1-smoothstep(50,92,.15*scene.a/max(z,1e-7));
     float3 bank=linearRGB(mistRGB.rgb)*skyScale.rgb*.56;
     float3 colour=skyFill*(1-scene.a)+scene.rgb*fade+bank*scene.a*(1-fade);
-    float forward=max(.01,mirrorSlope(mirrored));
+    float forward=max(.01,direction.w);
     float travel=max(0,(.15*scene.a/max(z,1e-7)-base.w)/forward);
     float path=lerp(14,min(travel,150),scene.a);
     return mirrorAir(colour,origin,r,path);
@@ -601,8 +613,11 @@ float3 reflectedWater(float3 ray,float dist){
     float2 lateral=float2(-along.y,along.x);
     float2 p=xz-airDrift(xz)*.19;
     float2 windUV=float2(dot(p,lateral),dot(p,along));
-    float crest=noise(windUV*float2(1.7,11))-.5;
-    float crossWave=noise(windUV*float2(5,19)+crest*.37)-.5;
+    // At grazing angles a pixel spans several waves along the view ray.
+    // Integrate away the fine train first, preserving broad wind motion.
+    float footprint=2*upAxis.w*dist*dist/(viewport.y*max(.15,camera.z));
+    float crest=(noise(windUV*float2(1.7,11))-.5)*(1-smoothstep(.04,.21,footprint));
+    float crossWave=(noise(windUV*float2(5,19)+crest*.37)-.5)*(1-smoothstep(.024,.11,footprint));
     float2 wave=(along*(crest+.45*crossWave)+lateral*crossWave*.45)*(.17+.45*saturate(speed*.32));
     float nearWeight=climate.w>=2?1-smoothstep(5.6,7.85,length(xz-camera.xy)):0;
     float2 rings=0;
@@ -627,13 +642,14 @@ float3 reflectedWater(float3 ray,float dist){
             // One undistorted lookup keeps the shoreline attached even
             // when the detailed reflection ray has faded out.
             float4 clipPos=mirrorProject(origin);
-            float4 bank=mirrorColour.SampleLevel(frameFilter,clipPos.xy/clipPos.w*float2(.5,-.5)+.5,0);
-            float reach=1-smoothstep(38,76,dist);
+            float2 bankUV=clipPos.xy/max(.001,clipPos.w)*float2(.5,-.5)+.5;
+            float4 bank=mirrorColour.SampleLevel(frameFilter,bankUV,0);
+            float reach=mirrorCoverage(bankUV)*(1-smoothstep(38,76,dist));
             farWater=lerp(farWater,bank.rgb+farWater*(1-bank.a),.82*reach);
         }
         bool hybrid=reflectionControl.x>0&&dist<10&&r.y>0;
         [branch]if(hybrid)colour=lerp(colour,localEnvironment(origin,r,colour),1-smoothstep(7,10,dist));
-        [branch]if(dist<38)colour=lerp(waterMirror(colour,origin,r,dist),farWater,smoothstep(21,38,dist));
+        [branch]if(dist<38)colour=lerp(waterMirror(colour,origin,r),farWater,smoothstep(21,38,dist));
         else colour=farWater;
         [branch]if(hybrid){
             float4 hit=traceLocal(origin,r,.068);
@@ -1022,7 +1038,19 @@ float4 temporalPS(Sky input):SV_Target{
     [branch]if(code==0xc0000000u)return float4(centre,depth); // changed mesh or teleport
     float3 deformation=unpackPlantMotion(code);
     float3 stepToOld=eyeStep.xyz+deformation;
-    float3 prior=dir+stepToOld*(z/.15);
+    float reprojectionZ=z;
+    // A stationary reflected trunk moves like a virtual object below
+    // the surface. Keep the plane depth for waves, highlights and sky.
+    // Rotation alone needs no depth adjustment.
+    [branch]if(pond&&climate.w>=3&&dot(eyeStep.xyz,eyeStep.xyz)>1e-8){
+        float4 plane=mirrorProject(dir*(.15/max(z,1e-7)));
+        float2 at=plane.xy/max(.001,plane.w)*float2(.5,-.5)+.5;
+        float reflectedZ=mirrorZ.SampleLevel(frameFilter,at,0);
+        float ratio=saturate(plane.w*reflectedZ/.15);
+        float strength=.86*mirrorCoverage(at)*smoothstep(.04,.23,ratio);
+        reprojectionZ*=lerp(1,ratio,strength);
+    }
+    float3 prior=dir+stepToOld*(reprojectionZ/.15);
     float forward=dot(prior,oldForward.xyz);
     float2 back=float2(dot(prior,oldRight.xyz)/oldRight.w,dot(prior,oldUp.xyz)/oldUp.w);
     float2 pos=.5+back*float2(.5,-.5)/max(.001,forward);
@@ -1035,10 +1063,15 @@ float4 temporalPS(Sky input):SV_Target{
     float weight=0;
     // Recover coverage for fast, slender blades when little history survives.
     float bendPixels=length(deformation)*z*viewport.y/(.3*upAxis.w);
-    float kernel=lerp(4.85,2.85,smoothstep(2,12,bendPixels));
+    // Broaden the reconstruction of subpixel geometry, including sky
+    // samples in the gaps. Keep the close foreground and water separate.
+    float distant=pond?0:1-smoothstep(.15/46.,.15/17.,z);
+    float kernel=lerp(4.85,2.85,max(distant,smoothstep(2,12,bendPixels)));
+    // Separate the Gaussian to avoid evaluating nine exponentials.
+    float3 dx=shift.x+float3(-1,0,1),dy=shift.y+float3(-1,0,1);
+    float3 wx=exp2(-kernel*dx*dx),wy=exp2(-kernel*dy*dy);
     [unroll]for(int y=-1;y<=1;y++)[unroll]for(int x=-1;x<=1;x++){
-        float2 d=float2(x,y)+shift;
-        float w=exp2(-kernel*dot(d,d));
+        float w=wx[x+1]*wy[y+1];
         float3 c=sceneColour.Load(int3(clamp(pixel+int2(x,y),0,int2(viewport.xy)-1),0)).rgb;
         total+=w*c;weight+=w;
         lo=min(lo,c);hi=max(hi,c);
@@ -1053,6 +1086,9 @@ float4 temporalPS(Sky input):SV_Target{
     float3 old=historyColour(pos);
     float4 depths=previousHDR.GatherAlpha(frameFilter,pos);
     float expected=depth/forward;
+    // The history stores the water plane even when its colour follows
+    // the reflected object. Test the old ray against that same plane.
+    if(pond)expected=.15*prior.y/(forward*max(.001,camera.z-eyeStep.y));
     float4 error=abs(depths-expected)/max(abs(expected),.00001);
     float closest=min(min(error.x,error.y),min(error.z,error.w));
     float confidence=1-smoothstep(.025,.12,closest);
@@ -1062,7 +1098,7 @@ float4 temporalPS(Sky input):SV_Target{
     // Retain partial coverage on thin silhouettes during rotation, but
     // discard mismatched layers during translation and limit wave trails.
     float parallax=length(stepToOld)*z*viewport.y/(.3*upAxis.w);
-    float edge=.72*(1-smoothstep(.08,1.6,parallax));
+    float edge=lerp(.72,.94,distant)*(1-smoothstep(.08,1.6,parallax));
     // If every tap belongs to an opaque foreground layer, a moving
     // silhouette has uncovered this pixel even when the camera stood still.
     // Distant branch and sky edges need subpixel coverage. Reserve
@@ -1082,7 +1118,12 @@ float4 temporalPS(Sky input):SV_Target{
         keep*=lerp(1.,limit,confidence*smoothstep(.15/30.,.15/10.,depth));
     }
     keep*=1-.54*smoothstep(10,65,speed);
-    if(pond)keep=min(keep,.50);
+    if(pond){
+        // Plane motion is reliable for a pure turn. Under translation
+        // reflected geometry can have different parallax from the water.
+        float stable=(1-smoothstep(.25,12,parallax))*confidence;
+        keep=min(keep,lerp(.48,.78,stable));
+    }
     return float4(lerp(current,clamped,keep),depth);
 }
 // A single 32x32 stratified log-luminance meter. Trim the brightest 4%

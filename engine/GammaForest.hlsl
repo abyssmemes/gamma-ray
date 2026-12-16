@@ -337,7 +337,9 @@ float4 pinePS(TreePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2
     motion=packPlantMotion(p.motion,3u);
     if(p.level==2){
         float y=p.uv.y;
-        float r=(.53+.35*p.seed)*(1-y)*(.85+.24*frac(y*9+p.seed));
+        float unresolved=smoothstep(.22,.9,9*fwidth(y));
+        float tier=lerp(frac(y*9+p.seed),.5,unresolved);
+        float r=(.53+.35*p.seed)*(1-y)*(.85+.24*tier);
         clip((y<.17?.064:r)-abs(p.uv.x));
     }
     float distanceM=length(p.delta);

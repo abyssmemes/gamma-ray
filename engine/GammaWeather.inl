@@ -696,20 +696,24 @@ struct Weather:WeatherProfile {
         if(data.climate.w<3){mirrorValid=false;return;}
         const bool enabled=showMirror&&v.alt>0&&v.alt<=32&&!v.debug&&v.viewport[2]<=0&&!scene.regions.empty();
         const Vec step{v.camX-mirrorView.camX,v.alt-mirrorView.alt,v.camZ-mirrorView.camZ};
-        // Bound reprojection holes during turns, disocclusions and cuts.
-        // Rendering diagnostics and untimed comparisons always draw afresh.
-        if(enabled&&cacheMirror&&mirrorValid&&temporalActive&&v.jitter[3]>0&&
-            mirrorAge<2&&v.time>=mirrorView.time&&v.time-mirrorView.time<=.035f&&
-            v.forward.dot(mirrorView.forward)>.99992f&&v.up.dot(mirrorView.up)>.99992f&&step.dot(step)<.05f*.05f&&
-            std::abs(v.tx-mirrorView.tx)<.005f*v.tx&&std::abs(v.ty-mirrorView.ty)<.005f*v.ty&&
-            data.clock.y==0&&data.pulse.w==0&&
-            revision==mirrorVersion&&scene.detailChanges==mirrorLod&&scene.textures.bytesRead==mirrorTextures){
-            ++mirrorAge;
+        // Only the full-resolution receiver is jittered. The cached
+        // half-size raster keeps a fixed phase when the camera stops.
+        View planar=v.mirrorFrustum();
+        auto bindMirror=[&](Vec offset){
             v.mirrorRight=mirrorView.right;v.mirrorTx=mirrorView.tx;
             v.mirrorUp=mirrorView.up;v.mirrorTy=mirrorView.ty;
             v.mirrorForward=mirrorView.forward;v.mirrorJx=mirrorView.jitter[0];
-            v.mirrorStep=step;v.mirrorJy=mirrorView.jitter[1];
+            v.mirrorStep=offset;v.mirrorJy=mirrorView.jitter[1];
             ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
+        };
+        if(enabled&&cacheMirror&&mirrorValid&&temporalActive&&v.jitter[3]>0&&
+            mirrorAge<2&&v.time>=mirrorView.time&&v.time-mirrorView.time<=.035f&&
+            v.forward.dot(mirrorView.forward)>.99992f&&v.up.dot(mirrorView.up)>.99992f&&step.dot(step)<.05f*.05f&&
+            std::abs(planar.tx-mirrorView.tx)<.005f*planar.tx&&std::abs(planar.ty-mirrorView.ty)<.005f*planar.ty&&
+            data.clock.y==0&&data.pulse.w==0&&
+            revision==mirrorVersion&&scene.detailChanges==mirrorLod&&scene.textures.bytesRead==mirrorTextures){
+            ++mirrorAge;
+            bindMirror(step);
             return;
         }
         mirrorValid=false;
@@ -719,12 +723,12 @@ struct Weather:WeatherProfile {
         ctx->ClearRenderTargetView(reflection.Get(),transparent);
         ctx->ClearDepthStencilView(mirrorDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
         if(!enabled)return;
-        mirrorValid=true;mirrorAge=0;mirrorView=v;++mirrorBuilds;
+        mirrorValid=true;mirrorAge=0;mirrorView=planar;++mirrorBuilds;
         mirrorVersion=revision;mirrorLod=scene.detailChanges;mirrorTextures=scene.textures.bytesRead;
         // Reuse the conservative caster list. Mirror vertices around y=0 in VS
         // so the original sun shadow coordinates remain valid.
-        v.viewport[3]=1;
-        ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
+        planar.viewport[3]=1;
+        ctx->UpdateSubresource(constantsView,0,nullptr,&planar,0,0);
         if(readonlyZ){
             ctx->OMSetRenderTargets(0,nullptr,mirrorDepth.Get());
             scene.drawGroups(ctx,StaticScene::Light,false,true,nullptr,true);
@@ -733,8 +737,7 @@ struct Weather:WeatherProfile {
         }
         scene.drawGroups(ctx,StaticScene::Light,false,true);
         if(readonlyZ)ctx->OMSetDepthStencilState(normalZ,0);
-        v.viewport[3]=0;
-        ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
+        bindMirror({});
     }
     UINT motionBytes()const{return width*height*4+grassBytes;}
     void motionResources(ID3D11DeviceContext* ctx,bool enable){
@@ -1030,7 +1033,6 @@ struct Weather:WeatherProfile {
         ctx->PSSetShader(compose.Get(),nullptr,0);ctx->Draw(3,0);
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(11,3,none);
-        ctx->PSSetShaderResources(24,1,none);
         ctx->PSSetShaderResources(28,1,none);
         ctx->PSSetShaderResources(29,1,none);
         if(halfContacts&&contactTarget){
@@ -1040,6 +1042,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(22,1,none);
         if(measure)ctx->End(temporalStart.Get());
         if(temporalActive)resolveTemporal(ctx);
+        ctx->PSSetShaderResources(24,1,none);
         if(measure)ctx->End(timing[3].Get());
         focused=show&&data.optics.y>.01f&&!showPlantMotion;
         if(focused)focusScene(ctx);

@@ -243,7 +243,7 @@ DepthPoint instanceDepthVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint v
 void cutoutDepthPS(DepthPoint p){
     clip(p.waterline);
     if(factors.z<0)discard;
-    if(factors.z>1.5)clip(baseOcclusion.Sample(tiled,float2(p.uv.x,1-p.uv.y)).a-.38);
+    if(factors.z>1.5)clip(filteredBase(float2(p.uv.x,1-p.uv.y),p.pos.w).a-.38);
 }
 void cutoutShadowPS(ShadowPoint p){
     if(factors.z<0)discard;

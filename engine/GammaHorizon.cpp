@@ -55,6 +55,14 @@ struct View {
     Vec mirrorUp{};float mirrorTy=0;
     Vec mirrorForward{};float mirrorJx=0;
     Vec mirrorStep{};float mirrorJy=0;
+    // Guard band for waves and small turns between mirror updates.
+    // Culling and drawing must use the same expanded frustum.
+    View mirrorFrustum()const{
+        View v=*this;
+        v.tx*=1.04f;v.ty*=1.04f;
+        v.jitter[0]=v.jitter[1]=0;
+        return v;
+    }
     bool sees(Vec mid,Vec half)const{
         auto inside=[&](Vec plane){
             return plane.dot(mid)+std::abs(plane.x)*half.x+

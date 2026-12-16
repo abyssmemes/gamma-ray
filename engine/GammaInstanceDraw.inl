@@ -76,6 +76,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
     for(auto* c:selection)c->distance=1e9f;
     const Vec eye{view.camX,view.alt,view.camZ};
     const Vec mirrorEye{view.camX,-view.alt,view.camZ};
+    const View mirror=view.mirrorFrustum();
     const bool trimMirror=view.culling>0&&view.alt>0&&view.alt<=32;
     visible=triangles=proxies=commandCount=drawCount=0;expanded=0;
     // First count by mesh and pass. Prefix ranges avoid sorting placements.
@@ -130,7 +131,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                             // the shader's depth fade. Test the nearest face.
                             float nearZ=delta.dot(view.forward)-std::abs(view.forward.x)*a.radius.x-
                                 std::abs(view.forward.y)*a.radius.y-std::abs(view.forward.z)*a.radius.z;
-                            if(nearZ<92&&(!trimMirror||(a.center.y+a.radius.y>=0&&view.sees(delta,a.radius)))){
+                            if(nearZ<92&&(!trimMirror||(a.center.y+a.radius.y>=0&&mirror.sees(delta,a.radius)))){
                                 if(ranges.mirrorCount!=span.count)
                                     std::swap(record,records[span.first+ranges.mirrorCount]);
                                 ++ranges.mirrorCount;

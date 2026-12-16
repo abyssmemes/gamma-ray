@@ -537,6 +537,13 @@ float4 surfaceData(float3 rgb,float3 n,float3 delta,float3 ambient,float3 albedo
     uint bits=reflectance.r|(reflectance.g<<5)|(reflectance.b<<10);
     return float4(rgb,f16tof32(0x400u+bits));
 }
+// Blend unresolved procedural bands to their mean. Avoid evaluating
+// their lattice hashes altogether once the band is subpixel.
+float terrainBand(float2 xz,float frequency,float footprint,float fade){
+    float blend=max(fade,smoothstep(.23,.85,frequency*footprint));
+    [branch]if(blend>=1)return .5;
+    return lerp(noise(xz*frequency),.5,blend);
+}
 float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     float3 n=normalize(p.normal);
@@ -544,6 +551,8 @@ float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     float3 dir=p.delta/distanceM;
     float2 xz=p.delta.xz+camera.xy;
     float y=p.delta.y+camera.z;
+    float2 span=fwidth(p.delta.xz);
+    float footprint=max(span.x,span.y);
     // At high quality the water composite replaces submerged terrain.
     // Preserve its depth, but skip terrain lighting below the surface.
     if(y<-.05&&camera.z>0&&climate.w>=3&&viewport.z==0&&forwardAxis.w==0)
@@ -551,8 +560,8 @@ float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     float slope=1-saturate(n.y);
     float broad=noise(xz*.008);
     float rough=noise(xz*.071);
-    float detail=lerp(noise(xz*.62),.5,smoothstep(80,470,distanceM));
-    float micro=lerp(noise(xz*6.8),.5,smoothstep(6,46,distanceM));
+    float detail=terrainBand(xz,.62,footprint,smoothstep(80,470,distanceM));
+    float micro=terrainBand(xz,6.8,footprint,smoothstep(6,46,distanceM));
     float field=saturate(.58*broad+.32*rough+.3*detail-.11);
     float3 grass=lerp(float3(.115,.213,.155),float3(.57,.53,.27),field);
     float3 rock=lerp(float3(.18,.185,.20),float3(.54,.49,.43),rough*.63+detail*.37);

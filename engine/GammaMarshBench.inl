@@ -1,3 +1,82 @@
+// Move through a frozen scene so wind and airborne particles do not mask
+// sampling errors. Compare the cached mirror to a fresh render of each pose.
+static void inspectMarshMotion(Renderer& r){
+    auto& w=r.weather;
+    w.effectLevel=2;w.isolateAir=true;
+    struct Stats{
+        double variation=0,contrast=0,error=0;
+        UINT count=0,spikes=0;
+    };
+    FILE* log=nullptr;
+    check(!fopen_s(&log,"motion.csv","wb"),"motion report");
+    fprintf(log,"shot,layer,variation,contrast,cacheRms,outliers,samples,builds\n");
+    auto luma=[](UINT c){return int((54*(c&255)+183*((c>>8)&255)+19*((c>>16)&255)+128)>>8);};
+    for(int shot=0;shot<4;++shot){
+        constexpr int frames=24;
+        std::vector<unsigned char> reference;
+        Stats stats[2];
+        for(int cached=0;cached<2;++cached){
+            Camera eye;eye.y=1.78f;
+            if(shot!=1){
+                eye.x=-75.03;eye.z=-777.91;eye.y=1.83f;
+                eye.yaw=.665f;eye.pitch=-.084f;eye.lens=.41f;
+            }
+            if(shot==3){eye.yaw=1.13f;eye.pitch=-.14f;eye.lens=.43f;}
+            tour=MarshTour{};tour.enabled=tour.showcase=true;tour.hour=shot==2?17.41f:11.f;
+            w.cacheMirror=cached!=0;w.historyValid=w.mirrorValid=false;
+            w.reset=true;w.wetStamp=-1;
+            r.update(eye,true);
+            for(int i=0;i<24;++i)r.render(eye,18.f);
+            const auto start=w.mirrorBuilds;
+            size_t index=0;
+            std::vector<UINT> older,prev;
+            for(int i=0;i<frames;++i){
+                if(shot==1)eye.yaw+=.00026f;
+                if(shot==2){eye.x+=.016;eye.z-=.009;eye.yaw+=.0033f;eye.pitch+=.0006f;}
+                if(shot==3)eye.yaw-=.005f;
+                r.render(eye,18.f);
+                auto rgb=r.pixels(true);
+                if(i>=2){
+                    const auto& v=w.historyView;
+                    const auto depth=cached?r.pixels():std::vector<UINT>{};
+                    for(UINT y=8;y<r.height-8;y+=4)for(UINT x=8;x<r.width-8;x+=4){
+                        UINT k=y*r.width+x;
+                        int c=luma(rgb[k]);
+                        if(!cached){reference.push_back(static_cast<unsigned char>(c));continue;}
+                        int diff=c-reference[index++];
+                        float z;memcpy(&z,&depth[k],sizeof z);
+                        if(z<=0)continue;
+                        if(shot==3&&x>r.width/10&&x<r.width*9/10)continue;
+                        float dy=v.forward.y+v.up.y*v.ty*(1-(2*y+1.f)/r.height+v.jitter[1]);
+                        bool pond=dy*.15f<-(v.alt+.002f)*z;
+                        if(!pond&&z>.15f/32)continue;
+                        auto& a=stats[pond?1:0];
+                        ++a.count;a.error+=diff*diff;a.spikes+=std::abs(diff)>8;
+                        a.variation+=std::abs(c-2*luma(prev[k])+luma(older[k]));
+                        a.contrast+=.5*(std::abs(c-luma(rgb[k+4]))+std::abs(c-luma(rgb[k+4*r.width])));
+                    }
+                }
+                older.swap(prev);prev.swap(rgb);
+            }
+            if(!cached){
+                check(w.mirrorBuilds-start==frames,"missing fresh mirror");
+                continue;
+            }
+            check(index==reference.size()&&w.mirrorBuilds>start&&w.mirrorBuilds-start<frames,"mirror cache not exercised");
+            if(shot==1||shot==2)r.snapshot(shot==1?"motion-pan.bmp":"motion-walk.bmp");
+            for(int j=0;j<2;++j){
+                const auto& a=stats[j];
+                if(shot==3&&j==0)continue;
+                check(a.count>10000,"empty motion sample");
+                fprintf(log,"%s,%s,%.5f,%.5f,%.5f,%u,%u,%u\n",shot==0?"still":shot==1?"pan":shot==2?"walk":"edge",
+                    j?"water":"far",a.variation/a.count,a.contrast/a.count,std::sqrt(a.error/a.count),
+                    a.spikes,a.count,UINT(w.mirrorBuilds-start));
+            }
+        }
+    }
+    check(!fclose(log),"motion report flush");
+}
+
 // Compare identical clock samples. Mask 1 hides airborne precipitation,
 // 2 removes lamp flux only from the drops, 3 suppresses the sunset glint.
 // Wet surfaces, splashes, fog and the rest of the lighting stay live.
@@ -389,6 +468,7 @@ static void inspectMarshStability(Renderer& r){
 // Fixed-time DX11 comparison. Submit the whole sequence before reading
 // timestamps. No Present, frame cap, encoding or per-frame readback.
 static void inspectMarshPerformance(Renderer& r){
+    if(GetEnvironmentVariableW(L"GAMMA_MOTION_CHECK",nullptr,0)){inspectMarshMotion(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_DUSK",nullptr,0)){inspectSunset(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_TREE_MOTION",nullptr,0)){inspectTreeMotion(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_BACKLIGHT",nullptr,0)){inspectBacklight(r);return;}

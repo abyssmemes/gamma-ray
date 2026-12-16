@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -58,6 +58,33 @@ try {
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
         }
+    }
+    if($MotionCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_MOTION_CHECK']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(120000)){$proc.Kill();throw 'Motion check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Motion check failed with code $($proc.ExitCode)"
+        }
+        foreach($file in 'motion.csv','motion-pan.bmp','motion-walk.bmp'){
+            Move-Item -LiteralPath "$out/$file" -Destination "$build/$file" -Force
+        }
+        $report=Import-Csv "$build/motion.csv"
+        $report | Format-Table
+        $rows=@{}
+        foreach($row in $report){$rows["$($row.shot)-$($row.layer)"]=$row}
+        foreach($key in 'still-water','still-far','pan-water','pan-far','walk-water','walk-far','edge-water'){
+            $row=$rows[$key]
+            if(!$row -or [int]$row.samples -lt 10000 -or [int]$row.builds -ne 8){throw "Invalid mirror route $key"}
+        }
+        # Guard both stability and detail at fixed QHD settings.
+        if([double]$rows['still-water'].cacheRms -gt .6 -or [double]$rows['pan-water'].cacheRms -gt 1.85 -or
+           [double]$rows['edge-water'].cacheRms -gt 2.5 -or [double]$rows['walk-water'].cacheRms -gt 2.5 -or [double]$rows['pan-far'].variation -gt 4.3 -or
+           [double]$rows['pan-far'].contrast -lt 14.5){throw 'Motion stability or contrast regression'}
     }
     if($SunsetCheck){
         $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")

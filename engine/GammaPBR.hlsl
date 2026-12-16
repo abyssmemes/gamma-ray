@@ -94,6 +94,17 @@ float3 bankLighting(SurfacePixel p,float3 albedo,float3 glow,float3 n,bool thin)
     float3 sky=solar.w*float3(.38,.47,.56)*(.67+.33*n.y);
     return (sky+direct+lampDiffuse(p.delta,n,thin))*albedo*(1-.18*climate.y)+glow;
 }
+// SV_Position.w is reciprocal view depth in both raster passes. Use
+// the projected world footprint so zoom brings texture detail back.
+float materialFootprint(float invDepth){
+    return (viewport.w>0?4:2)*upAxis.w/(viewport.y*max(invDepth,1e-6));
+}
+float4 filteredBase(float2 uv,float invDepth){
+    // Leave UV scale and anisotropy to the sampler. A smaller bias for
+    // coverage-preserving mips keeps fine branches in both depth passes.
+    float bias=smoothstep(.012,.046,materialFootprint(invDepth))*(factors.z>1.5?.43:.78);
+    return baseOcclusion.SampleBias(tiled,uv,bias);
+}
 float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     motion=any(abs(p.motion)>2)?0xc0000000u:packPlantMotion(p.motion,response.w>0?1u:(response.x>0||response.y>0)?2u:3u);
@@ -102,7 +113,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     float4 base=averageColour,packed=float4(.5,.5,1,1);
     float3 glow=emission.rgb;
     if(factors.z>0){
-        base=baseOcclusion.Sample(tiled,uv);
+        base=filteredBase(uv,p.clip.w);
         if(emission.w>0)glow*=radianceMap.Sample(tiled,uv).rgb;
     }
     float3 albedo=p.albedo*base.rgb;
@@ -114,7 +125,11 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     float3 eyeRay=p.delta;
     if(viewport.w>0)eyeRay.y+=2*camera.z;
     float range2=dot(eyeRay,eyeRay);
-    float cheap=viewport.w>0?smoothstep(8*8,15*15,range2):smoothstep(24*24,40*40,range2);
+    // Keep full contact data through the 32 m GTAO radius. Limit
+    // the band paying for both shaders and restore detail on zoom.
+    float zoom=saturate((.66-upAxis.w)*4);
+    float cheap=viewport.w>0?smoothstep(8*8,13*13,range2):
+        smoothstep(24*24,lerp(32*32,40*40,zoom),range2);
     if(viewport.z!=0||forwardAxis.w>0||any(glow>0))cheap=0;
     float3 farLight=0;
     // Evaluate gradients before the divergent return. Distant geometry and
