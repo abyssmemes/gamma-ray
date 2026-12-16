@@ -1,0 +1,108 @@
+// Fixed-time DX11 comparison. Submit the whole sequence before reading
+// timestamps. No Present, frame cap, encoding or per-frame readback.
+static void inspectMarshPerformance(Renderer& r){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    auto read=[&](ID3D11Query* q,void* data,UINT bytes){
+        HRESULT hr;
+        do{hr=ctx->GetData(q,data,bytes,0);if(hr==S_FALSE)Sleep(1);}while(hr==S_FALSE);
+        dx(hr);
+    };
+    // Identical timing points to the interactive weather profiler.
+    // WRL overloads operator& to release the current query.
+    ComPtr<ID3D11Query>* slots[]={std::addressof(w.timing[0]),std::addressof(w.clouds.start),std::addressof(w.clouds.finish),
+        std::addressof(w.timing[1]),std::addressof(w.lampStart),std::addressof(w.lampEnd),std::addressof(w.mirrorStart),std::addressof(w.mirrorEnd),
+        std::addressof(w.timing[2]),std::addressof(w.rippleEnd),std::addressof(w.volumeEnd),std::addressof(w.temporalStart),std::addressof(w.timing[3]),std::addressof(w.timing[5]),std::addressof(w.disjoint)};
+    const char* labels[]={"weather","clouds","bindings","sunShadows","lampShadows","probesAndView",
+        "reflection","opaque","particlesAndRings","volume","contactsAndCombine","taa","lensParticlesOutput"};
+    constexpr unsigned frames=90,passes=sizeof(labels)/sizeof(labels[0]);
+    static_assert(sizeof(slots)/sizeof(*slots)==passes+2,"timestamps");
+    struct Sample {ComPtr<ID3D11Query> q[passes+2];};
+    std::vector<Sample> batch(frames);
+    for(auto& s:batch)for(unsigned j=0;j<passes+2;++j){
+        check(slots[j]->Get()!=nullptr,"timing query absent");
+        D3D11_QUERY_DESC d{};(*slots[j])->GetDesc(&d);
+        dx(r.device->CreateQuery(&d,&s.q[j]));
+    }
+    // Exercise the same limiter as a lightweight interactive frame loop.
+    // A legacy setting of 900 must still be clamped.
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    GammaFramePacer pacer;
+    auto start=pacer.wait(),previous=start;
+    for(int i=0;i<72;i++){
+        auto now=pacer.wait(i%2?900:144);
+        check((now-previous)*144>=freq.QuadPart,"frame cap overshoot");
+        previous=now;
+    }
+    double pace=72.*freq.QuadPart/(previous-start);
+    D3D11_TEXTURE2D_DESC size{};
+    r.color->GetDesc(&size);
+    check(size.Width==r.width&&size.Height==r.height,"render dimensions");
+    const std::string path="bench-"+std::to_string(r.height);
+    std::string report="{\"width\":"+std::to_string(r.width)+",\"height\":"+std::to_string(r.height)+
+        ",\"limiterFps\":"+std::to_string(pace)+",\"framesPerShot\":"+std::to_string(frames)+",\"shots\":[";
+    struct Shot {const char* name;float second;};
+    const Shot shots[]={{"morning",17},{"storm",85},{"rain",94},{"lantern",132}};
+    for(const auto& shot:shots){
+        tour=MarshTour{};tour.enabled=tour.showcase=true;
+        w.historyValid=false;w.reset=true;w.wetStamp=-1;
+        auto frame=[&](int i){
+            float t=shot.second+i/60.f;
+            tour.direct(cam,t);
+            r.update(cam,false);
+            r.render(cam,6+t);
+        };
+        for(int i=-60;i<0;i++)frame(i);
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+        read(w.disjoint.Get(),&clock,sizeof clock);
+        UINT64 warm=0;
+        read(w.timing[5].Get(),&warm,sizeof warm);
+        check(w.data.climate.w==3&&w.temporalActive&&w.motionTarget&&w.surfaceTarget&&w.data.optics.w>0&&
+              r.forestReady&&r.probes.ready,"benchmark quality downgrade");
+        using Clock=std::chrono::steady_clock;
+        const auto begin=Clock::now();
+        for(unsigned i=0;i<frames;i++){
+            auto& s=batch[i];
+            for(unsigned j=0;j<passes+2;j++)slots[j]->Swap(s.q[j]);
+            frame(i);
+            for(unsigned j=0;j<passes+2;j++)slots[j]->Swap(s.q[j]);
+        }
+        read(batch.back().q[passes+1].Get(),&clock,sizeof clock);
+        UINT64 complete=0;
+        read(batch.back().q[passes].Get(),&complete,sizeof complete);
+        const double seconds=std::chrono::duration<double>(Clock::now()-begin).count();
+        double totals[passes]{},sum=0;
+        std::vector<double> times;
+        for(auto& s:batch){
+            read(s.q[passes+1].Get(),&clock,sizeof clock);
+            if(clock.Disjoint||!clock.Frequency)continue;
+            UINT64 stamps[passes+1]{};
+            for(unsigned j=0;j<=passes;j++)read(s.q[j].Get(),&stamps[j],sizeof(UINT64));
+            const double unit=1000./clock.Frequency;
+            for(unsigned j=0;j<passes;j++)totals[j]+=(stamps[j+1]-stamps[j])*unit;
+            times.push_back((stamps[passes]-stamps[0])*unit);
+            sum+=times.back();
+        }
+        check(times.size()>=frames*9/10,"too many disjoint timestamps");
+        std::sort(times.begin(),times.end());
+        if(&shot!=shots)report+=",";
+        report+="{\"name\":\""+std::string(shot.name)+"\",\"fps\":"+std::to_string(frames/seconds)+
+            ",\"gpuMs\":"+std::to_string(sum/times.size())+",\"p95GpuMs\":"+
+            std::to_string(times[(times.size()*95+99)/100-1])+",\"samples\":"+std::to_string(times.size())+
+            ",\"ms\":{";
+        for(unsigned j=0;j<passes;j++){
+            if(j)report+=",";
+            report+="\""+std::string(labels[j])+"\":"+std::to_string(totals[j]/times.size());
+        }
+        report+="}}";
+        if(&shot==shots)r.snapshot((path+".bmp").c_str());
+    }
+    auto stats=r.budget.snapshot();
+    report+="],\"trackedPeakBytes\":"+std::to_string(stats.total.peak.video)+
+        ",\"denied\":"+std::to_string(stats.denied)+"}\n";
+    FILE* f=nullptr;
+    check(!fopen_s(&f,(path+".json").c_str(),"wb"),"benchmark output");
+    const auto written=fwrite(report.data(),1,report.size(),f);
+    check(!fclose(f)&&written==report.size(),"benchmark flush");
+}

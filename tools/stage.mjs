@@ -90,7 +90,7 @@ function patch(name,edits) {
   put(name,Buffer.from(src,'latin1'));
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
-for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h'])put(file,readFileSync('engine/'+file));
+for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h','GammaFramePacer.h'])put(file,readFileSync('engine/'+file));
 put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));
@@ -667,7 +667,13 @@ patch('xrSheduler.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaReplayClock.h"'],
   [/Device\.dwPrecacheFrame == 0 && CPU::QPC\(\) > cycles_limit/,s=>'!GammaReplayClock::active() && '+s]
 ]);
+patch('xr_ioc_cmd.cpp',[
+  [/float\s+fps_limit\s*=\s*500\.0f;/,()=> 'float fps_limit = 144.0f;'],
+  [/("rs_fps_limit",\s*&fps_limit,\s*10\.f,\s*)900\.f/,s=>s.replace('900.f','144.f')]
+]);
 patch('device.cpp',[
+  [/const u64 frameEndTime = TimerGlobal.GetElapsed_ms\(\);[\s\S]*?(?=#ifdef MOVE_CURRENT_FRAME_COUNTR)/,()=> ''],
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaFramePacer.h"'],
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaReplayClock.h"'],
   [/dwTimeGlobal\s*\+=\s*33;/,s=>s+'\n        if(GammaReplayClock::active())dwTimeContinual=dwTimeGlobal;'],
   [/void CRenderDevice::SecondaryThreadProc\(void\* context\)/,s=>'#include "GammaThreadTrace.inl"\n'+s],
@@ -694,13 +700,16 @@ patch('device.cpp',[
   [/if \(psDeviceFlags.test\(rsConstantFPS\)\)/,()=> 'if (psDeviceFlags.test(rsConstantFPS)||(strstr(Core.Params,"-gamma_yanov")&&strstr(Core.Params,"-gamma_smoke")))'],
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>
     'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !strstr(Core.Params, "-gamma_smoke"))'],
-  [/const u64 frameStartTime = TimerGlobal.GetElapsed_ms\(\);/,s=>s+
-    '\n    bool gammaWaited=false;'+
+  [/const u64 frameStartTime = TimerGlobal.GetElapsed_ms\(\);/,()=>
+    'bool gammaWaited=false;'+
     '\n    static const bool gammaSmoke = strstr(Core.Params, "-gamma_smoke") != nullptr;\n'+
     '    static const bool gammaTrace = gammaSmoke || strstr(Core.Params, "-gamma_trace") != nullptr;\n'+
     '    if (gammaSmoke) b_is_Active = TRUE;\n'+
     '    extern void GammaBeginFrame();\n    if (gammaTrace) GammaBeginFrame();\n'+
-    '    if (GammaThreadTrace::enabled()) GammaThreadTrace::trace().frameStart=GammaThreadTrace::stamp();'],
+    '    if (GammaThreadTrace::enabled()) GammaThreadTrace::trace().frameStart=GammaThreadTrace::stamp();\n'+
+    '    static GammaFramePacer gammaPacer;\n'+
+    '    const bool gammaPaused = Device.Paused() || bMainMenuActive();\n'+
+    '    gammaPacer.wait(gammaPaused && fps_limit > 125.f ? 125.f : fps_limit);'],
   [/syncFrameDone\.Wait\(\);\s*\/\/ wait until secondary thread[^\r\n]*/,s=>
     'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().wait=GammaThreadTrace::stamp();\n    if(!gammaWaited)'+s+'\n'+
     '    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().done=GammaThreadTrace::stamp();\n'+

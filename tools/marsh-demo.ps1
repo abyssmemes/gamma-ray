@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -35,6 +35,30 @@ try {
     if(!(Test-Path -LiteralPath "$out/scenes/marsh.grm.gri")){throw 'Build the scene first without -Recompile'}
     Copy-Item -LiteralPath "$build/Marsh.exe" -Destination "$out/Marsh.exe"
     Copy-Item -LiteralPath 'design/marsh-demo.md' -Destination "$out/README.txt"
+    foreach($size in 810,1080,1440){
+        $launcher='@start "" "%~dp0Marsh.exe" --'+$size+'p'
+        Set-Content -LiteralPath "$out/Marsh-$size.cmd" -Encoding ascii -Value $launcher
+    }
+    if($Benchmark){
+        foreach($size in 1080,1440){
+            $begin=[datetime]::UtcNow
+            $proc=Start-Process -FilePath "$PWD/$out/Marsh.exe" -ArgumentList "--benchmark --${size}p" -PassThru -WindowStyle Hidden
+            if(!$proc.WaitForExit(150000)){$proc.Kill();throw "Benchmark ${size}p timed out"}
+            if($proc.ExitCode){
+                if(Test-Path -LiteralPath "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+                throw "Benchmark ${size}p failed with code $($proc.ExitCode)"
+            }
+            foreach($ext in 'json','bmp'){
+                $file=Get-Item -LiteralPath "$out/bench-$size.$ext"
+                if($file.LastWriteTimeUtc -lt $begin){throw "Stale benchmark for $size"}
+                Move-Item -LiteralPath $file.FullName -Destination "$build/bench-$size.$ext" -Force
+            }
+            $result=Get-Content "$build/bench-$size.json" -Raw | ConvertFrom-Json
+            if($result.denied -or $result.height -ne $size -or $result.limiterFps -gt 144){throw 'Benchmark configuration'}
+            Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
+            $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
+        }
+    }
     if($Lighting){
         $lab=node tools/lighting-lab.mjs
         if($LASTEXITCODE){throw 'Gallery packing failed'}

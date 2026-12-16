@@ -13,6 +13,7 @@
 #include <chrono>
 #include <string>
 #include "GammaHorizon.h"
+#include "GammaFramePacer.h"
 #include "GammaBatch.h"
 #include "GammaBudget.h"
 #include "GammaHeightFile.h"
@@ -214,15 +215,18 @@ struct Stream {
 #include "GammaProbes.inl"
 #include "GammaLampShadows.inl"
 struct Renderer {
-    static constexpr UINT width=1440,height=810;
+    const UINT width,height;
+    explicit Renderer(UINT rows):width(rows*16/9),height(rows){}
     static constexpr UINT indices=cells*cells*6;
     static constexpr GammaMemory::Amount payload{sizeof(Job)*Stream::chunk+sizeof(Stream::Ground)*Stream::maxGround,
         sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
-    static constexpr GammaMemory::Amount foliage{Forest::sideCount*Forest::sideCount*sizeof(UINT),Forest::bytes(width,height)};
+    const GammaMemory::Amount foliage{Forest::sideCount*Forest::sideCount*sizeof(UINT),Forest::bytes(width,height)};
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=Weather::wetBytes+28*sizeof(Weather::Row)+CloudLayer::bytes+width*height*(8+8+4+8)+(width/2)*(height/2)*4+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    // Full-res HDR + composite (12), GTAO (8), TAA (12), motion (4)
+    // and three half-res buffers (5). Include two tiled visibility grids.
+    const UINT hdrExtra=Weather::wetBytes+28*sizeof(Weather::Row)+CloudLayer::bytes+width*height*41+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
@@ -519,14 +523,14 @@ struct Renderer {
         info.biPlanes=1;info.biBitCount=32;
         fwrite(&head,sizeof head,1,f);fwrite(&info,sizeof info,1,f);
         unsigned lo=255,hi=0;
+        std::vector<unsigned char> out(width*4);
         for(unsigned j=0;j<height;++j){
             auto* row=static_cast<unsigned char*>(m.pData)+j*m.RowPitch;
-            unsigned char out[width*4];
             for(unsigned i=0;i<width*4;i+=4){
                 out[i]=row[i+2];out[i+1]=row[i+1];out[i+2]=row[i];out[i+3]=255;
                 lo=std::min(lo,unsigned(out[i+1]));hi=std::max(hi,unsigned(out[i+1]));
             }
-            fwrite(out,sizeof out,1,f);
+            fwrite(out.data(),out.size(),1,f);
         }
         context->Unmap(dest.Get(),0);
         const bool ok=!ferror(f);
@@ -534,9 +538,27 @@ struct Renderer {
     }
 };
 static Camera cam;
+static constexpr DWORD windowStyle=WS_OVERLAPPED|WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX;
+static bool borderless=false;
+static RECT windowBounds{};
+static void toggleDisplay(HWND window){
+    RECT target=windowBounds;
+    if(!borderless){
+        GetWindowRect(window,&windowBounds);
+        MONITORINFO monitor{sizeof(MONITORINFO)};
+        if(!GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor))return;
+        target=monitor.rcMonitor;
+    }
+    borderless=!borderless;
+    const auto visible=GetWindowLongPtrW(window,GWL_STYLE)&WS_VISIBLE;
+    SetWindowLongPtrW(window,GWL_STYLE,(borderless?WS_POPUP:windowStyle)|visible);
+    SetWindowPos(window,nullptr,target.left,target.top,target.right-target.left,target.bottom-target.top,
+        SWP_FRAMECHANGED|SWP_NOZORDER|SWP_NOACTIVATE);
+}
 static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
     if(msg==WM_DESTROY){PostQuitMessage(0);return 0;}
     if(msg==WM_KEYDOWN&&!(lp&(1<<30))){
+        if(key==VK_F11){toggleDisplay(wnd);return 0;}
         if(key==VK_ESCAPE){DestroyWindow(wnd);return 0;}
         if(key==VK_TAB)cam.debug=!cam.debug;
         if(key=='V')cam.forest=!cam.forest;
@@ -2077,27 +2099,54 @@ static void inspectMarsh(Renderer& r){
 #ifdef GAMMA_MARSH_DEMO
 static bool lightLab=false;
 #include "GammaLightLab.inl"
+#include "GammaMarshBench.inl"
 #endif
 static int run(bool probe,bool airTest,bool film){
     HWND wnd=nullptr;
+    if(!probe)SetProcessDPIAware();
+    int argc=0;
+    auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
+    if(!args)throw std::runtime_error("arguments");
+    std::unique_ptr<void,decltype(&LocalFree)> argvOwner(args,LocalFree);
+    bool benchmark=false;
+#ifdef GAMMA_MARSH_DEMO
+    benchmark=argc>=2&&!wcscmp(args[1],L"--benchmark");
+#endif
+    // Keep captures and the fixed-coordinate regression gallery at 810p.
+    UINT rows=!probe&&GetSystemMetrics(SM_CXSCREEN)>=1920&&GetSystemMetrics(SM_CYSCREEN)>=1080?1080:810;
+    if((!probe||benchmark)&&argc>1){
+        for(UINT height:{810u,1080u,1440u}){
+            auto option=L"--"+std::to_wstring(height)+L"p";
+            if(option==args[argc-1]){rows=height;--argc;break;}
+        }
+    }
+    Renderer r(rows);
     if(!probe){
         WNDCLASSW c{};
         c.lpfnWndProc=proc;c.hInstance=GetModuleHandleW(nullptr);
         c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.lpszClassName=L"GammaRayHorizon";
         check(RegisterClassW(&c)!=0,"window class");
-        const DWORD style=WS_OVERLAPPED|WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX;
-        int w=std::min(1440,GetSystemMetrics(SM_CXSCREEN)*9/10);
-        w=std::min(w,GetSystemMetrics(SM_CYSCREEN)*8/10*16/9);
-        RECT rect{0,0,w,w*9/16};AdjustWindowRect(&rect,style,FALSE);
-        wnd=CreateWindowW(c.lpszClassName,L"Gamma-Ray | Horizon",style,CW_USEDEFAULT,CW_USEDEFAULT,
-            rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,c.hInstance,nullptr);
+        int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);
+        RECT rect{0,0,LONG(r.width),LONG(rows)};AdjustWindowRect(&rect,windowStyle,FALSE);
+        borderless=w==int(r.width)&&h==int(rows);
+        if(borderless)rect={0,0,w,h};
+        else if(rect.right-rect.left>w||rect.bottom-rect.top>h){
+            int scale=std::min(w*9/160,h*9/90);
+            rect={0,0,16*scale,9*scale};AdjustWindowRect(&rect,windowStyle,FALSE);
+        }
+        int ww=rect.right-rect.left,hh=rect.bottom-rect.top;
+        // When starting borderless, the first F11 also needs a 16:9
+        // client rectangle, excluding the caption and borders.
+        int units=std::min(w/20,h*4/45);
+        windowBounds={0,0,16*units,9*units};
+        AdjustWindowRect(&windowBounds,windowStyle,FALSE);
+        OffsetRect(&windowBounds,(w-16*units)/2,(h-9*units)/2);
+        wnd=CreateWindowW(c.lpszClassName,L"Gamma-Ray | Horizon",borderless?WS_POPUP:windowStyle,
+            (w-ww)/2,(h-hh)/2,ww,hh,nullptr,nullptr,c.hInstance,nullptr);
         check(wnd!=nullptr,"window");
     }
-    Renderer r;
-    int argc=0;
     bool stationary=false,orbit=false;
-    auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
-    try{
+    {
         check(args&&(argc>=2||(tour.enabled&&argc==1)),"expected Horizon arguments");
         if(film&&argc>2&&!wcscmp(args[argc-1],L"--front")){
             tour.enabled=tour.fastFront=true;
@@ -2181,19 +2230,19 @@ static int run(bool probe,bool airTest,bool film){
             else if(ext&&!_wcsicmp(ext,L".grw")&&r.weather.path.empty())r.weather.path=args[i];
             else check(false,"expected optional GRH, GRM and GRW files");
         }
-        r.weather.temporalRequested=(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo;
+        r.weather.temporalRequested=benchmark||(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo;
         r.weather.measure=airTest||(tour.enabled&&probe&&!film);
         if(objects)r.probes.open(objects);
         r.init(wnd,objects!=nullptr);
         if(terrain)r.stream.source.open(terrain,r.owner);
         if(objects)r.scene.open(objects,r.device.Get(),r.depth.Get());
     }
-    catch(...){LocalFree(args);throw;}
-    LocalFree(args);
+    argvOwner.reset();
     // Complete the first view before opening the small walkable exhibit.
     r.update(cam,true,!probe&&!tour.enabled);
     r.stream.support(cam);
 #ifdef GAMMA_MARSH_DEMO
+    if(benchmark){inspectMarshPerformance(r);return 0;}
     if(lightLab){inspectGallery(r);return 0;}
 #endif
     if(tour.enabled&&probe&&!film){inspectMarsh(r);return 0;}
@@ -2204,6 +2253,15 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,0);
 #ifdef GAMMA_MARSH_DEMO
         if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
+            D3D11_TEXTURE2D_DESC surface{};
+            r.color->GetDesc(&surface);
+            check(surface.Width==r.width&&surface.Height==r.height,"swap size");
+            const bool full=borderless;
+            toggleDisplay(wnd);
+            RECT client{};GetClientRect(wnd,&client);
+            check(!IsWindowVisible(wnd)&&borderless!=full&&client.right>0&&client.bottom>0,"window toggle");
+            toggleDisplay(wnd);
+            check(borderless==full&&!IsWindowVisible(wnd),"window restore");
             DestroyWindow(wnd);
             return 0;
         }
@@ -2211,6 +2269,8 @@ static int run(bool probe,bool airTest,bool film){
     }
     ShowWindow(wnd,SW_SHOWNORMAL);
     using Clock=std::chrono::steady_clock;
+    GammaFramePacer limiter;
+    unsigned frames=0;
     auto last=Clock::now(),start=last,title=last;
     for(;;){
         MSG msg;
@@ -2218,7 +2278,8 @@ static int run(bool probe,bool airTest,bool film){
             if(msg.message==WM_QUIT)return 0;
             TranslateMessage(&msg);DispatchMessageW(&msg);
         }
-        if(IsIconic(wnd)||GetForegroundWindow()!=wnd){Sleep(50);last=Clock::now();continue;}
+        if(IsIconic(wnd)||GetForegroundWindow()!=wnd){Sleep(50);last=title=Clock::now();frames=0;continue;}
+        limiter.wait();
         const auto now=Clock::now();
         double oldX=cam.x,oldZ=cam.z;
         cam.move(std::min(.05f,std::chrono::duration<float>(now-last).count()),
@@ -2231,7 +2292,10 @@ static int run(bool probe,bool airTest,bool film){
         cam.z=std::clamp(cam.z,r.stream.centerZ-120.,r.stream.centerZ+120.);
         if(!tour.enabled)r.stream.support(cam);
         r.render(cam,std::chrono::duration<float>(now-start).count());
-        if(now-title>std::chrono::milliseconds(300)){
+        const auto presented=Clock::now();
+        if(!frames)title=presented;
+        ++frames;
+        if(presented-title>std::chrono::milliseconds(500)){
             wchar_t text[256];
             static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8",L"Sky access",L"Wet / Film / Roughness"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
@@ -2243,7 +2307,10 @@ static int run(bool probe,bool airTest,bool film){
             static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
             if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
                 minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
-            SetWindowTextW(wnd,text);title=now;
+            wchar_t caption[384];
+            swprintf_s(caption,L"%u×%u  |  %.1f FPS  |  max %u  |  F11  |  %s",r.width,r.height,
+                (frames-1)/std::chrono::duration<double>(presented-title).count(),GammaFramePacer::maximum,text);
+            SetWindowTextW(wnd,caption);title=presented;frames=1;
         }
     }
 }
@@ -2265,7 +2332,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     *wcsrchr(path,L'\\')=0;
     if(!SetCurrentDirectoryW(path))return 2;
     GammaHorizon::lightLab=wcscmp(args,L"--verify-light")==0;
-    const bool verify=GammaHorizon::lightLab||wcscmp(args,L"--verify")==0;
+    const bool verify=GammaHorizon::lightLab||wcscmp(args,L"--verify")==0||
+        wcscmp(args,L"--benchmark")==0||wcsncmp(args,L"--benchmark ",12)==0;
     GammaHorizon::tour.enabled=true;
     int result=GammaHorizonRun(verify,true,false,false);
     if(result&&!verify&&!GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0))MessageBoxW(nullptr,L"Проверьте файлы сцены и поддержку DirectX 11. Подробности в horizon-error.log.",L"Gamma-Ray / Топь",MB_ICONERROR);
