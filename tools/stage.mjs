@@ -105,6 +105,27 @@ patch('../xrGame/level_script.cpp',[
   [/void CLevel::script_register\(lua_State \*L\)/,s=>'#include "GammaRegistryLua.inl"\n'+s],
   [/def\("get_saves_lock_status",\s*get_saves_lock_status\)\s*\];/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::exportScripts(L);']
 ]);
+// Each HUD layer owns exactly one animator. Keep AXR's allocator and make
+// the nested motion/envelope teardown run even on constructor failure.
+patch('../xrGame/player_hud.h',[
+  [/#include "\.\.\/xrEngine\/ObjectAnimator.h"/,s=>s+'\n#include <memory>'],
+  [/struct movement_layer\s*\{/,s=>
+    'struct GammaAnimatorDelete {\n'+
+    '    void operator()(CObjectAnimator* p) const noexcept { xr_delete(p); }\n'+
+    '};\n'+s],
+  ...['movement_layer','script_layer'].map(name=>[
+    new RegExp('struct '+name+'\\s*\\{[^{}]*CObjectAnimator\\* anm;[^{}]*\\{[^{}]*anm = xr_new<CObjectAnimator>\\(\\);'),
+    s=>s.replace('CObjectAnimator* anm;', 'std::unique_ptr<CObjectAnimator,GammaAnimatorDelete> anm;')
+        .replace('anm = xr_new<CObjectAnimator>();','anm.reset(xr_new<CObjectAnimator>());')
+  ])
+]);
+// These rows are detached and reattached when the selected item changes.
+// SetAutoDelete(false) leaves the panel responsible for deleting them.
+patch('../xrGame/ui/UIInventoryItemParams.cpp',[
+  [/m_textArtefacts\.clear\(\);\s*m_stArtefacts\.clear\(\);/,()=>
+    'for(auto*& text : m_textArtefacts) xr_delete(text);\n'+
+    '    for(auto*& icon : m_stArtefacts) xr_delete(icon);']
+]);
 patch('../xrGame/ActorInput.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaRegistry.h"'],
   [/if \(!GameConstants::GetMultiItemPickup\(\)\)\s*m_bPickupMode = true;/,s=>
