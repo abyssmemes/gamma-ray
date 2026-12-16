@@ -2,15 +2,18 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
-export function verifyPool(log,count,requireHeap=false,requireTrim=false,requireDraws=false,requireCompiler=false,requireSpatial=false){
+export function verifyPool(log,count,flags=[]){
+  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices'];
+  assert(Array.isArray(flags)&&flags.every(f=>supported.includes(f)),'Unknown pool check');
   assert(Number.isInteger(count)&&count>0&&count<=30,'Invalid world count');
   assert(!/! Gamma (?:nav|pool):/.test(log),'Navigation error');
-  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|spatial: (?:scene|physics) cached|R4: (?:pass storage|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
-  const spatialAudit=requireSpatial||events.some(e=>/Gamma spatial:/.test(e));
-  const compiler=requireCompiler||events.some(e=>/Gamma R4: compiler/.test(e));
-  const draws=requireDraws||events.some(e=>/Gamma R4: pass storage/.test(e));
-  const detailed=requireHeap||events.some(e=>/Gamma (?:heap|pages):/.test(e));
-  const trimming=requireTrim||events.some(e=>/Gamma pool: trim /.test(e));
+  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|spatial: (?:scene|physics) cached|R4: (?:pass storage|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const indexAudit=flags.includes('--indices')||events.some(e=>/Gamma indices:/.test(e));
+  const spatialAudit=flags.includes('--spatial')||events.some(e=>/Gamma spatial:/.test(e));
+  const compiler=flags.includes('--compiler')||events.some(e=>/Gamma R4: compiler/.test(e));
+  const draws=flags.includes('--draws')||events.some(e=>/Gamma R4: pass storage/.test(e));
+  const trimming=flags.includes('--trim')||events.some(e=>/Gamma pool: trim /.test(e));
+  const detailed=trimming||flags.includes('--heap')||events.some(e=>/Gamma (?:heap|pages):/.test(e));
   function expect(pattern){
     const line=events.shift();
     const m=line?.match(pattern);
@@ -50,6 +53,13 @@ export function verifyPool(log,count,requireHeap=false,requireTrim=false,require
     expect(/Gamma pass: navigation ready frame 150 /);
     const [closed]=expect(/Gamma pool: closed (\d+) entered 1 exited 1 published 0 workers 0$/);
     assert.equal(closed,n);
+    let indices;
+    if(indexAudit){
+      const [coverPoints,scratch]=expect(/Gamma indices: cover points (\d+) scratch (\d+) retained 0$/);
+      assert(coverPoints>0&&scratch>=coverPoints*8&&scratch%8===0,'Missing cover storage');
+      expect(/Gamma indices: moving live 0 retained 0$/);
+      indices={coverPoints,scratch};
+    }
     let drawBytes;
     if(draws){
       [drawBytes]=expect(/Gamma R4: pass storage before (\d+) after 0$/);
@@ -89,7 +99,7 @@ export function verifyPool(log,count,requireHeap=false,requireTrim=false,require
     const signature={workers,zaton,jupiter,north,south,revision,ticks};
     reference??=signature;
     assert.deepEqual(signature,reference,'World result diverged');
-    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,shaderVm,spatial});
+    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,shaderVm,spatial,indices});
   }
   assert.equal(events.length,0,'Unexpected lifecycle event');
   const report={count,...reference,sessions};
@@ -108,8 +118,7 @@ export function verifyPool(log,count,requireHeap=false,requireTrim=false,require
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const mode=process.argv[5];
-  const report=verifyPool(readFileSync(process.argv[2],'latin1'),Number(process.argv[3]),mode==='--heap'||mode==='--trim',mode==='--trim',process.argv.includes('--draws'),process.argv.includes('--compiler'),process.argv.includes('--spatial'));
+  const report=verifyPool(readFileSync(process.argv[2],'latin1'),Number(process.argv[3]),process.argv.slice(5));
   writeFileSync(process.argv[4],JSON.stringify(report,null,2)+'\n');
   const {sessions,...summary}=report;
   console.log(JSON.stringify({...summary,first:sessions[0],last:sessions.at(-1)}));

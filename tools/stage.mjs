@@ -187,6 +187,19 @@ patch('../xrGame/ai/monsters/poltergeist/poltergeist.cpp',[
     '\n        if(GammaReplayClock::active())Msg("* Gamma replay: hover %016llx frame %u next %u height_um %d",'+
     'gammaActor,Device.dwFrame,time_height_updated,int(target_height*1000000.f));']
 ]);
+for(const [unit,include,anchor] of [
+  ['cover_manager','GammaCoverRelease.inl',/void\s+clear\s*\(\);/],
+  ['moving_objects','GammaMovingRelease.inl',/void\s+on_level_load\s*\(\);/]
+]){
+  put('../xrGame/'+include,readFileSync('engine/'+include));
+  patch('../xrGame/'+unit+'.h',[[anchor,s=>s+'\n    void releaseLevelIndex();']]);
+  patch('../xrGame/'+unit+'.cpp',[[/^[\s\S]*$/,s=>s+'\n#include "'+include+'"\n']]);
+}
+patch('../xrGame/ai_space.cpp',[
+  [/script_engine\(\)\.unload\s*\(\);/,s=>s+
+    '\n    if(!reload&&m_level_graph){\n        m_cover_manager->releaseLevelIndex();\n'+
+    '        m_moving_objects->releaseLevelIndex();\n    }']
+]);
 patch('../xrGame/alife_update_manager.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
   [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
@@ -441,6 +454,8 @@ patch('resource.rc',[
   [/"OriginalFilename", "xrEngine.exe"/,()=>'"OriginalFilename", "AdvancedXRay.exe"']
 ]);
 patch('x_ray.cpp',[
+  [/g_pGameLevel->net_Stop\s*\(\);/,s=>'extern void GammaCloseNavigation(IGame_Level*);\n'+
+    '            GammaCloseNavigation(g_pGameLevel);\n            '+s],
   [/else if \(E==eDisconnect\)\s*\{/,s=>s+'\n        const bool gammaHadLevel=g_pGameLevel!=nullptr;'],
   [/g_pGamePersistent->Disconnect\(\);/,s=>s+
     '\n        if(gammaHadLevel){'+

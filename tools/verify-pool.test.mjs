@@ -14,11 +14,24 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+test('Every requested lifecycle check must run even when the build has no matching events',()=>{
+  for(const flag of ['--heap','--trim','--indices','--spatial','--draws','--compiler','--typo'])
+    assert.throws(()=>verifyPool(log,2,[flag]));
+});
+test('Navigation stops before the level indices are destroyed',()=>{
+  const line='* Gamma indices: cover points 100 scratch 1024 retained 0\r\n* Gamma indices: moving live 0 retained 0\r\n';
+  const sample=log.replaceAll('workers 0\r\n','workers 0\r\n'+line);
+  const read=text=>verifyPool(text,2,['--indices']);
+  assert.deepEqual(read(sample).sessions[1].indices,{coverPoints:100,scratch:1024});
+  for(const bad of [log,sample.replace('100 scratch','0 scratch'),sample.replace('1024','256'),
+    sample.replace('moving live 0','moving live 2'),sample.replace('retained 0','retained 1'),
+    line+sample.replace(line,'')])assert.throws(()=>read(bad));
+});
 test('Both spatial pools must relinquish empty buffers at each disconnect',()=>{
   const scene='* Gamma spatial: scene cached 93 live 0 invalid 0 before 800 after 0\r\n';
   const physics='* Gamma spatial: physics cached 12 live 0 invalid 0 before 96 after 0\r\n';
   const sample=log.replaceAll('workers 0\r\n','workers 0\r\n'+scene+physics);
-  const check=text=>verifyPool(text,2,false,false,false,false,true);
+  const check=text=>verifyPool(text,2,['--spatial']);
   assert.deepEqual(check(sample).sessions[1].spatial.physics,{cached:12,live:0,before:96});
   for(const bad of [log,sample.replace(physics,''),sample.replace('invalid 0','invalid 1'),sample.replace('live 0','live 1'),
     sample.replace('after 0','after 8'),sample.replace('before 800','before 0'),sample.replace('before 96','before 95'),
@@ -28,13 +41,13 @@ test('Shader compiler collection stays balanced at each unload',()=>{
   const text=log.replaceAll('workers 0\r\n','workers 0\r\n* Gamma R4: compiler before 500 first 400 after 300 stack 0 us 170\r\n');
   assert.equal(verifyPool(text,2).sessions[1].shaderVm.afterKiB,300);
   for(const invalid of [log,text.replace('stack 0','stack 1'),text.replace('first 400','first 0')])
-    assert.throws(()=>verifyPool(invalid,2,false,false,false,true));
+    assert.throws(()=>verifyPool(invalid,2,['--compiler']));
 });
 test('R4 releases populated draw tables once per world after the worker barrier',()=>{
   const rows=log.replaceAll('workers 0\r\n','workers 0\r\n* Gamma R4: pass storage before 1024 after 0\r\n');
-  assert.equal(verifyPool(rows,2,false,false,true).sessions[1].drawBytes,1024);
+  assert.equal(verifyPool(rows,2,['--draws']).sessions[1].drawBytes,1024);
   for(const bad of [log,rows.replace('1024','0'),rows.replace('after 0','after 64'),rows.replace('pass storage','missing')])
-    assert.throws(()=>verifyPool(bad,2,false,false,true));
+    assert.throws(()=>verifyPool(bad,2,['--draws']));
 });
 const detailed=log.replace(/\* Gamma pool: (loaded|menu) (\d+)/g,(prefix,stage,world)=>{
   const n=Number(world);
@@ -45,32 +58,32 @@ const detailed=log.replace(/\* Gamma pool: (loaded|menu) (\d+)/g,(prefix,stage,w
   ].join('\r\n');
 });
 test('Keep signed allocator deltas separate from heap occupancy and process usage',()=>{
-  const report=verifyPool(detailed,2,true);
+  const report=verifyPool(detailed,2,['--heap']);
   assert.equal(report.sessions[0].menu.xrBytes,96);
   assert.equal(report.menuDelta.xrBytes,1);
   assert.equal(report.menuDelta.bytes,0);
   assert.equal(report.menuDelta.handles,0);
   const partial=detailed.replace('heap 1 allocated 5000 committed 8000','heap 0 allocated 0 committed 0');
-  assert.equal(verifyPool(partial,2,true).sessions[0].loaded.heapAllocated,null);
+  assert.equal(verifyPool(partial,2,['--heap']).sessions[0].loaded.heapAllocated,null);
 });
 test('Require coherent heap boundaries and monotonic operation counts',()=>{
   for(const bad of [log,detailed.replace('blocks 5','blocks 4'),detailed.replace('resize 3','resize 4'),
     detailed.replace('pages: menu 1','pages: menu 2'),detailed.replace('allocated 5000','allocated 9000'),
     detailed.replace('handles 55','handles 0'),detailed.replace('small -5','small 99999999999999999999')])
-    assert.throws(()=>verifyPool(bad,2,true));
+    assert.throws(()=>verifyPool(bad,2,['--heap']));
 });
 test('Measure heap optimization within a single menu, retaining negative deltas',()=>{
   const sample=detailed.replace(/(\* Gamma heap: menu (\d+)[^\n]*\n[^\n]*\n\* Gamma pool: menu [^\r\n]*)/g,(all,line,n)=>
     line.replaceAll('menu','before').replace('1100000000',n==='1'?'1100000100':'1099999970').replace('committed 8000','committed 9000')+
     '\n* Gamma pool: trim '+n+' ok 1 error 0 us 250\n'+line);
-  const report=verifyPool(sample,2,true,true);
+  const report=verifyPool(sample,2,['--trim']);
   assert.equal(report.trim.privateSaved.min,-30);
   assert.equal(report.trim.privateSaved.max,100);
   assert.equal(report.trim.committedSaved.median,1000);
   assert.equal(report.trim.us.samples,2);
   for(const bad of [detailed,sample.replace('trim 1','trim 2'),sample.replace('ok 1','ok 0'),
     sample.replace('error 0','error 1'),sample.replace('before 1','before 2')])
-    assert.throws(()=>verifyPool(bad,2,true,true));
+    assert.throws(()=>verifyPool(bad,2,['--trim']));
 });
 test('Measure memory at stable world and menu boundaries, preserve unavailable DXGI',()=>{
   const r=verifyPool(log,2);

@@ -62,11 +62,27 @@ export function callers(allocations,stacks,cycles,symbolText){
   return {cycles,sites:seen.size,resolved:symbols.size,groups};
 }
 
+export function checkIndices(report){
+  // An allocation can be attributed to a folded vector implementation. Use
+  // all available frames, including those from the most recent world.
+  for(const group of report.groups){
+    for(const frame of group.frames){
+      assert(!/CQuadTree<(?:CCoverPoint|moving_object)>/.test(frame.name??''),
+        'Level index retained '+group.total+' bytes from world '+group.world);
+    }
+  }
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const [root,cycles,option]=process.argv.slice(2);
   const read=name=>readFileSync(join(root,'gamma-'+name),'latin1');
   const report=callers(read('owners.csv'),read('callers.csv'),Number(cycles),
     option==='--symbols'?read('callers.tsv'):undefined);
   writeFileSync(join(root,'gamma-callers.json'),JSON.stringify(report,null,2)+'\n');
+  if(process.argv.includes('--indices')){
+    assert.equal(option,'--symbols','Index audit requires symbol resolution');
+    assert(report.resolved>0,'No stack symbols available');
+    checkIndices(report);
+  }
   console.log(JSON.stringify({groups:report.groups.length,sites:report.sites,resolved:report.resolved}));
 }

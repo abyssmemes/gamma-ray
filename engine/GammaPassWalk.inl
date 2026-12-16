@@ -353,6 +353,11 @@ struct Walk {
 };
 static Walk& walk(){static Walk w;return w;}
 }
+// net_Stop removes live objects. Stop outstanding navigation jobs before
+// that starts. Walk::reset remains the idempotent destructor fallback.
+void GammaCloseNavigation(IGame_Level* owner){
+    if(GammaPassWalk::walk().level==owner)GammaNavSession::world().close();
+}
 void GammaReleaseCourier(IGame_Level* owner){
     if(GammaResidents::scene().level==owner)GammaResidents::scene().clear();
     auto& w=GammaPassWalk::walk();

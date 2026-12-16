@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {callers} from './verify-callers.mjs';
+import {callers,checkIndices} from './verify-callers.mjs';
 
 const allocations='world,module,offset,bytes,blocks\n2,xrGame.dll,7,65536,3\n3,xrCore.dll,4,65535,2\n';
 const stacks='group,module,offset,frame,world,bytes,blocks\n'+
@@ -22,4 +22,12 @@ test('Reject missing groups, broken chains, excess blocks and stale symbols',()=
     stacks.split('2,xrGame.dll,7,0')[0],stacks.replace('2,xrGame.dll','4,xrGame.dll')])
     assert.throws(()=>callers(allocations,bad,3));
   assert.throws(()=>callers(allocations,stacks,3,tsv.replace('15','16')));
+});
+test('A later frame can identify a retained index in the final world',()=>{
+  checkIndices(callers(allocations,stacks,3,tsv));
+  for(const name of ['CQuadTree<CCoverPoint>::all','xr_new<CQuadTree<moving_object>,T>']){
+    const report=callers(allocations,stacks,3,tsv.replace('Owner',name));
+    report.groups[0].world=3;
+    assert.throws(()=>checkIndices(report),/131072 bytes from world 3/);
+  }
 });
