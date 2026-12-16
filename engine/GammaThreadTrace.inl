@@ -114,7 +114,8 @@ struct Trace {
             }
             if(mainCount>capacity)fprintf(handlers,"%u,overflow,missing,0,0,0\n",tick);
             const char* names[]={"spawn","event","update","release","dispose",
-                "entity","decode","create","init","callback","ownership","load","reload","restore","binder"};
+                "entity","decode","create","init","callback","ownership","load","reload","restore","binder",
+                "collection","sound_params","sound_insert","community"};
             static_assert(_countof(names)==unsigned(Part::Count),"Missing part label");
             for(unsigned i=0;i<_countof(names);++i){
                 const auto& p=parts[i];
@@ -137,6 +138,8 @@ static Part parentOf(Part which){
     case Part::Callback: case Part::Ownership: return Part::Spawn;
     case Part::Load: return Part::Create;
     case Part::Reload: case Part::Restore: case Part::Binder: return Part::Init;
+    case Part::Collection: case Part::SoundParams: case Part::SoundInsert:
+    case Part::Community: return Part::Binder;
     default: return Part::Count;
     }
 }

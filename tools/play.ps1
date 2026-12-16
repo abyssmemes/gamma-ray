@@ -30,6 +30,8 @@ param(
     [switch]$ThreadProbe,
     [switch]$LegacyRelease,
     [switch]$SpawnStacks,
+    [switch]$IndexedSounds,
+    [switch]$CheckSounds,
     [ValidateRange(1,1000)][int]$LuaGcStep=40,
     [switch]$ResidentsCheck,
     [switch]$ContactCheck,
@@ -68,6 +70,7 @@ if($NavCycles){
 if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
 if($LegacyRelease -and !$ThreadProbe){throw '-LegacyRelease requires -ThreadProbe'}
 if($SpawnStacks -and !$ThreadProbe){throw '-SpawnStacks requires -ThreadProbe'}
+if(($IndexedSounds -or $CheckSounds) -and (!$ThreadProbe -or ($IndexedSounds -and $CheckSounds))){throw 'Choose one sound lookup diagnostic with -ThreadProbe'}
 if($ThreadProbe){
     if($Capture){throw 'Run -ThreadProbe without screenshots'}
     $Yanov=$true
@@ -212,6 +215,8 @@ if($Yanov){$arguments+=' -gamma_yanov'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($LegacyRelease){$arguments+=' -gamma_legacy_release'}
 if($SpawnStacks){$arguments+=' -gamma_spawn_stacks'}
+if($IndexedSounds){$arguments+=' -gamma_index_sounds'}
+if($CheckSounds){$arguments+=' -gamma_check_sounds'}
 if($PSBoundParameters.ContainsKey('LuaGcStep')){$arguments+=" -gamma_gcstep $LuaGcStep"}
 if($NavCheck){$arguments+=' -gamma_nav'}
 if($LowScratch){$arguments+=' -gamma_low_scratch'}
@@ -488,6 +493,23 @@ if($Smoke){
             if($handlers.LastWriteTimeUtc -lt $started -or $heap.LastWriteTimeUtc -lt $started){throw 'Missing fresh main or Lua trace'}
             node "$PSScriptRoot/thread-report.mjs" $profile.FullName $trace.FullName $pass.FullName "$work/thread-report.json" $jobs.FullName $handlers.FullName $heap.FullName $LuaGcStep
             if($LASTEXITCODE){throw 'Incomplete thread or memory trace'}
+            if($CheckSounds -or $IndexedSounds){
+                $pattern='Gamma sound index: lookups (\d+) hits (\d+) checks (\d+) errors (\d+) collections (\d+) slots (\d+)'
+                $audit=@(Select-String -LiteralPath $log.FullName -Pattern $pattern)
+                if($audit.Count -ne 1){throw 'Expected exactly one sound collection report'}
+                $fields=$audit[0].Matches[0].Groups
+                $lookups=[long]$fields[1].Value
+                $hits=[long]$fields[2].Value
+                $collections=[long]$fields[5].Value
+                $slots=[long]$fields[6].Value
+                $expectedChecks=if($CheckSounds){$lookups}else{0}
+                if($hits -le 0 -or $collections -le 0 -or $hits+$collections -ne $lookups -or
+                    [long]$fields[3].Value -ne $expectedChecks -or [long]$fields[4].Value -ne 0 -or
+                    $slots*3 -lt $collections*4 -or ($slots -band ($slots-1))){
+                    throw "Inconsistent sound collection index. $($audit[0].Line)"
+                }
+                Write-Host $audit[0].Line
+            }
             if($SpawnStacks){
                 node "$PSScriptRoot/spawn-stacks.mjs" "$work/thread-report.json" $log.FullName "$work/spawn-stacks.json"
                 if($LASTEXITCODE){throw 'Incomplete peak spawn stack profile'}

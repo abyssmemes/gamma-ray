@@ -58,7 +58,8 @@ function patch(name,edits) {
   let src=git('show',revision+':'+source).toString('latin1');
   if(name==='../xrGame/Level.cpp'){
     edits=[...edits,
-      [/CLevel::~CLevel\(\)\s*\{/,s=>s+'\n    extern void GammaReportRelease();GammaReportRelease();'],
+      [/CLevel::~CLevel\(\)\s*\{/,s=>s+'\n    extern void GammaReportRelease();GammaReportRelease();'+
+        '\n    extern void GammaReportSounds();GammaReportSounds();'],
       [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
       [/void CLevel::ProcessGameEvents\s*\(\s*\)\s*\{/,s=>'#include "GammaSpawnStacks.inl"\n'+s+'\n    GammaSpawnStacks::Batch gammaStacks;'],
       [/cl_Process_Spawn\(P\);/,s=>'gammaStacks.packet();\n                    '+partScope('Spawn')+'\n                    '+s],
@@ -91,6 +92,27 @@ put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
 put('GammaFrameProfile.h',readFileSync('engine/GammaFrameProfile.h'));
 put('../xrGame/GammaSpawnStacks.inl',readFileSync('engine/GammaSpawnStacks.inl'));
+put('../xrGame/GammaSoundIndex.inl',readFileSync('engine/GammaSoundIndex.inl'));
+put('../xrGame/GammaSoundLookup.inl',readFileSync('engine/GammaSoundLookup.inl'));
+patch('../xrGame/sound_player.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+  measureBlock('SoundParams',/sound_params\.m_priority\s*=\s*priority;[\s\S]*?sound_params\.m_data\s*=\s*data;/),
+  measureBlock('SoundInsert',/m_sounds.insert\s*\(std::make_pair\(internal_type,std::make_pair\(sound_params,pair.second\)\)\);/)
+]);
+patch('../xrGame/script_game_object_inventory_owner.cpp',[
+  [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+  [/LPCSTR CScriptGameObject::CharacterCommunity\s*\(\)\s*\{/,s=>s+'\n    '+partScope('Community')]
+]);
+patch('../xrGame/sound_collection_storage.h',[
+  [/OBJECTS\s+m_objects;/,s=>s+'\n#include "GammaSoundIndex.inl"']
+]);
+patch('../xrGame/sound_collection_storage.cpp',[
+  [/#include "object_broker.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+  [/CSoundCollectionStorage\s*\*g_sound_collection_storage = 0;/,s=>s+
+    '\nvoid GammaReportSounds(){if(g_sound_collection_storage&&strstr(Core.Params,"-gamma_threads"))g_sound_collection_storage->gammaReport();}'],
+  [/CSoundCollectionStorage::object\s*\(const CSoundCollectionParams &params\)\s*\{/,s=>s+
+    '\n    '+partScope('Collection')+'\n#include "GammaSoundLookup.inl"']
+]);
 put('../xrGame/GammaLuaStep.inl',readFileSync('engine/GammaLuaStep.inl'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));

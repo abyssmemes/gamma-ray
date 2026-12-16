@@ -25,6 +25,7 @@ export function frameDetail(all,batches,main,heap){
   const parents=new Map([['spawn','events'],['event','events'],['update','objects'],['release','objects'],['dispose','objects']]);
   for(const name of ['entity','decode','create','init','callback','ownership'])parents.set(name,'spawn');
   parents.set('load','create');
+  for(const name of ['collection','sound_params','sound_insert','community'])parents.set(name,'binder');
   for(const name of ['reload','restore','binder'])parents.set(name,'init');
   const parts=new Map();
   const costs=new Map(),gc=new Map();
@@ -47,6 +48,10 @@ export function frameDetail(all,batches,main,heap){
       item.calls+=calls;
       item.peak=Math.max(item.peak,peak);
       item.values.push(us);
+      // The most calls need not occur on the slowest frame. Compare the
+      // same workload across runs even if an unrelated stall moves the peak.
+      if(!item.busiest||calls>item.busiest.calls||calls===item.busiest.calls&&row.tick<item.busiest.tick)
+        item.busiest={tick:row.tick,frameUs:row.total,...sample};
       if(parents.has(parents.get(name))){
         row.spawn??={};
         row.spawn[name]=sample;
@@ -88,15 +93,15 @@ export function frameDetail(all,batches,main,heap){
     if(spawn&&(!spawnPeak||spawn.us>spawnPeak.us)){
       spawnPeak={tick:row.tick,frameUs:row.total,...spawn,phases:row.spawn};
       if(row.spawn)spawnPeak.unattributedUs=Object.fromEntries(
-        ['spawn','create','init'].filter(k=>remaining.has(k)).map(k=>[k,remaining.get(k)]));
+        ['spawn','create','init','binder'].filter(k=>remaining.has(k)).map(k=>[k,remaining.get(k)]));
     }
     assert(row.gc&&row.gc.step===step,'Missing or changed Lua step');
   }
   const describe=group=>Object.fromEntries([...group].map(([name,list])=>[name,{calls:list.length,us:summary(list)}]));
   const samples=all.map(r=>r.gc);
   const completed=samples.filter(r=>r.cycle);
-  const partStats=Object.fromEntries([...parts].map(([name,{calls,peak,values}])=>
-    [name,{calls,peakUs:peak,frames:values.length,frameUs:summary(values)}]));
+  const partStats=Object.fromEntries([...parts].map(([name,{calls,peak,values,busiest}])=>
+    [name,{calls,peakUs:peak,frames:values.length,frameUs:summary(values),busiest}]));
   return {handlers:describe(groups.frame),sections:describe(groups.section),parts:partStats,spawnPeak,lua:{
     step,cycles:completed.length,us:summary(samples.map(r=>r.us)),
     cycleUs:completed.length?summary(completed.map(r=>r.us)):null,

@@ -83,11 +83,26 @@ test('Break down spawn costs without adding grandchildren twice or relying on CS
   const peak=threadReport(named,frames,walk,gcJobs,parts,heap).detail.spawnPeak;
   assert.equal(peak.tick,1);
   assert.equal(peak.us,55);
-  assert.deepEqual(peak.unattributedUs,{spawn:0,create:17,init:15});
+  assert.deepEqual(peak.unattributedUs,{spawn:0,create:17,init:15,binder:15});
+  const audio=threadReport(named,frames,walk,gcJobs,parts+'\n1,part,collection,12,3,7',heap);
+  assert.equal(audio.detail.spawnPeak.unattributedUs.binder,3);
+  const voice=threadReport(named,frames,walk,gcJobs,parts+'\n1,part,sound_params,2,3,1\n1,part,sound_insert,6,3,3\n1,part,community,3,1,3',heap);
+  assert.equal(voice.detail.spawnPeak.unattributedUs.binder,4);
+  assert.throws(()=>threadReport(named,frames,walk,gcJobs,parts+'\n1,part,collection,16,3,7',heap));
   for(const bad of [parts+'\n1,part,entity,1,1,1',parts.replace('init,30','reload,30'),
     parts.replace('load,8,2,6','load,20,2,18'),parts+'\n1,part,restore,16,1,16',
     nested+'\n1,part,load,0,1,0'])
     assert.throws(()=>threadReport(named,frames,walk,gcJobs,bad,heap));
+});
+test('Compare the largest call batch independently of the longest elapsed time',()=>{
+  const rows=nested+'\n2,section,events,60,1,60\n2,part,spawn,59,2,35\n2,part,init,50,2,31'+
+    '\n2,part,binder,40,2,29\n2,part,collection,20,3,11\n1,part,init,15,2,8'+
+    '\n1,part,binder,10,2,7\n1,part,collection,6,3,4';
+  const {detail}=threadReport(named,frames,walk,gcJobs,rows,heap);
+  assert.equal(detail.spawnPeak.tick,2);
+  assert.equal(detail.parts.spawn.busiest.tick,1);
+  const batch=detail.parts.collection.busiest;
+  assert.deepEqual([batch.tick,batch.calls,batch.us,batch.peak],[1,3,6,4]);
 });
 test('Reject inconsistent parts, even if they fit within the overall frame',()=>{
   for(const bad of [nested.replace('spawn,55','spawn,56'),nested.replace('update,12','update,12,1'),
