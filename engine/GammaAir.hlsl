@@ -641,6 +641,7 @@ float4 composePS(Sky input):SV_Target{
 // History is linear HDR on the stable pixel grid. Alpha stores reverse
 // depth, negative for the water surface. Particles never enter this buffer.
 Texture2D<float4> previousHDR:register(t25);
+Texture2D<uint> oldSurface:register(t36);
 Texture2D<uint> plantMotion:register(t27);
 // Five bilinear reads approximate a separable Catmull-Rom reconstruction.
 // Merge the two positive taps on each axis and drop only the tiny corner
@@ -720,7 +721,24 @@ float4 temporalPS(Sky input):SV_Target{
     // discard mismatched layers during translation and limit wave trails.
     float parallax=length(stepToOld)*z*viewport.y/(.3*upAxis.w);
     float edge=.72*(1-smoothstep(.08,1.6,parallax));
+    // If every tap belongs to an opaque foreground layer, a moving
+    // silhouette has uncovered this pixel even when the camera stood still.
+    // Distant branch and sky edges need subpixel coverage. Reserve
+    // strict rejection for the layer directly behind a nearby occluder.
+    if(expected>0&&all(depths>max(.15/12.,expected*1.12+.00001)))edge=0;
     float keep=jitter.w*lerp(edge,1,confidence)*(1-.84*smoothstep(.08,.62,change));
+    [branch]if(shaft.w>0&&depth>0&&confidence>.01&&all(error<.12)){
+        // Repeated geometry can have matching depth but different normals.
+        // Reject rotated faces while retaining coverage on thin leaves.
+        uint a=contactSurface.Load(int3(pixel,0));
+        int2 q=min(int2(pos*viewport.xy),int2(viewport.xy)-1);
+        uint b=oldSurface.Load(int3(q,0));
+        float agreement=dot(contactNormal(a),contactNormal(b));
+        float limit=smoothstep(.35,.82,agreement);
+        if((a|b)&0x80000000u)limit=lerp(.68,1.,limit);
+        // Fall back to coverage filtering for subpixel distant surfaces.
+        keep*=lerp(1.,limit,confidence*smoothstep(.15/30.,.15/10.,depth));
+    }
     keep*=1-.54*smoothstep(10,65,speed);
     if(pond)keep=min(keep,.50);
     return float4(lerp(current,clamped,keep),depth);

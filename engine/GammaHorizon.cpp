@@ -439,7 +439,7 @@ struct Renderer {
         if(weather.measure)context->End(weather.lampEnd.Get());
         probes.update(context.Get(),view,constants.Get(),*forest,weather,!swap);
         // Keep shadow cameras, simulation and streamed visibility stable.
-        weather.temporalView(view,context.Get(),constants.Get(),forestReady||scene.textures.wind||scene.poseCount>0,scene.lodRevision);
+        weather.temporalView(view,context.Get(),constants.Get(),forestReady||scene.textures.wind||scene.poseCount>0||scene.skin.count>0,scene.lodRevision);
         if(weather.measure)context->End(weather.mirrorStart.Get());
         weather.reflectScene(context.Get(),scene,view,constants.Get());
         if(weather.measure)context->End(weather.mirrorEnd.Get());
@@ -1157,7 +1157,14 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             cam.y=start.y+.63f*t;
             cam.pitch=start.pitch+1.07f*rise;
         }
-        if(tour.fastFront){
+        if(r.weather.airDemo){
+            cam.x=start.x-.32*t;cam.z=start.z+.40*t;
+            cam.yaw=start.yaw+.08f*t;cam.pitch=start.pitch+.065f*t;
+            if(i==20||i==49||i==76)
+                r.weather.localAir.spawn({-75.0f,1.12f,-777.37f},LocalAir::Smoke,.115f);
+            if(i==94)r.weather.impulse({-75.6f,1.1f,-777.2f},10.f);
+            if(i==118)tour.choice=2;
+        }else if(tour.fastFront){
             float seconds=float(std::max(0,i))/fps;
             auto ease=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
             float up=ease(seconds/7)-ease((seconds-10)/7);
@@ -1201,7 +1208,7 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
         if(i<0)r.render(cam,time);
         if(i<0)continue;
         std::vector<UINT> frame;
-        if(tour.showcase||tour.fastFront||r.weather.reedsDemo||r.weather.deckDemo){
+        if(tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo){
             // Exactly one render per frame, just like the interactive walk.
             r.render(cam,time);
             frame=r.pixels(true);
@@ -1537,14 +1544,14 @@ static void inspectTemporal(Renderer& r,float t){
     };
     const auto baseline=w.owner.snapshot().live.video;
     auto spatial=pan(false),temporal=pan(true);
-    check(w.owner.snapshot().live.video==baseline+r.width*r.height*8+w.motionBytes(),"temporal memory accounting");
+    check(w.owner.snapshot().live.video==baseline+w.historyBytes()+w.motionBytes(),"temporal memory accounting");
     check(w.temporalActive&&w.historyView.jitter[3]>.8f,"history failed to converge");
     check(spatial.variation>0&&spatial.contrast>0,"empty temporal probe");
     const double change=temporal.variation/spatial.variation,contrast=temporal.contrast/spatial.contrast;
     FILE* report=nullptr;
     check(!fopen_s(&report,"temporal.json","wb"),"temporal report");
     fprintf(report,"{\"variationRatio\":%.4f,\"contrastRatio\":%.4f,\"resolveMs\":%.4f,\"historyBytes\":%u}\n",
-        change,contrast,temporal.samples?temporal.cost/temporal.samples:-1.,r.width*r.height*8);
+        change,contrast,temporal.samples?temporal.cost/temporal.samples:-1.,w.historyBytes());
     check(!fclose(report),"temporal report flush");
     check(change<.91&&contrast>.72,"temporal stability or contrast regression");
     Camera cut=cam;cut.yaw+=1.6f;
@@ -2120,6 +2127,10 @@ static int run(bool probe,bool airTest,bool film){
             useTAA=!wcscmp(args[argc-1],L"--reeds");
             r.weather.reedsDemo=tour.enabled=true;--argc;
         }
+        if(film&&argc>2&&wcscmp(args[argc-1],L"--air")==0){
+            r.weather.airDemo=tour.enabled=tour.lampFocus=true;
+            tour.choice=1;tour.hour=18.65f;--argc;
+        }
         if(film&&argc>2&&wcscmp(args[argc-1],L"--water")==0){
             r.weather.waterDemo=tour.enabled=true;tour.choice=2;--argc;
         }
@@ -2170,7 +2181,7 @@ static int run(bool probe,bool airTest,bool film){
             else if(ext&&!_wcsicmp(ext,L".grw")&&r.weather.path.empty())r.weather.path=args[i];
             else check(false,"expected optional GRH, GRM and GRW files");
         }
-        r.weather.temporalRequested=(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.reedsDemo||r.weather.deckDemo;
+        r.weather.temporalRequested=(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo;
         r.weather.measure=airTest||(tour.enabled&&probe&&!film);
         if(objects)r.probes.open(objects);
         r.init(wnd,objects!=nullptr);

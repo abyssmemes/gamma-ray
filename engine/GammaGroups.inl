@@ -70,6 +70,65 @@ UINT detailMesh[1024]{}; // One-based mesh ID, indexed by family*4+level.
 UINT detailChanges=0;
 bool detailDirty=false;
 UINT poseCount=0,lodRevision=0;
+// Optional single articulated placement. Weights use packed GRM3 vertex
+// order (after material sorting), not OBJ indices. Joint rows already
+// include the inverse bind pose. No GPU storage for static-only worlds.
+struct SkinWeight {unsigned char joint[4],weight[4];};
+struct Joint {float row[3][4];};
+static constexpr UINT jointLimit=64;
+struct Skin {
+    UINT placement=UINT_MAX,count=0;
+    struct Palette {Joint now[jointLimit],before[jointLimit];} palette{};
+    ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11ShaderResourceView> weights;
+    bool dirty=false,changed=false;
+} skin;
+static_assert(sizeof(Joint)==48&&sizeof(SkinWeight)==8,"skin layout");
+bool bindSkin(ID3D11Device* dev,UINT id,const SkinWeight* data,UINT size,UINT count){
+    if(skin.count||!data||id>=placements.size()||!count||count>jointLimit)return false;
+    const UINT mesh=placements[id].mesh;
+    if(sets[mesh].detail||cells[mesh].index.count[0]!=size)return false;
+    for(const auto& g:regions)if(id>=g.first&&id-g.first<g.index.count[0]&&(g.current!=0||g.hasFar()))return false;
+    for(UINT i=0;i<size;i++){
+        UINT sum=0;
+        for(int k=0;k<4;k++){
+            if(data[i].joint[k]>=count)return false;
+            sum+=data[i].weight[k];
+        }
+        if(sum!=255)return false;
+    }
+    const GammaMemory::Amount bytes{0,size*sizeof(SkinWeight)+sizeof(Skin::Palette)};
+    if(!groupOwner.ensure(bytes))return false;
+    D3D11_BUFFER_DESC d{};
+    d.ByteWidth=size*sizeof(SkinWeight);d.Usage=D3D11_USAGE_IMMUTABLE;
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    d.StructureByteStride=sizeof(SkinWeight);
+    D3D11_SUBRESOURCE_DATA src{data,0,0};
+    ComPtr<ID3D11Buffer> weights;
+    dx(dev->CreateBuffer(&d,&src,&weights));
+    dx(dev->CreateShaderResourceView(weights.Get(),nullptr,&skin.weights));
+    d={};d.ByteWidth=sizeof(Skin::Palette);d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    dx(dev->CreateBuffer(&d,nullptr,&skin.constants));
+    check(groupOwner.commit(bytes),"skin budget");
+    skin.count=count;skin.placement=id;skin.dirty=true;
+    for(UINT i=0;i<count;i++)for(int k=0;k<3;k++)
+        skin.palette.now[i].row[k][k]=skin.palette.before[i].row[k][k]=1;
+    ++sceneVersion;
+    return true;
+}
+void unbindSkin(){
+    if(!skin.count)return;
+    UINT size=cells[placements[skin.placement].mesh].index.count[0];
+    skin={};++sceneVersion;++lodRevision;
+    check(groupOwner.release({0,size*sizeof(SkinWeight)+sizeof(Skin::Palette)}),"skin release");
+}
+bool poseSkin(const Joint* pose,UINT count){
+    if(!pose||!count||count!=skin.count)return false;
+    for(UINT i=0;i<count;i++)for(auto& row:pose[i].row)for(float v:row)if(!std::isfinite(v))return false;
+    std::copy_n(pose,count,skin.palette.now);
+    skin.dirty=skin.changed=true;++sceneVersion;
+    return true;
+}
 bool movePlacement(UINT id,Vec origin,float yaw){
     if(id>=placements.size()||!finite(origin)||!std::isfinite(yaw))return false;
     auto& p=placements[id];
@@ -95,6 +154,10 @@ bool movePlacement(UINT id,Vec origin,float yaw){
     return true;
 }
 void finishMovement(){
+    if(skin.changed){
+        std::copy_n(skin.palette.now,skin.count,skin.palette.before);
+        skin.changed=false;skin.dirty=true;
+    }
     if(!poseCount&&!detailDirty)return;
     detailDirty=false;
     for(UINT i=0;i<poseCount;i++)poseSlot[previousPose[i].index]=0;

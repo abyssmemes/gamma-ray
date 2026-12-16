@@ -126,7 +126,7 @@ static void inspectGallery(Renderer& r){
     check(r.scene.movePlacement(1,{-74.35f,.2f,-783},0)&&
           r.scene.movePlacement(1,{-74.25f,.2f,-783},0),"panel movement");
     panel();
-    auto motionAtCentre=[&](){
+    auto motionPixel=[&](UINT x,UINT y){
         check(w.motionTarget!=nullptr,"object motion missing");
         ComPtr<ID3D11Resource> resource;
         w.motionTarget->GetResource(&resource);
@@ -134,23 +134,92 @@ static void inspectGallery(Renderer& r){
         desc.Width=desc.Height=desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
         desc.Usage=D3D11_USAGE_STAGING;desc.Format=DXGI_FORMAT_R32_UINT;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> pixel;dx(r.device->CreateTexture2D(&desc,nullptr,&pixel));
-        D3D11_BOX region{720,405,0,721,406,1};
+        D3D11_BOX region{x,y,0,x+1,y+1,1};
         ctx->CopySubresourceRegion(pixel.Get(),0,0,0,0,resource.Get(),0,&region);
         D3D11_MAPPED_SUBRESOURCE map{};
         dx(ctx->Map(pixel.Get(),0,D3D11_MAP_READ,0,&map));
         UINT value=*static_cast<UINT*>(map.pData);ctx->Unmap(pixel.Get(),0);
         return value;
     };
-    UINT code=motionAtCentre();
+    UINT code=motionPixel(720,405);
     const int q=int(code&1023)-1024;
     check((code>>30)==3&&std::abs(q+181)<=1,"incorrect previous pose");
-    panel();check(!motionAtCentre(),"expired pose reused");
+    panel();check(!motionPixel(720,405),"expired pose reused");
     check(w.historyView.jitter[3]>0,"missing temporal accumulation");
     w.values[Weather::Exposure]=-190;
     panel();check(w.historyView.jitter[3]==0,"exposure history");
     panel();check(w.historyView.jitter[3]>0,"missing exposure recovery");
     ++r.scene.lodRevision;
     panel();check(w.historyView.jitter[3]==0,"LOD history");
+    // Move a forearm about the elbow with fixed root and camera. Bind
+    // weights against packed vertex order, including the blended elbow.
+    auto& scene=r.scene;
+    const auto& mesh=scene.cells[scene.placements.at(2).mesh];
+    std::vector<StaticScene::Mapped> vertices(mesh.index.count[0]);
+    FILE* src=nullptr;
+    check(!fopen_s(&src,"scenes/marsh.grm","rb"),"fixture mesh");
+    bool loaded=!_fseeki64(src,mesh.offset,SEEK_SET)&&
+        fread(vertices.data(),sizeof(vertices[0]),vertices.size(),src)==vertices.size();
+    fclose(src);check(loaded,"fixture weights");
+    std::vector<StaticScene::SkinWeight> weights(vertices.size());
+    for(size_t i=0;i<vertices.size();i++){
+        auto p=vertices[i].v.p;
+        auto k=static_cast<unsigned char>(p.x<-.09f?0:255*std::clamp((p.y-.85f)/.14f,0.f,1.f));
+        weights[i]={{0,1,0,0},{static_cast<unsigned char>(255-k),k,0,0}};
+    }
+    const auto staticBytes=scene.groupOwner.snapshot().live.video;
+    check(!scene.bindSkin(r.device.Get(),2,weights.data(),UINT(weights.size()),1),"bad joint accepted");
+    check(scene.bindSkin(r.device.Get(),2,weights.data(),UINT(weights.size()),2),"bind test skin");
+    auto bend=[&](float angle){
+        float c=std::cos(angle),s=std::sin(angle);
+        StaticScene::Joint pose[2]={{{{1,0,0,0},{0,1,0,0},{0,0,1,0}}},
+                                    {{{c,s,0,-.92f*s},{-s,c,0,.92f*(1-c)},{0,0,1,0}}}};
+        check(scene.poseSkin(pose,2),"arm pose");
+    };
+    w.values[Weather::Exposure]=0;
+    auto puppet=[&](const char* path=nullptr){frame(2,1.52f,-5.5f,0,0,0,path);};
+    puppet();puppet("arm-rest.bmp");
+    const auto hidden=centre();
+    bend(.2f);bend(.65f);
+    puppet("arm-move.bmp");
+    const auto revealed=centre();
+    const UINT hand=motionPixel(797,405);
+    const int armQ=int(hand&1023)-1024;
+    check(w.historyView.jitter[3]>0&&hand>>30==3&&std::abs(armQ+199)<10,"joint motion");
+    check(!motionPixel(720,405)&&!motionPixel(599,435),"background or torso moved");
+    puppet();
+    check(!motionPixel(797,405),"joint history not expired");
+    w.historyValid=false;puppet("arm-open.bmp");
+    const auto background=centre();
+    check(std::abs(hidden-background)>5&&std::abs(revealed-background)<2,"disocclusion trail");
+    // Repeat the exact same subpixel pan, replacing only previous
+    // normals with +X. The previous depth and colour are unchanged.
+    const float edgeTime=time;
+    auto edgePan=[&](bool replaceNormals){
+        time=edgeTime;
+        w.historyValid=false;puppet();
+        check(w.hadSurface&&w.priorSurfaceRead,"TAA surface history");
+        if(replaceNormals){
+            ComPtr<ID3D11Resource> surface;
+            w.priorSurfaceRead->GetResource(&surface);
+            std::vector<UINT> rotated(r.width*r.height,0x80ff);
+            ctx->UpdateSubresource(surface.Get(),0,nullptr,rotated.data(),4*r.width,0);
+        }
+        frame(2.003f,1.52f,-5.5f,0,0,0);
+        return r.pixels(true);
+    };
+    auto normal=edgePan(false),rotated=edgePan(true);
+    UINT normChange=0;
+    for(UINT y=300;y<510;y++)for(UINT x=520;x<850;x++)
+        normChange+=normal[y*r.width+x]!=rotated[y*r.width+x];
+    auto repeat=edgePan(false);
+    UINT changedAgain=0;
+    for(UINT y=300;y<510;y++)for(UINT x=520;x<850;x++)
+        changedAgain+=normal[y*r.width+x]!=repeat[y*r.width+x];
+    check(normChange>15,"normal history ignored");
+    check(changedAgain==0,"normal history unstable");
+    scene.unbindSkin();
+    check(scene.groupOwner.snapshot().live.video==staticBytes,"skin memory leak");
     // The same water input reaches four different roughness/metal pairs.
     // Diagnostic channels are water load, surface film and roughness.
     w.values[Weather::Wet]=50;
@@ -228,6 +297,8 @@ static void inspectGallery(Renderer& r){
     FILE* f=nullptr;check(!fopen_s(&f,"gallery.json","wb"),"gallery report");
     fprintf(f,"{\"film\":[%u,%u,%u,%u],\"covered\":%u,\"overlap\":%u,",film(coupon[0]),film(coupon[1]),film(coupon[2]),film(coupon[3]),protectedFloor&255,overlap&255);
     fprintf(f,"\"clear\":%.2f,\"smoke\":%.2f,\"dense\":%.2f,\"lampOff\":%.2f,",clearRoom,single,dense,noLamp);
+    fprintf(f,"\"normalChanges\":%u,",normChange);
+    fprintf(f,"\"armQ\":%d,\"uncovered\":[%.2f,%.2f,%.2f],",armQ,hidden,revealed,background);
     fprintf(f,"\"windowDeltaEV\":%.5f,",opening-neutral);
     fprintf(f,"\"contactPixels\":%.2f,\"raisedPixels\":%.2f,\"cascadeStep\":%.2f,",contact,raised,maxJump);
     fprintf(f,"\"sky\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"lampBelow\":%.3f,\"lampAbove\":%.3f,"

@@ -138,20 +138,42 @@ float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
     }
     return world-camera.xzy;
 }
-SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
+// Four byte-packed influences per vertex in the final, material-sorted
+// vertex order. Both palettes transform the very same bind-pose point.
+StructuredBuffer<uint2> jointWeights:register(t35);
+cbuffer SkinPose:register(b6){float4 jointRow[384];}
+void skinVertex(inout Building v,uint vertex,bool prior){
+    uint2 packed=jointWeights[vertex];
+    float4 a=0,b=0,c=0;
+    [unroll]for(uint i=0;i<4;++i){
+        uint k=3*((packed.x>>(8*i))&255)+(prior?192:0);
+        float w=((packed.y>>(8*i))&255)/255.;
+        a+=w*jointRow[k];b+=w*jointRow[k+1];c+=w*jointRow[k+2];
+    }
+    float4 p=float4(v.position,1);
+    float3 n=v.normal.xyz*2-1;
+    v.position=float3(dot(a,p),dot(b,p),dot(c,p));
+    float3 rotated=float3(dot(a.xyz,n),dot(b.xyz,n),dot(c.xyz,n));
+    v.normal.xyz=.5+.5*rotated*rsqrt(max(1e-8,dot(rotated,rotated)));
+}
+SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint vertex:SV_VertexID){
+    Building rest=v;
+    bool skinned=(t.params&0x8000)!=0;
+    [branch]if(skinned)skinVertex(v,vertex,false);
     SurfacePixel o;
     float2 tilt;
     o.delta=swayingPosition(v,t,false,tilt);
     o.motion=0;
     uint slot=t.params>>16;
-    [branch]if(eyeStep.w>0&&viewport.w==0&&(slot!=0||response.x>0||response.y>0)){
+    [branch]if(eyeStep.w>0&&viewport.w==0&&(skinned||slot!=0||response.x>0||response.y>0)){
         float2 ignored;
         PlacementInput old=t;
         [branch]if(slot!=0&&slot!=65535){
             old.originScale=previousPose[2*slot-2];
             old.rotation=previousPose[2*slot-1].xy;
         }
-        o.motion=slot==65535?float3(4,0,0):swayingPosition(v,old,true,ignored)-o.delta;
+        [branch]if(skinned)skinVertex(rest,vertex,true);
+        o.motion=slot==65535?float3(4,0,0):swayingPosition(rest,old,true,ignored)-o.delta;
     }
     float3 projection=o.delta;
     if(viewport.w>0)projection.y=-projection.y-2*camera.z;
@@ -164,7 +186,8 @@ SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
     return o;
 }
 struct ShadowPoint {float4 pos:SV_Position;float2 uv:TEXCOORD0;};
-ShadowPoint instanceShadowVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
+ShadowPoint instanceShadowVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint vertex:SV_VertexID){
+    [branch]if((t.params&0x8000)!=0)skinVertex(v,vertex,false);
     float2 tilt;
     float3 d=swayingPosition(v,t,false,tilt);
     ShadowPoint o;
@@ -193,5 +216,5 @@ void instanceCS(uint id:SV_DispatchThreadID){
     uint dest=(rot.z+offset)*32;
     survivors.Store4(dest,inputRows.Load4(src));
     survivors.Store4(dest+16,rot);
-    [loop]for(uint j=1;j<(rot.w&65535);++j)meshCommands.InterlockedAdd((mid.w+j)*16+4,1);
+    [loop]for(uint j=1;j<(rot.w&8191);++j)meshCommands.InterlockedAdd((mid.w+j)*16+4,1);
 }

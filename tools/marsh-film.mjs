@@ -5,7 +5,7 @@ import {existsSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {once} from 'node:events';
 
-if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--showcase|--front|--scout|--detail|--bark|--light|--contact|--birch|--cycle|--lantern|--rain|--mist|--water|--reeds|--reeds-raw|--wind|--wind-camera|--wind-motion|--deck|--deck-base|--deck-ao|--deck-transfer|--grove] [--still]');
+if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--showcase|--front|--air|--scout|--detail|--bark|--light|--contact|--birch|--cycle|--lantern|--rain|--mist|--water|--reeds|--reeds-raw|--wind|--wind-camera|--wind-motion|--deck|--deck-base|--deck-ao|--deck-transfer|--grove] [--still]');
 const root=resolve(process.argv[2]);
 const exe=resolve('.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe');
 const landing=['-74','1.78','-780','-29','-39','51'];
@@ -24,6 +24,7 @@ const poses=new Map([
   ['--water',['Water','-74','1.78','-780','6','-9','41']],
   ['--grove',['Grove','-74.3','1.78','-780.65','-169','-4','53']],
   ['--rain',['Rain','-74','1.78','-780','-1','-12','43']],
+  ['--air',['Air','-74','1.78','-780','-21','-10','33']],
   ['--lantern',['Lantern','-74','1.78','-780','-22','-8','39']],
   ['--birch',['Birch','-72.03','1.78','-779.64','40','-5','53']],
   ['--bark',['Bark','-75.2','1.78','-778.25','-33','5','34']],
@@ -46,7 +47,8 @@ const frameCount=name==='Scout'?180:name==='Front'?36*24:longTake?180*24:192;
 if(longTake){
   if(still)throw Error('The showcase has its own camera track');
   view.push(selected[0]);
-}else if(name.startsWith('Deck')||name==='Reeds'||name==='ReedsRaw'||name==='Lantern'||name==='Rain'||name==='Mist'||name==='Grove'||name==='Water'){
+}else if(name==='Air')view.push('--air');
+else if(name.startsWith('Deck')||name==='Reeds'||name==='ReedsRaw'||name==='Lantern'||name==='Rain'||name==='Mist'||name==='Grove'||name==='Water'){
   if(still)view.push('--still');
   view.push(name==='Grove'?'--mist':selected[0]);
 }else if(name==='Cycle')view.push('--cycle');

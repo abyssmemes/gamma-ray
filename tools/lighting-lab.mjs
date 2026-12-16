@@ -49,9 +49,19 @@ write('gallery.obj',obj.join('\n'));
 obj.length=1;
 box(-.36,0,-.08,.36,1.95,.08,'rail');
 write('panel.obj',obj.join('\n'));
+obj.length=1;
+// Stationary reference body with a segmented right arm and blended elbow.
+for(const x of [-.63,-.42])box(x,0,-.08,x+.14,.8,.08,'rail');
+box(-.68,.79,-.11,-.22,1.43,.11,'trim');
+box(-.56,1.43,-.10,-.34,1.72,.10,'rail');
+box(-.81,.72,-.06,-.68,1.41,.06,'rail');
+box(-.27,.86,-.06,.06,.92,.06,'rail');
+for(const [a,b] of [[.92,.99],[.99,1.47],[1.47,1.62]])box(-.065,a,-.065,.065,b,.065,'rail');
+write('arm.obj',obj.join('\n'));
 write('scene.json',JSON.stringify({version:3,objects:[
   {mesh:'gallery.obj',position:[-74,0,-780],proxy:false},
-  {mesh:'panel.obj',position:[-70.65,.2,-784],proxy:false}
+  {mesh:'panel.obj',position:[-70.65,.2,-784],proxy:false},
+  {mesh:'arm.obj',position:[-72,.2,-783],proxy:false}
 ]}));
 const file=join(dir,'scenes/marsh.grm');
 packScene(join(dir,'scene.json'),file);

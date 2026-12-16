@@ -59,6 +59,10 @@ void allocateGroups(ID3D11Device* dev,ID3D11Texture2D* depth,UINT n,UINT runs){
     check(groupOwner.commit(amount),"instance buffers");
 }
 void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
+    if(skin.dirty){
+        ctx->UpdateSubresource(skin.constants.Get(),0,nullptr,&skin.palette,0,0);
+        skin.dirty=false;
+    }
     if(plannedView==revision&&plannedVersion==sceneVersion)return;
     plannedView=revision;plannedVersion=sceneVersion;needsDispatch=true;
     for(auto& set:sets){
@@ -76,10 +80,11 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
             bool inView=false;
             visit(*group,group->current,[&](const Placement& p){
                 UINT mesh=p.mesh;
-                UINT pose=0;
+                UINT pose=0,flags=0;
                 if(group->current==0){
                     const auto id=&p-placements.data();
                     pose=poseSlot[id];
+                    if(id==skin.placement)flags=0x8000;
                     const UINT detail=sets[mesh].detail;
                     if(detail){
                         // Reuse resident sibling meshes only. Streaming always
@@ -109,7 +114,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                 auto add=[&](unsigned pass){
                     auto& span=ranges.pass[pass];
                     if(write){
-                        a.start=span.first;a.runs=c.runCount|(pose<<16);a.arg=span.arg;
+                        a.start=span.first;a.runs=c.runCount|flags|(pose<<16);a.arg=span.arg;
                         auto& record=records[span.first+span.count];
                         record=a;
                         if(pass==Light){
@@ -187,6 +192,10 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
                 const ShadowVolume* volume=nullptr){
     const bool light=pass==Light&&!mirrored;
     ctx->VSSetConstantBuffers(5,1,gpu.poses.GetAddressOf());
+    if(skin.count){
+        ctx->VSSetConstantBuffers(6,1,skin.constants.GetAddressOf());
+        ctx->VSSetShaderResources(35,1,skin.weights.GetAddressOf());
+    }
     ctx->IASetInputLayout(gpu.layout.Get());
     ctx->VSSetShader(light?gpu.shadow.Get():gpu.vs.Get(),nullptr,0);
     ctx->PSSetShader(light?nullptr:mappedPS.Get(),nullptr,0);
@@ -230,8 +239,12 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
         }
     }
     ID3D11ShaderResourceView* none[3]{};
-    ctx->PSSetShaderResources(7,3,none);
     ID3D11Buffer* empty[2]{};
+    if(skin.count){
+        ctx->VSSetShaderResources(35,1,none);
+        ctx->VSSetConstantBuffers(6,1,empty);
+    }
+    ctx->PSSetShaderResources(7,3,none);
     ctx->IASetVertexBuffers(0,2,empty,strides,offsets);ctx->IASetInputLayout(nullptr);
 }
 void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTargetView* const* targets,
