@@ -8,6 +8,7 @@ struct Region {
     UINT first=0;
     int current=-1,wanted=-1;
     float distance=0;
+    bool paired=false;
     bool hasFar()const{return index.count[1]!=UINT_MAX;}
 };
 static Vec transform(Vec v,const Placement& t,float scale){
@@ -19,8 +20,8 @@ struct Instance {
     Vec center;UINT arg;
     Vec radius;UINT unused;
 };
-struct RangeDraw {UINT first=0,count=0,arg=0;};
-struct DrawSet {RangeDraw pass[3];UINT mark=0,mirrorCount=0,detail=0;bool keep=false;};
+struct RangeDraw {UINT first=0,count=0,arg=0;bool fading=false;};
+struct DrawSet {RangeDraw pass[3];UINT mark=0,mirrorCount=0,detail=0;bool keep=false,missingCutout=false;};
 // Indexed and linear indirect commands share a 20-byte stride. For a
 // linear draw, word 3 is StartInstance. For indexed draws it is BaseVertex.
 struct Command {UINT vertices,count,first,base,instance;};
@@ -70,7 +71,8 @@ PriorTransform previousPose[maxMoving]{};
 std::vector<unsigned short> poseSlot,chosenMesh;
 UINT detailMesh[1024]{}; // One-based mesh ID, indexed by family*4+level.
 UINT detailChanges=0;
-bool detailDirty=false;
+bool detailDirty=false,blendDetail=true;
+UINT detailSignature=0,blendedModels=0,blendedRegions=0,plannedTextures=0;
 UINT poseCount=0,lodRevision=0;
 // Optional single articulated placement. Weights use packed GRM3 vertex
 // order (after material sorting), not OBJ indices. Joint rows already
@@ -190,14 +192,15 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
         c.stride=sizeof(Mapped);c.offset=offset;offset+=c.bytes(0);
     }
     check(totalRuns<=65536&&offset<length,"GRM3 directory size");
+    const UINT capacity=items+GammaDetail::spare(items);
     const GammaMemory::Amount data{
-        groups*(sizeof(Region)+sizeof(Region*))+items*(sizeof(Placement)+2*sizeof(unsigned short)+2*sizeof(Instance))+
+        groups*(sizeof(Region)+sizeof(Region*))+items*(sizeof(Placement)+2*sizeof(unsigned short))+2*capacity*sizeof(Instance)+
         meshCount*sizeof(DrawSet)+2*totalRuns*sizeof(Command),0};
     check(groupOwner.ensure(data),"GRM3 directory budget");
     regions.resize(groups);nearby.reserve(groups);placements.resize(items);poseSlot.resize(items);
     chosenMesh.resize(items);sets.resize(meshCount);
     for(UINT i=4;i<1024;i++)if(detailMesh[i])sets[detailMesh[i]-1].detail=i;
-    records.resize(2*items);commands.resize(2*totalRuns);
+    records.resize(2*capacity);commands.resize(2*totalRuns);
     check(groupOwner.commit(data),"GRM3 directory accounting");
     UINT used=0;
     int previous=-1;
@@ -226,7 +229,7 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
     check(used==items,"GRM3 placement count");
     textures.open(path,offset,length,device);
     transfer.materials=UINT(textures.all.size());
-    allocateGroups(device,depth,items,2*totalRuns);
+    allocateGroups(device,depth,capacity,2*totalRuns);
 }
 bool pin(Region& g,int level,UINT& available){
     ++stamp;
@@ -260,6 +263,7 @@ void planGroups(int x,int z){
     stamp=0;
     for(auto& c:cells)c.wanted=-1;
     for(auto& g:regions){
+        g.paired=false;
         g.distance=distanceTo(g.index,{float(x),g.index.lo.y,float(z)});
         if(g.distance>(g.current<0?1920:2048)){g.wanted=g.current=-1;continue;}
         nearby.push_back(&g);
@@ -278,11 +282,41 @@ void planGroups(int x,int z){
     }
     resolveGroups();
     for(auto* g:nearby)if(g->current>=0&&g->wanted!=g->current&&!pin(*g,g->current,available))g->current=-1;
+    // Optional pages never displace required geometry. One planning step
+    // of padding lets the worker prefetch before the 384..448 m overlap.
+    if(blendDetail){
+        for(auto* g:nearby)if(g->wanted>=0&&g->hasFar()&&g->distance>=368&&g->distance<=464)
+            g->paired=pin(*g,1-g->wanted,available);
+        // Siblings need not have their own authored placement. Load only
+        // families which have a selected member, within the same byte cap.
+        for(UINT i=4;i<1024;i+=4){
+            bool used=false;
+            for(UINT j=i;j<i+3;j++)if(detailMesh[j]&&sets[detailMesh[j]-1].keep)used=true;
+            if(!used)continue;
+            for(UINT j=i;j<i+3;j++)if(detailMesh[j]){
+                auto& c=cells[detailMesh[j]-1];
+                auto& set=sets[c.index.key];
+                if(set.keep||c.bytes(0)>available)continue;
+                available-=c.bytes(0);set.keep=true;c.wanted=0;selection.push_back(&c);
+            }
+        }
+    }
     for(auto& c:cells)if(c.wanted<0)release(c);
 }
 void trimGroups(){
     resolveGroups();
     for(auto& set:sets)set.keep=false;
-    for(auto* g:nearby)visit(*g,g->current,[&](const Placement& p){sets[p.mesh].keep=true;});
+    for(auto* g:nearby){
+        auto retain=[&](const Placement& p){
+            auto& set=sets[p.mesh];set.keep=true;
+            if(blendDetail&&set.detail){
+                const UINT base=set.detail&~3u;
+                for(UINT j=base;j<base+3;++j)if(detailMesh[j]&&cells[detailMesh[j]-1].current>=0)
+                    sets[detailMesh[j]-1].keep=true;
+            }
+        };
+        visit(*g,g->current,retain);
+        if(g->paired&&g->current>=0)visit(*g,1-g->current,retain);
+    }
     for(auto* c:selection)if(!sets[c->index.key].keep){c->wanted=-1;release(*c);}
 }

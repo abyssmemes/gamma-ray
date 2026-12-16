@@ -250,7 +250,8 @@ struct StaticScene {
                 c.reuseBytes=d.ByteWidth;
                 check(groupOwner.commit({0,c.reuseBytes}),"index cache allocation");
             }
-            if(!regions.empty())resolveGroups();
+            // A sibling can arrive without a region switching ownership.
+            if(!regions.empty()){++sceneVersion;resolveGroups();}
         }else ++discarded;
         transfer.vertices.reset();transfer.runs.reset();owner.cancel();
     }
@@ -296,8 +297,9 @@ struct StaticScene {
     void streamTextures(ID3D11Device* dev,ID3D11DeviceContext* ctx,const View& view,bool sync,UINT revision){
         if(!transfer.materials)return;
         if(!regions.empty()){
+            const bool changed=plannedTextures!=textures.loads+textures.evictions;
             prepareGroups(ctx,view,revision);
-            if(textures.settled&&!textures.aging&&lastView==revision&&lastMesh==sceneVersion)return;
+            if(!changed&&textures.settled&&!textures.aging&&lastView==revision&&lastMesh==sceneVersion)return;
             lastView=revision;lastMesh=sceneVersion;
             textures.begin();
             for(auto* c:selection)for(UINT i=0;i<c->runCount;++i){

@@ -9,6 +9,18 @@ cbuffer Surface : register(b1) {
     float4 averageColour;
     float4 response; // wind, canopy, porous, grass
 };
+// Stable complementary 8x8 coverage. Both instances use the same pixel
+// coordinates in each projection, including depth-only and shadow views.
+uint detailRank(uint2 p){
+    uint2 q=uint2(p.x^p.y,p.y);
+    return ((q.x&1)<<5)|((q.y&1)<<4)|((q.x&2)<<2)|((q.y&2)<<1)|
+        ((q.x&4)>>1)|((q.y&4)>>2);
+}
+void detailClip(float2 position,uint packed){
+    if((packed&0x6000u)==0)return;
+    bool farPixel=detailRank(uint2(position))<(packed>>26);
+    if(farPixel!=((packed&0x4000u)!=0))discard;
+}
 struct SurfacePixel {
     float4 clip:SV_Position;
     float3 delta:TEXCOORD0;
@@ -17,6 +29,7 @@ struct SurfacePixel {
     float2 uv:TEXCOORD2;
     float3 rest:TEXCOORD3;
     float3 motion:TEXCOORD4;
+    nointerpolation uint lodBits:TEXCOORD5;
 };
 SurfacePixel mappedVS(Building v,float2 uv:TEXCOORD){
     SurfacePixel o;
@@ -26,6 +39,7 @@ SurfacePixel mappedVS(Building v,float2 uv:TEXCOORD){
     o.albedo=v.color.rgb;
     o.rest=v.position;
     o.motion=0;
+    o.lodBits=0;
     o.uv=uv;
     return o;
 }
@@ -108,6 +122,7 @@ float4 filteredBase(float2 uv,float invDepth){
 float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     motion=any(abs(p.motion)>2)?0xc0000000u:packPlantMotion(p.motion,response.w>0?1u:(response.x>0||response.y>0)?2u:3u);
+    detailClip(p.clip.xy,p.lodBits);
     if(viewport.w>0)clip(camera.z+p.delta.y-.025);
     float2 uv=float2(p.uv.x,1-p.uv.y);
     float4 base=averageColour,packed=float4(.5,.5,1,1);

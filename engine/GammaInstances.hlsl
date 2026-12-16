@@ -212,7 +212,9 @@ SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint vert
     float2 tilt;
     o.delta=swayingPosition(v,t,false,tilt);
     o.motion=0;
+    o.lodBits=t.params;
     uint slot=t.params>>16;
+    if((t.params&0x6000u)!=0)slot=(slot&512u)!=0?65535u:slot&511u;
     [branch]if(eyeStep.w>0&&viewport.w==0&&(skinned||slot!=0||response.x>0||response.y>0)){
         float2 ignored;
         PlacementInput old=t;
@@ -233,23 +235,25 @@ SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint vert
     o.uv=uv;
     return o;
 }
-struct ShadowPoint {float4 pos:SV_Position;float2 uv:TEXCOORD0;};
+struct ShadowPoint {float4 pos:SV_Position;float2 uv:TEXCOORD0;nointerpolation uint lodBits:TEXCOORD2;};
 ShadowPoint instanceShadowVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint vertex:SV_VertexID){
     [branch]if((t.params&0x8000)!=0)skinVertex(v,vertex,false);
     float2 tilt;
     float3 d=swayingPosition(v,t,false,tilt);
     ShadowPoint o;
+    o.lodBits=t.params;
     o.pos=shadowClip(d);o.uv=float2(uv.x,1-uv.y);
     return o;
 }
 // Same clip position as instanceVS. No previous wind, motion or
 // shading outputs in the depth pass. Only alpha needs an interpolator.
-struct DepthPoint {float4 pos:SV_Position;float2 uv:TEXCOORD0;float waterline:TEXCOORD1;};
+struct DepthPoint {float4 pos:SV_Position;float2 uv:TEXCOORD0;float waterline:TEXCOORD1;nointerpolation uint lodBits:TEXCOORD2;};
 DepthPoint instanceDepthVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint vertex:SV_VertexID){
     [branch]if((t.params&0x8000)!=0)skinVertex(v,vertex,false);
     float2 tilt;
     float3 d=swayingPosition(v,t,false,tilt);
     DepthPoint o;
+    o.lodBits=t.params;
     o.waterline=viewport.w>0?camera.z+d.y-.025:1;
     if(viewport.w>0)d.y=-d.y-2*camera.z;
     o.pos=project(d);
@@ -257,13 +261,15 @@ DepthPoint instanceDepthVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint v
     return o;
 }
 void cutoutDepthPS(DepthPoint p){
+    detailClip(p.pos.xy,p.lodBits);
     clip(p.waterline);
     if(factors.z<0)discard;
     if(factors.z>1.5)clip(filteredBase(float2(p.uv.x,1-p.uv.y),p.pos.w).a-.38);
 }
 void cutoutShadowPS(ShadowPoint p){
     if(factors.z<0)discard;
-    clip(baseOcclusion.Sample(tiled,p.uv).a-.38);
+    detailClip(p.pos.xy,p.lodBits);
+    if(factors.z>1.5)clip(baseOcclusion.Sample(tiled,p.uv).a-.38);
 }
 ByteAddressBuffer inputRows:register(t10);
 RWByteAddressBuffer survivors:register(u4);

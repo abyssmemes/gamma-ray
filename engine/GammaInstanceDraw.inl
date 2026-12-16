@@ -67,51 +67,71 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
         ctx->UpdateSubresource(skin.constants.Get(),0,nullptr,&skin.palette,0,0);
         skin.dirty=false;
     }
-    if(plannedView==revision&&plannedVersion==sceneVersion)return;
+    const UINT residency=textures.loads+textures.evictions;
+    if(plannedView==revision&&plannedVersion==sceneVersion&&plannedTextures==residency)return;
+    plannedTextures=residency;
     plannedView=revision;plannedVersion=sceneVersion;needsDispatch=true;
     for(auto& set:sets){
         for(auto& span:set.pass)span={};
         set.mirrorCount=0;
     }
-    for(auto* c:selection)c->distance=1e9f;
+    for(auto* c:selection){
+        c->distance=1e9f;
+        auto& set=sets[c->index.key];
+        set.missingCutout=false;
+        for(UINT i=0;i<c->runCount;i++){
+            const auto& m=textures.all[c->runs[i].material];
+            if((m.d.flags&64)&&m.live.top==TextureBank::missing){set.missingCutout=true;break;}
+        }
+    }
     const Vec eye{view.camX,view.alt,view.camZ};
+    const float lensScale=view.ty/.66f;
     const Vec mirrorEye{view.camX,-view.alt,view.camZ};
     const View mirror=view.mirrorFrustum();
     const bool trimMirror=view.culling>0&&view.alt>0&&view.alt<=32;
     visible=triangles=proxies=commandCount=drawCount=0;expanded=0;
     // First count by mesh and pass. Prefix ranges avoid sorting placements.
+    auto resident=[&](UINT mesh){
+        auto& c=cells[mesh];
+        if(!sets[mesh].keep||c.current<0)return false;
+        // Keep requesting the alpha tail even if the other representation
+        // currently covers all pixels. Opaque fallback colours need no wait.
+        if(sets[mesh].missingCutout){
+            c.distance=std::min(c.distance,400.f);
+            return false;
+        }
+        return true;
+    };
     auto collect=[&](bool write){
+        UINT available=GammaDetail::spare(UINT(placements.size()));
+        UINT signature=0;
+        auto mark=[&](UINT key,UINT weight){
+            signature=(signature^(key*64u+weight))*16777619u;
+        };
+        if(write)blendedRegions=blendedModels=0;
         for(auto* group:nearby){
+            if(group->current<0)continue;
             bool inView=false;
-            visit(*group,group->current,[&](const Placement& p){
-                UINT mesh=p.mesh;
-                UINT pose=0,flags=0;
-                if(group->current==0){
-                    const auto id=&p-placements.data();
-                    pose=poseSlot[id];
-                    if(id==skin.placement)flags=0x8000;
-                    const UINT detail=sets[mesh].detail;
-                    if(detail){
-                        // Reuse resident sibling meshes only. Streaming always
-                        // keeps the authored placement as a safe fallback.
-                        auto& prior=chosenMesh[id];
-                        UINT level=prior?sets[prior-1].detail&3:detail&3;
-                        Vec offset=p.origin+eye*(-1);
-                        float projected=offset.dot(offset)*view.ty*view.ty/
-                            (.66f*.66f*(p.c*p.c+p.s*p.s));
-                        if(projected<(level==0?441:324))level=0;
-                        else if(projected>(level==2?1681:2116))level=2;
-                        else level=1;
-                        UINT other=detailMesh[(detail&~3u)+level];
-                        if(other&&sets[other-1].keep&&cells[other-1].current>=0)mesh=other-1;
-                        if(write){
-                            if(prior&&prior!=mesh+1){
-                                pose=65535;++detailChanges;detailDirty=true;
-                            }
-                            prior=static_cast<unsigned short>(mesh+1);
-                        }
-                    }
+            float regionRange=0;
+            UINT groupWeight=0;
+            int active=group->current;
+            if(blendDetail&&group->paired&&available){
+                regionRange=distanceTo(group->index,{eye.x,group->index.lo.y,eye.z});
+                UINT w=GammaDetail::coverage(regionRange,384,448);
+                // The streaming centre advances in 16 m steps. Pick the
+                // visible endpoint with the real eye even between replans.
+                bool nearReady=true;
+                const bool farReady=resident(group->index.count[1]);
+                visit(*group,0,[&](const Placement& p){nearReady&=resident(p.mesh);});
+                if(nearReady&&(!farReady||w==0))active=0;
+                else if(farReady&&(!nearReady||w==64))active=1;
+                else if(nearReady&&farReady){
+                    --available;groupWeight=w;
+                    mark(group->index.key+65536,w);
+                    if(write)++blendedRegions;
                 }
+            }
+            auto emit=[&](const Placement& p,UINT mesh,UINT flags,UINT pose,UINT side,UINT weight){
                 auto& c=cells[mesh];
                 auto a=makeInstance(c.index,p);
                 auto& ranges=sets[mesh];
@@ -119,7 +139,8 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                 auto add=[&](unsigned pass){
                     auto& span=ranges.pass[pass];
                     if(write){
-                        a.start=span.first;a.runs=c.runCount|flags|(pose<<16);a.arg=span.arg;
+                        a.start=span.first;a.runs=GammaDetail::parameters(c.runCount,flags,pose,side,weight);
+                        span.fading|=side!=0;a.arg=span.arg;
                         auto& record=records[span.first+span.count];
                         record=a;
                         if(pass==Light){
@@ -140,7 +161,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                     }
                     ++span.count;
                 };
-                if(distance<=416)add(Light);
+                if((groupWeight?regionRange:distance)<=416)add(Light);
                 if(!write)expanded+=c.bytes(0);
                 const bool inside=view.sees(a.center+eye*(-1),a.radius);
                 if(view.culling>0&&!inside)return;
@@ -149,8 +170,63 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                 if(inside)c.distance=std::min(distance,c.distance);
                 add(distance<56?Early:Late);
                 if(!write)triangles+=c.index.count[0]/3;
-            });
-            if(!write&&inView){++visible;proxies+=group->current==1;}
+            };
+            auto submit=[&](int representation,UINT side){
+                visit(*group,representation,[&](const Placement& p){
+                    if(representation==1){emit(p,p.mesh,0,0,side,groupWeight);return;}
+                    const UINT id=UINT(&p-placements.data());
+                    UINT mesh=p.mesh,pose=poseSlot[id],flags=id==skin.placement?0x8000:0;
+                    const UINT detail=sets[mesh].detail;
+                    if(detail){
+                        auto& prior=chosenMesh[id];
+                        UINT level=prior?sets[prior-1].detail&3:detail&3;
+                        Vec offset=p.origin+eye*(-1);
+                        const float projected=offset.dot(offset)*lensScale*lensScale/(p.c*p.c+p.s*p.s);
+                        if(level==0?projected<441:projected<=324)level=0;
+                        else if(level==2?projected>1681:projected>=2116)level=2;
+                        else level=1;
+                        auto sibling=[&](UINT lod){return detailMesh[(detail&~3u)+lod];};
+                        UINT other=sibling(level);
+                        if(other&&resident(other-1))mesh=other-1;
+                        auto remember=[&](){
+                            if(write){
+                                if(prior&&prior!=mesh+1){
+                                    pose=65535;++detailChanges;detailDirty=true;
+                                }
+                                prior=static_cast<unsigned short>(mesh+1);
+                            }
+                        };
+                        // Never nest a model transition inside a region transition.
+                        if(blendDetail&&!side&&available){
+                            const auto band=GammaDetail::modelBand(projected);
+                            if(band.weight&&band.weight<64){
+                                const UINT a=sibling(band.nearLevel),b=sibling(band.nearLevel+1);
+                                const bool nearReady=a&&resident(a-1);
+                                const bool farReady=b&&resident(b-1);
+                                if(nearReady&&farReady){
+                                    remember();--available;mark(id,band.weight);
+                                    if(write)++blendedModels;
+                                    emit(p,a-1,flags,pose,GammaDetail::outgoing,band.weight);
+                                    emit(p,b-1,flags,pose,GammaDetail::incoming,band.weight);
+                                    return;
+                                }
+                                if(nearReady)mesh=a-1;
+                                else if(farReady)mesh=b-1;
+                            }
+                        }
+                        remember();
+                    }
+                    emit(p,mesh,flags,pose,side,groupWeight);
+                });
+            };
+            if(groupWeight){
+                submit(0,GammaDetail::outgoing);
+                submit(1,GammaDetail::incoming);
+            }else submit(active,0);
+            if(!write&&inView){++visible;proxies+=active==1;}
+        }
+        if(write&&detailSignature!=signature){
+            detailSignature=signature;++detailChanges;
         }
     };
     if(poseCount)ctx->UpdateSubresource(gpu.poses.Get(),0,nullptr,previousPose,0,0);
@@ -175,6 +251,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
         if(pass==Late)lateCount=cursor;
         if(pass==Early)earlyCount=cursor-lateCount;
     }
+    check(cursor<=records.size()&&lateCount+earlyCount<=records.size()/2,"LOD capacity");
     collect(true);
     if(cursor){
         D3D11_BOX box{0,0,0,cursor*UINT(sizeof(Instance)),1,1};
@@ -251,7 +328,7 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
         ctx->IASetVertexBuffers(0,2,vb,strides,offsets);
         bool masked=false;
         if(light)for(UINT j=0;j<c->runCount;++j)masked|=(textures.all[c->runs[j].material].d.flags&192)!=0;
-        if(light&&!masked&&!textures.wind&&layer==AllCasters){
+        if(light&&!masked&&!span.fading&&!textures.wind&&layer==AllCasters){
             ctx->PSSetShader(nullptr,nullptr,0);
             draw(c->index.count[0],0);
         }else for(UINT j=0;j<c->runCount;++j){
@@ -264,8 +341,8 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
             // GRM3 grass takes precedence over cutout for exclusive counts.
             if(materialFilter&&materialFilter!=((flags&1024)?1:(flags&64)?2:3))continue;
             const bool alpha=(flags&64)!=0;
-            if(light)ctx->PSSetShader(alpha?gpu.mask.Get():nullptr,nullptr,0);
-            if(depthOnly)ctx->PSSetShader((mirrored||alpha)?gpu.depthMask.Get():nullptr,nullptr,0);
+            if(light)ctx->PSSetShader((alpha||span.fading)?gpu.mask.Get():nullptr,nullptr,0);
+            if(depthOnly)ctx->PSSetShader((mirrored||alpha||span.fading)?gpu.depthMask.Get():nullptr,nullptr,0);
             if(last!=r.material)textures.bind(ctx,last=r.material);
             if(indirect){
                 const UINT offset=(span.arg+j)*UINT(sizeof(Command));

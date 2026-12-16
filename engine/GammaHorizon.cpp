@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include "GammaVideo.h"
+#include "GammaDetail.h"
 #include "GammaWaterTrail.h"
 #include "GammaLightGrid.h"
 #include "GammaScattering.h"
@@ -2282,6 +2283,9 @@ static void inspectCrowns(Renderer& r){
     const auto keep=scene.nearby;
     const auto placement=scene.placements[0];
     const auto old=scene.chosenMesh[0];
+    // Measure the two pure endpoints, independently of transition coverage.
+    const bool priorBlending=scene.blendDetail;
+    scene.blendDetail=false;
     StaticScene::Region single{};
     single.current=0;single.index.count[0]=1;
     scene.nearby={&single};
@@ -2327,6 +2331,7 @@ static void inspectCrowns(Renderer& r){
     }
     fprintf(f,"]\n");check(!fclose(f),"crown flush");
     scene.nearby=keep;scene.placements[0]=placement;scene.chosenMesh[0]=old;
+    scene.blendDetail=priorBlending;
     ++scene.sceneVersion;showMist=mist;
     check(stable,"crown differs across LOD");
 }
