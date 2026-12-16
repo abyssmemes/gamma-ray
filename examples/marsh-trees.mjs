@@ -45,6 +45,63 @@ function limb(tri,mat,path,radius,tip,sides,phase,broken=false){
   }
 }
 
+// Shared trees for the banks and skyline. Branches attach to spine joints,
+// so the texture and the silhouette stay continuous at forks.
+export function growGrove(tri,variant,tier,kind){
+  const tall=kind==='poplar',birch=kind==='birch';
+  let seed=17431+variant*98171+(tall?789:birch?417:0);
+  const random=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296);
+  const wood=birch?'birchScan':'willowBark',phase=random()*2*PI;
+  const height=(tall?15:11.8)*(.95+.13*random());
+  const radius=(tall?.21:birch?.23:.32)*(.86+.24*random());
+  const sides=[16,12,8][tier],steps=[20,14,10][tier];
+  const bend=tall?.16:.5+random()*1.18;
+  const base=tall?.09:.16+.16*random();
+  const spine=[];
+  for(let i=0;i<=steps;i++){
+    const t=i/steps;
+    const p=add(scale(radial(phase),bend*t*t),radial(phase+8*t),.21*sin(6*t)*bend);
+    p[1]=height*t;
+    spine.push(p);
+  }
+  // Sink the flared buttress below the shoreline.
+  limb(tri,wood,[[0,-.65,0],...spine],radius,.016,sides,phase);
+  if(tier===0)for(let i=0;i<6;i++){
+    const dir=radial(i*PI/3+phase);
+    limb(tri,wood,[spine[1],add([0,.16,0],dir,radius),add([0,-.23,0],dir,radius*2.6)],radius*.63,.03,7,phase+i);
+  }
+  const count=tall?32:[18,13,9][tier];
+  for(let i=0;i<count;i++){
+    const t=i/count,a=phase+i*2.4+random()*.48;
+    const start=Math.floor(steps*(base+t*(.9-base)));
+    const reach=(tall?1.32:3.4)*(.62+.53*random())*(1-.48*t*t);
+    const rise=(tall?3.05:2.38)*(.62+.59*random())*(1-.46*t);
+    const branch=[spine[start]],segments=[6,4,3][tier];
+    for(let j=1;j<=segments;j++){
+      const u=j/segments;
+      const p=add(branch[0],radial(a+.16*sin(5*u+i)),reach*u);
+      p[1]+=rise*u*(tall?.62+.38*u:.22+.78*u)+.14*(sin(7*u+i)-sin(i));
+      branch.push(p);
+    }
+    limb(tri,wood,branch,radius*(.34-.16*t),.008,[7,5,4][tier],a);
+    const forks=tall?3:[5,3,1][tier];
+    for(let j=0;j<forks;j++){
+      const p=branch[segments-Math.floor(j*segments*.76/forks)];
+      const dir=a+(j%2?-1:1)*(.45+random());
+      const elbow=add(p,radial(dir,.42+random()),tall?.27:.31+random()*.29);
+      const tip=add(elbow,radial(dir+.45,random()*1.8),tall?.24:.35);
+      limb(tri,'twig',[p,elbow,tip],.019,.002,tier===0?5:3,dir);
+      const leaves=tall?5:[4,3,3][tier];
+      for(let k=0;k<leaves;k++){
+        const angle=dir+2.4*k,size=(tall?.37:[.15,.19,.27][tier])*(.75+.48*random());
+        const axis=scale(radial(angle,random()-.67),size);
+        const across=scale(radial(angle+PI/2,random()-.5),size*.4);
+        dryLeaf(tri,k%2?elbow:tip,axis,across,scale(unit(cross(axis,across)),size),i+j+k,false,true);
+      }
+    }
+  }
+}
+
 export function growTree(tri,birch){
   let seed=birch?7134:12171;
   const random=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296);

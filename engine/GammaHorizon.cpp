@@ -222,7 +222,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*(8+8+4+8)+(width/2)*(height/2)*4+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+17*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    static constexpr UINT hdrExtra=width*height*(8+8+4+8)+(width/2)*(height/2)*4+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
@@ -367,7 +367,7 @@ struct Renderer {
     }
     void prepare(const Camera& cam,const View& view,bool cull){
         if(lastCover==stream.changes&&cull==lastCull&&cam.x==previous.x&&cam.z==previous.z&&
-            cam.y==previous.y&&cam.yaw==previous.yaw&&cam.pitch==previous.pitch)return;
+            cam.y==previous.y&&cam.yaw==previous.yaw&&cam.pitch==previous.pitch&&cam.lens==previous.lens)return;
         previous=cam;lastCover=stream.changes;lastCull=cull;++lists;
         Patch list[maxTiles];
         Horizon horizon;
@@ -553,7 +553,10 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::probeMode+1);
-        if(key=='F'&&!tour.enabled)cam.fly=!cam.fly;
+        if(key=='F'){
+            if(tour.enabled)tour.lampFocus=!tour.lampFocus;
+            else cam.fly=!cam.fly;
+        }
     }
     static POINT drag{};
     if(msg==WM_LBUTTONDOWN){SetCapture(wnd);GetCursorPos(&drag);}
@@ -1083,7 +1086,7 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
     HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
     check(GetFileType(out)==FILE_TYPE_PIPE,"film requires a stdout pipe");
     const auto start=cam;
-    constexpr int fps=24, count=8*fps;
+    const int fps=tour.scout?1:24,count=(tour.showcase?MarshTour::duration:8)*fps;
     for(int i=-fps;i<count;++i){
         float a=stationary?0.f:3.14159265f*std::max(i,0)/(count-1);
         float t=.5f-.5f*std::cos(a);
@@ -1104,7 +1107,9 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             cam.y=start.y+.63f*t;
             cam.pitch=start.pitch+1.07f*rise;
         }
-        if(r.weather.deckDemo){
+        if(tour.showcase){
+            tour.direct(cam,float(i)/fps);
+        }else if(r.weather.deckDemo){
             if(!stationary){
                 cam.x=start.x-.34*t;cam.z=start.z+.55*t;
                 cam.yaw=start.yaw+.25f*t;
@@ -1136,25 +1141,27 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
         const float time=6.f+float(i)/fps;
         if(i<0)r.render(cam,time);
         if(i<0)continue;
-        // Rotated four-point pattern. All sub-samples share one simulation step.
-        const float dx[]={-.125f,.375f,-.375f,.125f},dy[]={-.375f,-.125f,.125f,.375f};
-        std::vector<unsigned short> sum(r.width*r.height*4,2);
         std::vector<UINT> frame;
-        if(r.weather.reedsDemo||r.weather.deckDemo){
+        if(tour.showcase||r.weather.reedsDemo||r.weather.deckDemo){
             // Exactly one render per frame, just like the interactive walk.
             r.render(cam,time);
             frame=r.pixels(true);
-        }else for(int j=0;j<4;++j){
-            auto view=cam.view(time,float(r.width)/r.height,r.stream.centerX,r.stream.centerZ);
-            view.forward=view.forward+view.right*(dx[j]*2*view.tx/r.width)+view.up*(dy[j]*2*view.ty/r.height);
-            // Rotate the view axes by subpixel angles around a fixed eye.
-            view.right=view.right+view.forward*(-dx[j]*2*view.tx/r.width);
-            view.up=view.up+view.forward*(-dy[j]*2*view.ty/r.height);
-            r.renderView(cam,view,false);
-            frame=r.pixels(true);
-            auto bytes=reinterpret_cast<unsigned char*>(frame.data());
-            for(size_t k=0;k<sum.size();++k)sum[k]+=bytes[k];
-            if(j==3)for(size_t k=0;k<sum.size();++k)bytes[k]=static_cast<unsigned char>(sum[k]>>2);
+        }else{
+            // Four sub-samples share one simulation step for older takes.
+            const float dx[]={-.125f,.375f,-.375f,.125f},dy[]={-.375f,-.125f,.125f,.375f};
+            std::vector<unsigned short> sum(r.width*r.height*4,2);
+            for(int j=0;j<4;++j){
+                auto view=cam.view(time,float(r.width)/r.height,r.stream.centerX,r.stream.centerZ);
+                view.forward=view.forward+view.right*(dx[j]*2*view.tx/r.width)+view.up*(dy[j]*2*view.ty/r.height);
+                // Rotate the view axes by subpixel angles around a fixed eye.
+                view.right=view.right+view.forward*(-dx[j]*2*view.tx/r.width);
+                view.up=view.up+view.forward*(-dy[j]*2*view.ty/r.height);
+                r.renderView(cam,view,false);
+                frame=r.pixels(true);
+                auto bytes=reinterpret_cast<unsigned char*>(frame.data());
+                for(size_t k=0;k<sum.size();++k)sum[k]+=bytes[k];
+                if(j==3)for(size_t k=0;k<sum.size();++k)bytes[k]=static_cast<unsigned char>(sum[k]>>2);
+            }
         }
         const char* p=reinterpret_cast<const char*>(frame.data());
         DWORD left=DWORD(frame.size()*sizeof(UINT));
@@ -1714,6 +1721,35 @@ static void inspectMarsh(Renderer& r){
     check(drying==w.data.climate.y,"wetness advanced twice");
     check(w.data.marsh.y==0&&w.data.cycle.z==1&&w.data.skyScale.w>0,"night");
     inspectLampShadows(r,t);
+    // Same night, eye and weather. Check both the glass and the far reeds.
+    Camera portrait=cam;
+    MarshTour director;
+    director.direct(portrait,132.f);
+    auto lensFrame=[&](bool enabled,const char* file){
+        tour.focusMix=enabled?1.f:0.f;tour.lampFocus=enabled;
+        r.render(portrait,t,false);
+        check(w.focused==enabled,"lens state");
+        if(file)r.snapshot(file,false);
+        return r.pixels(true);
+    };
+    auto sharp=lensFrame(false,"walk-lens-off.bmp");
+    auto focus=lensFrame(true,"walk-lens-on.bmp");
+    auto contrast=[&](const std::vector<UINT>& image,UINT x0,UINT x1){
+        double sum=0;
+        for(UINT y=130;y<680;y++)for(UINT x=x0;x<x1;x++){
+            UINT i=y*r.width+x;
+            for(int c=0;c<24;c+=8)
+                sum+=std::abs(int((image[i]>>c)&255)-int((image[i+2]>>c)&255));
+        }
+        return sum;
+    };
+    const double farRatio=contrast(focus,960,1400)/std::max(1.,contrast(sharp,960,1400));
+    const double nearRatio=contrast(focus,570,850)/std::max(1.,contrast(sharp,570,850));
+    char lensInfo[144];
+    sprintf_s(lensInfo,"focus contrast: background %.3f, lantern %.3f",farRatio,nearRatio);
+    check(farRatio<.76&&nearRatio>farRatio+.12,lensInfo);
+    check(lensFrame(false,nullptr)==sharp,"focus history leak");
+    r.render(cam,t,false);
     auto step=[&](double u,double v){
         const double x=cam.x,z=cam.z;
         cam.x=-74+u*std::cos(.14)+v*std::sin(.14);
@@ -1757,6 +1793,11 @@ static int run(bool probe,bool airTest,bool film){
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&(argc>=2||(tour.enabled&&argc==1)),"expected Horizon arguments");
+        if(film&&argc>2&&(!wcscmp(args[argc-1],L"--showcase")||!wcscmp(args[argc-1],L"--scout"))){
+            tour.enabled=tour.showcase=true;
+            tour.scout=!wcscmp(args[argc-1],L"--scout");
+            tour.direct(cam,0);--argc;
+        }
         if(film&&argc>2){
             constexpr const wchar_t* deck[]={L"--deck",L"--deck-base",L"--deck-ao",L"--deck-transfer"};
             for(int mode=0;mode<4;mode++)if(!wcscmp(args[argc-1],deck[mode])){
@@ -1824,7 +1865,7 @@ static int run(bool probe,bool airTest,bool film){
             else if(ext&&!_wcsicmp(ext,L".grw")&&r.weather.path.empty())r.weather.path=args[i];
             else check(false,"expected optional GRH, GRM and GRW files");
         }
-        r.weather.temporalRequested=(!probe&&!film)||r.weather.reedsDemo||r.weather.deckDemo;
+        r.weather.temporalRequested=(!probe&&!film)||tour.showcase||r.weather.reedsDemo||r.weather.deckDemo;
         r.weather.measure=airTest||(tour.enabled&&probe&&!film);
         if(objects)r.probes.open(objects);
         r.init(wnd,objects!=nullptr);
@@ -1881,8 +1922,8 @@ static int run(bool probe,bool airTest,bool film){
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
             static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   J TAA %s   K движение   O %s   B ветер   R сброс   Esc выход",
-                minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1]);
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   J TAA %s   K движение   O %s   F фокус %s   B ветер   R сброс   Esc выход",
+                minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл");
             SetWindowTextW(wnd,text);title=now;
         }
     }

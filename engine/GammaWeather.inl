@@ -62,7 +62,7 @@ struct Weather:WeatherProfile {
     Row previousWind{};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
-        Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh;} data{};
+        Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh,optics;} data{};
     bool dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
@@ -98,7 +98,8 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11DepthStencilView> roofDepth,mirrorDepth;
     ComPtr<ID3D11SamplerState> filter;
     ComPtr<ID3D11BlendState> blend;
-    ComPtr<ID3D11PixelShader> integrate,compose,speck,develop;
+    ComPtr<ID3D11PixelShader> integrate,compose,speck,develop,lensPrefilter,lens;
+    bool focused=false;
     ComPtr<ID3D11VertexShader> cast,render;
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
     ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,mirrorStart,mirrorEnd,volumeEnd,temporalStart,disjoint;
@@ -155,6 +156,7 @@ struct Weather:WeatherProfile {
         float front=ramp((phase-.10f)/.17f)*ramp((.54f-phase)/.20f);
         float rain=ramp((phase-.17f)/.13f)*ramp((.49f-phase)/.11f);
         float wet=ramp((phase-.17f)/.18f)*ramp((.95f-phase)/.48f);
+        if(tour.showcase)front=rain=wet=0; // the take schedules precipitation explicitly
         if(tour.enabled){
             front*=tour.mix[0];rain*=tour.mix[0];wet*=tour.mix[0];
         }
@@ -224,7 +226,25 @@ struct Weather:WeatherProfile {
         data.rates={f(Rain),f(Drizzle),f(Leaves),f(Dust)};
         data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};
         worldLight(v.time);
+        data.optics={0,0,data.climate.y*.28f,0};
         if(tour.enabled)tour.apply(data);
+        if(tour.enabled&&(tour.showcase||tour.lampFocus||tour.focusMix>0)){
+            const Vec lamp{values[LampX]*.1f-v.camX,values[LampY]*.1f-v.alt,values[LampZ]*.1f-v.camZ};
+            const float plane=lamp.dot(v.forward);
+            auto ease=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
+            if(tour.showcase&&tour.showTime>=115&&tour.showTime<=150){
+                // Pull focus from the far bank onto the lamp in dioptres.
+                const float s=tour.showTime;
+                const float amount=ease((s-119)/4.5f)*(1-ease((s-140)/5));
+                data.optics.x=1/((1-amount)/10+amount/std::max(.3f,plane));
+                data.optics.y=ease((s-115)/5)*(1-ease((s-141)/7))*(3+23*amount);
+            }else if(!tour.showcase){
+                tour.focusMix+=((tour.lampFocus?1.f:0.f)-tour.focusMix)*(1-std::exp(-6*std::clamp(v.time-lastTime,0.f,.05f)));
+                if(tour.focusMix<.002f)tour.focusMix=0;
+                data.optics.x=std::max(.3f,plane);
+                data.optics.y=22*tour.focusMix*ease((plane-.15f)/.45f);
+            }
+        }
         if(!showMist)data.fog.x=data.fog.y=0;
         int q=values[Quality];
         slots=q?4096u<<q:0;
@@ -317,6 +337,7 @@ struct Weather:WeatherProfile {
         };
         ps("airPS",&integrate);ps("composePS",&compose);ps("speckPS",&speck);
         ps("contactPS",&contacts);
+        ps("lensPrefilterPS",&lensPrefilter);ps("lensPS",&lens);
         ps("developPS",&develop);ps("temporalPS",&temporal);
         auto code=compile("roofVS","vs_5_0");
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cast));
@@ -552,7 +573,7 @@ struct Weather:WeatherProfile {
         const View& prev=historyView;
         v.eyeStep={v.camX-prev.camX,v.alt-prev.alt,v.camZ-prev.camZ};
         const bool continuous=historyValid&&historyStamp==historyRevision&&
-            v.time>=prev.time&&v.time-prev.time<.18f&&prev.tx==v.tx&&prev.ty==v.ty&&
+            v.time>=prev.time&&v.time-prev.time<.18f&&std::abs(v.tx-prev.tx)<.035f*v.tx&&std::abs(v.ty-prev.ty)<.035f*v.ty&&
             v.forward.dot(prev.forward)>.96f&&v.eyeStep.dot(v.eyeStep)<4.f&&
             std::abs(data.marsh.y-lastFlash)<.08f;
         // Centred eight-sample sequence. Seed cuts on an unshifted frame.
@@ -589,6 +610,21 @@ struct Weather:WeatherProfile {
         ctx->CopyResource(history.Get(),resolved.Get());
         ctx->OMSetRenderTargets(1,raw.GetAddressOf(),nullptr);
     }
+    void focusScene(ID3D11DeviceContext* ctx){
+        // Run after the history copy, before transparent particles. Ping-pong
+        // the existing full-resolution buffers without allocating a new target.
+        viewport(ctx,width/2,height/2);
+        ctx->OMSetRenderTargets(1,reflection.GetAddressOf(),nullptr);
+        ctx->PSSetShaderResources(11,1,(temporalActive?source:radiance).GetAddressOf());
+        ctx->PSSetShader(lensPrefilter.Get(),nullptr,0);ctx->Draw(3,0);
+        viewport(ctx,width,height);
+        ctx->OMSetRenderTargets(1,(temporalActive?lit:raw).GetAddressOf(),nullptr);
+        ctx->PSSetShaderResources(13,1,mirror.GetAddressOf());
+        ctx->PSSetShader(lens.Get(),nullptr,0);ctx->Draw(3,0);
+        ID3D11ShaderResourceView* clear=nullptr;
+        ctx->PSSetShaderResources(13,1,&clear);
+        ctx->PSSetShaderResources(11,1,&clear);
+    }
     void meter(ID3D11DeviceContext* ctx,bool enabled){
         if(!enabled){
             if(metered){
@@ -599,7 +635,7 @@ struct Weather:WeatherProfile {
             return;
         }
         ctx->CSSetShader(adapt.Get(),nullptr,0);
-        ctx->CSSetShaderResources(11,1,(temporalActive?source:radiance).GetAddressOf());
+        ctx->CSSetShaderResources(11,1,(temporalActive!=focused?source:radiance).GetAddressOf());
         ctx->CSSetUnorderedAccessViews(7,1,eyeWrite.GetAddressOf(),nullptr);
         ctx->Dispatch(1,1,1);
         ID3D11UnorderedAccessView* empty=nullptr;
@@ -614,7 +650,7 @@ struct Weather:WeatherProfile {
         meter(ctx,autoExposure);
         ctx->VSSetShader(sky,nullptr,0);
         ctx->PSSetShaderResources(17,1,eyeRead.GetAddressOf());
-        ctx->PSSetShaderResources(11,1,(temporalActive?source:radiance).GetAddressOf());
+        ctx->PSSetShaderResources(11,1,(temporalActive!=focused?source:radiance).GetAddressOf());
         const bool debugMotion=temporalActive&&historyView.plantMotion>1;
         if(debugMotion)ctx->PSSetShaderResources(27,1,motionRead.GetAddressOf());
         ctx->PSSetShader(develop.Get(),nullptr,0);ctx->Draw(3,0);
@@ -701,6 +737,8 @@ struct Weather:WeatherProfile {
         if(measure)ctx->End(temporalStart.Get());
         if(temporalActive)resolveTemporal(ctx);
         if(measure)ctx->End(timing[3].Get());
+        focused=show&&data.optics.y>.01f&&!showPlantMotion;
+        if(focused)focusScene(ctx);
         if(slots&&show){
             ID3D11ShaderResourceView* inputs[]={points.Get(),roof.Get()};
             ctx->PSSetShaderResources(12,1,volume.GetAddressOf());

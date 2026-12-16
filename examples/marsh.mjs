@@ -8,7 +8,7 @@ import {bakeProbes} from '../tools/pack-probes.mjs';
 import {packScene} from '../tools/pack-scene.mjs';
 import {reedMaps,shoreReeds} from './marsh-typha.mjs';
 import {foliageMaps,birchShell,dryLeaf} from './marsh-foliage.mjs';
-import {growTree} from './marsh-trees.mjs';
+import {growTree,growGrove} from './marsh-trees.mjs';
 import {scans} from './marsh-scans.mjs';
 import {mossBark} from './marsh-moss.mjs';
 import {wetlandResources} from '../tools/cop-nature.mjs';
@@ -39,6 +39,7 @@ const materials={
   pane:[.027,.044,.049],amber:[.84,.45,.104],lamp:[1,.16,.021],cloth:[.15,.082,.058]
 };
 materials.silverBark=[1,.98,.96];
+materials.socket=[.52,.42,.29];materials.brass=[.49,.306,.135];
 // Floating leaves have a rough, absorbent surface. Keep the glossy wet
 // response of the boards and shoreline materials separate.
 const pads=['moss','olive','pad','pad','bronze'].map(name=>{
@@ -76,6 +77,11 @@ if(height){
   materials.reedStalk=[.4,.44,.26];materials.reedDry=[.72,.41,.14];materials.catkin=[.66,.48,.37];
   reedMaps(write);
 }
+const forest=walking&&height&&!resources;
+if(forest){
+  const {woodland}=await import('../tools/marsh-geometry/woodland.mjs');
+  woodland(write,materials);
+}
 const iron=scanned.length?'oxide':'rust',wood=scanned.length?'plank':'timber';
 const living=scanned.length?'willowBark':'mossBark';
 const growth=mossBark(join(src,scanned.length?'willowBark':'bark'),write);
@@ -83,6 +89,10 @@ if(!scanned.length)materials[living]=materials.bark;
 write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(name===living)return 'newmtl '+name+'\nKd '+rgb.join(' ')+
     '\nPr 1\nmap_Kd mossBark-base.png\nnorm mossBark-normal.png\nmap_Pr mossBark-rough.png\nmap_AO mossBark-ao.png\ngr_canopy 1';
+  if(/^(small|island)(Trunk|Branch|Leaf)$/.test(name)){
+    const flags=name.endsWith('Leaf')?'gr_wind 1\ngr_cutout 1':'gr_porous 1';
+    return 'newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr .93\nmap_Kd '+name+'.png\nnorm '+name+'-n.png\ngr_canopy 1\n'+flags;
+  }
   const blade=name==='reedStalk'||name==='reedDry';
   const roughness=blade?1:name==='catkin'?.97:['steel','pane','pad','timber','plank'].includes(name)?.49:.84;
   let text='newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr '+roughness;
@@ -97,11 +107,12 @@ write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(['birchScan','silverBark','twig','autumn'].includes(name))text+='\ngr_canopy 1';
   if(name==='autumn'||name==='litter')text+='\nmap_Kd autumn.png\nnorm autumn-n.png\ngr_cutout 1';
   if(name==='autumn')text+='\ngr_wind 1';
-  if(name==='twig')text+='\nmap_Kd bark.png';
+  if(name==='twig'||name==='ash')text+='\nmap_Kd bark.png\nnorm bark-n.png';
   if(name==='fernScan')text+='\ngr_cutout 1\ngr_wind 1';
   if(grass.includes(name))text+='\nmap_Kd reed.png\ngr_wind 1';
   if(blade||name==='catkin'||name==='typha'||grass.includes(name))text+='\ngr_grass 1';
-  if(name==='lamp')text+='\nKe 3.2 .14 .01';
+  if(name==='lamp')text+='\nKe 2.9 1.34 .39';
+  if(name==='brass')text+='\nPm .73';
   return text;
 }).join('\n'));
 const objects=[];
@@ -187,7 +198,7 @@ mesh('jetty',()=>{
     }
   }
   // Cage and bracket around the first world light of the marsh preset.
-  // Keep the aperture open so both the bulb and the bank behind are visible.
+  // Leave the outer cage open around a turned frosted bulb.
   const socket=[-1.2*cos(.14)-2.9*sin(.14),1.3,2.9*cos(.14)-1.2*sin(.14)];
   const post=rail(2.53),elbow=add(post,[0,.27,0]);
   const hook=add(socket,[0,.39,0]);
@@ -195,12 +206,38 @@ mesh('jetty',()=>{
   rod(iron,elbow,hook,.021,.014,10);
   rod('steel',add(socket,[0,.12,0]),hook,.008,.007,7);
   const up=h=>add(socket,[0,h,0]);
-  rod(iron,up(.085),up(.124),.108,.044,16);
-  rod('steel',up(.124),up(.14),.044,.003,16);
-  rod(iron,up(-.114),up(-.092),.047,.078,16);
-  rod('steel',up(-.092),up(-.08),.078,.01,16);
+  // Lathe profiles in millimetres. Interpolate normals around the axis.
+  function turn(m,profile){
+    const at=(a,y,r)=>add(socket,[cos(a)*r*.001,y*.001,sin(a)*r*.001]);
+    for(let i=1;i<profile.length;i++){
+      const [y,r]=profile[i-1],[h,s]=profile[i];
+      const normal=a=>unit([cos(a)*(h-y),r-s,sin(a)*(h-y)]);
+      for(let j=0;j<36;j++){
+        const a=tau*j/36,b=tau*(j+1)/36;
+        const p=at(a,y,r),q=at(a,h,s),u=at(b,h,s),v=at(b,y,r);
+        const n=normal(a),k=normal(b);
+        const st=(l,t)=>[l/36,t*.006];
+        tri(m,p,q,u,[st(j,y),st(j,h),st(j+1,h)],[n,n,k]);
+        tri(m,p,u,v,[st(j,y),st(j+1,h),st(j+1,y)],[n,k,k]);
+      }
+    }
+  }
+  turn(iron,[[82,27],[81,97],[78,105],[79,110],[85,109],[89,101],[103,82],[122,44],[131,35],[135,15]]);
+  turn('steel',[[132,27],[141,25],[145,13],[148,7]]);
+  turn(iron,[[-122,2],[-117,31],[-107,46],[-101,69],[-97,78],[-89,80],[-85,73],[-80,24],[-77,1]]);
+  turn('brass',[[80,109],[82,111],[84,109]]);
+  turn('brass',[[-98,78],[-95,81],[-93,81],[-91,79]]);
+  turn('socket',[[42,15],[49,20],[53,19],[56,22],[61,22],[64,19],[69,22],[78,22],[84,27]]);
+  turn('brass',[[28,13],[31,16],[36,15],[38,17],[41,16],[45,17]]);
+  turn('lamp',[[-42,1],[-40,10],[-35,19],[-27,25],[-18,29],[-8,30],[2,28],[12,23],[21,16],[30,13],[32,13]]);
+  for(const y of [-62,63]){
+    for(let i=0;i<32;i++){
+      const edge=k=>add(up(y*.001),[.066*cos(k*tau/32),0,.066*sin(k*tau/32)]);
+      rod('steel',edge(i),edge(i+1),.0019,.0019,5);
+    }
+  }
   for(let i=0;i<6;i++){
-    const d=[.065*cos(i*tau/6),0,.065*sin(i*tau/6)];
+    const d=[.065*cos(i*tau/6-.28),0,.065*sin(i*tau/6-.28)];
     rod(iron,add(up(-.092),d),add(up(.091),d),.004,.004,5);
   }
   for(const z of [1,2.53,4.15,5.72]){
@@ -224,7 +261,10 @@ mesh('jetty',()=>{
       for(let j=0;j<17;j++){
         const angle=a+range(-.31,.31),s=t+range(-.037,.037);
         const span=range(.038,.19);
-        tri(m,surface(angle,s),surface(angle+span,s+.005),surface(angle-.025,s+.008));
+        const k=range(.001,.0048);
+        const middle=surface(angle,s);
+        const rim=Array.from({length:6},(_,n)=>surface(angle+span*.55*cos(n*tau/6)*range(.6,1),s+k*sin(n*tau/6)));
+        for(let l=0;l<6;l++)tri(m,middle,rim[l],rim[(l+1)%6]);
       }
     }
     seed=keep;
@@ -304,12 +344,22 @@ for(let j=0;j<3;j++)mesh('reeds'+j,()=>{
     const a=[x,-.21,z],b=[x+range(-.21,.21),h,z+range(-.14,.14)];
     const mat=choose(['rush','straw','olive','rush','bronze']);
     if(i%8===0){
-      rod('rush',a,b,.012,.008,3);
-      rod('bronze',b,add(b,[0,.235,.01]),.033,.024,5);
+      if(forest){
+        const axis=unit(add(b,a,-1)),len=.16+.037*sin(i*2+j),r=.016+.003*cos(i+j);
+        const at=t=>add(b,axis,len*t);
+        rod('reedStalk',a,at(1.45),.008,.003,5);
+        rod('catkin',b,at(.09),.005,r,8);
+        rod('catkin',at(.09),at(.92),r,r*.89,8);
+        rod('catkin',at(.92),at(1),r*.89,.004,8);
+      }else{
+        rod('rush',a,b,.012,.008,3);
+        rod('bronze',b,add(b,[0,.235,.01]),.033,.024,5);
+      }
     }
     for(let k=0;k<3;k++){
       const side=range(-.5,.5);
-      blade(mat,a,add(b,[side,range(-.37,.05),range(-.52,.52)]),range(.005,.021),[-side*.16,.17,.035]);
+      const surface=forest?(mat==='rush'||mat==='olive'?'reedStalk':'reedDry'):mat;
+      blade(surface,a,add(b,[side,range(-.37,.05),range(-.52,.52)]),range(.005,.021),[-side*.16,.17,.035]);
     }
   }
 });
@@ -789,7 +839,11 @@ if(walking){
       for(let j=0;j<7;j++){
         const u=add(p,add(q,p,-1),range(.4,.97)),v=add(u,[range(-.43,.43),range(.12,.54),range(-.34,.34)]);
         rod('bark',u,v,.007,.0015,3);
-        if(j%2)blade(choose(['olive','bronze','rush']),v,add(v,[.11,-.06,.05]),.035,[.014,.016,0]);
+        if(j%2){
+          const mat=choose(['olive','bronze','rush']); // Preserve bank placement seed.
+          if(height)dryLeaf(tri,v,[.11,-.06,.05],[-.012,0,.032],[0,.10,0],i+j,false,true);
+          else blade(mat,v,add(v,[.11,-.06,.05]),.035,[.014,.016,0]);
+        }
       }
     }
   });
@@ -874,6 +928,31 @@ if(walking){
     place('thicket',(i%2?1:-1)*range(4.8,9),0,range(-10,1),range(.61,1.22),rand()*360);
   }
   for(let i=0;i<42;i++)place('copse',range(-19,19),-.12,range(-30,-9),range(.81,1.44),rand()*360);
+}
+// Bake relative to the walkable shore. Vary geometry without changing the
+// placement stream, sharing one mesh per species, detail tier and seed.
+if(forest){
+  const species=new Map([['copse','alder'],['alder','alder'],['willow','alder'],
+    ['silver','birch'],['poplar','poplar'],['spires','poplar']]);
+  const made=new Set();
+  for(const o of objects){
+    const kind=species.get(o.mesh.replace(/\.obj$/,''));
+    if(!kind)continue;
+    const [x,,z]=o.position;
+    const distance=Math.max(0,hypot(x+74,z+780)-6.5)/o.scale;
+    const tier=distance<13?0:distance<37?1:2;
+    const variant=Math.floor(Math.abs(o.yaw))%2;
+    if(kind==='alder'){
+      o.mesh=(variant?'small':'island')+'-'+tier+'.obj';
+      continue;
+    }
+    const name=['grove',kind,tier,variant].join('-');
+    if(!made.has(name)){
+      mesh(name,()=>growGrove(tri,variant,tier,kind));
+      made.add(name);
+    }
+    o.mesh=name+'.obj';
+  }
 }
 write('marsh.json',JSON.stringify({version:3,objects},null,2));
 packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);

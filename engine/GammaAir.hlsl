@@ -716,6 +716,45 @@ float3 filmic(float3 c){
     float mapped=knee+(1-knee)*excess/(1-knee+excess);
     return c*min(1,mapped/max(peak,1e-6));
 }
+// Film lens. Resolve the actual water plane in front of the submerged
+// terrain, keep the subject sharp and reject nearer silhouettes in far blur.
+float focusDepth(float2 uv){
+    int2 p=clamp(int2(uv*viewport.xy),0,int2(viewport.xy)-1);
+    float z=sceneZ.Load(int3(p,0));
+    float depth=.15/max(z,1e-7);
+    float dy=forwardAxis.y+upAxis.w*upAxis.y*(1-2*uv.y+jitter.y);
+    if(z>0&&camera.z>0&&dy<0)depth=min(depth,camera.z/-dy);
+    return depth;
+}
+float signedBlur(float d){
+    float relative=1-optics.x/max(.05,d);
+    return sign(relative)*min(24,max(0,abs(relative)-.045)*optics.y);
+}
+// Reuse the mirror after water composition. The half-size RGB taps cover
+// the gaps between aperture samples. Alpha is signed circle of confusion.
+float4 lensPrefilterPS(Sky input):SV_Target{
+    float2 uv=input.clip.xy*2/viewport.xy;
+    return float4(sceneColour.SampleLevel(frameFilter,uv,0).rgb,signedBlur(focusDepth(uv)));
+}
+float4 lensPS(Sky input):SV_Target{
+    float2 uv=input.clip.xy/viewport.xy;
+    float3 c=sceneColour.Load(int3(int2(input.clip.xy),0)).rgb;
+    float coc=signedBlur(focusDepth(uv)),radius=abs(coc);
+    [branch]if(radius<.55)return float4(c,1);
+    float3 sum=c;
+    float weight=1;
+    [unroll]for(int i=0;i<48;++i){
+        float a=i*2.399963;
+        float distance=sqrt((i+.5)/48.)*radius;
+        float2 tap=uv+float2(cos(a),sin(a))*distance/viewport.xy;
+        float4 source=mirrorColour.SampleLevel(frameFilter,tap,0);
+        // A nearer, sharp silhouette must not smear onto a distant layer.
+        float w=coc>0?smoothstep(.05,.95,source.a/max(1,distance)):1;
+        sum+=source.rgb*w;
+        weight+=w;
+    }
+    return float4(lerp(c,sum/weight,smoothstep(.55,2,radius)),1);
+}
 float4 developPS(Sky input):SV_Target{
     float2 texel=1/viewport.xy;
     float2 uv=input.clip.xy*texel;

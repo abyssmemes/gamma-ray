@@ -17,6 +17,10 @@ try {
     & $env:ComSpec /d /c "call `"$envScript`" >nul && rc /nologo /fo $build/marsh.res $build/marsh.rc && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /MT /DNDEBUG /DGAMMA_MARSH_DEMO /I$build engine/GammaHorizon.cpp $build/marsh.res /Fo$build/marsh.obj /Fe$build/Marsh.exe /link /SUBSYSTEM:WINDOWS user32.lib"
     if($LASTEXITCODE){throw 'Marsh compilation failed'}
     if(!$Recompile){
+        if(!(Test-Path -LiteralPath 'tools/marsh-geometry/node_modules/meshoptimizer/index.js')){
+            npm ci --prefix tools/marsh-geometry --no-audit --no-fund --ignore-scripts
+            if($LASTEXITCODE){throw 'Tree simplifier installation failed'}
+        }
         node tools/marsh-assets.mjs
         if($LASTEXITCODE){throw 'Marsh asset preparation failed'}
         $project=node examples/marsh.mjs --scans --walk
@@ -46,7 +50,7 @@ try {
             if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
             throw "Marsh probe failed with code $($proc.ExitCode)"
         }
-        foreach($view in @('start','visibility','transfer','deck-base','deck','deck-ao','deck-transfer','spatial','taa','motion','no-mist','no-mirror','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
+        foreach($view in @('start','lens-off','lens-on','visibility','transfer','deck-base','deck','deck-ao','deck-transfer','spatial','taa','motion','no-mist','no-mirror','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
             Move-Item -LiteralPath "$out/walk-$view.bmp" -Destination "$build/walk-$view.bmp" -Force
         }
         Move-Item -LiteralPath "$out/local-light.json" -Destination "$build/local-light.json" -Force

@@ -92,6 +92,7 @@ cbuffer Weather : register(b3){
     float4 lampRGB[4];  // linear colour, power
     float4 localShadow; // point-light visibility blend per active lamp
     float4 marsh;       // walk demo, sheet lightning, insect activity, drift time
+    float4 optics;      // focal plane in metres, blur in pixels, sheltered wetness, reserved
 };
 #define sun daylight.xyz
 Texture2D<float> shelter:register(t14);
@@ -123,6 +124,20 @@ float skyAccess(float3 delta,float2 side){
         total+=weight;
     }
     return 1-.69*(blocked/total)*(1-smoothstep(21,29,edge));
+}
+float localWetness(float3 delta){
+    float3 p=delta+(camera.xzy-cover.xyz);
+    float edge=max(abs(p.x),abs(p.z));
+    if(climate.w<2||edge>=29||climate.y==0)return climate.y;
+    float2 uv=p.xz*float2(.5,-.5)/cover.w+.5;
+    float4 rise=(shelter.GatherRed(frameFilter,uv)-.5)*512-p.y;
+    float4 mask=smoothstep(.24,.86,rise);
+    float2 f=frac(uv*512-.5);
+    float shut=lerp(lerp(mask.w,mask.z,f.x),lerp(mask.x,mask.y,f.x),f.y);
+    // Thin overhanging branches still drip onto the surface below.
+    float drip=saturate(dot(smoothstep(1.5,5,rise),float4(.25,.25,.25,.25)));
+    float coverFactor=shut*(1-.48*drip)*(1-smoothstep(22,29,edge));
+    return lerp(climate.y,optics.z,coverFactor);
 }
 float skyAccess(float3 delta){return skyAccess(delta,float2(0,0));}
 // Approximate a broad opening in the canopy, not a point light. The existing
@@ -367,7 +382,7 @@ float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     float3 bounce=probeBounce(p.delta,n);
     if(viewport.z==12)return float4(y<0&&camera.z>0?0:displayRGB(8*bounce),1);
     if(viewport.z<0)albedo=.46136;
-    float wet=climate.y*(.4+.6*rough);
+    float wet=localWetness(p.delta)*(.4+.6*rough);
     if(viewport.z<0)wet=0;
     float3 reflectance=linearRGB(albedo)*(1-.25*wet);
     float3 ambient=window+bounce+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow);

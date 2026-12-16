@@ -5,11 +5,13 @@ import {existsSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {once} from 'node:events';
 
-if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark|--light|--contact|--birch|--cycle|--lantern|--rain|--mist|--water|--reeds|--reeds-raw|--wind|--wind-camera|--wind-motion|--deck|--deck-base|--deck-ao|--deck-transfer|--grove] [--still]');
+if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--showcase|--scout|--detail|--bark|--light|--contact|--birch|--cycle|--lantern|--rain|--mist|--water|--reeds|--reeds-raw|--wind|--wind-camera|--wind-motion|--deck|--deck-base|--deck-ao|--deck-transfer|--grove] [--still]');
 const root=resolve(process.argv[2]);
 const exe=resolve('.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe');
 const landing=['-74','1.78','-780','-29','-39','51'];
 const poses=new Map([
+  ['--showcase',['Showcase']],
+  ['--scout',['Scout']],
   ['--deck',['Deck',...landing]],
   ['--deck-base',['DeckBase',...landing]],
   ['--deck-ao',['DeckAO',...landing]],
@@ -38,7 +40,12 @@ if(selected.length>1)throw Error('Choose one camera per take');
 if(args.some(a=>a.startsWith('--')&&a!=='--still'&&!poses.has(a)))throw Error('Unknown camera option');
 const [name,...pose]=poses.get(selected[0])??['Marsh'];
 const view=pose.length?['--view',...pose]:[];
-if(name.startsWith('Deck')||name==='Reeds'||name==='ReedsRaw'||name==='Lantern'||name==='Rain'||name==='Mist'||name==='Grove'||name==='Water'){
+const longTake=name==='Showcase'||name==='Scout';
+const frameCount=name==='Scout'?180:longTake?180*24:192;
+if(longTake){
+  if(still)throw Error('The showcase has its own camera track');
+  view.push(selected[0]);
+}else if(name.startsWith('Deck')||name==='Reeds'||name==='ReedsRaw'||name==='Lantern'||name==='Rain'||name==='Mist'||name==='Grove'||name==='Water'){
   if(still)view.push('--still');
   view.push(name==='Grove'?'--mist':selected[0]);
 }else if(name==='Cycle')view.push('--cycle');
@@ -51,12 +58,20 @@ const dest=join(root,name+(still?'-fixed':'')+'.mp4');
 for(const path of [exe,ffmpeg,...files])if(!existsSync(path))throw Error('Missing '+path);
 if(existsSync(dest))throw Error('Take already exists: '+dest);
 const enc=spawn(ffmpeg,['-v','error','-n','-f','rawvideo','-pixel_format','rgba','-video_size','1440x810',
-  '-framerate','24','-i','pipe:0','-an','-c:v','libx264','-threads','4','-preset','fast','-crf','15',
+  '-framerate','24','-i','pipe:0','-an','-c:v','libx264','-threads','5','-preset',longTake?'veryfast':'fast','-crf',longTake?'16':'15',
   '-pix_fmt','yuv420p','-movflags','+faststart',dest],{stdio:['pipe','ignore','inherit'],windowsHide:true});
 const renderer=spawn(exe,['-gamma_horizon_film',...files,...view],{cwd:root,stdio:['ignore','pipe','inherit'],windowsHide:true});
+if(name==='Showcase'){
+  let next=30;
+  renderer.stdout.on('data',()=>{
+    if(renderer.stdout.bytesRead>=next*24*1440*810*4){
+      console.log('Horizon '+next+' / 180 s');next+=30;
+    }
+  });
+}
 try{
   const [[a],[b]]=await Promise.all([once(renderer,'close'),once(enc,'close'),pipeline(renderer.stdout,enc.stdin)]);
-  if(a||b||renderer.stdout.bytesRead!==1440*810*4*192)throw Error('Incomplete take: '+a+'/'+b);
+  if(a||b||renderer.stdout.bytesRead!==1440*810*4*frameCount)throw Error('Incomplete take: '+a+'/'+b);
   console.log(dest);
 }finally{
   if(renderer.exitCode===null)renderer.kill();

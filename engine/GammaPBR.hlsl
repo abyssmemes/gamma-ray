@@ -72,10 +72,27 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     float dryRough=clamp(factors.x*packed.b,.055,1);
     float metal=saturate(factors.y*packed.a);
     float3 geometric=normalize(p.normal);
-    float3 n=mappedNormal(geometric,p.delta,p.uv,packed.rg*2-1);
+    float2 reliefNormal=packed.rg*2-1;
+    float2 footprintUV=fwidth(p.uv);
+    if(response.w>0&&response.z==0&&climate.w>=2){
+        // A folded blade has a raised midrib and fine fibres along its length.
+        // Fade the two scales independently before they become subpixel.
+        float u=frac(p.uv.x)-.5;
+        float rib=u*exp(-abs(u)*13)*7*(1-smoothstep(.05,.38,footprintUV.x));
+        float fibres=sin(103*u+sin(7*p.uv.y))*.042*(1-smoothstep(.012,.058,footprintUV.x));
+        reliefNormal.x+=rib+fibres;
+    }
+    float3 n=mappedNormal(geometric,p.delta,p.uv,reliefNormal);
     bool thinSurface=cutout||response.x>0;
     float3 eyeRay=p.delta;
     if(viewport.w>0)eyeRay.y+=2*camera.z;
+    // The Marsh bulb follows the same dusk fade as its point light.
+    if(marsh.x>0&&any(glow>0)){
+        float bulb=cycle.z>0?saturate(lampRGB[0].w):0;
+        float centre=abs(dot(geometric,normalize(eyeRay)));
+        glow*=bulb*(.22+1.32*centre*centre);
+        albedo=float3(.36,.31,.24);
+    }
     // Horizon submits both sides. Orient opaque back faces as a unit, so a
     // flipped microfacet cannot light the underside of a rough surface.
     if(thinSurface){
@@ -87,7 +104,8 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     // A normal map describes microrelief, not a surface that holds a puddle.
     // Water darkens a draining surface without polishing away its roughness.
     float catchment=smoothstep(.24,.9,geometric.y);
-    float moisture=climate.y*lerp(.28,1,catchment);
+    float waterLoad=localWetness(p.delta);
+    float moisture=waterLoad*lerp(.28,1,catchment);
     float film=moisture*catchment;
     if(thinSurface){
         // Sample the undeformed plant, so streaks of water follow the blade.
@@ -95,12 +113,25 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
         float2 grain=p.rest.xz*13+float2(p.rest.y*4,-p.rest.y*6);
         float streak=noise(grain);
         float retention=1-smoothstep(.77,.98,dryRough);
-        moisture=climate.y*(cutout?.3:1)*(.56+.44*abs(geometric.y));
-        film=cutout?0:climate.y*retention*smoothstep(.22,.79,streak);
+        moisture=waterLoad*(cutout?.3:1)*(.56+.44*abs(geometric.y));
+        film=cutout?0:waterLoad*retention*smoothstep(.22,.79,streak);
+        if(response.w>0&&response.z>0){
+            // Matte seed fibres have a broad backlit rim instead of a wet coat.
+            float tuft=1-smoothstep(.035,.16,max(footprintUV.x,footprintUV.y));
+            albedo*=1+.24*(streak-.5)*tuft;
+        }
         if(response.x>0)albedo*=.85+.25*streak;
     }
     // Absorbent surfaces darken but do not develop a glossy water layer.
     if(response.z>0)film=0;
+    if(!thinSurface&&climate.w>=2){
+        // Rough, sheltered pores absorb moisture before a continuous
+        // specular film forms. Keep detail in the substrate as it dries.
+        float capacity=(1-metal)*saturate(.7*dryRough+.3*(1-occlusion));
+        film*=smoothstep(.03,.36+.51*capacity,waterLoad);
+        float3 fine=normalize(lerp(geometric,n,1.18-.34*film));
+        n=normalize(lerp(n,fine,1-smoothstep(3,11,length(eyeRay))));
+    }
     float rough=lerp(dryRough,min(dryRough,thinSurface?.39:.24),film);
     int mode=int(viewport.z);
     if(mode==1)return float4(displayRGB(albedo),1);
@@ -166,6 +197,10 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
             float facing=saturate(dot(n,v));
             float power=lerp(12,106,(1-rough)*(1-rough));
             float3 fromSun=sunlight()*sunlit*pow(saturate(dot(r,l)),power);
+            if(response.w>0&&response.z>0){
+                float fringe=pow(1-facing,3)*(.16+.84*back);
+                irradiance+=sunlight()*sunlit*fringe*1.32;
+            }
             float3 fromSky=haze(r)*solar.w*access*smoothstep(.06,.64,r.y);
             float fresnel=.035+.23*pow(1-facing,4);
             reflectedLight=(fromSun+fromSky*.65)*film*height*

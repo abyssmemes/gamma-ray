@@ -20,7 +20,15 @@ void moveAir(uint id:SV_DispatchThreadID){
         uint group=(id/16)%13;
         insect.kind=-1;
         float seed=pick(id,161);
-        if(seed<marsh.z*.22){
+        // A few insects gather around a lit fixture at dusk. Keep their
+        // trajectories in world space and fade them down in precipitation.
+        if(group==12&&cycle.z>0&&seed<marsh.z*.31){
+            float phase=pick(id,48)*64+camera.w*(1.76+seed*4);
+            float reach=.18+.35*pick(id,8);
+            insect.p=lampPos[0].xyz+float3(sin(phase)*reach,.12+.22*cos(phase*1.61),cos(phase)*reach);
+            insect.p+=float3(.036,.052,.041)*sin(phase*float3(3.3,2.5,5.1));
+            insect.kind=6;insect.v.y=1;
+        }else if(group!=12&&seed<marsh.z*.22){
             float3 centre=float3(-74+pick(group,28)*4.4-1.6,.38+pick(group,45)*.93,-779.1+pick(group,61)*5.6);
             float t=camera.w*(2.9+seed*9)+pick(id,48)*64;
             float3 flight=float3(sin(t*.53)+.26*cos(t*2.2),.48*sin(t*1.4),cos(t*.81)+.23*sin(t*2.76));
@@ -119,6 +127,7 @@ struct AirPixel {
     nointerpolation float4 data:TEXCOORD1;
     nointerpolation float3 delta:TEXCOORD2;
     nointerpolation float4 spray:TEXCOORD3;
+    nointerpolation float defocus:TEXCOORD4;
 };
 AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     Speck s=visibleSpecks[id];
@@ -147,7 +156,13 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
             canopy=max(canopy,saturate((radius2-dot(gap,gap))/max(.01,radius2)));
         }
         alpha*=max(canopy,smoothstep(.015,.24,density))*(1-smoothstep(10,26,s.p.y-coverY));
-        if(kind==4)alpha*=(1-rates.x)*(1-.85*rates.y)*step(coverY,s.p.y);
+        if(kind==4){
+            // Wind carries pollen under crowns too. A low ceiling and rain
+            // reduce its contribution. Reject particles below the water.
+            float below=1-smoothstep(.15,1.4,coverY-s.p.y);
+            float source=max(below,.72*canopy*smoothstep(2,5,coverY));
+            alpha*=(1-rates.x)*(1-.93*rates.y)*source*smoothstep(.03,.45,s.p.y);
+        }
     }
     float2 axis=float2(0,1);
     float width=.01,height=.01;
@@ -155,8 +170,8 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
         float2 lineDir=float2(dot(s.v,rightAxis.xyz),dot(s.v,upAxis.xyz));
         axis=normalize(lineDir+float2(.0001,0));
         width=max(.002,z*.0011)*(kind==0?1:.74);
-        height=max(width,min(z*.041,length(lineDir)*(kind==0?.007:.004)));
-        alpha*=kind==0?.48:.26;
+        height=max(width,min(z*.041,length(lineDir)*(kind==0?.007:.0058)));
+        alpha*=kind==0?.48:.43;
     }else if(kind==2){
         float angle=seed*77+camera.w*(1.8+seed*3)+.28*dot(s.v,rightAxis.xyz);
         axis=float2(cos(angle),sin(angle));
@@ -164,7 +179,8 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
         height=.057+.062*seed;
         alpha*=.94;
     }else if(kind==6){
-        width=max(.005,z*.0018);height=width*.67;
+        width=max(.006+.003*seed,z*.0021);height=width*.74;
+        if(s.v.y>0)alpha*=smoothstep(0,.42,lampRGB[0].w);
         float angle=seed*52+camera.w*6;
         axis=float2(cos(angle),sin(angle));
         alpha*=.84*(1-smoothstep(5,9,z))*(.78+.22*sin(camera.w*39+seed*91));
@@ -187,6 +203,16 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     }else{
         width=height=max(.002+seed*.006,z*.0025);
         alpha*=kind==3?.78:.87;
+    }
+    // A particle has its own depth. Spread its footprint with the lens
+    // and conserve the integrated opacity of small points of light.
+    if(optics.y>0&&(kind==3||kind==4||kind==6)){
+        float radius=abs(signedBlur(z))*z*(2*upAxis.w/viewport.y);
+        float2 size=float2(width,height);
+        float2 enlarged=sqrt(size*size+radius*radius);
+        o.defocus=smoothstep(.08,1.25,radius/width);
+        alpha*=width*height/(enlarged.x*enlarged.y);
+        width=enlarged.x;height=enlarged.y;
     }
     if(alpha<.007)return o;
     float2 ext=axis*q.y*height+float2(axis.y,-axis.x)*q.x*width;
@@ -222,9 +248,12 @@ float4 speckPS(AirPixel p):SV_Target{
         a*=saturate(1-abs(q.x))*saturate(1-q.y*q.y);
         colour=linearRGB(mistRGB.rgb)+.18+sunlight()*.3*light;
     }else if(kind==6){
-        float body=saturate(1-dot(q,q));
-        a*=body;
-        colour=float3(.016,.012,.007)+sunlight()*light*(.045+back*.82);
+        float body=saturate(1-dot(q*float2(1.6,2.4),q*float2(1.6,2.4)));
+        float2 wing=float2(q.x-.18,abs(q.y)-.46);
+        float wings=saturate(1-dot(wing*float2(2.8,2.6),wing*float2(2.8,2.6)));
+        float glint=.35+.65*pow(abs(sin(camera.w*33+seed*67)),4);
+        a*=lerp(saturate(body+.78*wings),.56*saturate(1-dot(q,q)),p.defocus);
+        colour=float3(.012,.008,.005)+sunlight()*light*(.018+glint*wings*(.44+back));
     }else if(kind==2){
         float vein=abs(q.x+.13*sin(q.y*3));
         float edge=1-q.y*q.y-vein*(1.25+.21*sin(15*q.y));
@@ -243,10 +272,18 @@ float4 speckPS(AirPixel p):SV_Target{
         a*=g*g*(.09+dot(lit,float3(.2126,.7152,.0722))*(.55+.85*back+.76*density));
         colour=kind==3?float3(1,.83,.55):float3(1,.66,.13);
         colour*=.58+lit*(.32+1.32*density);
+        if(kind==4){
+            float golden=cycle.x*(.17+.83*light)*(.65+.35*sin(seed*57+camera.w*2));
+            a+=mask*p.data.z*g*g*golden*(.49+1.9*density);
+            colour+=float3(1,.79,.31)*golden*.84;
+        }
     }
     float3 lampDirection;
     colour*=lerp(float3(.35,.47,.70),float3(1,1,1),cycle.x);
-    [loop]for(int i=0;i<int(cycle.z);i++)colour+=lampAt(i,p.delta,lampDirection)*.23;
+    [loop]for(int i=0;i<int(cycle.z);i++){
+        float scatter=kind==6?lerp(.055,.23,smoothstep(.07,.49,abs(q.y))):.23;
+        colour+=lampAt(i,p.delta,lampDirection)*scatter;
+    }
     // Scene fog was resolved before drawing transparent particles. Apply
     // only the fraction in front of this particle, not the whole column.
     if(climate.w>0){
