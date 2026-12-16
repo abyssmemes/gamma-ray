@@ -418,7 +418,7 @@ if($Smoke){
         }
         if($NavCycles){
             $heapMode=if($TrimHeap){'--trim'}else{'--heap'}
-            node "$PSScriptRoot/verify-pool.mjs" $log.FullName $NavCycles "$work/gamma-pool.json" $heapMode --draws --compiler
+            node "$PSScriptRoot/verify-pool.mjs" $log.FullName $NavCycles "$work/gamma-pool.json" $heapMode --draws --compiler --spatial
             if($LASTEXITCODE){throw 'World worker lifetime verification failed'}
             if($HeapOwners){
                 $owners=Get-Item -LiteralPath "$work/gamma-owners.csv"

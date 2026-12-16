@@ -235,6 +235,13 @@ put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
 put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
 put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
+put('../xrCDB/GammaSpatialRelease.inl',readFileSync('engine/GammaSpatialRelease.inl'));
+patch('../xrCDB/ISpatial.h',[
+  [/~ISpatial_DB\(\);/,s=>s+'\n    void releaseCachedItems(const char* label);']
+]);
+patch('../xrCDB/ISpatial.cpp',[
+  [/void\s+ISpatial_DB::initialize\(/,s=>'#include "GammaSpatialRelease.inl"\n\n'+s]
+]);
 for(const name of ['GammaContact.h','GammaContact.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
 put('../xrPhysics/GammaActorContact.inl',readFileSync('engine/GammaActorContact.inl'));
 patch('../xrPhysics/PHActorCharacter.cpp',[
@@ -434,6 +441,13 @@ patch('resource.rc',[
   [/"OriginalFilename", "xrEngine.exe"/,()=>'"OriginalFilename", "AdvancedXRay.exe"']
 ]);
 patch('x_ray.cpp',[
+  [/else if \(E==eDisconnect\)\s*\{/,s=>s+'\n        const bool gammaHadLevel=g_pGameLevel!=nullptr;'],
+  [/g_pGamePersistent->Disconnect\(\);/,s=>s+
+    '\n        if(gammaHadLevel){'+
+    '\n            const bool gammaAudit=strstr(Core.Params,"-gamma_cycles ")&&strstr(Core.Params,"-gamma_smoke");'+
+    '\n            g_SpatialSpace->releaseCachedItems(gammaAudit?"scene":nullptr);'+
+    '\n            g_SpatialSpacePhysic->releaseCachedItems(gammaAudit?"physics":nullptr);'+
+    '\n        }'],
   [/#define STALKER_PRESENCE_MUTEX "Local\\\\STALKER-COP"/,()=>
     'const char* STALKER_PRESENCE_MUTEX = strstr(lpCmdLine,"-gamma_yanov") ? "Local\\\\GammaRay-Yanov" : "Local\\\\STALKER-COP";'],
   [/HWND CreateSplashWindow\(HINSTANCE hInst\)[\s\S]*?void SetSplashImage\([^)]*\)[\s\S]*?\n\}/,

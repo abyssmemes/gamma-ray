@@ -14,6 +14,16 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+test('Both spatial pools must relinquish empty buffers at each disconnect',()=>{
+  const scene='* Gamma spatial: scene cached 93 live 0 invalid 0 before 800 after 0\r\n';
+  const physics='* Gamma spatial: physics cached 12 live 0 invalid 0 before 96 after 0\r\n';
+  const sample=log.replaceAll('workers 0\r\n','workers 0\r\n'+scene+physics);
+  const check=text=>verifyPool(text,2,false,false,false,false,true);
+  assert.deepEqual(check(sample).sessions[1].spatial.physics,{cached:12,live:0,before:96});
+  for(const bad of [log,sample.replace(physics,''),sample.replace('invalid 0','invalid 1'),sample.replace('live 0','live 1'),
+    sample.replace('after 0','after 8'),sample.replace('before 800','before 0'),sample.replace('before 96','before 95'),
+    sample.replace(scene+physics,physics+scene)])assert.throws(()=>check(bad));
+});
 test('Shader compiler collection stays balanced at each unload',()=>{
   const text=log.replaceAll('workers 0\r\n','workers 0\r\n* Gamma R4: compiler before 500 first 400 after 300 stack 0 us 170\r\n');
   assert.equal(verifyPool(text,2).sessions[1].shaderVm.afterKiB,300);
