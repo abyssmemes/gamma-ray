@@ -2,11 +2,12 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
-export function verifyPool(log,count,requireHeap=false){
+export function verifyPool(log,count,requireHeap=false,requireTrim=false){
   assert(Number.isInteger(count)&&count>0&&count<=30,'Invalid world count');
   assert(!/! Gamma (?:nav|pool):/.test(log),'Navigation error');
   const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
   const detailed=requireHeap||events.some(e=>/Gamma (?:heap|pages):/.test(e));
+  const trimming=requireTrim||events.some(e=>/Gamma pool: trim /.test(e));
   function expect(pattern){
     const line=events.shift();
     const m=line?.match(pattern);
@@ -46,15 +47,34 @@ export function verifyPool(log,count,requireHeap=false){
     expect(/Gamma pass: navigation ready frame 150 /);
     const [closed]=expect(/Gamma pool: closed (\d+) entered 1 exited 1 published 0 workers 0$/);
     assert.equal(closed,n);
+    let trim;
+    if(trimming){
+      const before=memory('before',n);
+      const [index,us]=expect(/Gamma pool: trim (\d+) ok 1 error 0 us (\d+)$/);
+      assert.equal(index,n);
+      trim={before,us};
+    }
     const menu=memory('menu',n);
+    if(trim){
+      trim.privateSaved=trim.before.bytes-menu.bytes;
+      trim.committedSaved=menu.heapCommitted===null||trim.before.heapCommitted===null?null:
+        trim.before.heapCommitted-menu.heapCommitted;
+    }
     assert(searchUs>0&&approachUs>0&&north>0&&south>0&&ticks>0);
     const signature={workers,zaton,jupiter,north,south,revision,ticks};
     reference??=signature;
     assert.deepEqual(signature,reference,'World result diverged');
-    sessions.push({closed,loaded,menu,searchUs,approachUs});
+    sessions.push({closed,loaded,menu,searchUs,approachUs,trim});
   }
   assert.equal(events.length,0,'Unexpected lifecycle event');
   const report={count,...reference,sessions};
+  if(trimming){
+    const measure=key=>{
+      const values=sessions.map(row=>row.trim[key]).filter(x=>x!==null).sort((a,b)=>a-b);
+      return values.length?{samples:values.length,min:values[0],median:values[Math.ceil(values.length/2)-1],max:values.at(-1)}:null;
+    };
+    report.trim={us:measure('us'),privateSaved:measure('privateSaved'),committedSaved:measure('committedSaved')};
+  }
   if(detailed&&count>1){
     const start=sessions[0].menu,end=sessions.at(-1).menu;
     report.menuDelta=Object.fromEntries(Object.keys(start).map(k=>[k,start[k]===null||end[k]===null?null:end[k]-start[k]]));
@@ -63,7 +83,8 @@ export function verifyPool(log,count,requireHeap=false){
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const report=verifyPool(readFileSync(process.argv[2],'latin1'),Number(process.argv[3]),process.argv[5]==='--heap');
+  const mode=process.argv[5];
+  const report=verifyPool(readFileSync(process.argv[2],'latin1'),Number(process.argv[3]),mode==='--heap'||mode==='--trim',mode==='--trim');
   writeFileSync(process.argv[4],JSON.stringify(report,null,2)+'\n');
   const {sessions,...summary}=report;
   console.log(JSON.stringify({...summary,first:sessions[0],last:sessions.at(-1)}));

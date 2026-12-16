@@ -73,6 +73,14 @@ bool GammaVideoMemory(unsigned long long& used,unsigned long long& budget) {
     return true;
 }
 
+namespace GammaNavSession {
+bool optimizeProcessHeap(DWORD& error){
+    HEAP_OPTIMIZE_RESOURCES_INFORMATION request{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,0};
+    const BOOL ok=HeapSetInformation(GetProcessHeap(),HeapOptimizeResources,&request,sizeof request);
+    error=ok?0:GetLastError();
+    return !!ok;
+}
+}
 #include "GammaResourceProbe.inl"
 // Boot diagnostic, before the splash, game archives and engine console.
 // Exercise a real hardware device and verify a GPU readback. No world is loaded.

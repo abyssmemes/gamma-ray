@@ -5,6 +5,7 @@
 bool GammaVideoMemory(unsigned long long& used,unsigned long long& budget);
 
 namespace GammaNavSession {
+bool optimizeProcessHeap(DWORD& error);
 // The diagnostic holds a worker at a cancellation point until the real level
 // destructor runs. A dependent callback must never publish after shutdown.
 struct Probe {
@@ -92,6 +93,17 @@ struct World {
     void onMenu(){
         if(!restart||g_pGameLevel||++menu<5)return;
         restart=false;
+        if(strstr(Core.Params,"-gamma_trim_heap")){
+            sample("before",closed);
+            LARGE_INTEGER begin,end,hz;
+            QueryPerformanceFrequency(&hz);
+            QueryPerformanceCounter(&begin);
+            DWORD error=0;
+            const bool ok=optimizeProcessHeap(error);
+            QueryPerformanceCounter(&end);
+            Msg("* Gamma pool: trim %u ok %u error %u us %lld",closed,unsigned(!!ok),unsigned(error),
+                (end.QuadPart-begin.QuadPart)*1000000LL/hz.QuadPart);
+        }
         sample("menu",closed);
         if(closed<cycles())Console->Execute("start server(all/single/alife/new) client(localhost)");
         else Engine.Event.Defer("KERNEL:quit");

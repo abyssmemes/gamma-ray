@@ -14,6 +14,7 @@ param(
     [switch]$NavCheck,
     [switch]$LowScratch,
     [ValidateRange(1,30)][int]$NavCycles,
+    [switch]$TrimHeap,
     [ValidateSet('0','1','2','3','4','5','6','7','8','auto')][string]$NavWorkers='0',
     [switch]$CourierCheck,
     [switch]$WorldSave,
@@ -44,6 +45,7 @@ if($LowScratch){
     if($ResumeJourney -or $NavCycles -or $ThreadProbe -or $PrepareOnly){throw 'Run -LowScratch separately'}
     $NavCheck=$true
 }
+if($TrimHeap -and !$NavCycles){throw '-TrimHeap requires -NavCycles'}
 if($NavCycles){
     if($ResumeJourney -or $ThreadProbe -or $PrepareOnly){throw 'Run -NavCycles separately from other checks'}
     $NavCheck=$true
@@ -198,6 +200,7 @@ if($NavCheck){$arguments+=' -gamma_nav'}
 if($LowScratch){$arguments+=' -gamma_low_scratch'}
 if($PSBoundParameters.ContainsKey('NavWorkers') -or $NavCycles){$arguments+=" -gamma_workers $($NavWorkers.ToLowerInvariant())"}
 if($NavCycles){$arguments+=" -gamma_cycles $NavCycles"}
+if($TrimHeap){$arguments+=' -gamma_trim_heap'}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
 if($GateSave){$arguments+=' -gamma_gate_save'}
@@ -395,7 +398,8 @@ if($Smoke){
             Write-Host $entry.Line
         }
         if($NavCycles){
-            node "$PSScriptRoot/verify-pool.mjs" $log.FullName $NavCycles "$work/gamma-pool.json" --heap
+            $heapMode=if($TrimHeap){'--trim'}else{'--heap'}
+            node "$PSScriptRoot/verify-pool.mjs" $log.FullName $NavCycles "$work/gamma-pool.json" $heapMode
             if($LASTEXITCODE){throw 'World worker lifetime verification failed'}
         }
         if($ResumeJourney){

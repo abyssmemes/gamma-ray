@@ -37,6 +37,19 @@ test('Require coherent heap boundaries and monotonic operation counts',()=>{
     detailed.replace('handles 55','handles 0'),detailed.replace('small -5','small 99999999999999999999')])
     assert.throws(()=>verifyPool(bad,2,true));
 });
+test('Measure heap optimization within a single menu, retaining negative deltas',()=>{
+  const sample=detailed.replace(/(\* Gamma heap: menu (\d+)[^\n]*\n[^\n]*\n\* Gamma pool: menu [^\r\n]*)/g,(all,line,n)=>
+    line.replaceAll('menu','before').replace('1100000000',n==='1'?'1100000100':'1099999970').replace('committed 8000','committed 9000')+
+    '\n* Gamma pool: trim '+n+' ok 1 error 0 us 250\n'+line);
+  const report=verifyPool(sample,2,true,true);
+  assert.equal(report.trim.privateSaved.min,-30);
+  assert.equal(report.trim.privateSaved.max,100);
+  assert.equal(report.trim.committedSaved.median,1000);
+  assert.equal(report.trim.us.samples,2);
+  for(const bad of [detailed,sample.replace('trim 1','trim 2'),sample.replace('ok 1','ok 0'),
+    sample.replace('error 0','error 1'),sample.replace('before 1','before 2')])
+    assert.throws(()=>verifyPool(bad,2,true,true));
+});
 test('Measure memory at stable world and menu boundaries, preserve unavailable DXGI',()=>{
   const r=verifyPool(log,2);
   assert.equal(r.sessions.length,2);
