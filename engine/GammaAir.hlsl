@@ -434,6 +434,7 @@ float4 composePS(Sky input):SV_Target{
 // History is linear HDR on the stable pixel grid. Alpha stores reverse
 // depth, negative for the water surface. Particles never enter this buffer.
 Texture2D<float4> previousHDR:register(t25);
+Texture2D<uint> plantMotion:register(t27);
 // Five bilinear reads approximate a separable Catmull-Rom reconstruction.
 // Merge the two positive taps on each axis and drop only the tiny corner
 // terms. Renormalise to preserve uniform fog and clamp against current RGB.
@@ -465,7 +466,12 @@ float4 temporalPS(Sky input):SV_Target{
     // Reproject the centre of the pixel, not the current subpixel sample.
     // A direction at infinity must not translate with the camera.
     float3 dir=input.ray-rightAxis.xyz*(rightAxis.w*jitter.x)-upAxis.xyz*(upAxis.w*jitter.y);
-    float3 prior=dir+eyeStep.xyz*(z/.15);
+    // Motion is the material point's displacement back to last frame.
+    // Keep the water plane independent of any submerged geometry.
+    uint code=eyeStep.w>0&&!pond?plantMotion.Load(int3(pixel,0)):0;
+    float3 deformation=unpackPlantMotion(code);
+    float3 stepToOld=eyeStep.xyz+deformation;
+    float3 prior=dir+stepToOld*(z/.15);
     float forward=dot(prior,oldForward.xyz);
     float2 back=float2(dot(prior,oldRight.xyz)/oldRight.w,dot(prior,oldUp.xyz)/oldUp.w);
     float2 pos=.5+back*float2(.5,-.5)/max(.001,forward);
@@ -476,9 +482,12 @@ float4 temporalPS(Sky input):SV_Target{
     float2 shift=jitter.xy*viewport.xy*float2(.5,-.5);
     float3 total=0,lo=centre,hi=centre,second=0,mean=0;
     float weight=0;
+    // Recover coverage for fast, slender blades when little history survives.
+    float bendPixels=length(deformation)*z*viewport.y/(.3*upAxis.w);
+    float kernel=lerp(4.85,2.85,smoothstep(2,12,bendPixels));
     [unroll]for(int y=-1;y<=1;y++)[unroll]for(int x=-1;x<=1;x++){
         float2 d=float2(x,y)+shift;
-        float w=exp2(-4.85*dot(d,d));
+        float w=exp2(-kernel*dot(d,d));
         float3 c=sceneColour.Load(int3(clamp(pixel+int2(x,y),0,int2(viewport.xy)-1),0)).rgb;
         total+=w*c;weight+=w;
         lo=min(lo,c);hi=max(hi,c);
@@ -501,7 +510,7 @@ float4 temporalPS(Sky input):SV_Target{
     float speed=length((uv-pos)*viewport.xy);
     // Retain partial coverage on thin silhouettes during rotation, but
     // discard mismatched layers during translation and limit wave trails.
-    float parallax=length(eyeStep.xyz)*z*viewport.y/(.3*upAxis.w);
+    float parallax=length(stepToOld)*z*viewport.y/(.3*upAxis.w);
     float edge=.72*(1-smoothstep(.08,1.6,parallax));
     float keep=jitter.w*lerp(edge,1,confidence)*(1-.84*smoothstep(.08,.62,change));
     keep*=1-.54*smoothstep(10,65,speed);
@@ -551,6 +560,17 @@ float4 developPS(Sky input):SV_Target{
     float2 texel=1/viewport.xy;
     float2 uv=input.clip.xy*texel;
     float3 c=sceneColour.Load(int3(int2(input.clip.xy),0)).rgb;
+    // Diagnostic only, after history and metering. Show physical plant
+    // displacement per frame, independent of eye translation and jitter.
+    [branch]if(eyeStep.w>1){
+        uint packed=plantMotion.Load(int3(int2(input.clip.xy),0));
+        float amount=length(unpackPlantMotion(packed));
+        float intensity=amount/(amount+.005);
+        float luma=dot(c,float3(.2126,.7152,.0722));
+        float3 base=(.026+.34*sqrt(saturate(luma))).xxx;
+        float3 colour=(packed>>30)==1?float3(.28,1,.79):float3(1,.64,.17);
+        return float4(lerp(base,colour,sqrt(intensity)),1);
+    }
     // After the depth-aware resolve, isolate single-pixel outliers on
     // subpixel branches. Keep continuous silhouettes and bright highlights.
     if(climate.w>=2){

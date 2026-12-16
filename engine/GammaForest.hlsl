@@ -200,11 +200,12 @@ struct TreePixel {
     float3 delta : TEXCOORD1;
     nointerpolation float seed : TEXCOORD2;
     nointerpolation uint level : TEXCOORD3;
+    float3 motion : TEXCOORD4;
 };
 TreePixel pine(uint v,uint instance,uint level){
     float4 tree=trees[instance];
     float seed=tree.w,h=8+14*seed;
-    float3 p=0;
+    float3 p=0,motion=0;
     float2 uv=0;
     float shade=1;
     float3 green=lerp(float3(.068,.142,.116),float3(.244,.305,.158),seed);
@@ -214,6 +215,11 @@ TreePixel pine(uint v,uint instance,uint level){
         float2 corner=float2((v==1||v==4||v==5)?1:-1,(v==2||v==3||v==5)?1:0);
         float2 side=normalize(float2(tree.z+.001,-tree.x));
         p=float3(side.x*corner.x*.214,corner.y,side.y*corner.x*.214);
+        if(eyeStep.w>0){
+            float2 prior=tree.xz+eyeStep.xz;
+            float2 oldSide=normalize(float2(prior.y+.001,-prior.x));
+            motion.xz=(oldSide-side)*corner.x*.214;
+        }
         uv=corner;
         shade=.61+.4*corner.y;
     }else{
@@ -248,10 +254,16 @@ TreePixel pine(uint v,uint instance,uint level){
     }
     if(climate.w>0){
         float2 w=movingWind(tree.xyz+camera.xzy,camera.w-.48-.23*seed);
-        p.xz+=p.y*p.y*(.022/sqrt(10+dot(w,w)))*w;
+        float2 sway=p.y*p.y*(.022/sqrt(10+dot(w,w)))*w;
+        if(eyeStep.w>0){
+            float2 old=windField(tree.xyz+camera.xzy,oldForward.w-.48-.23*seed,oldBreeze);
+            motion.xz+=p.y*p.y*(.022/sqrt(10+dot(old,old)))*old-sway;
+        }
+        p.xz+=sway;
     }
     TreePixel o;
     o.delta=tree.xyz+p*h;
+    o.motion=motion*h;
     o.clip=project(o.delta);
     o.uv=uv;o.rgb=color*shade;o.seed=seed;o.level=level;
     return o;
@@ -264,7 +276,8 @@ TreePixel canopyVS(uint v:SV_VertexID,uint instance:SV_InstanceID){
     p.clip=float4(lightSpace(p.delta),1);
     return p;
 }
-float4 pinePS(TreePixel p):SV_Target{
+float4 pinePS(TreePixel p,out uint motion:SV_Target1):SV_Target0{
+    motion=packPlantMotion(p.motion,3u);
     if(p.level==2){
         float y=p.uv.y;
         float r=(.53+.35*p.seed)*(1-y)*(.85+.24*frac(y*9+p.seed));

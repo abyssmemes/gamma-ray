@@ -5,7 +5,7 @@ import {existsSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {once} from 'node:events';
 
-if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark|--light|--contact|--birch|--cycle|--lantern|--rain|--mist|--water|--reeds|--reeds-raw|--grove] [--still]');
+if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark|--light|--contact|--birch|--cycle|--lantern|--rain|--mist|--water|--reeds|--reeds-raw|--wind|--wind-camera|--wind-motion|--grove] [--still]');
 const root=resolve(process.argv[2]);
 const exe=resolve('.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe');
 const poses=new Map([
@@ -20,6 +20,9 @@ const poses=new Map([
   ['--birch',['Birch','-72.03','1.78','-779.64','40','-5','53']],
   ['--bark',['Bark','-75.2','1.78','-778.25','-33','5','34']],
   ['--detail',['Foliage','-72.54','1.78','-779.1','39','-4','39']],
+  ['--wind',['Wind','-72.54','1.78','-779.1','39','-4','39']],
+  ['--wind-motion',['WindMotion','-72.54','1.78','-779.1','39','-4','39']],
+  ['--wind-camera',['WindCamera','-72.54','1.78','-779.1','39','-4','39']],
   ['--contact',['Contact','-72.54','1.78','-779.1','39','-4','39']],
   ['--light',['Light','-74','1.78','-780','-21','2','39']]
 ]);
@@ -34,7 +37,7 @@ if(name==='Reeds'||name==='ReedsRaw'||name==='Lantern'||name==='Rain'||name==='M
   if(still)view.push('--still');
   view.push(name==='Grove'?'--mist':selected[0]);
 }else if(name==='Cycle')view.push('--cycle');
-else if(name==='Contact')view.push('--contact');
+else if(['Contact','Wind','WindCamera','WindMotion'].includes(name))view.push(selected[0]);
 else if(still)view.push('--still');
 else if(name==='Birch')view.push('--orbit');
 const ffmpeg=resolve(args.find(a=>!a.startsWith('--'))??'.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');

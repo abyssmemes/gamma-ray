@@ -203,8 +203,8 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
     ID3D11Buffer* empty[2]{};
     ctx->IASetVertexBuffers(0,2,empty,strides,offsets);ctx->IASetInputLayout(nullptr);
 }
-void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTargetView* target,
-                  ID3D11DepthStencilView* depth,bool cull){
+void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTargetView* const* targets,
+                  UINT targetCount,ID3D11DepthStencilView* depth,bool cull){
     if(regions.empty()||!lateCount)return;
     if(cull&&needsDispatch){
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -231,7 +231,7 @@ void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTarget
         ctx->CSSetUnorderedAccessViews(4,2,empty,nullptr);
         ctx->CSSetShaderResources(3,1,none);ctx->CSSetShaderResources(10,1,none);
         ctx->CSSetShader(nullptr,nullptr,0);
-        ctx->OMSetRenderTargets(1,&target,depth);
+        ctx->OMSetRenderTargets(targetCount,targets,depth);
         needsDispatch=false;
     }
     drawGroups(ctx,Late,cull);

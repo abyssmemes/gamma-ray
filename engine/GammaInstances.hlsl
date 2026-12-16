@@ -13,18 +13,22 @@ float3 rotatePlacement(float3 p,PlacementInput t){
 struct GrassState {float4 pose;float4 velocity;}; // wind XY, contact ZW
 RWStructuredBuffer<GrassState> grassWrite:register(u0);
 StructuredBuffer<GrassState> grassRead:register(t18);
+StructuredBuffer<GrassState> previousGrass:register(t26);
 uint grassIndex(int2 cell){return (cell.x&63)+64*(cell.y&63);}
-float marginOutsideView(float2 d){
+float marginOutsideView(float2 d,bool prior){
     // Horizontal frustum widened for the vertical span of the plants.
-    float z=dot(d,forwardAxis.xz)+abs(forwardAxis.y)*2.5;
-    return max(-z,abs(dot(d,rightAxis.xz))-rightAxis.w*max(0,z));
+    float4 front=prior?oldForward:forwardAxis,side=prior?oldRight:rightAxis;
+    float z=dot(d,front.xz)+abs(front.y)*2.5;
+    return max(-z,abs(dot(d,side.xz))-side.w*max(0,z));
 }
-float2 windBend(float2 p,bool woody){
+float2 windBend(float2 p,bool woody,bool prior){
+    float time=prior?oldForward.w:camera.w;
+    float4 wind=prior?oldBreeze:breeze;
     float phase=dot(p,float2(.81,1.43));
     float delay=(woody?.48:.07)+.055*sin(phase);
-    float2 movement=movingWind(float3(p.x,0,p.y),camera.w-delay);
-    float2 flutter=float2(sin(phase*2+camera.w*4.1),cos(phase*1.73-camera.w*3.55));
-    movement+=flutter*(woody?.16:.37)*breeze.w*saturate(length(breeze.xy));
+    float2 movement=windField(float3(p.x,0,p.y),time-delay,wind);
+    float2 flutter=float2(sin(phase*2+time*4.1),cos(phase*1.73-time*3.55));
+    movement+=flutter*(woody?.16:.37)*wind.w*saturate(length(wind.xy));
     return movement*((woody?.38:.32)/sqrt(6.25+dot(movement,movement)));
 }
 [numthreads(8,8,1)]
@@ -37,7 +41,7 @@ void grassCS(uint3 id:SV_DispatchThreadID){
     if(!fresh)s=grassWrite[address];
     float2 p=cell*.25,d=p-camera.xy;
     float r2=dot(d,d);
-    bool nearView=r2<7.5*7.5&&(r2<3*3||marginOutsideView(d)<2.5);
+    bool nearView=r2<7.5*7.5&&(r2<3*3||marginOutsideView(d,false)<2.5);
     float2 delta=p-grassBody.xz;
     bool recovering=dot(s.pose.zw,s.pose.zw)+.01*dot(s.velocity.zw,s.velocity.zw)>1e-7;
     if(!nearView){
@@ -46,7 +50,7 @@ void grassCS(uint3 id:SV_DispatchThreadID){
     }
     float2 wind=0;
     if(nearView){
-        wind=windBend(p,false);
+        wind=windBend(p,false,false);
         if(fresh||s.velocity.x>999){s.pose.xy=wind;s.velocity.xy=0;}
     }
     float dt=clockAir.x*.25;
@@ -76,14 +80,18 @@ void grassCS(uint3 id:SV_DispatchThreadID){
     }
     grassWrite[address]=s;
 }
-float4 sampleGrass(float2 p){
+float4 poseAt(int2 cell,bool prior){
+    uint index=grassIndex(cell);
+    return prior?previousGrass[index].pose:grassRead[index].pose;
+}
+float4 sampleGrass(float2 p,bool prior){
     int2 c=int2(floor(p*4));
     float2 f=frac(p*4);
-    float4 a=lerp(grassRead[grassIndex(c)].pose,grassRead[grassIndex(c+int2(1,0))].pose,f.x);
-    float4 b=lerp(grassRead[grassIndex(c+int2(0,1))].pose,grassRead[grassIndex(c+1)].pose,f.x);
+    float4 a=lerp(poseAt(c,prior),poseAt(c+int2(1,0),prior),f.x);
+    float4 b=lerp(poseAt(c+int2(0,1),prior),poseAt(c+1,prior),f.x);
     return lerp(a,b,f.y);
 }
-float3 swayingPosition(Building v,PlacementInput t,out float2 tilt){
+float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
     float3 world=rotatePlacement(v.position,t)+t.originScale.xyz;
     tilt=0;
     if((response.x>0||response.y>0)&&climate.w>0&&clockAir.z<3){
@@ -94,20 +102,20 @@ float3 swayingPosition(Building v,PlacementInput t,out float2 tilt){
         float f=saturate((h-start)/span);
         float flex=f*f*(3-2*f);
         float slope=6*f*(1-f)/span;
-        float2 bend=windBend(world.xz,woody);
+        float2 bend=windBend(world.xz,woody,prior);
         [branch]if(response.w>0&&grassGrid.w>0){
             float2 root=world.xz;
             if(v.normal.w>0){
                 float2 pivot=(float2(v.normal.w,v.color.a)*255-128)*.01;
                 root=t.originScale.xz+rotatePlacement(float3(pivot.x,0,pivot.y),t).xz;
             }
-            float2 d=root-camera.xy;
+            float2 d=root-camera.xy+(prior?eyeStep.xz:0);
             float range=length(d);
             float weight=(1-smoothstep(4.5,7,range))*
-                (1-smoothstep(1,1.9,marginOutsideView(d))*smoothstep(1.6,2.5,range));
+                (1-smoothstep(1,1.9,marginOutsideView(d,prior))*smoothstep(1.6,2.5,range));
             [branch]if(weight>0){
-                float4 state=sampleGrass(root);
-                float level=1-smoothstep(.4,1.1,abs(t.originScale.y-grassBody.y));
+                float4 state=sampleGrass(root,prior);
+                float level=1-smoothstep(.4,1.1,abs(t.originScale.y-grassBody.y+(prior?eyeStep.y:0)));
                 float2 contact=state.zw*level;
                 // Loaded shoots lean from the base and retain a sloping tip.
                 float load=weight*smoothstep(.015,.32,length(contact));
@@ -131,7 +139,12 @@ float3 swayingPosition(Building v,PlacementInput t,out float2 tilt){
 SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
     SurfacePixel o;
     float2 tilt;
-    o.delta=swayingPosition(v,t,tilt);
+    o.delta=swayingPosition(v,t,false,tilt);
+    o.motion=0;
+    [branch]if(eyeStep.w>0&&viewport.w==0&&(response.x>0||response.y>0)){
+        float2 ignored;
+        o.motion=swayingPosition(v,t,true,ignored)-o.delta;
+    }
     float3 projection=o.delta;
     if(viewport.w>0)projection.y=-projection.y-2*camera.z;
     o.clip=project(projection);
@@ -145,7 +158,7 @@ SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
 struct ShadowPoint {float4 pos:SV_Position;float2 uv:TEXCOORD0;};
 ShadowPoint instanceShadowVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
     float2 tilt;
-    float3 d=swayingPosition(v,t,tilt);
+    float3 d=swayingPosition(v,t,false,tilt);
     ShadowPoint o;
     o.pos=shadowClip(d);o.uv=float2(uv.x,1-uv.y);
     return o;

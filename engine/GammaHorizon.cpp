@@ -46,8 +46,9 @@ struct View {
     float jitter[4]{};
     Vec oldRight{};float oldTx=0;
     Vec oldUp{};float oldTy=0;
-    Vec oldForward{};float pad=0;
-    Vec eyeStep{};float unused=0;
+    Vec oldForward{};float oldTime=0;
+    Vec eyeStep{};float plantMotion=0;
+    float oldWind[4]{};
     bool sees(Vec mid,Vec half)const{
         auto inside=[&](Vec plane){
             return plane.dot(mid)+std::abs(plane.x)*half.x+
@@ -221,7 +222,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*(8+8)+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+Weather::rippleBytes+17*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    static constexpr UINT hdrExtra=width*height*(8+8+4)+(width/2)*(height/2)*4+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+17*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
@@ -438,7 +439,7 @@ struct Renderer {
         if(weather.measure)context->End(weather.lampEnd.Get());
         probes.update(context.Get(),view,constants.Get(),*forest,weather,!swap);
         // Keep shadow cameras, simulation and streamed visibility stable.
-        weather.temporalView(view,context.Get(),constants.Get());
+        weather.temporalView(view,context.Get(),constants.Get(),forestReady||scene.textures.wind);
         if(weather.measure)context->End(weather.mirrorStart.Get());
         weather.reflectScene(context.Get(),scene,view,constants.Get());
         if(weather.measure)context->End(weather.mirrorEnd.Get());
@@ -455,11 +456,19 @@ struct Renderer {
             views[0]=views[1]=nullptr;
             context->VSSetShaderResources(0,2,views);
         }
+        ID3D11RenderTargetView* targets[]={target.Get(),weather.motionTarget.Get()};
+        const UINT targetCount=view.plantMotion>0?2u:1u;
+        if(targetCount>1){
+            const float zero[4]{};
+            context->ClearRenderTargetView(targets[1],zero);
+            context->OMSetRenderTargets(targetCount,targets,zview.Get());
+            context->VSSetShaderResources(26,1,weather.oldGrassRead.GetAddressOf());
+        }
         scene.draw(context.Get(),view,false);
-        scene.finishGroups(context.Get(),constants.Get(),target.Get(),zview.Get(),cull);
+        scene.finishGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),cull);
         if(forestReady){
             forest->prepare(context.Get(),stream,heights.Get(),constants.Get(),width,height,lists,cull);
-            context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
+            context->OMSetRenderTargets(targetCount,targets,zview.Get());
             forest->draw(context.Get());
         }
         weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0,cam.materialMode==9);
@@ -532,8 +541,9 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='B')airBurst=true;
         if(key=='G')showMist=!showMist;
         if(key=='P')showMirror=!showMirror;
-        if(key=='J')useTAA=!useTAA;
-        if(key=='R'&&tour.enabled)useTAA=true;
+        if(key=='J'){useTAA=!useTAA;showPlantMotion=false;}
+        if(key=='K'&&useTAA)showPlantMotion=!showPlantMotion;
+        if(key=='R'&&tour.enabled){useTAA=true;showPlantMotion=false;}
         if(key=='R'||key=='G'||key=='P'||key=='V'||key=='L'||key=='J')++historyRevision;
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
         if(key=='H')autoExposure=!autoExposure;
@@ -1450,7 +1460,7 @@ static void inspectTemporal(Renderer& r,float t){
     };
     const auto baseline=w.owner.snapshot().live.video;
     auto spatial=pan(false),temporal=pan(true);
-    check(w.owner.snapshot().live.video==baseline+r.width*r.height*8,"temporal memory accounting");
+    check(w.owner.snapshot().live.video==baseline+r.width*r.height*8+w.motionBytes(),"temporal memory accounting");
     check(w.temporalActive&&w.historyView.jitter[3]>.8f,"history failed to converge");
     check(spatial.variation>0&&spatial.contrast>0,"empty temporal probe");
     const double change=temporal.variation/spatial.variation,contrast=temporal.contrast/spatial.contrast;
@@ -1471,6 +1481,96 @@ static void inspectTemporal(Renderer& r,float t){
     r.render(cam,t);
     check(!w.temporalActive&&!w.historyValid&&!w.history,"history still enabled");
     check(w.owner.snapshot().live.video==baseline,"temporal memory leak");
+}
+// Fixed eye, identical wind and contact sequence. Compare both TAA paths
+// to a settled view of the last instant. Only score pixels with moving blades.
+static void inspectPlantMotion(Renderer& r){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    Camera eye=cam;
+    eye.x=-72.54;eye.y=1.78f;eye.z=-779.1;eye.fly=true;
+    eye.yaw=.6806784f;eye.pitch=-.0698132f;eye.lens=.3541186f;
+    const auto saved=tour;
+    const auto baseline=w.owner.snapshot().live.video;
+    double gpuMs[2]{};
+    auto read=[&](ID3D11Query* query,void* dst,UINT bytes){
+        HRESULT hr;
+        do{hr=ctx->GetData(query,dst,bytes,0);if(hr==S_FALSE)Sleep(1);}while(hr==S_FALSE);
+        dx(hr);
+    };
+    auto take=[&](bool track){
+        tour=MarshTour{};tour.enabled=true;
+        w.trackPlants=track;w.temporalRequested=true;w.historyValid=false;
+        w.contactDemo=true;w.grassTime=w.lastTime=-1;w.reset=true;
+        double ms[8]{};
+        int count=0;
+        for(int i=0;i<=16;i++){
+            r.render(eye,9.f+(i-16)/24.f);
+            if(i<=8)continue;
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+            read(w.disjoint.Get(),&clock,sizeof clock);
+            UINT64 first,last;
+            read(w.timing[0].Get(),&first,sizeof first);
+            read(w.timing[5].Get(),&last,sizeof last);
+            if(!clock.Disjoint&&clock.Frequency)
+                ms[count++]=1000.*(last-first)/clock.Frequency;
+        }
+        std::sort(ms,ms+count);
+        gpuMs[track]=count?.5*(ms[(count-1)/2]+ms[count/2]):-1.;
+        return r.pixels(true);
+    };
+    auto cameraOnly=take(false);
+    auto tracked=take(true);
+    check(w.historyView.plantMotion>0&&w.motionTarget,"missing vegetation motion target");
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=r.width;d.Height=r.height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Usage=D3D11_USAGE_STAGING;d.Format=DXGI_FORMAT_R32_UINT;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> copy;
+    dx(r.device->CreateTexture2D(&d,nullptr,&copy));
+    auto motion=[&](){
+        ComPtr<ID3D11Resource> gpu;
+        w.motionTarget->GetResource(&gpu);
+        ctx->CopyResource(copy.Get(),gpu.Get());
+        std::vector<UINT> values(r.width*r.height);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        dx(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&data));
+        for(UINT y=0;y<r.height;y++)
+            memcpy(values.data()+y*r.width,static_cast<const BYTE*>(data.pData)+y*data.RowPitch,r.width*4);
+        ctx->Unmap(copy.Get(),0);
+        return values;
+    };
+    const auto field=motion();
+    r.snapshot("walk-motion.bmp",false);
+    for(int i=0;i<16;i++)r.render(eye,9.f);
+    auto settled=r.pixels(true);
+    for(UINT code:motion())check(!code,"plant motion at frozen clock");
+    UINT blades=0,wood=0,changed=0;
+    double oldError=0,newError=0;
+    auto error=[](UINT a,UINT b){
+        int sum=0;
+        for(int c=0;c<24;c+=8)sum+=std::abs(int((a>>c)&255)-int((b>>c)&255));
+        return sum;
+    };
+    for(size_t i=0;i<field.size();i++){
+        UINT type=field[i]>>30;
+        wood+=type==2;
+        if(type!=1)continue;
+        ++blades;
+        changed+=cameraOnly[i]!=tracked[i];
+        oldError+=error(cameraOnly[i],settled[i]);
+        newError+=error(tracked[i],settled[i]);
+    }
+    check(blades>1000&&changed>100&&wood>50,"missing blade or crown velocity");
+    FILE* report=nullptr;
+    check(!fopen_s(&report,"motion.json","wb"),"motion report");
+    fprintf(report,"{\"bladePixels\":%u,\"canopyPixels\":%u,\"changed\":%u,\"cameraMAE\":%.4f,\"trackedMAE\":%.4f,\"motionBytes\":%u,\"cameraGpuMs\":%.4f,\"trackedGpuMs\":%.4f}\n",
+        blades,wood,changed,oldError/(3*blades),newError/(3*blades),w.motionBytes(),gpuMs[0],gpuMs[1]);
+    check(!fclose(report),"motion report flush");
+    check(newError<oldError,"motion reprojected in wrong direction");
+    tour=saved;w.contactDemo=false;w.temporalRequested=false;
+    w.grassTime=w.lastTime=-1;w.reset=true;
+    r.render(cam,saved.last);
+    check(!w.motionTarget&&!w.oldGrass&&w.owner.snapshot().live.video==baseline,"motion resources retained");
 }
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
@@ -1548,6 +1648,7 @@ static void inspectMarsh(Renderer& r){
     frame(0,3,"walk-return.bmp");
     cam=Camera{};cam.y=1.78f;
     r.render(cam,t+.025f);
+    inspectPlantMotion(r);
     inspectProbes(r);
     inspectRipples(r);
 }
@@ -1572,6 +1673,12 @@ static int run(bool probe,bool airTest,bool film){
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&(argc>=2||(tour.enabled&&argc==1)),"expected Horizon arguments");
+        if(film&&argc>2&&(!wcscmp(args[argc-1],L"--wind")||!wcscmp(args[argc-1],L"--wind-camera")||
+                !wcscmp(args[argc-1],L"--wind-motion"))){
+            showPlantMotion=!wcscmp(args[argc-1],L"--wind-motion");
+            r.weather.trackPlants=showPlantMotion||!wcscmp(args[argc-1],L"--wind");
+            r.weather.contactDemo=r.weather.reedsDemo=tour.enabled=stationary=true;--argc;
+        }
         if(film&&argc>2&&(!wcscmp(args[argc-1],L"--reeds")||!wcscmp(args[argc-1],L"--reeds-raw"))){
             useTAA=!wcscmp(args[argc-1],L"--reeds");
             r.weather.reedsDemo=tour.enabled=true;--argc;
@@ -1586,7 +1693,9 @@ static int run(bool probe,bool airTest,bool film){
             tour.enabled=true;tour.choice=2;tour.hour=17.5f;
             --argc;
         }
-        r.weather.contactDemo=film&&argc>2&&wcscmp(args[argc-1],L"--contact")==0;
+        if(film&&argc>2&&wcscmp(args[argc-1],L"--contact")==0){
+            r.weather.contactDemo=stationary=true;--argc;
+        }
         if(film&&argc>2&&wcscmp(args[argc-1],L"--lantern")==0){
             r.weather.lanternDemo=true;--argc;
         }
@@ -1594,7 +1703,7 @@ static int run(bool probe,bool airTest,bool film){
         if(film&&argc>2&&wcscmp(args[argc-1],L"--orbit")==0){
             orbit=true;--argc;
         }
-        if(r.weather.contactDemo||r.weather.dayDemo||(film&&argc>2&&wcscmp(args[argc-1],L"--still")==0)){
+        if(r.weather.dayDemo||(film&&argc>2&&wcscmp(args[argc-1],L"--still")==0)){
             stationary=true;--argc;
         }
         // Optional capture pose, in metres and degrees. Validate before streaming.
@@ -1680,7 +1789,7 @@ static int run(bool probe,bool airTest,bool film){
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   J TAA %s   B ветер   R сброс   Esc выход",
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   J TAA %s   K движение   B ветер   R сброс   Esc выход",
                 minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл");
             SetWindowTextW(wnd,text);title=now;
         }

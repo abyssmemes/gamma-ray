@@ -16,6 +16,7 @@ struct SurfacePixel {
     float3 albedo:COLOR;
     float2 uv:TEXCOORD2;
     float3 rest:TEXCOORD3;
+    float3 motion:TEXCOORD4;
 };
 SurfacePixel mappedVS(Building v,float2 uv:TEXCOORD){
     SurfacePixel o;
@@ -24,6 +25,7 @@ SurfacePixel mappedVS(Building v,float2 uv:TEXCOORD){
     o.normal=v.normal.xyz*2-1;
     o.albedo=v.color.rgb;
     o.rest=v.position;
+    o.motion=0;
     o.uv=uv;
     return o;
 }
@@ -50,7 +52,8 @@ float filteredHighlight(float cosine,float power,float variance){
     float filtered=power/(1+power*variance);
     return pow(saturate(cosine),filtered)*((filtered+1)/(power+1));
 }
-float4 mappedPS(SurfacePixel p):SV_Target{
+float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1):SV_Target0{
+    motion=packPlantMotion(p.motion,response.w>0?1u:2u);
     if(viewport.w>0)clip(camera.z+p.delta.y-.025);
     float2 uv=float2(p.uv.x,1-p.uv.y);
     float4 base=averageColour,packed=float4(.5,.5,1,1);

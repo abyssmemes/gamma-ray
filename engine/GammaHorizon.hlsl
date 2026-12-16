@@ -6,7 +6,8 @@ cbuffer View : register(b0) {
     float4 focus;        // committed selection centre relative to camera
     float4 viewport;
     float4 jitter;
-    float4 oldRight,oldUp,oldForward,eyeStep;
+    float4 oldRight,oldUp,oldForward,eyeStep; // oldForward.w = previous time, eyeStep.w = plant velocity
+    float4 oldBreeze;
 };
 struct SampleData { float3 fine; float3 coarse; };
 struct PatchData { float2 origin; float size; uint address; };
@@ -212,30 +213,42 @@ float3 lampDiffuse(float3 delta,float3 n,bool thin){
 // Travelling gusts in world space. All passes use the simulation clock,
 // including shadow and reflection views and film sub-samples.
 float driftTime(){return marsh.x>0?marsh.w:camera.w;}
-float windPhase(float2 xz,float time){
-    float speed=length(breeze.xy);
-    float2 dir=breeze.xy/max(.001,speed);
+float windPhase(float2 xz,float time,float4 wind){
+    float speed=length(wind.xy);
+    float2 dir=wind.xy/max(.001,speed);
     float crosswind=dot(xz,float2(-dir.y,dir.x));
     return dot(xz,dir)*.28-time*(marsh.x>0?1.44:.89+min(1.8,speed*.21))+.47*sin(crosswind*.29-time*.46);
 }
-float gustAt(float2 xz,float time){
-    float phase=windPhase(xz,time);
-    return smoothstep(-.28,1.03,sin(phase)+.28*sin(phase*1.61+time*.21));
-}
-float2 movingWind(float3 p,float time){
-    float gust=gustAt(p.xz,time);
+float2 windField(float3 p,float time,float4 wind){
+    float phase=windPhase(p.xz,time,wind);
+    float gust=smoothstep(-.28,1.03,sin(phase)+.28*sin(phase*1.61+time*.21));
     float2 swirl=float2(sin(dot(p.xz,float2(1.11,.82))-time*2.41),
                         cos(dot(p.xz,float2(-.62,1.13))+time*1.85));
-    float2 side=float2(-breeze.y,breeze.x);
-    return breeze.xy*(max(.14,1-.86*breeze.z)+2.65*breeze.z*gust)+
-        (swirl*.68+side*.32*sin(windPhase(p.xz,time)*1.44))*breeze.w*(.35+gust*breeze.z)*saturate(length(breeze.xy));
+    float2 side=float2(-wind.y,wind.x);
+    return wind.xy*(max(.14,1-.86*wind.z)+2.65*wind.z*gust)+
+        (swirl*.68+side*.32*sin(phase*1.44))*wind.w*(.35+gust*wind.z)*saturate(length(wind.xy));
+}
+float2 movingWind(float3 p,float time){return windField(p,time,breeze);}
+// Previous minus current position in metres, before camera motion. Signed
+// square-root coding preserves fine movement around zero in one R32 pixel.
+// Upper bits distinguish grass, woody plants and procedural forest in probes.
+uint packPlantMotion(float3 delta,uint type){
+    int3 q=int3(round(sign(delta)*sqrt(saturate(abs(delta)*.5))*511));
+    if(!any(q))return 0;
+    uint3 bits=uint3(q)&1023u;
+    return bits.x|(bits.y<<10)|(bits.z<<20)|(type<<30);
+}
+float3 unpackPlantMotion(uint bits){
+    int3 q=int3(bits<<22,bits<<12,bits<<2)>>22;
+    float3 f=float3(q)/511.;
+    return f*abs(f)*2;
 }
 float2 windAt(float3 p){return movingWind(p,camera.w);}
 // Bounded phase offset instead of multiplying instantaneous velocity by
 // elapsed time, which would make the fog jump on a change of wind speed.
 float2 airDrift(float2 xz){
     float freq=.89+min(1.8,length(breeze.xy)*.21);
-    return breeze.xy*(driftTime()+.83*min(1,breeze.z)*cos(windPhase(xz,camera.w))/freq);
+    return breeze.xy*(driftTime()+.83*min(1,breeze.z)*cos(windPhase(xz,camera.w,breeze))/freq);
 }
 float horizonArc(float3 ray){
     float facing=saturate(dot(ray.xz,float2(sin(band.w),cos(band.w))));
