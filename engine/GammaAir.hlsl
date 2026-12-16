@@ -166,6 +166,13 @@ float4 localMedia(float3 ray,float end,bool directOnly){
             float3 axis;
             light+=lampAt(k,q,axis)*.39;
         }
+        if(!directOnly){
+            uint2 bits=lightCandidates(camera.xzy+q);
+            [loop]while(any(bits)){
+                float3 axis;
+                light+=nextLight(bits,camera.xzy+q,axis)*.39;
+            }
+        }
         float kind=airMedium[i].y;
         float3 tint=kind>1.5?float3(.47,.50,.54):kind>.5?float3(.79,.49,.24):float3(.87,.76,.58);
         result+=float4(light*tint,1)*tau;
@@ -697,9 +704,11 @@ float3 reflectedWater(float3 ray,float dist){
     colour*=1+.78*clamp(slope,-.72,.5);
     float sunVis=cloudTransmission(origin)*(focus.w>0?surfaceSun(origin,float3(0,1,0)):1);
     float3 local=0;
-    [loop]for(int k=0;k<int(cycle.z);k++){
-        float3 lampDir;
-        float3 lamp=lampAt(k,origin,lampDir);
+    uint2 nearby=lightCandidates(camera.xzy+origin);
+    [loop]for(int k=0;k<int(cycle.z)||any(nearby);k++){
+        float3 lampDir,lamp;
+        if(k<int(cycle.z))lamp=lampAt(k,origin,lampDir);
+        else lamp=nextLight(nearby,camera.xzy+origin,lampDir);
         local+=lamp*pow(saturate(dot(r,lampDir)),74)*.78;
     }
     float fresnel=climate.w>=3?.35+.59*f:.34+.56*f;

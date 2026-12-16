@@ -98,6 +98,17 @@ struct Weather:WeatherProfile {
         GammaContact::Stamp footsteps[GammaContact::Trail::capacity];} data{};
     GammaContact::Trail trail;
     GammaContact::Gait gait;
+    GammaLighting::Grid lights;
+    ComPtr<ID3D11Buffer> lightBuffer;
+    bool lightUpload=true;
+    void readLights(const wchar_t* scene){
+        std::filesystem::path filename(scene);
+        filename+=L".lights";
+        if(!std::filesystem::exists(filename))return;
+        std::ifstream input(filename);
+        check(input&&lights.read(input),"invalid .grm.lights (expected up to 64 rows of x y z radius r g b power)");
+        lightUpload=true;
+    }
     bool airDemo=false,dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
     // The simulation may restore an absolute hour and phase before drawing.
@@ -407,7 +418,7 @@ struct Weather:WeatherProfile {
         // Full-res RGBA16F scene, R11G11B10F composite. Half-res fog,
         // reflection (coverage in alpha) and reflected depth.
         const GammaMemory::Amount bytes{0,width*height*(8+4)+(width/2)*(height/2)*(8+8+4)+
-            512*512*4+capacity*32+grassBytes+wetBytes+rippleBytes+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)+sizeof(Row)};
+            512*512*4+capacity*32+grassBytes+wetBytes+rippleBytes+sizeof(GammaLighting::Grid)+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)+sizeof(Row)};
         check(owner.ensure(bytes),"weather budget");
         auto colour=[&](DXGI_FORMAT fmt,UINT w,UINT h,ID3D11RenderTargetView** rt,ID3D11ShaderResourceView** srv){
             d.Width=w;d.Height=h;d.Format=fmt;
@@ -440,6 +451,9 @@ struct Weather:WeatherProfile {
         dx(dev->CreateShaderResourceView(reflectedZ.Get(),&s,&mirrorZ));
         D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(Data);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         dx(dev->CreateBuffer(&b,nullptr,&constants));
+        b.ByteWidth=sizeof(GammaLighting::Grid);
+        D3D11_SUBRESOURCE_DATA initialLights{&lights,0,0};
+        dx(dev->CreateBuffer(&b,&initialLights,&lightBuffer));
         b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         b.ByteWidth=capacity*32;b.StructureByteStride=32;b.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
         dx(dev->CreateBuffer(&b,nullptr,&particles));
@@ -534,6 +548,8 @@ struct Weather:WeatherProfile {
         ctx->VSSetConstantBuffers(3,1,constants.GetAddressOf());
         ctx->PSSetConstantBuffers(3,1,constants.GetAddressOf());
         ctx->CSSetConstantBuffers(3,1,constants.GetAddressOf());
+        ctx->PSSetConstantBuffers(7,1,lightBuffer.GetAddressOf());
+        ctx->CSSetConstantBuffers(7,1,lightBuffer.GetAddressOf());
     }
     void viewport(ID3D11DeviceContext* ctx,UINT w,UINT h){
         D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
@@ -660,6 +676,10 @@ struct Weather:WeatherProfile {
         const auto old=data.cover;
         prepare(v);
         refreshLut(ctx,v.time);
+        if(lights.count&&lights.rebuild(v.camX,v.alt,v.camZ,lightUpload)){
+            ctx->UpdateSubresource(lightBuffer.Get(),0,nullptr,&lights,0,0);
+            lightUpload=false;
+        }
         // Keep the warm afterglow on the solar side when the shadow
         // caster switches to the moon. The water glint itself sets at dusk.
         const float altitude=data.sunDir.y*(data.skyScale.w>0?-1.f:1.f);

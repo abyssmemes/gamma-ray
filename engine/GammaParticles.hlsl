@@ -293,9 +293,12 @@ float4 speckPS(AirPixel p):SV_Target{
     float3 lampDirection;
     colour*=lerp(float3(.35,.47,.70),float3(1,1,1),cycle.x);
     float lampEnergy=0;
-    [loop]for(int i=0;i<int(cycle.z);i++){
+    uint2 nearby=lightCandidates(camera.xzy+p.delta);
+    [loop]for(int i=0;i<int(cycle.z)||any(nearby);i++){
         float scatter=kind==6?lerp(.055,.23,smoothstep(.07,.49,abs(q.y))):.23;
-        float3 flux=lampAt(i,p.delta,lampDirection);
+        float3 flux;
+        if(i<int(cycle.z))flux=lampAt(i,p.delta,lampDirection);
+        else flux=nextLight(nearby,camera.xzy+p.delta,lampDirection);
         if(kind<2){
             if(reflectionControl.y==2)continue;
             float alignment=saturate(dot(normalize(p.delta),lampDirection));

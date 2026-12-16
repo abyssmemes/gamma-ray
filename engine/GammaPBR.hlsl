@@ -377,9 +377,11 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
     // Broad diffuse light is less sensitive to a narrow hole in the canopy.
     if(clay)direct=albedo*(1.3*nl*sunlight()*shade*cloud);
-    [loop]for(int k=0;k<int(cycle.z);k++){
-        float3 pointDir;
-        float3 flux=lampFlux(k,lampPos[k].xyz-camera.xzy-p.delta,pointDir,true);
+    uint2 nearby=lightCandidates(camera.xzy+p.delta);
+    [loop]for(int k=0;k<int(cycle.z)||any(nearby);k++){
+        float3 pointDir,flux;
+        if(k<int(cycle.z))flux=lampFlux(k,lampPos[k].xyz-camera.xzy-p.delta,pointDir,true);
+        else flux=nextLight(nearby,camera.xzy+p.delta,pointDir);
         float gloss=filteredHighlight(dot(reflected,pointDir),lerp(100,5,rough),variance);
         direct+=flux*saturate(dot(n,pointDir))*(albedo*(1-metal)+
             (clay?0:gloss*skyF*(1+film*4)*specVisibility));

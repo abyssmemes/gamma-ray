@@ -6,6 +6,9 @@
 #include <shlobj.h>
 #include "GammaVideo.h"
 #include "GammaWaterTrail.h"
+#include "GammaLightGrid.h"
+#include <fstream>
+#include <filesystem>
 #ifdef GAMMA_MARSH_DEMO
 #include <xaudio2.h>
 #pragma comment(lib,"xaudio2.lib")
@@ -278,7 +281,7 @@ struct Renderer {
     // reflection to FP16 and adding the packed HDR composite.
     // Full-res HDR + composite (12), GTAO (8), TAA (12), motion (4)
     // and four half-res buffers (7), including the previous mist. Include two tiled visibility grids.
-    const UINT hdrExtra=Forest::cacheBytes+Weather::wetBytes+(29+GammaContact::Trail::capacity)*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    const UINT hdrExtra=sizeof(GammaLighting::Grid)+Forest::cacheBytes+Weather::wetBytes+(29+GammaContact::Trail::capacity)*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     GpuBudget effects;
     MarshHud hud;
@@ -2564,7 +2567,10 @@ static int run(bool probe,bool airTest,bool film){
         }
         r.weather.temporalRequested=benchmark||(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo;
         r.weather.measure=airTest||(tour.enabled&&probe&&!film);
-        if(objects)r.probes.open(objects);
+        if(objects){
+            r.probes.open(objects);
+            r.weather.readLights(objects);
+        }
         r.init(wnd,objects!=nullptr);
         if(terrain)r.stream.source.open(terrain,r.owner);
         if(objects)r.scene.open(objects,r.device.Get(),r.depth.Get());

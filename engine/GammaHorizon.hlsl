@@ -316,8 +316,43 @@ float3 lampFlux(int index,float3 v,out float3 direction,bool soft){
 float3 lampAt(int index,float3 delta,out float3 direction){
     return lampFlux(index,lampPos[index].xyz-camera.xzy-delta,direction,false);
 }
+// One bit per extra light. The two masks share a 16-byte HLSL register
+// with the next cell. Negative and distant world coordinates clamp to the
+// same outer cells as in GammaLightGrid.h.
+struct GridPoint { float4 centre; float4 emission; };
+cbuffer ExtraLights:register(b7){
+    float3 lightBase;uint extraCount;
+    GridPoint gridLights[64];
+    uint4 gridMasks[1024];
+}
+uint2 lightCandidates(float3 world){
+    [branch]if(!extraCount)return uint2(0,0);
+    uint3 c=(uint3)clamp(floor((world-lightBase)/8),0,float3(15,7,15));
+    uint index=(c.z*8+c.y)*16+c.x;
+    uint4 bits=gridMasks[index>>1];
+    return (index&1)!=0?bits.zw:bits.xy;
+}
+float3 nextLight(inout uint2 bits,float3 world,out float3 dir){
+    bool upper=bits.x==0;
+    uint word=upper?bits.y:bits.x;
+    uint id=firstbitlow(word)+(upper?32u:0u);
+    if(upper)bits.y&=word-1;else bits.x&=word-1;
+    GridPoint lamp=gridLights[id];
+    float3 d=lamp.centre.xyz-world;
+    float r2=dot(d,d);
+    dir=d*rsqrt(max(.00001,r2));
+    float edge=saturate(1-r2/(lamp.centre.w*lamp.centre.w));
+    return lamp.emission.rgb*(lamp.emission.w*edge*edge/(.16+r2));
+}
 float3 lampDiffuseFrom(float3 origin,float3 delta,float3 n,bool thin){
     float3 result=0;
+    uint2 bits=lightCandidates(origin+delta);
+    [loop]while(any(bits)){
+        float3 l;
+        float3 flux=nextLight(bits,origin+delta,l);
+        float nl=dot(n,l);
+        result+=flux*(saturate(nl)+(thin?.36*saturate(-nl):0));
+    }
     [loop]for(int i=0;i<int(cycle.z);i++){
         float3 l;
         float3 flux=lampFlux(i,lampPos[i].xyz-origin-delta,l,false);
