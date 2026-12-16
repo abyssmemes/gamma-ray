@@ -6,6 +6,8 @@
 #include <shlobj.h>
 #include "GammaVideo.h"
 #include "GammaDetail.h"
+#include "GammaBackend12.h"
+#include "GammaDevelop12.h"
 #include "GammaWaterTrail.h"
 #include "GammaLightGrid.h"
 #include "GammaScattering.h"
@@ -268,6 +270,7 @@ static GammaVideo::Menu menu;
 #include "GammaDrawStats.inl"
 #endif
 struct Renderer {
+    std::unique_ptr<Gamma12::Backend> native;
     const UINT width,height;
     UINT outputWidth,outputHeight,frameCap=144,quality=0;
     bool vsync=true,dynamic=false;
@@ -350,11 +353,25 @@ struct Renderer {
         chain.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         chain.BufferCount=2;chain.OutputWindow=window;chain.Windowed=TRUE;
         chain.SampleDesc.Count=1;chain.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        if(window){
+        if(Gamma12::Backend::requested()){
+            try{
+                native=std::make_unique<Gamma12::Backend>();
+                native->open(window,outputWidth,outputHeight,device);
+                context=native->context;
+                if(window){
+                    dx(native->chain.As(&swap));
+                    color=Gamma12::Backend::colour(device.Get(),outputWidth,outputHeight);
+                }
+            }catch(const std::exception&){
+                OutputDebugStringW(L"Gamma-Ray: DX12 init failed, using D3D11");
+                color.Reset();swap.Reset();device.Reset();context.Reset();native.reset();
+            }
+        }
+        if(!native&&window){
             dx(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
                 D3D11_SDK_VERSION,&chain,&swap,&device,nullptr,&context));
             dx(swap->GetBuffer(0,IID_PPV_ARGS(&color)));
-        }else{
+        }else if(!native){
             dx(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
                 D3D11_SDK_VERSION,&device,nullptr,&context));
         }
@@ -402,6 +419,10 @@ struct Renderer {
         forest=std::make_unique<Forest>();
         forest->init(device.Get(),compile);
         weather.init(device.Get(),depth.Get(),target.Get(),compile);
+        if(native){
+            try{weather.output12=std::make_unique<Gamma12::Develop>(*native,shader);}
+            catch(const std::exception& e){OutputDebugStringA(e.what());}
+        }
         weather.displayW=outputWidth;weather.displayH=outputHeight;
         target=weather.raw;
         if(window&&tour.enabled){
@@ -598,6 +619,7 @@ struct Renderer {
         context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
         context->VSSetShader(skyVS.Get(),nullptr,0);context->PSSetShader(skyPS.Get(),nullptr,0);
         context->Draw(3,0);
+        weather.outputView=view;
         weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0&&!weather.contactDebug(),cam.materialMode==9);
         scene.finishMovement();
         if(swap&&tour.enabled)hud.draw(context.Get(),weather,skyVS.Get(),cam.materialMode==9);
@@ -605,7 +627,11 @@ struct Renderer {
 #ifdef GAMMA_MARSH_DEMO
         if(captureHud){snapshot("walk-hud.bmp");captureHud=false;}
 #endif
-        if(swap)dx(swap->Present(vsync?1:0,0));
+        if(swap)present(vsync?1:0);
+    }
+    void present(UINT interval){
+        if(native)native->present(color.Get(),interval);
+        else dx(swap->Present(interval,0));
     }
 
     std::vector<UINT> pixels(bool rgb=false){
@@ -733,10 +759,18 @@ static bool changeDisplay(Renderer& r,UINT rows){
     if(rows>r.height)return false;
     auto ctx=r.context.Get();
     ctx->OMSetRenderTargets(0,nullptr,nullptr);
-    r.weather.finalView.Reset();r.color.Reset();
+    ComPtr<ID3D11Texture2D> next;
+    if(r.native){
+        try{next=Gamma12::Backend::colour(r.device.Get(),rows*16/9,rows);}
+        catch(const std::exception&){return false;}
+        r.native->drain();
+    }
+    r.weather.finalView.Reset();
+    if(!r.native)r.color.Reset();
     HRESULT result=r.swap->ResizeBuffers(0,rows*16/9,rows,DXGI_FORMAT_UNKNOWN,0);
     // A failed resize leaves the existing swap chain usable.
-    dx(r.swap->GetBuffer(0,IID_PPV_ARGS(&r.color)));
+    if(r.native){if(SUCCEEDED(result))r.color=next;}
+    else dx(r.swap->GetBuffer(0,IID_PPV_ARGS(&r.color)));
     dx(r.device->CreateRenderTargetView(r.color.Get(),nullptr,&r.weather.finalView));
     if(FAILED(result))return false;
     r.outputWidth=r.weather.displayW=rows*16/9;
@@ -789,7 +823,7 @@ static void pauseFrame(Renderer& r,HWND window){
         menu.draw(r.outputWidth,r.outputHeight);
         r.context->OMSetRenderTargets(0,nullptr,nullptr);
         r.context->UpdateSubresource(r.color.Get(),0,nullptr,menu.pixels.data(),r.outputWidth*4,0);
-        dx(r.swap->Present(1,0));
+        r.present(1);
     }
     MsgWaitForMultipleObjects(0,nullptr,FALSE,100,QS_ALLINPUT);
 }

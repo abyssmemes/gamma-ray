@@ -1,0 +1,188 @@
+#include "../engine/GammaHorizon.cpp"
+#include <cassert>
+using namespace Gamma12;
+static void exercise(Backend& b,ID3D11Device* d,UINT w,UINT h){
+    auto src=b.colour(d,w,h),dst=b.colour(d,w,h);
+    ComPtr<ID3D11RenderTargetView> rtv;
+    check(d->CreateRenderTargetView(src.Get(),nullptr,&rtv));
+    for(int i=0;i<9;i++){
+        const float value[]={float(i+1)/255.f,float(i%3==0),1,1};
+        b.context->ClearRenderTargetView(rtv.Get(),value);
+        auto index=b.begin();
+        auto a=b.take(src.Get()),out=b.take(dst.Get());
+        b.context->Flush();
+        b.barrier(a.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        b.barrier(out.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
+        b.cmd->CopyResource(out.Get(),a.Get());
+        b.barrier(a.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
+        b.barrier(out.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
+        b.execute(index);b.give(src.Get());b.give(dst.Get());
+        b.present(dst.Get(),0);
+    }
+    D3D11_TEXTURE2D_DESC desc{};dst->GetDesc(&desc);
+    desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> download;
+    check(d->CreateTexture2D(&desc,nullptr,&download));
+    b.context->CopyResource(download.Get(),dst.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    check(b.context->Map(download.Get(),0,D3D11_MAP_READ,0,&map));
+    for(UINT j=0;j<h;j++)for(UINT i=0;i<w;i++){
+        auto row=(unsigned*)((char*)map.pData+j*map.RowPitch);
+        assert(row[i]==0xffff0009u);
+    }
+    b.context->Unmap(download.Get(),0);
+    b.drain();
+    printf("%ux%u: 9 DX11 -> native DX12 -> DX11 round trips, present and readback OK\n",w,h);
+}
+static void renderPass(Backend& b,ID3D11Device* d){
+    std::string shader;
+    for(auto section:GammaHorizon::shaderSections)shader+=section;
+    Develop pass(b,shader);
+    const UINT k=pass.tile?pass.tile:16;
+    const UINT w=8*k,h=6*k;
+    auto colour=Backend::colour(d,w,h);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(d->CreateRenderTargetView(colour.Get(),nullptr,&target));
+    auto input=[&](DXGI_FORMAT format,void* data,UINT stride){
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=w;desc.Height=h;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+        desc.Format=format;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        if(format==DXGI_FORMAT_R32_FLOAT){
+            desc.Format=DXGI_FORMAT_R32_TYPELESS;
+            desc.BindFlags|=D3D11_BIND_DEPTH_STENCIL;
+        }
+        D3D11_SUBRESOURCE_DATA initial{data,w*stride,0};
+        ComPtr<ID3D11Texture2D> tex;
+        check(d->CreateTexture2D(&desc,&initial,&tex));
+        D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+        s.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;s.Texture2D.MipLevels=1;s.Format=format;
+        ComPtr<ID3D11ShaderResourceView> view;
+        check(d->CreateShaderResourceView(tex.Get(),&s,&view));
+        return view;
+    };
+    std::vector<float> image(w*h*4,.25f),z(w*h,.003f);
+    std::vector<UINT> velocity(w*h),surface(w*h);
+    const UINT yTest=k+k/2;
+    surface[yTest*w+yTest]=0x80000000u;
+    velocity[yTest*w+yTest+k]=101;
+    z[yTest*w+yTest+3*k]=.1f;
+    for(UINT y=0;y<h;y++)for(UINT x=0;x<w;x++){
+        image[4*(y*w+x)]+=(x&1)*.011f;
+        image[4*(y*w+x)+1]+=(y&1)*.011f;
+    }
+    // Equal luminance, different hue.
+    image[4*(yTest*w+yTest+4*k)]+=.1f;
+    image[4*(yTest*w+yTest+4*k)+1]-=.1f*.2126f/.7152f;
+    auto hdr=input(DXGI_FORMAT_R32G32B32A32_FLOAT,image.data(),16);
+    auto depth=input(DXGI_FORMAT_R32_FLOAT,z.data(),4);
+    auto motion=input(DXGI_FORMAT_R32_UINT,velocity.data(),4);
+    auto thin=input(DXGI_FORMAT_R32_UINT,surface.data(),4);
+    GammaHorizon::View view{};
+    view.viewport[0]=view.frame[0]=view.frame[2]=w;
+    view.viewport[1]=view.frame[1]=view.frame[3]=h;
+    view.alt=10;view.forward={0,0,1};view.up={0,1,0};view.right={1,0,0};
+    view.ty=view.tx=.01f;
+    view.jitter[3]=.5f;view.oldForward=view.forward;view.oldRight=view.right;view.oldTy=view.ty;
+    GammaHorizon::Weather::Data weather{};
+    weather.grade={1,1,1,.25f};weather.climate.w=3;
+    std::vector<UINT> reference(w*h);
+    auto readColour=[&](){
+        D3D11_TEXTURE2D_DESC desc{};colour->GetDesc(&desc);
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> pixels;
+        check(d->CreateTexture2D(&desc,nullptr,&pixels));
+        b.context->CopyResource(pixels.Get(),colour.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(b.context->Map(pixels.Get(),0,D3D11_MAP_READ,0,&mapped));
+        auto values=reference;
+        for(UINT y=0;y<h;y++)std::memcpy(values.data()+w*y,(char*)mapped.pData+y*mapped.RowPitch,w*4);
+        b.context->Unmap(pixels.Get(),0);
+        return values;
+    };
+    pass.enableRates=false;
+    pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),thin.Get());
+    reference=readColour();
+    assert(reference[0]!=reference[1]&&reference[0]!=reference[w]);
+    pass.enableRates=pass.tile!=0;
+    pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),nullptr);
+    assert(readColour()==reference);
+    pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),nullptr,thin.Get());
+    assert(readColour()==reference);
+    view.eyeStep.x=.2f;
+    pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),thin.Get());
+    assert(readColour()==reference);
+    view.eyeStep.x=0;
+    view.oldForward.z=.95f;
+    pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),thin.Get());
+    assert(readColour()==reference);
+    view.oldForward=view.forward;view.oldTy=.02f;
+    pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),thin.Get());
+    assert(readColour()==reference);view.oldTy=view.ty;
+    for(int i=0;i<6;i++){
+        pass.enableRates=pass.tile&&i>1;
+        pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),thin.Get());
+    }
+    b.drain();
+    D3D11_TEXTURE2D_DESC desc{};colour->GetDesc(&desc);
+    desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> pixels;check(d->CreateTexture2D(&desc,nullptr,&pixels));
+    b.context->CopyResource(pixels.Get(),colour.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    check(b.context->Map(pixels.Get(),0,D3D11_MAP_READ,0,&mapped));
+    auto first=*static_cast<UINT*>(mapped.pData);
+    assert((first&255)>1&&(first&255)<254);
+    std::vector<UINT> shaded(w*h);
+    for(UINT y=0;y<h;y++)std::memcpy(shaded.data()+w*y,(char*)mapped.pData+y*mapped.RowPitch,w*4);
+    b.context->Unmap(pixels.Get(),0);
+    printf("Native HDR draw: %u frames / RGB %08x / VRS tile %u\n",pass.draws,first,pass.tile);
+    if(!pass.tile)return;
+    auto native=b.device.Get();
+    D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;heap.CreationNodeMask=heap.VisibleNodeMask=1;
+    if(!pass.rates)throw std::runtime_error("VRS map unavailable on a tier 2 adapter");
+    auto t=pass.rates->GetDesc();
+    D3D12_RESOURCE_DESC r{};r.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+    r.Width=256*t.Height;r.Height=r.DepthOrArraySize=r.MipLevels=r.SampleDesc.Count=1;r.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> read;
+    check(native->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&r,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&read)));
+    auto slot=b.begin();
+    b.barrier(pass.rates.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION a{},dest{};
+    a.pResource=pass.rates.Get();dest.pResource=read.Get();dest.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dest.PlacedFootprint.Footprint={DXGI_FORMAT_R8_UINT,UINT(t.Width),t.Height,1,256};
+    b.cmd->CopyTextureRegion(&dest,0,0,0,&a,nullptr);
+    b.barrier(pass.rates.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    b.execute(slot);b.drain();
+    void* ptr=nullptr;check(read->Map(0,nullptr,&ptr));
+    const auto* data=static_cast<unsigned char*>(ptr);
+    for(unsigned x:{1u,2u,4u,5u})assert(data[256+x]==0);
+    unsigned coarse=0;
+    for(UINT y=0;y<t.Height;y++)for(UINT x=0;x<t.Width;x++)coarse+=data[256*y+x]==5;
+    assert(coarse>0);
+    UINT changed=0;
+    for(UINT y=0;y<h;++y)for(UINT x=0;x<w;++x){
+        const auto pixel=y*w+x;
+        if(data[(y/pass.tile)*256+x/pass.tile]==5){
+            assert(shaded[pixel]==shaded[(y&~1u)*w+(x&~1u)]);
+            changed+=shaded[pixel]!=reference[pixel];
+        }else assert(shaded[pixel]==reference[pixel]);
+    }
+    assert(changed>0);
+    printf("Actual VRS draw: %u changed, native protected and missing-input fallback exact\n",changed);
+    printf("Native VRS map: %u coarse tiles; near, foliage and motion guarded\n",coarse);
+    read->Unmap(0,nullptr);
+}
+int main()try{
+    auto wnd=CreateWindowW(L"STATIC",L"Gamma swap test",WS_POPUP,0,0,96,64,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    assert(wnd);
+    {
+        Backend backend;ComPtr<ID3D11Device> raster;
+        backend.open(wnd,96,64,raster);
+        exercise(backend,raster.Get(),96,64);
+        check(backend.chain->ResizeBuffers(0,128,72,DXGI_FORMAT_UNKNOWN,0));
+        exercise(backend,raster.Get(),128,72);
+        renderPass(backend,raster.Get());
+        check(backend.device->GetDeviceRemovedReason());
+    }
+    DestroyWindow(wnd);
+    return 0;
+}catch(const std::exception& e){fprintf(stderr,"%s\n",e.what());return 1;}

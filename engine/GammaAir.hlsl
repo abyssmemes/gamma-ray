@@ -1370,7 +1370,11 @@ float4 developPS(Sky input):SV_Target{
         c+=grade.w*bloom*.125;
     }
     float2 edge=uv-.5;
+#ifdef GAMMA_NATIVE_DEVELOP
+    c*=grade.x*(1-.45*water.y*dot(edge,edge));
+#else
     c*=grade.x*exp2(eyeEV[0])*(1-.45*water.y*dot(edge,edge));
+#endif
     // Split tone only in the Marsh exhibit. The luminance masks are
     // evaluated before the shoulder so the bulb keeps its amber core.
     if(marsh.x>0){
@@ -1381,9 +1385,46 @@ float4 developPS(Sky input):SV_Target{
         c+=float3(.0013,.00075,.0020)*shade*day;
     }
     float3 rgb=displayRGB(filmic(c));
+#ifndef GAMMA_NATIVE_DEVELOP
     [branch]if(simulation.w>0&&simulation.z>=2){
         float3 p=(saturate(rgb)*(simulation.z-1)+.5)/simulation.z;
         rgb=saturate(rgb+displayLut.SampleLevel(frameFilter,p,0).rgb*simulation.w);
     }
+#endif
     return float4(rgb,1);
 }
+#ifdef GAMMA_NATIVE_DEVELOP
+// One group per hardware tile. Read a one-pixel halo so thin silhouettes
+// and contrasting neighbours across a tile boundary remain full rate.
+RWTexture2D<uint> nativeRates:register(u6);
+groupshared uint zMin,zMax,protect;
+groupshared uint3 cMin,cMax;
+[numthreads(8,8,1)]
+void rateCS(uint2 tile:SV_GroupID,uint2 local:SV_GroupThreadID,uint lane:SV_GroupIndex){
+    if(!lane){zMin=0xffffffffu;cMin=0xffffffffu;zMax=protect=0;cMax=0;}
+    GroupMemoryBarrierWithGroupSync();
+    for(uint y=local.y;y<GAMMA_TILE+2;y+=8)
+    for(uint x=local.x;x<GAMMA_TILE+2;x+=8){
+        int2 p=int2(tile*GAMMA_TILE+uint2(x,y))-1;
+        if(any(p<0)||any(p>=int2(viewport.xy))){InterlockedOr(protect,1);continue;}
+        float z=sceneZ.Load(int3(p,0));
+        uint surface=contactSurface.Load(int3(p,0));
+        uint motion=plantMotion.Load(int3(p,0));
+        float2 coord=(float2(p)+.5)/viewport.xy*float2(2,-2)+float2(-1,1)+jitter.xy;
+        float height=camera.z+(.15/max(z,1e-7))*(forwardAxis.y+
+            rightAxis.y*rightAxis.w*coord.x+upAxis.y*upAxis.w*coord.y);
+        if(z<=0||z>.15/32||height<=.12||motion!=0||(surface&0x80000000u)!=0){
+            InterlockedOr(protect,1);continue;
+        }
+        float3 rgb=max(0,sceneColour.Load(int3(p,0)).rgb);
+        uint3 components=asuint(rgb);
+        InterlockedMin(zMin,asuint(z));InterlockedMax(zMax,asuint(z));
+        InterlockedMin(cMin.x,components.x);InterlockedMax(cMax.x,components.x);
+        InterlockedMin(cMin.y,components.y);InterlockedMax(cMax.y,components.y);
+        InterlockedMin(cMin.z,components.z);InterlockedMax(cMax.z,components.z);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(!lane)nativeRates[tile]=!protect&&asfloat(zMax)<=1.04*asfloat(zMin)&&
+        all(asfloat(cMax)-asfloat(cMin)<.003+.04*asfloat(cMin))?5:0;
+}
+#endif

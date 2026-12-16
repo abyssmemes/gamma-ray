@@ -1035,7 +1035,20 @@ struct Weather:WeatherProfile {
         ctx->CSSetShader(nullptr,nullptr,0);
         metered=true;
     }
+    std::unique_ptr<Gamma12::Develop> output12;
+    View outputView{};
     void output(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky){
+        if(output12&&!autoExposure&&!lut&&!showPlantMotion&&outputView.viewport[0]>0){
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            meter(ctx,false);
+            output12->draw(displayW,displayH,outputView,data,finalView.Get(),
+                (temporalActive!=focused?source:radiance).Get(),depth.Get(),
+                temporalActive&&outputView.plantMotion>0?motionRead.Get():nullptr,
+                surfaceRead?(temporalActive?priorSurfaceRead:surfaceRead).Get():nullptr);
+            viewport(ctx,displayW,displayH);
+            ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
+            return;
+        }
         ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
         meter(ctx,autoExposure);
         viewport(ctx,displayW,displayH);
