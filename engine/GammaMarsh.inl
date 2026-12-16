@@ -8,7 +8,7 @@ struct MarshTour {
     bool showcase=false,scout=false,lampFocus=false;
     float focusMix=0;
     static constexpr int frontPeriod=36;
-    bool fastFront=false;
+    bool fastFront=false,holdSun=false;
     float frontAge=0,leadingCloud=0;
     float focusDistance=0,blurRadius=0,showTime=0;
     float windScale()const{
@@ -127,7 +127,7 @@ struct MarshTour {
         }
         windDistance+=dt*windScale();
         stormAge=choice==5?(showcase?showTime-82.f:stormAge+dt):0;
-        if(showcase)return; // solar time is sampled from the camera track
+        if(showcase||holdSun)return; // directed take or interactive backlight bookmark
         constexpr float hours[]={0,6.4f,12,17.6f,0};
         if(clock){
             float delta=std::remainder(hours[clock]-hour,24.f);

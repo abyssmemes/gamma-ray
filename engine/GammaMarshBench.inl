@@ -1,3 +1,101 @@
+// Sample the half-float air buffer directly. Exclude changes in solid
+// coverage and measure the second difference to reject steady light drift.
+static double airFlicker(Renderer& r,Camera eye,float hour){
+    auto& w=r.weather;
+    tour=MarshTour{};tour.enabled=true;tour.hour=hour;
+    w.historyValid=w.mirrorValid=false;w.reset=true;w.wetStamp=-1;
+    r.update(eye,true);
+    for(int i=-14;i<0;++i)r.render(eye,40+i/90.f);
+    const unsigned nx=r.width/w.scale,ny=r.height/w.scale;
+    D3D11_TEXTURE2D_DESC d{};d.Width=nx;d.Height=ny;
+    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Usage=D3D11_USAGE_STAGING;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> copy;
+    dx(r.device->CreateTexture2D(&d,nullptr,&copy));
+    D3D11_BOX box{0,0,0,nx,ny,1};
+    struct Sample {float g,t;};
+    std::vector<Sample> old(nx*ny),prev(nx*ny);
+    auto decode=[](unsigned v){
+        return v<1024?float(v)/16777216.f:std::ldexp(float(1024+(v&1023)),int(v>>10)-25);
+    };
+    double square=0;UINT count=0;
+    for(int i=0;i<34;++i){
+        r.render(eye,40+i/90.f);
+        ComPtr<ID3D11Resource> field;
+        w.volume->GetResource(&field);
+        r.context->CopySubresourceRegion(copy.Get(),0,0,0,0,field.Get(),0,&box);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        dx(r.context->Map(copy.Get(),0,D3D11_MAP_READ,0,&mapped));
+        for(UINT y=ny/6;y<ny*5/6;++y){
+            auto row=reinterpret_cast<const unsigned short*>(static_cast<const char*>(mapped.pData)+y*mapped.RowPitch);
+            for(UINT x=nx/6;x<nx*5/6;++x){
+                const auto id=y*nx+x;
+                const Sample a=old[id],b=prev[id],c{decode(row[4*x+1]),decode(row[4*x+3])};
+                old[id]=b;prev[id]=c;
+                if(i<2||b.t<.01f||std::max(std::abs(a.t-b.t),std::abs(c.t-b.t))>.04f*b.t)continue;
+                double dd=(a.g+c.g-2*b.g)/(.025+b.g);
+                square+=dd*dd;++count;
+            }
+        }
+        r.context->Unmap(copy.Get(),0);
+    }
+    check(count>nx*ny,"no stable volume samples");
+    return std::sqrt(square/count);
+}
+
+// Reproduce the branch crossing the sun in the marsh at 11:30.
+static void inspectBacklight(Renderer& r){
+    auto& w=r.weather;w.effectLevel=2;
+    FILE* log=nullptr;
+    check(!fopen_s(&log,"backlight.csv","wb"),"backlight output");
+    fprintf(log,"shot,x,z,sunX,sunY,blocked,trunk,opening,air\n");
+    const double offsets[]={.84,.94,.94,0.,.94,-.84};
+    for(unsigned i=0;i<6;++i){
+        Camera eye;eye.y=1.78f;eye.yaw=-.69f;eye.pitch=.83f;
+        eye.x+=offsets[i];
+        if(i==5)eye.z-=1.6f;
+        if(i==2){eye.yaw=-1.55f;eye.pitch=.17f;}
+        if(i==4){eye.yaw=-.69f;eye.pitch=.83f;}
+        tour=MarshTour{};tour.enabled=tour.showcase=true;tour.hour=i==2?7.55f:i==4?23.5f:11.5f;
+        w.historyValid=w.mirrorValid=false;w.reset=true;w.wetStamp=-1;
+        r.update(eye,true);
+        for(int n=0;n<12;++n)r.render(eye,12.f);
+        const auto& h=w.historyView;
+        const Vec sun{w.data.sunDir.x,w.data.sunDir.y,w.data.sunDir.z};
+        int x=int(.5f*r.width*(1+h.right.dot(sun)/(h.tx*h.forward.dot(sun))));
+        int y=int(.5f*r.height*(1-h.up.dot(sun)/(h.ty*h.forward.dot(sun))));
+        check(x>240&&y>240&&x+240<int(r.width)&&y+240<int(r.height),"sun off screen");
+        auto z=r.pixels(),rgb=r.pixels(true);
+        auto name="backlight-"+std::to_string(i);
+        r.snapshot((name+".bmp").c_str());
+        eye.materialMode=9;
+        r.render(eye,12.f);
+        auto direct=r.pixels(true);
+        if(i==1)r.snapshot("backlight-direct.bmp",false);
+        unsigned disk=0,blocked=0,solid=0,sky=0;
+        double trunk=0,opening=0,air=0;
+        for(int j=-240;j<=240;++j)for(int k=-240;k<=240;++k){
+            const auto id=(y+j)*r.width+x+k;
+            const int radius=j*j+k*k;
+            if(radius<=16*16){++disk;blocked+=z[id]!=0;}
+            if(radius>240*240)continue;
+            const auto value=(rgb[id]>>8)&255;
+            if(z[id]){trunk+=value;++solid;}
+            else{opening+=value;air+=(direct[id]>>8)&255;++sky;}
+        }
+        fprintf(log,"%u,%.3f,%.3f,%d,%d,%.4f,%.2f,%.2f,%.2f\n",i,eye.x,eye.z,x,y,
+            double(blocked)/disk,trunk/std::max(1u,solid),opening/std::max(1u,sky),air/std::max(1u,sky));
+    }
+    fclose(log);
+    Camera eye;eye.x=-73.06;eye.y=1.78f;eye.yaw=-.69f;eye.pitch=.83f;
+    double sky=airFlicker(r,eye,11.5f);
+    eye.x=-75.88;eye.z=-782.8;eye.yaw=-.035f;eye.pitch=-.10f;
+    double bank=airFlicker(r,eye,9.6f);
+    check(!fopen_s(&log,"backlight-motion.json","wb"),"air output");
+    fprintf(log,"{\"sun\":%.6f,\"bank\":%.6f}\n",sky,bank);
+    fclose(log);
+}
+
 // Keep branches, fog and water moving. Hold distant shadows, then both
 // cascades. Only the last capture includes post-TAA airborne particles.
 static void inspectWindLight(Renderer& r){
@@ -167,6 +265,7 @@ static void inspectMarshStability(Renderer& r){
 // Fixed-time DX11 comparison. Submit the whole sequence before reading
 // timestamps. No Present, frame cap, encoding or per-frame readback.
 static void inspectMarshPerformance(Renderer& r){
+    if(GetEnvironmentVariableW(L"GAMMA_BACKLIGHT",nullptr,0)){inspectBacklight(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_WIND_LIGHT",nullptr,0)){inspectWindLight(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_STABILITY_CHECK",nullptr,0)){inspectMarshStability(r);return;}
     auto& w=r.weather;

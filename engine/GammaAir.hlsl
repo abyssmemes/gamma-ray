@@ -57,6 +57,20 @@ float3 directionalMist(float3 ray){
     float3 tint=lerp(1,mistRGB.rgb,.45);
     return sunlight()*mistRGB.w*tint*(.23+.33*min(phase,6.));
 }
+// Forward scattering by suspended droplets. Both lobes follow the actual
+// celestial direction. Their energy is integrated only along lit segments.
+float3 canopyForward(float3 ray){
+    float mu=saturate(dot(ray,sun));
+    float2 g=float2(.68,.855);
+    float2 q=1+g*g-2*g*mu;
+    float2 phase=(1-g*g)*rsqrt(q)/q;
+    float3 tint=lerp(1,normalize(max(.01,mistRGB.rgb))*1.732,.68);
+    float horizon=1-smoothstep(.09,.62,sun.y);
+    float3 low=lerp(float3(.95,1.05,.91),float3(2.37,.87,.46),horizon);
+    float strength=smoothstep(.53,.92,mu)*(.92+.33*climate.z);
+    return sunlight()*mistRGB.w*tint*lerp(low,float3(3.95,3.04,2.55),skyScale.w)*
+        dot(phase,float2(.88,1.35))*strength;
+}
 // The volume stores premultiplied radiance and optical depth. Reconstruct
 // the exact sampling ray when resolving silhouettes at full resolution.
 float airEnd(float2 pixel){
@@ -160,7 +174,9 @@ float4 localMedia(float3 ray,float end,bool directOnly){
 float4 airPS(Sky input):SV_Target{
     if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
     float2 pixel=input.clip.xy*(viewport.xy/floor(viewport.xy/clockAir.w));
-    float3 ray=normalize(input.ray);
+    // Keep the low-res light march on the stable view grid. Opaque
+    // coverage still uses the current jittered depth buffer.
+    float3 ray=normalize(input.ray-rightAxis.xyz*(rightAxis.w*jitter.x)-upAxis.xyz*(upAxis.w*jitter.y));
     float end=max(.001,airEnd(pixel));
     bool directOnly=viewport.z==9;
     // Fix the dense integration interval in metres. A remote wall moving
@@ -179,6 +195,8 @@ float4 airPS(Sky input):SV_Target{
     // treeline. Keep the cooler foreground and the near reeds separate.
     float3 gapLight=skyScale.rgb*band.rgb*horizonArc(ray)*(.19*water.y);
     float3 solarLight=directionalMist(ray);
+    float3 forwardLight=canopyForward(ray);
+    float column=0,litColumn=0;
     float3 airTint=lerp(1,normalize(max(fogColour,.001))*1.72,.72);
     float cloudNear=cloudTransmission(ray*min(6,end));
     float cloudFar=cloudTransmission(ray*end);
@@ -225,11 +243,20 @@ float4 airPS(Sky input):SV_Target{
         float depthWeight=1-smoothstep(8,24,t);
         float mistResponse=depthWeight*(1.4+12*foliage+9*pocket);
         float3 source=solarLight*exposed*(.66+.56*saturate(local)+airTint*mistResponse);
+        float path=1-smoothstep(5,17,t);
+        float medium=through*(1-trans)*path*(.85+.66*(1-openSky));
+        column+=medium;
+        litColumn+=medium*visible;
         if(!directOnly)source+=ambient*(.32+.68*openSky)+gapLight*smoothstep(12,65,t)*(.35+.65*openSky);
         light+=through*(1-trans)*source;
         through*=trans;
         optical+=tau;
     }
+    // A penumbra receives less forward light than a continuous opening.
+    // Use only the near shadowed column, not the brightness of the sky.
+    float litFraction=saturate(litColumn/max(.00001,column));
+    float forwardVisibility=litFraction*(.27+.93*litFraction);
+    light+=forwardLight*cloudNear*(column*forwardVisibility);
     // Four coarse intervals after 24 m. No PCSS, shelter or fine noise
     // in this part. Carry through both transmittance and in-scattered
     // colour, so the distant horizon cannot overwrite the near bank.
@@ -317,12 +344,17 @@ float4 filterAirHistory(float4 current,float3 ray,float stop,float2 dims,float2 
     float oldDistance=min(150,.15/max(.00001,depth)*stop/max(.001,expected));
     float edge=abs(oldDistance-stop)/max(.22,stop);
     float density=abs(current.w-prior.w)/max(.025,current.w);
-    float trust=(1-smoothstep(.035,.14,edge))*(1-smoothstep(.08,.30,density))*
+    // The full-resolution depth of one twig is not representative of
+    // the entire fog cell. Allow matching optical paths at rest, even
+    // when the twig moves across the depth sample between TAA phases.
+    float common=(1-smoothstep(.04,.16,density))*(1-smoothstep(.1,1.5,motion));
+    float trust=max(common,1-smoothstep(.04,.18,edge))*(1-smoothstep(.10,.32,density))*
                 (1-smoothstep(.35,4,motion));
     // A short time constant smooths the 50 ms distant cascade. Bound
     // the old radiance to keep new light and moving shadows responsive.
-    float3 limit=.0025+.28*current.rgb;
-    float keep=min(jitter.w,exp(-max(.001,clockAir.x)*22))*trust;
+    float3 limit=.004+.36*max(current.rgb,prior.rgb);
+    float settled=smoothstep(.72,.88,jitter.w);
+    float keep=min(jitter.w+.065*settled,exp(-max(.001,clockAir.x)*7.8))*trust;
     current.rgb+=clamp(prior.rgb-current.rgb,-limit,limit)*keep;
     return current;
 }
@@ -388,6 +420,15 @@ float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
         float density=distantMist(camera.xzy+ray*150,ray,dist-150).x;
         float tail=(dist-150)*(fogLayer.x+fogLayer.y*density);
         rgb=lerp(skyScale.rgb*linearRGB(mistRGB.rgb)*.62,rgb,exp(-tail));
+    }
+    // The eye adapts to a bright opening. Let the illuminated fog carry
+    // the highlights, retaining silhouettes and the solar disc in HDR.
+    if(marsh.x>0&&climate.w>=2){
+        float facing=smoothstep(.56,.965,dot(forwardAxis.xyz,sun));
+        float daylightAdapt=smoothstep(.5,4,dist)*facing*smoothstep(.05,.62,daylight.w)*saturate(mistRGB.w)*
+            saturate((fogLayer.x+fogLayer.y)*210);
+        float3 base=min(rgb,.32);
+        rgb-=daylightAdapt*base*(sky?.83:.68);
     }
     float3 c=rgb*exp(-air.w*(sky?.47:1))+air.rgb;
     [loop]for(int lamp=0;lamp<int(cycle.z);lamp++){

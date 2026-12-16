@@ -430,7 +430,10 @@ float3 skyRadiance(float3 ray,float discVisibility){
     float horizonGlow=cycle.y*pow(saturate(1-abs(ray.y)),6);
     color=marsh.y*float3(.36,.46,.67)*(.54+clouds)+skyScale.rgb*color+float3(.51,.18,.065)*horizonGlow*(1-.74*clouds);
     float disc=skyScale.w>.5?.15*pow(cosA,90)+2.8*smoothstep(.99991,.99995,cosA):
-        .22*pow(cosA,26)+.52*pow(cosA,370)+1.4*smoothstep(.99978,.99993,cosA);
+        .24*pow(cosA,26)+.85*pow(cosA,370)+5.8*smoothstep(.99978,.99993,cosA);
+    // Low sun colours the cloud opening and the reflected sky together.
+    float dusk=(1-skyScale.w)*(1-smoothstep(.06,.58,sun.y));
+    color+=float3(1,.29,.14)*daylight.w*dusk*pow(cosA,6)*(.27-.16*clouds);
     return color+solar.rgb*daylight.w*discVisibility*disc*(1-(optics.w>0?1:.84)*clouds)*(1-climate.z*climate.z);
 }
 float3 skyLight(float3 ray){return skyRadiance(ray,1);}

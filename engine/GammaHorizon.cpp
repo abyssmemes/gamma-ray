@@ -367,7 +367,7 @@ struct Renderer {
         if(window&&tour.enabled){
             ps("hudPS",&hud.shader);
             hud.status.init(device.Get(),460,height);
-            hud.keys.init(device.Get(),1120,height);
+            hud.keys.init(device.Get(),1360,height);
         }
         if(withScene){
             budget.resize({40*1024*1024+(probes.file?Probes::cost.ram:0),
@@ -550,7 +550,7 @@ struct Renderer {
         context->Draw(3,0);
         weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0&&!weather.contactDebug(),cam.materialMode==9);
         scene.finishMovement();
-        if(swap&&tour.enabled)hud.draw(context.Get(),weather,skyVS.Get());
+        if(swap&&tour.enabled)hud.draw(context.Get(),weather,skyVS.Get(),cam.materialMode==9);
         effects.finish(context.Get());
 #ifdef GAMMA_MARSH_DEMO
         if(captureHud){snapshot("walk-hud.bmp");captureHud=false;}
@@ -664,7 +664,22 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(tour.enabled&&key=='Y'){
             tour.fastFront=!tour.fastFront;tour.frontAge=0;tour.choice=0;
         }
-        if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
+        if(tour.enabled&&key=='T'){
+            if(tour.holdSun)tour.holdSun=false;
+            else tour.clock=(tour.clock+1)%5;
+        }
+        if(tour.enabled&&key==VK_F8){
+            const float sensitivity=walker.sensitivity;
+            walker=WalkController{};walker.sensitivity=sensitivity;
+            cam=Camera{};cam.x=-73.06;cam.y=1.78f;cam.yaw=-.69f;cam.pitch=.83f;
+            tour=MarshTour{};tour.enabled=tour.holdSun=true;tour.hour=11.5f;
+            contactView=0;showMist=true;showPlantMotion=false;airClear=true;
+            ++historyRevision;
+        }
+        if(tour.enabled&&key==VK_F9){
+            cam.materialMode=cam.materialMode==9?0:9;
+            contactView=0;showPlantMotion=false;++historyRevision;
+        }
         if(tour.enabled&&key=='R'){
             const float sensitivity=walker.sensitivity;walker=WalkController{};walker.sensitivity=sensitivity;
             cam=Camera{};tour=MarshTour{};tour.enabled=true;airEvent=-1;airClear=true;airBurst=false;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=hybridReflection=true;}
@@ -2377,6 +2392,16 @@ static int run(bool probe,bool airTest,bool film){
 #ifdef GAMMA_MARSH_DEMO
         if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
             verifyWalk();verifyPolicy();
+            SendMessageW(wnd,WM_KEYDOWN,VK_F8,0);
+            check(tour.holdSun&&tour.hour==11.5f&&cam.pitch==.83f,"backlight bookmark");
+            SendMessageW(wnd,WM_KEYDOWN,VK_F9,0);
+            check(cam.materialMode==9,"scattering channel");
+            SendMessageW(wnd,WM_KEYDOWN,VK_F9,0);
+            SendMessageW(wnd,WM_KEYDOWN,'T',0);
+            check(!tour.holdSun&&!cam.materialMode&&!tour.clock,"return from backlight");
+            SendMessageW(wnd,WM_KEYDOWN,'R',0);
+            cam=walker.step(cam,tour,{},0);
+            check(cam.y>=1.78f,"reset camera below eye level");
             cam.materialMode=Camera::wetMode;contactView=3;tour.fastFront=true;
             updateCaption(wnd,r,144.);
             check(GetWindowTextLengthW(wnd)>120,"interactive title missing");
@@ -2387,10 +2412,18 @@ static int run(bool probe,bool airTest,bool film){
             SendMessageW(wnd,WM_KEYDOWN,'2',0);
             SendMessageW(wnd,WM_KEYDOWN,'T',0);
             for(int k=25;k<=100&&!r.hud.fps;k++)r.render(cam,k/60.f);
-            r.captureHud=GetEnvironmentVariableW(L"GAMMA_HUD_CAPTURE",nullptr,0)!=0;
             r.render(cam,1.7f);
             check(r.hud.lastChoice==2&&r.hud.lastClock==1,"HUD weather and clock");
             check(r.hud.cpu>=0&&r.hud.cpu<=100&&r.hud.fps>0,"HUD counters");
+            SendMessageW(wnd,WM_KEYDOWN,VK_F8,0);
+            r.update(cam,true);
+            for(int j=0;j<12;++j)r.render(walker.step(cam,tour,{},.01f),1.8f+.01f*j);
+            r.captureHud=GetEnvironmentVariableW(L"GAMMA_HUD_CAPTURE",nullptr,0)!=0;
+            r.render(walker.step(cam,tour,{},.01f),1.92f);
+            check(r.hud.lastSun&&r.weather.hour==11.5f,"sun preset not applied");
+            SendMessageW(wnd,WM_KEYDOWN,VK_F9,0);
+            r.render(cam,1.93f);
+            check(r.hud.lastShafts&&!r.weather.temporalActive,"direct-only preview");
             for(unsigned i=1;i<=3;++i){
                 SendMessageW(wnd,WM_KEYDOWN,VK_F1,0);
                 check(MarshHud::mode==i%3,"HUD toggle");

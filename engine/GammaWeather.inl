@@ -266,7 +266,7 @@ struct Weather:WeatherProfile {
         float front=ramp((phase-.10f)/.17f)*ramp((.54f-phase)/.20f);
         float rain=ramp((phase-.17f)/.13f)*ramp((.49f-phase)/.11f);
         float wet=ramp((phase-.17f)/.18f)*ramp((.95f-phase)/.48f);
-        if(simulationSeconds<0&&tour.showcase)front=rain=wet=0; // the take schedules precipitation explicitly
+        if(simulationSeconds<0&&(tour.showcase||tour.holdSun))front=rain=wet=0; // take or daylight bookmark
         if(simulationSeconds<0&&tour.enabled){
             front*=tour.mix[0];rain*=tour.mix[0];wet*=tour.mix[0];
         }

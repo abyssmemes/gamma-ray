@@ -96,7 +96,7 @@ struct MarshHud {
     unsigned frames=0;
     double fps=0,cpu=-1;
     int lastChoice=-1,lastMinute=-1,lastClock=-1;
-    bool lastFront=false;
+    bool lastFront=false,lastSun=false,lastShafts=false;
     static UINT64 ticks(){
         FILETIME creation,exit,kernel,user;
         if(!GetProcessTimes(GetCurrentProcess(),&creation,&exit,&kernel,&user))return 0;
@@ -106,7 +106,7 @@ struct MarshHud {
     void reset(){
         frames=0;fps=0;cpu=-1;lastMinute=-1;
     }
-    void update(ID3D11DeviceContext* ctx,float hour){
+    void update(ID3D11DeviceContext* ctx,float hour,bool shafts){
         const auto now=Clock::now();
         const double elapsed=std::chrono::duration<double>(now-last).count();
         const bool refresh=!frames||elapsed>=.5;
@@ -122,7 +122,8 @@ struct MarshHud {
         }
         ++frames;
         int minute=int(hour*60)%1440;
-        const bool changed=lastChoice!=tour.choice||lastFront!=tour.fastFront||lastClock!=tour.clock;
+        const bool changed=lastChoice!=tour.choice||lastFront!=tour.fastFront||lastClock!=tour.clock||
+            lastSun!=tour.holdSun||lastShafts!=shafts;
         if(changed){
             keys.begin();
             for(int i=0;i<6;i++){
@@ -132,7 +133,10 @@ struct MarshHud {
             keys.divider();
             keys.key(L"Y",L"Фронт",tour.fastFront);
             keys.key(L"T",L"Время",tour.clock!=0);
+            keys.key(L"F8",L"Солнце",tour.holdSun);
+            keys.key(L"F9",L"Лучи",shafts);
             keys.key(L"F1",L"HUD");
+            lastSun=tour.holdSun;lastShafts=shafts;
             keys.upload(ctx);
             lastChoice=tour.choice;lastFront=tour.fastFront;lastClock=tour.clock;
         }
@@ -152,10 +156,10 @@ struct MarshHud {
             lastMinute=minute;
         }
     }
-    void draw(ID3D11DeviceContext* ctx,Weather& weather,ID3D11VertexShader* sky){
+    void draw(ID3D11DeviceContext* ctx,Weather& weather,ID3D11VertexShader* sky,bool shafts){
         if(!shader)return;
         if(mode==2){reset();return;}
-        update(ctx,weather.hour);
+        update(ctx,weather.hour,shafts);
         ctx->OMSetRenderTargets(1,weather.finalView.GetAddressOf(),nullptr);
         ctx->OMSetBlendState(weather.blend.Get(),nullptr,UINT_MAX);
         ctx->VSSetShader(sky,nullptr,0);ctx->PSSetShader(shader.Get(),nullptr,0);

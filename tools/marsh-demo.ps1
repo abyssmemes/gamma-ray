@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -58,6 +58,29 @@ try {
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
         }
+    }
+    if($BacklightCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_BACKLIGHT']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(120000)){$proc.Kill();throw 'Backlight check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Backlight check failed with code $($proc.ExitCode)"
+        }
+        foreach($name in '0.bmp','1.bmp','2.bmp','3.bmp','4.bmp','5.bmp','direct.bmp','motion.json'){
+            Move-Item -LiteralPath "$out/backlight-$name" -Destination "$build/backlight-$name" -Force
+        }
+        Move-Item -LiteralPath "$out/backlight.csv" -Destination "$build/backlight.csv" -Force
+        $shots=Import-Csv -LiteralPath "$build/backlight.csv"
+        $motion=Get-Content -Raw "$build/backlight-motion.json" | ConvertFrom-Json
+        $shots|Format-Table shot,blocked,trunk,opening,air
+        $motion|Format-List
+        if($shots.Count -ne 6 -or [double]$shots[1].blocked -lt .8 -or [double]$shots[5].blocked -gt .1){throw 'Occlusion coverage'}
+        if([double]$shots[1].air -lt 125 -or ([double]$shots[1].opening-[double]$shots[1].trunk) -lt 45 -or [double]$shots[4].air -lt 60){throw 'Backlight contrast'}
+        if(!$motion.sun -or !$motion.bank -or $motion.sun -gt .004 -or $motion.bank -gt .003){throw 'Moving fog instability'}
     }
     if($WindCheck){
         $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
