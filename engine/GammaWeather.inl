@@ -25,34 +25,37 @@ struct WeatherProfile {
     }
 };
 static int weatherChoice=0;
-static bool airBurst=false;
+static bool airBurst=false,autoExposure=false;
 struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,axis,beamTint;} data{};
     std::wstring path;
     FILETIME stamp{};
     int chosen=-1;
-    bool reset=true,measure=false;
+    bool reset=true,measure=false,metered=false;
     float lastTime=-1,lastPoll=-1;
     UINT width=0,height=0,slots=0,scale=3,revision=0;
     static constexpr UINT capacity=32768;
     GammaMemory::Owner owner;
     explicit Weather(GammaMemory::Ledger& ledger):owner(ledger,6){}
     ComPtr<ID3D11Buffer> constants,particles,tiles;
-    ComPtr<ID3D11RenderTargetView> raw,air,finalView,reflection;
-    ComPtr<ID3D11ShaderResourceView> source,volume,depth,roof,points,patches,mirror;
-    ComPtr<ID3D11UnorderedAccessView> edit;
+    ComPtr<ID3D11RenderTargetView> raw,air,finalView,reflection,lit;
+    ComPtr<ID3D11ShaderResourceView> source,volume,depth,roof,points,patches,mirror,radiance;
+    ComPtr<ID3D11UnorderedAccessView> edit,eyeWrite;
+    ComPtr<ID3D11ShaderResourceView> eyeRead;
+    ComPtr<ID3D11Buffer> eye;
     ComPtr<ID3D11DepthStencilView> roofDepth,mirrorDepth;
     ComPtr<ID3D11SamplerState> filter;
     ComPtr<ID3D11BlendState> blend;
-    ComPtr<ID3D11PixelShader> integrate,compose,speck;
+    ComPtr<ID3D11PixelShader> integrate,compose,speck,develop;
     ComPtr<ID3D11VertexShader> cast,render;
-    ComPtr<ID3D11ComputeShader> advance;
-    ComPtr<ID3D11Query> timing[5],disjoint;
+    ComPtr<ID3D11ComputeShader> advance,adapt;
+    ComPtr<ID3D11Query> timing[6],disjoint;
     ~Weather(){
         particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
         volume.Reset();roof.Reset();roofDepth.Reset();points.Reset();patches.Reset();edit.Reset();
-        reflection.Reset();mirror.Reset();mirrorDepth.Reset();
+        reflection.Reset();mirror.Reset();mirrorDepth.Reset();lit.Reset();radiance.Reset();
+        eyeWrite.Reset();eyeRead.Reset();eye.Reset();
         owner.cancel();auto used=owner.snapshot();if(!used.empty())owner.release(used.live);
     }
     void refresh(float time){
@@ -113,7 +116,10 @@ struct Weather:WeatherProfile {
     template<class Compile>void init(ID3D11Device* dev,ID3D11Texture2D* z,ID3D11RenderTargetView* out,Compile compile){
         finalView=out;
         D3D11_TEXTURE2D_DESC d{};z->GetDesc(&d);width=d.Width;height=d.Height;
-        const GammaMemory::Amount bytes{0,width*height*8+512*512*4+capacity*32+sizeof(Data)+sizeof(Patch)*maxTiles};
+        // Full-res RGBA16F scene and R11G11B10F composite. Half-res fog,
+        // reflection (coverage in alpha) and reflected depth.
+        const GammaMemory::Amount bytes{0,width*height*(8+4)+(width/2)*(height/2)*(8+8+4)+
+            512*512*4+capacity*32+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)};
         check(owner.ensure(bytes),"weather budget");
         auto colour=[&](DXGI_FORMAT fmt,UINT w,UINT h,ID3D11RenderTargetView** rt,ID3D11ShaderResourceView** srv){
             d.Width=w;d.Height=h;d.Format=fmt;
@@ -123,9 +129,10 @@ struct Weather:WeatherProfile {
             dx(dev->CreateRenderTargetView(texture.Get(),nullptr,rt));
             dx(dev->CreateShaderResourceView(texture.Get(),nullptr,srv));
         };
-        colour(DXGI_FORMAT_R8G8B8A8_UNORM,width,height,&raw,&source);
+        colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width,height,&raw,&source);
+        colour(DXGI_FORMAT_R11G11B10_FLOAT,width,height,&lit,&radiance);
         colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width/2,height/2,&air,&volume);
-        colour(DXGI_FORMAT_R8G8B8A8_UNORM,width/2,height/2,&reflection,&mirror);
+        colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width/2,height/2,&reflection,&mirror);
         d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
         ComPtr<ID3D11Texture2D> reflectedZ;
         dx(dev->CreateTexture2D(&d,nullptr,&reflectedZ));
@@ -148,6 +155,13 @@ struct Weather:WeatherProfile {
         dx(dev->CreateShaderResourceView(particles.Get(),&s,&points));
         D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=capacity;
         dx(dev->CreateUnorderedAccessView(particles.Get(),&u,&edit));
+        const float neutral=0;
+        D3D11_SUBRESOURCE_DATA initial{&neutral,0,0};
+        b.ByteWidth=b.StructureByteStride=sizeof(float);
+        u.Buffer.NumElements=s.Buffer.NumElements=1;
+        dx(dev->CreateBuffer(&b,&initial,&eye));
+        dx(dev->CreateUnorderedAccessView(eye.Get(),&u,&eyeWrite));
+        dx(dev->CreateShaderResourceView(eye.Get(),&s,&eyeRead));
         b.ByteWidth=sizeof(Patch)*maxTiles;b.StructureByteStride=sizeof(Patch);b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         dx(dev->CreateBuffer(&b,nullptr,&tiles));s.Buffer.NumElements=maxTiles;
         dx(dev->CreateShaderResourceView(tiles.Get(),&s,&patches));
@@ -164,12 +178,15 @@ struct Weather:WeatherProfile {
             dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,result));
         };
         ps("airPS",&integrate);ps("composePS",&compose);ps("speckPS",&speck);
+        ps("developPS",&develop);
         auto code=compile("roofVS","vs_5_0");
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cast));
         code=compile("speckVS","vs_5_0");
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&render));
         code=compile("moveAir","cs_5_0");
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&advance));
+        code=compile("adaptCS","cs_5_0");
+        dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&adapt));
         if(measure){
             D3D11_QUERY_DESC query{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
             dx(dev->CreateQuery(&query,&disjoint));
@@ -196,7 +213,7 @@ struct Weather:WeatherProfile {
         if(std::abs(old.x-data.cover.x)>32||std::abs(old.z-data.cover.z)>32||std::abs(old.y-data.cover.y)>32){
             reset=true;data.clock.y=1;
         }
-        if(slots&&(reset||revision!=version||old.x!=data.cover.x||old.y!=data.cover.y||old.z!=data.cover.z)){
+        if((slots||data.climate.w>=2)&&(reset||revision!=version||old.x!=data.cover.x||old.y!=data.cover.y||old.z!=data.cover.z)){
             revision=version;
             data.clock.z=1;bind(ctx);
             ctx->OMSetRenderTargets(0,nullptr,roofDepth.Get());
@@ -223,6 +240,7 @@ struct Weather:WeatherProfile {
             data.clock.z=0;
         }
         bind(ctx);
+        ctx->PSSetShaderResources(14,1,roof.GetAddressOf());
         if(measure)ctx->End(timing[1].Get());
     }
     void reflectScene(ID3D11DeviceContext* ctx,StaticScene& scene,View v,ID3D11Buffer* constantsView){
@@ -241,6 +259,37 @@ struct Weather:WeatherProfile {
         v.viewport[3]=0;
         ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
     }
+    void meter(ID3D11DeviceContext* ctx,bool enabled){
+        if(!enabled){
+            if(metered){
+                const UINT zero[4]{};
+                ctx->ClearUnorderedAccessViewUint(eyeWrite.Get(),zero);
+                metered=false;
+            }
+            return;
+        }
+        ctx->CSSetShader(adapt.Get(),nullptr,0);
+        ctx->CSSetShaderResources(11,1,radiance.GetAddressOf());
+        ctx->CSSetUnorderedAccessViews(7,1,eyeWrite.GetAddressOf(),nullptr);
+        ctx->Dispatch(1,1,1);
+        ID3D11UnorderedAccessView* empty=nullptr;
+        ID3D11ShaderResourceView* clear=nullptr;
+        ctx->CSSetUnorderedAccessViews(7,1,&empty,nullptr);
+        ctx->CSSetShaderResources(11,1,&clear);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        metered=true;
+    }
+    void output(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky){
+        ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
+        meter(ctx,autoExposure);
+        ctx->VSSetShader(sky,nullptr,0);
+        ctx->PSSetShaderResources(17,1,eyeRead.GetAddressOf());
+        ctx->PSSetShaderResources(11,1,radiance.GetAddressOf());
+        ctx->PSSetShader(develop.Get(),nullptr,0);ctx->Draw(3,0);
+        ID3D11ShaderResourceView* clear=nullptr;
+        ctx->PSSetShaderResources(11,1,&clear);
+        ctx->PSSetShaderResources(17,1,&clear);
+    }
     void finish(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky,ID3D11Buffer* view,bool show){
         if(measure)ctx->End(timing[2].Get());
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -253,7 +302,8 @@ struct Weather:WeatherProfile {
             ctx->PSSetShader(integrate.Get(),nullptr,0);ctx->Draw(3,0);
         }
         viewport(ctx,width,height);
-        ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
+        // Diagnostic channels are display values already.
+        ctx->OMSetRenderTargets(1,show?lit.GetAddressOf():finalView.GetAddressOf(),nullptr);
         ID3D11ShaderResourceView* layers[]={source.Get(),volume.Get(),mirror.Get()};
         ctx->PSSetShaderResources(11,3,layers);
         ctx->PSSetShader(compose.Get(),nullptr,0);ctx->Draw(3,0);
@@ -281,7 +331,10 @@ struct Weather:WeatherProfile {
             ctx->VSSetShaderResources(13,2,none);
         }
         ctx->PSSetShaderResources(2,1,none);
+        ctx->PSSetShaderResources(14,1,none);
         data.pulse.w=0;
-        if(measure){ctx->End(timing[4].Get());ctx->End(disjoint.Get());}
+        if(measure)ctx->End(timing[4].Get());
+        if(show)output(ctx,sky);
+        if(measure){ctx->End(timing[5].Get());ctx->End(disjoint.Get());}
     }
 };

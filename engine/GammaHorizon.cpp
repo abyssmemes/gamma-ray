@@ -208,7 +208,10 @@ struct Renderer {
         sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
     static constexpr GammaMemory::Amount foliage{Forest::sideCount*Forest::sideCount*sizeof(UINT),Forest::bytes(width,height)};
     std::unique_ptr<Forest> forest;
-    GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024}};
+    // Preserve the existing streaming headroom after widening scene and
+    // reflection to FP16 and adding the packed HDR composite.
+    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float);
+    GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     GammaMemory::Owner owner{budget,1};
     GammaMemory::Owner forestOwner{budget,2};
@@ -310,7 +313,7 @@ struct Renderer {
         weather.init(device.Get(),depth.Get(),target.Get(),compile);
         target=weather.raw;
         if(withScene){
-            budget.resize({40*1024*1024,276*1024*1024});
+            budget.resize({40*1024*1024,276*1024*1024+hdrExtra});
             scene.init(device.Get(),compile);
         }
         stream.init();
@@ -497,6 +500,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='V')cam.forest=!cam.forest;
         if(key>='0'&&key<='5')weatherChoice=int(key-'0');
         if(key=='B')airBurst=true;
+        if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%10;
         if(key=='F')cam.fly=!cam.fly;
     }
@@ -674,6 +678,61 @@ static void inspect(Renderer& renderer){
         UINT(textures.all.size()),loaded,read,distant,textures.peakRead,mipSwap?"true":"false");
     check(fclose(report)==0,"report flush");
 }
+// Probe only. Inspect the actual FP16 scene before fog and the SDR transform.
+static std::string inspectHighlights(Renderer& r){
+    ComPtr<ID3D11Resource> scene;
+    r.weather.raw->GetResource(&scene);
+    ComPtr<ID3D11Texture2D> texture,copy;
+    dx(scene.As(&texture));
+    D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+    check(d.Format==DXGI_FORMAT_R16G16B16A16_FLOAT,"HDR scene format");
+    d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    dx(r.device->CreateTexture2D(&d,nullptr,&copy));
+    r.context->CopyResource(copy.Get(),texture.Get());
+    D3D11_MAPPED_SUBRESOURCE data{};
+    dx(r.context->Map(copy.Get(),0,D3D11_MAP_READ,0,&data));
+    UINT peak=0,over=0,invalid=0;
+    for(UINT y=0;y<d.Height;y++){
+        auto row=reinterpret_cast<const unsigned short*>(static_cast<const BYTE*>(data.pData)+y*data.RowPitch);
+        for(UINT x=0;x<d.Width;x++,row+=4){
+            UINT high=0;
+            for(UINT c=0;c<3;c++){
+                UINT h=row[c];
+                if((h&0x7c00)==0x7c00)++invalid;
+                if(!(h&0x8000))high=std::max(high,h);
+            }
+            peak=std::max(peak,high);over+=high>0x3c00;
+        }
+    }
+    r.context->Unmap(copy.Get(),0);
+    check(!invalid,"non-finite scene radiance");
+    const double value=std::ldexp(double((peak&1023)+(peak>=1024?1024:0)),std::max(1,int(peak>>10))-25);
+    return ",\"scenePeak\":"+std::to_string(value)+",\"pixelsAboveOne\":"+std::to_string(over);
+}
+static void inspectMeter(Renderer& r){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth=sizeof(float);desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> buffer;
+    dx(r.device->CreateBuffer(&desc,nullptr,&buffer));
+    auto sample=[&](float light,bool enabled){
+        const float rgb[]={light,light,light,1};
+        ctx->ClearRenderTargetView(w.lit.Get(),rgb);
+        w.meter(ctx,enabled);
+        ctx->CopyResource(buffer.Get(),w.eye.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        dx(ctx->Map(buffer.Get(),0,D3D11_MAP_READ,0,&data));
+        float value=*static_cast<const float*>(data.pData);
+        ctx->Unmap(buffer.Get(),0);
+        return value;
+    };
+    w.data.clock.x=1.f/30;w.bind(ctx);
+    float dark=sample(.004f,true);
+    float bright=sample(2.f,true);
+    check(dark>0&&dark<.1f&&bright<0&&bright>-.2f,"exposure adaptation");
+    check(sample(.004f,false)==0,"manual exposure reset");
+}
 static void inspectAir(Renderer& r){
     auto& w=r.weather;
     auto ctx=r.context.Get();
@@ -709,8 +768,8 @@ static void inspectAir(Renderer& r){
         r.render(cam,t+.033f);
         ctx->Flush();
         read(w.disjoint.Get(),&result,sizeof result);
-        UINT64 stamps[5]{};
-        for(int i=0;i<5;++i)read(w.timing[i].Get(),&stamps[i],sizeof(UINT64));
+        UINT64 stamps[6]{};
+        for(int i=0;i<6;++i)read(w.timing[i].Get(),&stamps[i],sizeof(UINT64));
         auto ms=[&](int i){return result.Disjoint||!result.Frequency?-1.:1000.*(stamps[i+1]-stamps[i])/result.Frequency;};
         std::string file=std::string("horizon-")+names[k]+".bmp";
         r.snapshot(file.c_str());
@@ -739,22 +798,29 @@ static void inspectAir(Renderer& r){
         }
         char row[600];
         sprintf_s(row,"%s{\"name\":\"%s\",\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
-            "\"particleMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
-            json.back()=='['?"":",",names[k],ms(0),ms(1),ms(2),ms(3),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
+            "\"particleMs\":%.4f,\"outputMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
+            json.back()=='['?"":",",names[k],ms(0),ms(1),ms(2),ms(3),ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
         json+=row;
         if(k==0){
             // Keep the initial measurement. Report subsequent GPU frame times
             // separately, without forcing the roof map to refresh.
             json.pop_back();
+            json+=inspectHighlights(r);
+            // Same HDR composite, particles and camera. Only change exposure.
+            const float exposure=w.data.grade.x;
+            w.data.grade.x=exposure*.25f;w.bind(ctx);
+            w.output(ctx,r.skyVS.Get());
+            r.snapshot("horizon-minus2ev.bmp",false);
+            w.data.grade.x=exposure;w.bind(ctx);
             json+=",\"followingGpuMs\":[";
             for(int sample=0;sample<5;++sample){
                 r.render(cam,t+.033f+(sample+1)/60.f);
                 ctx->Flush();
                 read(w.disjoint.Get(),&result,sizeof result);
                 read(w.timing[0].Get(),&stamps[0],sizeof(UINT64));
-                read(w.timing[4].Get(),&stamps[4],sizeof(UINT64));
+                read(w.timing[5].Get(),&stamps[5],sizeof(UINT64));
                 const double elapsed=result.Disjoint||!result.Frequency?-1.:
-                    1000.*(stamps[4]-stamps[0])/result.Frequency;
+                    1000.*(stamps[5]-stamps[0])/result.Frequency;
                 if(sample)json+=',';
                 json+=std::to_string(elapsed);
             }
@@ -770,6 +836,7 @@ static void inspectAir(Renderer& r){
             r.snapshot(mode==8?"horizon-sun-visibility.bmp":"horizon-beam-visibility.bmp",false);
         }
     }
+    inspectMeter(r);
     check(!fopen_s(&f,"weather.json","wb"),"weather report");
     fprintf(f,"%s]}\n",json.c_str());check(!fclose(f),"weather report flush");
 }
@@ -895,9 +962,9 @@ static int run(bool probe,bool airTest,bool film){
             wchar_t text[192];
             static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Beam"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
-            swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   B Wind   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
+            swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
-                conditions[weatherChoice],modes[cam.materialMode],r.scene.textures.resident()/1048576.);
+                conditions[weatherChoice],autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
             SetWindowTextW(wnd,text);title=now;
         }
     }

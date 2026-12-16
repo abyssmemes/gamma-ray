@@ -2,7 +2,6 @@
 struct Speck {float3 p;float age;float3 v;float kind;};
 RWStructuredBuffer<Speck> moving:register(u6);
 StructuredBuffer<Speck> visibleSpecks:register(t13);
-Texture2D<float> shelter:register(t14);
 float roofAt(float2 world){
     float2 uv=(world-cover.xz)*float2(.5,-.5)/cover.w+.5;
     float h=shelter.Load(int3(clamp(int2(uv*512),0,511),0));
@@ -143,16 +142,16 @@ float4 speckPS(AirPixel p):SV_Target{
     float3 colour;
     if(kind<2||kind==5){
         a*=saturate(1-abs(q.x))*saturate(1-q.y*q.y);
-        colour=mistRGB.rgb+.22+sunlight()*.3*light;
+        colour=linearRGB(mistRGB.rgb)+.18+sunlight()*.3*light;
     }else if(kind==2){
         float vein=abs(q.x+.13*sin(q.y*3));
         clip(1-q.y*q.y-vein*(1.25+.21*sin(15*q.y)));
-        colour=lerp(float3(.59,.186,.042),float3(1,.68,.12),seed);
+        colour=linearRGB(lerp(float3(.59,.186,.042),float3(1,.68,.12),seed));
         colour*=(.5+.5*light+.3*back)*(.9+.18*step(vein,.054));
     }else{
         float g=saturate(1-dot(q,q));
         a*=g*g*(.16+.82*light)*(.6+.8*back);
-        colour=kind==3?float3(1,.92,.77):float3(1,.83,.39);
+        colour=kind==3?float3(1,.83,.55):float3(1,.66,.13);
     }
-    return float4(saturate(colour),saturate(a));
+    return float4(colour,saturate(a));
 }
