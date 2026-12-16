@@ -642,20 +642,38 @@ patch('Rain.cpp',['snd_Wind','snd_Ambient','snd_RainOnMask'].map(sound=>[
   calls=>'if ('+sound+'._feedback()) {\n                '+calls+'\n            }'
 ]));
 put('GammaReplayClock.h',readFileSync('engine/GammaReplayClock.h'));
+put('../xrPhysics/GammaPhysicsDetail.inl',readFileSync('engine/GammaPhysicsDetail.inl'));
+for(const path of ['../xrPhysics/','../3rd party/ode/ode/src/'])
+  put(path+'GammaPhysicsDetail.h',readFileSync('engine/GammaPhysicsDetail.h'));
 // QuickStep uses random_device directly, independently of both dRand and XR.
 // Keep the original shuffle in play. Seed the replay solver on its own thread.
 patch('../3rd party/ode/ode/src/quickstep.cpp',[
   [/#include <algorithm>/,s=>s+'\n'+
+    '#include "GammaPhysicsDetail.h"\n'+
+    'static thread_local int gammaIslandTier=0;\n'+
+    'extern "C" __declspec(dllexport) int dGammaIslandTier(int tier){\n'+
+    '    const int old=gammaIslandTier;gammaIslandTier=tier;return old;\n}\n'+
     'static thread_local bool gammaReplayStep=false;\n'+
     'static thread_local std::minstd_rand gammaSolver;\n'+
     'extern "C" __declspec(dllexport) void dGammaReplayStep(unsigned seed){\n'+
     '    gammaSolver.seed(seed); gammaReplayStep=true;\n}'],
+  [/SOR_LCP \(m,nb,J,jb,body,invI,lambda,cforce,rhs,lo,hi,cfm,findex,&world->qs\);/,s=>
+    'dxQuickStepParameters localSolver=world->qs;\n'+
+    '        if(gammaIslandTier&&nb==1&&nj>0) localSolver.num_iterations=GammaPhysicsDetail::iterations(\n'+
+    '            localSolver.num_iterations,GammaPhysicsDetail::Tier(gammaIslandTier));\n        '+s.replace('&world->qs','&localSolver')],
   [/std::shuffle\(order, order \+ m, std::random_device\(\)\);/,s=>
     'if(gammaReplayStep)std::shuffle(order,order+m,gammaSolver);\n            else '+s]
 ]);
 patch('../xrPhysics/PHWorld.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaReplayClock.h"\n'+
     'extern "C" __declspec(dllimport) void dGammaReplayStep(unsigned seed);'],
+  [/void CPHWorld::Step\(\)/,s=>'#include "GammaPhysicsDetail.inl"\n'+s],
+  [/obj->IslandStep\(fixed_step\);/,s=>
+    'if(GammaPhysicsDetail::enabled()&&!IsFreezed()){\n'+
+    '            const auto tier=GammaPhysicsDetail::classify(*obj,Device().vCameraPosition_saved);\n'+
+    '            if(tier!=GammaPhysicsDetail::Full){\n'+
+    '                GammaPhysicsDetail::Scope budget(tier);\n                '+s+'\n'+
+    '            }else '+s+'\n        }else '+s],
   [/\+\+m_steps_num;/,s=>s+'\n    if(GammaReplayClock::active())dGammaReplayStep(GammaReplayClock::mix(45404u^unsigned(m_steps_num)));']
 ]);
 put('GammaSchedulerRelease.inl',readFileSync('engine/GammaSchedulerRelease.inl'));
