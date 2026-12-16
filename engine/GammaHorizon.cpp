@@ -52,7 +52,7 @@ struct View {
 };
 struct Camera {
     double x=-74,z=-780;
-    float y=0,yaw=.14f,pitch=-.115f;
+    float y=0,yaw=.14f,pitch=-.115f,lens=.66f;
     bool fly=false,debug=false,forest=true;
     unsigned materialMode=0;
     void move(float dt){
@@ -69,7 +69,7 @@ struct Camera {
     View view(float time,float aspect,int sx,int sz)const{
         float c=std::cos(yaw),s=std::sin(yaw),p=std::sin(pitch),q=std::cos(pitch);
         auto focus=[](double d){return float(d-std::clamp(d,-6.,6.));};
-        return {{c,0,-s},.66f*aspect,{-s*p,q,-c*p},.66f,{s*q,p,c*q},debug?1.f:0.f,
+        return {{c,0,-s},lens*aspect,{-s*p,q,-c*p},lens,{s*q,p,c*q},debug?1.f:0.f,
             float(x),float(z),y,time,focus(sx-x),focus(sz-z),{}};
     }
 };
@@ -806,7 +806,22 @@ static int run(bool probe,bool airTest,bool film){
     int argc=0;
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
-        check(args&&argc>=2&&argc<=5,"expected optional GRH, GRM and GRW files");
+        check(args&&argc>=2,"expected Horizon arguments");
+        // Optional capture pose, in metres and degrees. Validate before streaming.
+        if(film&&argc>=9&&wcscmp(args[argc-7],L"--view")==0){
+            auto value=[&](int index,double lo,double hi){
+                wchar_t* end=nullptr;
+                double n=wcstod(args[index],&end);
+                check(end!=args[index]&&!*end&&n>=lo&&n<=hi,"invalid film pose");
+                return float(n);
+            };
+            cam.x=value(argc-6,-8189,8189);cam.y=value(argc-5,0,12000);cam.z=value(argc-4,-8189,8189);
+            cam.yaw=value(argc-3,-360,360)*.01745329252f;
+            cam.pitch=value(argc-2,-84,84)*.01745329252f;
+            cam.lens=std::tan(value(argc-1,15,105)*.00872664626f);
+            cam.fly=true;argc-=7;
+        }
+        check(argc<=5,"expected optional GRH, GRM and GRW files");
         const wchar_t* terrain=nullptr;
         const wchar_t* objects=nullptr;
         for(int i=2;i<argc;++i){

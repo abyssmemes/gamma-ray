@@ -34,3 +34,17 @@ test('wind and cutout share albedo alpha, invalid flags or separate AO are rejec
   mat.maps.map_AO='leaf';
   assert.throws(()=>bank.write(()=>{}),/without separate AO/);
 });
+test('a background foliage budget keeps the same filtered alpha and mip tails',()=>{
+  function pack(maxDimension){
+    const bank=new Materials(),frames=[];
+    bank.images=new Map([['leaf',decodeBC1(block(0,65535))]]);
+    bank.id({maps:{map_Kd:'leaf'},cutout:true,wind:true,maxDimension});
+    bank.write(chunks=>frames.push(...chunks));
+    return frames;
+  }
+  const full=pack(4),half=pack(2);
+  assert.equal(half[1].readUInt32LE(0),2);
+  assert.equal(half[1].readUInt32LE(4),2);
+  assert.deepEqual(half.slice(2),full.slice(3));
+  assert.throws(()=>pack(3),/material limit/);
+});

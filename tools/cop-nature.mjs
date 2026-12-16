@@ -86,7 +86,7 @@ export function wetlandResources(){
     if(start+count>t.indices||count%3)throw Error('Invalid foliage window');
     const leaf=t.shader.includes('leaf_wave');
     const material={color:leaf?[.85,.77,.55]:[.72,.71,.65],ks:0,ns:0,Pr:leaf?.71:.9,
-      maps:{map_Kd:'cop:'+diffuse(t)},cutout:leaf,wind:leaf};
+      maps:{map_Kd:'cop:'+diffuse(t)},cutout:leaf,wind:leaf,maxDimension:leaf?512:undefined};
     const points=Array.from({length:t.vertices},(_,i)=>{
       const k=i*32;
       const p=[vb.readFloatLE(k),vb.readFloatLE(k+4),-vb.readFloatLE(k+8)];

@@ -5,6 +5,8 @@ import {randomUUID} from 'node:crypto';
 import {imagePNG} from './lookout-materials.mjs';
 import {pack} from '../tools/pack-horizon.mjs';
 import {packScene} from '../tools/pack-scene.mjs';
+import {reedMaps,shoreReeds} from './marsh-typha.mjs';
+import {foliageMaps,birchShell,dryLeaf} from './marsh-foliage.mjs';
 import {scans} from './marsh-scans.mjs';
 import {wetlandResources} from '../tools/cop-nature.mjs';
 
@@ -16,6 +18,7 @@ const src=join(dir,'source');
 for(const d of [src,join(dir,'scenes'),join(dir,'terrain')])mkdirSync(d);
 const write=(name,bytes)=>writeFileSync(join(src,name),bytes,{flag:'wx'});
 const scanned=process.argv.includes('--scans')?scans(write):[];
+const height=scanned.length?foliageMaps(write):null;
 let seed=38832;
 const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
 const range=(a,b)=>a+(b-a)*rand(),choose=a=>a[Math.floor(rand()*a.length)];
@@ -53,11 +56,25 @@ materials.reedGold=[.28,.165,.041];materials.reedDull=[.14,.12,.034];
 materials.reedTip=[.097,.033,.015];materials.reedGreen=[.082,.103,.024];
 write('reed.png',imagePNG(1,1,3,Buffer.from([255,255,255])));
 for(const key of scanned)materials[key]=[.86,.82,.72];
+if(height){
+  materials.birchScan=[.76,.77,.76];materials.autumn=[.95,.94,.36];materials.litter=[.51,.44,.19];
+  materials.typha=[.64,.38,.19];materials.betula=[.39,.32,.16];
+  materials.twig=[.19,.125,.078];
+  materials.reedStalk=[.4,.44,.26];materials.reedDry=[.72,.41,.14];materials.catkin=[.66,.48,.37];
+  reedMaps(write);
+}
 const iron=scanned.length?'oxide':'rust',wood=scanned.length?'plank':'timber';
 write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   let text='newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr '+(['steel','pane','pad','timber','plank'].includes(name)?.49:.84);
   if(['silverBark','bark','birch','timber','slab',...scanned].includes(name))text+='\nmap_Kd '+name+'.png\nnorm '+name+'-n.png';
   if(name==='rust'||name==='steel'||name==='oxide')text+='\nPm .69';
+  if(['reedStalk','reedDry'].includes(name))text+='\nmap_Kd blade.png\ngr_wind 1';
+  if(name==='catkin')text+='\nmap_Kd catkin.png\ngr_wind 1';
+  if(name==='typha')text+='\ngr_wind 1';
+  if(name==='birchScan')text+='\nmap_Kd birchScan.png\nnorm birchScan-n.png';
+  if(name==='autumn'||name==='litter')text+='\nmap_Kd autumn.png\nnorm autumn-n.png\ngr_cutout 1';
+  if(name==='autumn')text+='\ngr_wind 1';
+  if(name==='twig')text+='\nmap_Kd bark.png\ngr_wind 1';
   if(name==='fernScan')text+='\ngr_cutout 1\ngr_wind 1';
   if(grass.includes(name))text+='\nmap_Kd reed.png\ngr_wind 1';
   if(name==='lamp')text+='\nKe 3.2 .14 .01';
@@ -73,7 +90,9 @@ function tri(m,a,b,c,uv=[[0,0],[1,0],[1,1]],normal){
   if(m!==last){lines.push('usemtl '+m);last=m;}
   for(const p of [a,b,c])lines.push('v '+num(p[0])+' '+num(p[1])+' '+num(-p[2]));
   for(const [u,v] of uv)lines.push('vt '+num(u)+' '+num(v));
-  lines.push('vn '+num(n[0])+' '+num(n[1])+' '+num(-n[2]),'f -3/-3/-1 -2/-2/-1 -1/-1/-1');
+  const smooth=Array.isArray(n[0]);
+  for(const v of smooth?n:[n])lines.push('vn '+num(v[0])+' '+num(v[1])+' '+num(-v[2]));
+  lines.push(smooth?'f -3/-3/-3 -2/-2/-2 -1/-1/-1':'f -3/-3/-1 -2/-2/-1 -1/-1/-1');
 }
 function quad(m,a,b,c,d,u=1,v=1,n){
   tri(m,a,b,c,[[0,0],[u,0],[u,v]],n);
@@ -134,7 +153,8 @@ mesh('jetty',()=>{
       const t=(rand()<.5?-1:1)*range(.18,.86),s=range(-.14,.14),o=at(t,s,.006+rand()*.014),rot=rand()*tau;
       const v=[.057*cos(rot),.009*rand(),.057*sin(rot)],u=[-v[2],.01,v[0]];
       const mat=choose(['olive','peat','bronze','leaf','peat','moss']);
-      for(const k of [-1,1])tri(mat,o,add(add(o,v),u,k*.56),add(o,v,1.84),undefined,top);
+      if(height)dryLeaf(tri,o,v.map(x=>x*1.9),[-v[2]*.62,0,v[0]*.62],[0,.095,0],j,true);
+      else for(const k of [-1,1])tri(mat,o,add(add(o,v),u,k*.56),add(o,v,1.84),undefined,top);
     }
   }
   for(const z of [1,2.53,4.15,5.72]){
@@ -191,7 +211,7 @@ for(const [type,name] of [['bark','alder'],['birch','silver'],['ash','willow']])
 // The two foreground trunks have dedicated bark geometry.
 // The two foreground trunks have dedicated bark geometry.
 place('willow',-3.88,0,5.6,1.04,87);
-place('silver',5.41,0,4.63,1.28,15);
+if(!height)place('silver',5.41,0,4.63,1.28,15);
 mesh('arch',()=>{
   branch([-3.42,2.56,3.54],unit([.81,.54,.6]),3.45,.146,4,'bark');
   branch([2.85,4.23,2.74],unit([-.73,.34,.89]),2.3,.036,4,'ash');
@@ -341,7 +361,7 @@ mesh('sedge',()=>{
     const a=[range(-.63,.63),-.14,range(-.66,.66)];
     const angle=tau*rand(),r=range(.24,.98),h=range(.45,1.34);
     const mat=choose(['reedGold','reedDull','reedGreen','reedDull','reedGreen']);
-    if(i%19===0){
+    if(!height&&i%19===0){
       const b=add(a,[.16*cos(angle),h+.17,.18*sin(angle)]);
       rod('reedDull',a,b,.009,.006,4);
       rod('reedTip',b,add(b,[.018,.24,.023]),.03,.022,7);
@@ -405,23 +425,46 @@ function trunk(name,mat,radius,lean){
   });
 }
 trunk('ancient',scanned.length?'willowBark':'bark',.406,.16);
-trunk('pale',scanned.length?'birchScan':'silverBark',.27,-.215);
+if(height)mesh('pale',()=>birchShell(tri,height));
+else trunk('pale','silverBark',.27,-.215);
 place('ancient',-3.73,0,3.67,1,0);
 place('ancient',-3.94,0,4.47,.93,17);
-place('pale',3.51,0,2.96,1.04,0);
+place('pale',3.67,0,3.11,1,0);
+if(height){
+  for(let i=0;i<2;i++)mesh('rush'+i,()=>shoreReeds(tri,i));
+  place('rush0',2.14,0,2.86,1.11,122);
+  place('rush1',2.89,0,3.55,1.16,34);
+  place('rush1',-3.19,0,4.42,1.01,127);
+  place('rush0',-3.12,0,5.68,.88,-59);
+  place('rush1',3.27,0,4.99,1.06,235);
+  place('betula',3.67,0,3.11,1,0);
+  place('pale',-10.22,0,14.4,.64,72);
+  place('pale',13.73,0,15.4,.59,156);
+  place('betula',-10.22,0,14.4,.64,72);
+  place('betula',13.73,0,15.4,.59,156);
+  for(const args of [[5.39,-.19,9.35,.82,55],[6.9,-.25,12.3,.8,171],
+    [4.86,-.21,7.6,.74,280],[-4.32,-.2,10.15,.76,33],[-5.8,-.21,11.12,.89,124],
+    [4.54,-.21,8.34,.74,221],[-2.68,-.21,10.55,.68,84]])place('typha',...args);
+}
 mesh('twigs',()=>{
   function shoot(p,d,r,steps){
     for(let i=0;i<steps;i++){
       d=unit(add(d,[range(-.15,.15),range(-.17,.18),range(-.24,.24)]));
       const b=add(p,d,range(.116,.23));
       const k=1-i/steps;
-      rod('bark',p,b,r*k+.002,r*(k-1/steps)+.002,5);
+      rod(height?'twig':'bark',p,b,r*k+.002,r*(k-1/steps)+.002,5);
       if(steps>5&&i%3===1){
         shoot(b,unit(add(d,[range(-.64,.26),range(-.93,.93),range(-.95,.78)])),r*k*.54,Math.floor(steps*.53));
       }else if(steps<6&&rand()<.18){
         const c=add(b,[.015,-.08,.012]),v=add(c,[.02,-.066,0]);
         const m=choose(['olive','bronze','peat','leaf']);
-        for(const side of [-1,1])quad(m,b,add(c,[.028*side,.032,.009]),add(c,[.032*side,-.005,.015]),v);
+        if(height){
+          const angle=b[0]*34+b[1]*27;
+          const size=.121+.032*sin(angle*2.6);
+          const axis=unit([.29*sin(angle),-1,.32*cos(angle)]);
+          const across=unit(cross(axis,[.86*sin(angle),0,.66+.34*cos(angle)]));
+          dryLeaf(tri,b,axis.map(x=>x*size),across.map(x=>x*size*.32),cross(across,axis).map(x=>x*size),Math.floor(Math.abs(angle)*41));
+        }else for(const side of [-1,1])quad(m,b,add(c,[.028*side,.032,.009]),add(c,[.032*side,-.005,.015]),v);
       }
       p=b;
     }
@@ -430,9 +473,9 @@ mesh('twigs',()=>{
     const p=[-2.88,range(3.2,4.32),range(3.86,4.36)];
     shoot(p,unit([1,range(-.08,.44),range(.16,.7)]),range(.023,.063),20);
   }
-  shoot([2.87,3.4,2.93],unit([-.85,.36,.41]),.033,14);
+  shoot([2.94,3.45,2.93],unit([-.85,.36,.41]),.033,14);
 });
-place('twigs');
+place('twigs',0,.14,0);
 mesh('arcs',()=>{
   for(let i=0;i<108;i++){
     const p=[range(-.66,.66),-.13,range(-.54,.53)];
@@ -448,7 +491,7 @@ mesh('arcs',()=>{
     }
   }
 });
-place('arcs',2.39,0,2.81,1.06,8);
+if(!height)place('arcs',2.39,0,2.81,1.06,8);
 place('arcs',2.95,0,4.21,1.08,46);
 place('arcs',-3.24,0,3.57,.95,9);
 place('arcs',-2.92,0,5.47,1.22,-21);

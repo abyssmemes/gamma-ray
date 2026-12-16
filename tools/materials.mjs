@@ -133,6 +133,17 @@ export class Materials {
       const first=images.find(Boolean);
       let w=first?.w??0,h=first?.h??0;
       check(images.every(m=>!m||m.w===w&&m.h===h),'All maps in one material must have the same dimensions');
+      let pixels=first?planes(images,w,h,mat.cutout):null;
+      // An offline limit drops only the highest mip levels. Use the same
+      // colour/alpha filter as the rest of the chain.
+      if(mat.maxDimension!==undefined){
+        const d=mat.maxDimension;
+        check(Number.isInteger(d)&&d>=1&&d<=2048&&!(d&(d-1)),'Invalid material limit');
+        while(Math.max(w,h)>d){
+          pixels=downsample(pixels,w,h);
+          w=Math.max(1,w>>1);h=Math.max(1,h>>1);
+        }
+      }
       const header=Buffer.alloc(32);
       header.writeUInt32LE(w,0);header.writeUInt32LE(h,4);
       header.writeUInt32LE(images.reduce((mask,m,i)=>m?mask|(1<<i):mask,(mat.cutout?64:0)|(mat.wind?128:0)),8);
@@ -142,7 +153,7 @@ export class Materials {
       [rough,metal,...emission].forEach((v,i)=>header.writeFloatLE(v,12+i*4));
       append([header]);
       if(!first)continue;
-      let pixels=planes(images,w,h,mat.cutout);
+      // Start at the retained resolution.
       for(;;){
         append([pixels]);
         if(w===1&&h===1)break;
