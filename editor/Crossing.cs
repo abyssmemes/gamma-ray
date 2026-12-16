@@ -85,6 +85,10 @@ class Crossing : Form
             Controls.Add(field);
         }
         ActionButton(start,"Назначить стартом",341,Color.FromArgb(195,218,212),ink,SetStart);
+        var extensions=ActionButton(new Button(),"Расширения мода",13,aqua,ink,()=>{
+            using(var form=new Extensions())form.ShowDialog(this);
+        });
+        extensions.SetBounds(802,13,194,40);
         ActionButton(new Button(),"Сохранить маршрут",526,ink,Color.White,SaveInteractive);
         ActionButton(new Button(),"Отменить изменения",576,Color.FromArgb(217,228,224),ink,()=>{
             scene=Read(File.Exists(local)?local:Path.Combine(root,@"worlds\road.json"));
@@ -168,7 +172,6 @@ class Crossing : Form
         g.DrawIcon(Icon,new Rectangle(20,12,42,42));
         LabelAt(g,"Gamma-Ray",title,Color.White,75,15);
         LabelAt(g,"Затон   /   Crossing",bold,paper,261,23);
-        LabelAt(g,"План маршрута",body,paper,876,24);
         var state=g.Save();g.SetClip(plan);
         using(var b=new SolidBrush(Color.FromArgb(29,55,57)))g.FillRectangle(b,plan);
         foreach(var r in scene.regions){
@@ -262,13 +265,22 @@ class Crossing : Form
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();
         bool check=args.Length>2 && args[2]=="--verify";
+        bool extensions=args.Length>2 && args[2]=="--verify-extensions";
         try{
+            if(args.Length>2 && args[2]=="--extensions"){
+                using(var form=new Extensions())Application.Run(form);
+                return 0;
+            }
+            if(extensions){
+                using(var form=new Extensions())form.Verify(args[0],args[1]);
+                return 0;
+            }
             using(var app=new Crossing(args[0],args[1],check)){
                 if(check)app.Verify();else Application.Run(app);
             }
             return 0;
         }catch(Exception e){
-            if(check)File.WriteAllText(Path.Combine(args[1],"error.txt"),e.ToString());
+            if(check||extensions)File.WriteAllText(Path.Combine(args[1],"error.txt"),e.ToString());
             else MessageBox.Show(e.Message,"Gamma-Ray");
             return 1;
         }

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "project": "undead_unluck",
+  "bindings": [
+    {"id":"phantoms","source":"pose.sample","handler":"phantoms.on_pose","scope":"region","offline":"local"},
+    {"id":"player_stashes","source":"world.record","handler":"stashes.on_record","scope":"region","offline":"disable"},
+    {"id":"pda_chat","source":"ui.message","handler":"pda.on_message","scope":"project","offline":"disable"}
+  ]
+}
