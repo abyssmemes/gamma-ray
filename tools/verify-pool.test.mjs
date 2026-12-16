@@ -14,6 +14,12 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+test('R4 releases populated draw tables once per world after the worker barrier',()=>{
+  const rows=log.replaceAll('workers 0\r\n','workers 0\r\n* Gamma R4: pass storage before 1024 after 0\r\n');
+  assert.equal(verifyPool(rows,2,false,false,true).sessions[1].drawBytes,1024);
+  for(const bad of [log,rows.replace('1024','0'),rows.replace('after 0','after 64'),rows.replace('pass storage','missing')])
+    assert.throws(()=>verifyPool(bad,2,false,false,true));
+});
 const detailed=log.replace(/\* Gamma pool: (loaded|menu) (\d+)/g,(prefix,stage,world)=>{
   const n=Number(world);
   return [

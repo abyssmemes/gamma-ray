@@ -27,12 +27,14 @@ export function releaseReport(csv,tsv,cycles){
     symbols.set(id,symbol);
   }
   const remaining=Object.fromEntries([...groups.values()].map(k=>[k,{blocks:0,bytes:0}]));
+  remaining.drawTables={blocks:0,bytes:0};
   for(const row of report.sites){
     const id=row.module.toLowerCase()+'+'+row.offset;
     const symbol=symbols.get(id);
     assert(symbol,'Missing local symbol '+id);
     symbols.delete(id);
-    const group=groups.get(symbol);
+    const table=/xr_fixed_map<.*R_dsgraph::map(?:Normal|Matrix)/.test(symbol);
+    const group=table?'drawTables':groups.get(symbol);
     if(!group)continue;
     for(const [world,usage] of Object.entries(row.history)){
       if(+world===cycles)continue;

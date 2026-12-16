@@ -256,6 +256,7 @@ patch('../xrGame/Actor_Network.cpp',[
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
 put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
 put(r4+'GammaAtlasR4.inl',readFileSync('engine/GammaAtlasR4.inl'));
+put(r4+'GammaR4Release.inl',readFileSync('engine/GammaR4Release.inl'));
 put(r4+'GammaFoliage.inl',readFileSync('engine/GammaFoliage.inl'));
 put('../Layers/xrRender/GammaLights.inl',readFileSync('engine/GammaLights.inl'));
 patch('../Layers/xrRender/Light_DB.cpp',[
@@ -310,6 +311,8 @@ patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
 ]);
 patch(r4+'r4_loader.cpp',[
+  [/void CRender::level_Unload\(\)/,s=>'#include "GammaR4Release.inl"\n'+s],
+  [/Puddles->Load\(\);/,()=> 'if(Puddles){Puddles->Unload();xr_delete(Puddles);}\n    GammaR4Release::release(*this);'],
   [/Details->Unload\s*\(\);/,s=>'GammaAtlasR4::unloadDetails(*this);\n    '+s],
   [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"\n#include "GammaCutR4.inl"\n#include "GammaAtlasR4.inl"'],
   [/LoadSectors\s*\(fs\);/,s=>s+
