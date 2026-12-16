@@ -107,7 +107,7 @@ struct Forest {
         dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&material));
     }
     void shadowPass(ID3D11DeviceContext* ctx,const Stream& stream,ID3D11ShaderResourceView* pages,
-                    ID3D11Buffer* constants,UINT revision){
+                    ID3D11Buffer* constants,UINT revision,StaticScene& scene,const View& view){
         ID3D11ShaderResourceView* empty[5]{};
         if(shadowRevision!=revision){
             upload(ctx,stream);
@@ -135,6 +135,7 @@ struct Forest {
         ctx->PSSetShader(nullptr,nullptr,0);
         ctx->DrawInstancedIndirect(args.Get(),48);
         ctx->VSSetShaderResources(5,1,empty);
+        scene.draw(ctx,view,true);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->PSSetShaderResources(6,1,lightDepth.GetAddressOf());
         ctx->PSSetSamplers(0,1,lightFilter.GetAddressOf());

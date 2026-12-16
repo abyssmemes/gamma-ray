@@ -1,0 +1,48 @@
+// Opaque, baked vertex colours (MTL Kd) and world-space normals.
+struct Building {
+    float3 position:POSITION;
+    float4 normal:NORMAL;
+    float4 color:COLOR;
+};
+struct BuildingPixel {
+    float4 clip:SV_Position;
+    float3 delta:TEXCOORD0;
+    float3 normal:TEXCOORD1;
+    float3 albedo:COLOR;
+    float2 spec:TEXCOORD2;
+};
+BuildingPixel buildingVS(Building v){
+    BuildingPixel o;
+    o.delta=v.position-camera.xzy;
+    o.clip=project(o.delta);
+    o.normal=v.normal.xyz*2-1;
+    o.albedo=v.color.rgb;
+    o.spec=float2(v.color.a,v.normal.w);
+    return o;
+}
+float4 buildingShadowVS(Building v):SV_Position{
+    return float4(lightSpace(v.position-camera.xzy),1);
+}
+float4 buildingPS(BuildingPixel p):SV_Target{
+    float3 n=normalize(p.normal);
+    float diffuse=saturate(dot(n,sun));
+    float shade=focus.w>0?canopyLight(p.delta):1;
+    float cloud=.62+.38*smoothstep(.13,.65,noise((p.delta.xz+camera.xy)*.00092));
+    float3 ambient=float3(.51,.61,.75)*(.62+.38*n.y);
+    float3 color=p.albedo*(ambient+float3(1.36,1.18,.86)*diffuse*cloud*shade);
+    float distanceM=length(p.delta);
+    float3 ray=p.delta/distanceM;
+    float3 refl=reflect(ray,n);
+    float gloss=p.spec.y*p.spec.y;
+    float highlight=pow(saturate(dot(refl,sun)),max(2,1000*gloss));
+    color+=p.spec.x*highlight*shade*cloud*float3(1,.81,.62);
+    color=pow(saturate(color),1/2.2);
+    if(p.spec.x>.1){
+        float fresnel=pow(1-saturate(abs(dot(n,ray))),5);
+        float3 env=lerp(float3(.13,.19,.15),skyLight(refl),smoothstep(-.22,.06,refl.y));
+        color=lerp(color,env,saturate(p.spec.x*(.22+gloss+fresnel)));
+    }
+    float fog=1-exp(-distanceM*(.000165+.00019*exp(-max(camera.z+p.delta.y,0)/210)));
+    if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
+    return float4(lerp(color,haze(ray),fog),1);
+}

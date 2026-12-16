@@ -30,13 +30,14 @@ internal static class ProjectFiles {
 sealed class GammaProject {
     public const string Marker="project.gamma.json";
     public int version;
-    public string id,name,terrain;
+    public string id,name,terrain,scene;
     public bool forest=true;
     public string[] tags;
     internal string folder;
     internal string FileName {get{return Path.Combine(folder,Marker);}}
     internal string Bindings {get{return Path.Combine(folder,"extensions.json");}}
     internal string TerrainPath {get{return String.IsNullOrEmpty(terrain)?null:Path.Combine(folder,"terrain",terrain);}}
+    internal string ScenePath {get{return String.IsNullOrEmpty(scene)?null:Path.Combine(folder,"scenes",scene);}}
 
     internal static GammaProject Create(string parent,string label){
         label=label.Trim();
@@ -63,10 +64,36 @@ sealed class GammaProject {
         if(!String.IsNullOrEmpty(p.terrain)&&(p.terrain.IndexOfAny(Path.GetInvalidFileNameChars())>=0||
             !p.terrain.EndsWith(".grh",StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Некорректное имя ландшафта.");
+        if(!String.IsNullOrEmpty(p.scene)&&(p.scene.IndexOfAny(Path.GetInvalidFileNameChars())>=0||
+            !p.scene.EndsWith(".grm",StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Некорректное имя сцены.");
         p.folder=Path.GetDirectoryName(path);
         return p;
     }
-    internal void Save(string title,string labels,string height,bool showForest){
+    internal static string DescribeScene(string path){
+        if(!path.EndsWith(".grm",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Нужна сцена GRM1.");
+        using(var r=new BinaryReader(File.OpenRead(path))){
+            if(r.ReadUInt32()!=0x314d5247)throw new InvalidDataException("Нужна сцена GRM1.");
+            int count=r.ReadInt32(),previous=-1;
+            if(count<1||count>4096)throw new InvalidDataException("Некорректное число участков.");
+            long size=8+36*count,triangles=0;
+            for(int i=0;i<count;++i){
+                int key=r.ReadInt32(),near=r.ReadInt32(),far=r.ReadInt32();
+                if(key<=previous||key>=4096||near<3||near>196608||near%3!=0||far<0||far>=near||far%3!=0)
+                    throw new InvalidDataException("Повреждён каталог GRM1.");
+                previous=key;
+                size+=20L*(near+far);triangles+=near/3;
+                float x=key%64*256-8192,z=key/64*256-8192;
+                float a=r.ReadSingle(),b=r.ReadSingle(),c=r.ReadSingle();
+                float d=r.ReadSingle(),e=r.ReadSingle(),f=r.ReadSingle();
+                if(!(a>=x-256&&a<=d&&d<=x+512&&b>=-10000&&b<=e&&e<=10000&&c>=z-256&&c<=f&&f<=z+512))
+                    throw new InvalidDataException("Некорректные границы GRM1.");
+            }
+            if(size!=r.BaseStream.Length)throw new InvalidDataException("Некорректная длина GRM1.");
+            return Path.GetFileName(path)+"   ·   участков "+count+"   ·   треугольников "+triangles;
+        }
+    }
+    internal void Save(string title,string labels,string height,bool showForest,string objects){
         var disk=Open(FileName);
         if(id!=disk.id)throw new InvalidDataException("В папке другой проект. Откройте его заново.");
         title=title.Trim();
@@ -74,31 +101,52 @@ sealed class GammaProject {
         var names=labels.Split(new[]{' ',',',';','\t'},StringSplitOptions.RemoveEmptyEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if(names.Length>32||names.Any(t=>t.Length>32))throw new InvalidDataException("До 32 меток по 32 символа.");
-        if(!String.IsNullOrEmpty(height)){
-            var src=Path.GetFullPath(height);
-            if(!File.Exists(src)||!src.EndsWith(".grh",StringComparison.OrdinalIgnoreCase))
-                throw new FileNotFoundException("Карта высот GRH не найдена.",src);
-            using(var r=new BinaryReader(File.OpenRead(src))){
-                if(r.ReadUInt32()!=0x31485247)throw new InvalidDataException("Нужна карта GRH1.");
-                uint width=r.ReadUInt32(),n=(width-1)/32;
-                float scale=r.ReadSingle(),low=r.ReadSingle();
-                if(n<1||n>256||n*32+1!=width||(n&(n-1))!=0||
-                    !(scale>0&&low>=-10000&&low+65535.0*scale<=10000.01)||
-                    r.BaseStream.Length!=16+((4*n*n-1)/3)*37*37*2)
-                    throw new InvalidDataException("Повреждена карта GRH1.");
-            }
-            var dir=Path.Combine(folder,"terrain");
-            Directory.CreateDirectory(dir);
-            string dest=Path.Combine(dir,Path.GetFileName(src));
-            if(!ProjectFiles.Same(src,dest)){
-                if(File.Exists(dest))throw new IOException("Карта с таким именем уже есть в проекте. Выберите её или переименуйте исходный файл.");
-                File.Copy(src,dest,false);
-            }
-            height=Path.GetFileName(dest);
+        string modelPath=null,modelTarget=null;
+        if(!String.IsNullOrEmpty(objects)){
+            modelPath=Path.GetFullPath(objects);
+            DescribeScene(modelPath);
+            modelTarget=Path.Combine(folder,"scenes",Path.GetFileName(modelPath));
+            if(!ProjectFiles.Same(modelPath,modelTarget)&&File.Exists(modelTarget))
+                throw new IOException("Сцена с таким именем уже есть в проекте. Выберите её или переименуйте исходный файл.");
         }
-        disk.name=title;disk.tags=names;disk.terrain=height;disk.forest=showForest;
-        ProjectFiles.Write(FileName,disk,false);
-        name=title;tags=names;terrain=height;forest=disk.forest;
+        string copiedHeight=null,copiedScene=null;
+        try{
+            if(!String.IsNullOrEmpty(height)){
+                var src=Path.GetFullPath(height);
+                if(!File.Exists(src)||!src.EndsWith(".grh",StringComparison.OrdinalIgnoreCase))
+                    throw new FileNotFoundException("Карта высот GRH не найдена.",src);
+                using(var r=new BinaryReader(File.OpenRead(src))){
+                    if(r.ReadUInt32()!=0x31485247)throw new InvalidDataException("Нужна карта GRH1.");
+                    uint width=r.ReadUInt32(),n=(width-1)/32;
+                    float scale=r.ReadSingle(),low=r.ReadSingle();
+                    if(n<1||n>256||n*32+1!=width||(n&(n-1))!=0||
+                        !(scale>0&&low>=-10000&&low+65535.0*scale<=10000.01)||
+                        r.BaseStream.Length!=16+((4*n*n-1)/3)*37*37*2)
+                        throw new InvalidDataException("Повреждена карта GRH1.");
+                }
+                var dir=Path.Combine(folder,"terrain");
+                Directory.CreateDirectory(dir);
+                string dest=Path.Combine(dir,Path.GetFileName(src));
+                if(!ProjectFiles.Same(src,dest)){
+                    if(File.Exists(dest))throw new IOException("Карта с таким именем уже есть в проекте. Выберите её или переименуйте исходный файл.");
+                    File.Copy(src,dest,false);
+                    copiedHeight=dest;
+                }
+                height=Path.GetFileName(dest);
+            }
+            if(modelPath!=null&&!ProjectFiles.Same(modelPath,modelTarget)){
+                Directory.CreateDirectory(Path.GetDirectoryName(modelTarget));
+                File.Copy(modelPath,modelTarget,false);
+                copiedScene=modelTarget;
+            }
+            disk.name=title;disk.tags=names;disk.terrain=height;disk.forest=showForest;disk.scene=Path.GetFileName(modelTarget);
+            ProjectFiles.Write(FileName,disk,false);
+        }catch{
+            if(copiedHeight!=null)File.Delete(copiedHeight);
+            if(copiedScene!=null)File.Delete(copiedScene);
+            throw;
+        }
+        name=title;tags=names;terrain=height;forest=disk.forest;scene=disk.scene;
     }
 }
 

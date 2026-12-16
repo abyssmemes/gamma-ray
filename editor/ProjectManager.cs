@@ -78,14 +78,14 @@ sealed class Inspector : StudioWindow {
     readonly GammaProject data;
     readonly string root;
     readonly TextBox title,tags;
-    readonly Label terrain,status;
+    readonly Label terrain,status,scene;
     readonly CheckBox forest;
     readonly Button save,run;
-    string height;
+    string height,objects;
     bool dirty,busy;
     internal Inspector(string rootPath,GammaProject item){
         root=rootPath;data=item;
-        Studio.Setup(this,"Свойства проекта",760,500);
+        Studio.Setup(this,"Свойства проекта",760,594);
         Studio.Text(this,"Проект",28,16,650,45,21,Studio.Paper,true);
         Studio.Text(this,data.folder,30,60,696,27,10,Studio.Faint);
         Studio.Text(this,"Название",30,100,344,24,10,Studio.Faint);
@@ -94,6 +94,8 @@ sealed class Inspector : StudioWindow {
         title.TextChanged+=(s,e)=>dirty=true;tags.TextChanged+=(s,e)=>dirty=true;
         Studio.Text(this,"Стартовая сцена   /   Horizon",30,190,640,29,12,Studio.Mint,true);
         terrain=Studio.Text(this,"",30,223,699,32,10,Studio.Paper);
+        scene=Studio.Text(this,"",30,318,699,32,10,Studio.Paper);
+        objects=data.ScenePath;
         height=data.TerrainPath;
         UpdateLabel();
         Studio.Action(this,"Выбрать GRH…",30,263,169,()=>{
@@ -107,13 +109,21 @@ sealed class Inspector : StudioWindow {
         forest.SetBounds(430,263,298,39);
         forest.CheckedChanged+=(s,e)=>dirty=true;
         Controls.Add(forest);
-        Studio.Text(this,"Внешняя карта копируется в terrain при сохранении. Исходный файл сохраняется.",30,307,694,24,9,Studio.Faint);
-        Studio.Action(this,"Расширения мода",30,360,192,()=>{
+        Studio.Action(this,"Выбрать GRM…",30,358,169,()=>{
+            using(var d=new OpenFileDialog{Filter="Объекты Gamma-Ray (*.grm)|*.grm",Title="Добавить статические объекты"}){
+                if(d.ShowDialog(this)!=DialogResult.OK)return;
+                scene.Text=GammaProject.DescribeScene(d.FileName);
+                objects=d.FileName;dirty=true;
+            }
+        });
+        Studio.Action(this,"Без объектов",210,358,191,()=>{objects=null;dirty=true;UpdateLabel();});
+        Studio.Text(this,"При сохранении редактор копирует внешние файлы в проект и сохраняет оригиналы.",30,402,694,24,9,Studio.Faint);
+        Studio.Action(this,"Расширения мода",30,455,192,()=>{
             using(var form=new Extensions(data.Bindings,data.id))form.ShowDialog(this);
         });
-        save=Studio.Action(this,"Сохранить",368,360,140,()=>Save(false));
-        run=Studio.Action(this,"▶   Запустить    F5",518,360,212,()=>Save(true),true);
-        status=Studio.Text(this,"Запуск открывает отдельное окно DX11 без NPC и скриптов.",30,421,695,49,10,Studio.Faint);
+        save=Studio.Action(this,"Сохранить",368,455,140,()=>Save(false));
+        run=Studio.Action(this,"▶   Запустить    F5",518,455,212,()=>Save(true),true);
+        status=Studio.Text(this,"Запуск открывает отдельное окно DX11 без NPC и скриптов.",30,516,695,49,10,Studio.Faint);
         KeyDown+=(s,e)=>{
             if(e.KeyCode==Keys.F5)run.PerformClick();
             if(e.Control&&e.KeyCode==Keys.S){e.SuppressKeyPress=true;save.PerformClick();}
@@ -125,6 +135,11 @@ sealed class Inspector : StudioWindow {
         };
     }
     void UpdateLabel(){
+        scene.Text="Статические объекты   ·   нет файла GRM";
+        if(objects!=null){
+            try{scene.Text=GammaProject.DescribeScene(objects);}
+            catch(Exception e){scene.Text="Проверьте файл GRM   ·   "+e.Message;}
+        }
         if(height==null){terrain.Text="Процедурная долина   ·   16,384 × 16,384 км";return;}
         terrain.Text=ProjectFiles.Same(height,data.TerrainPath)?
             Path.Combine("terrain",Path.GetFileName(height)):Path.GetFileName(height)+"   ·   будет скопирована";
@@ -137,6 +152,10 @@ sealed class Inspector : StudioWindow {
             if(!File.Exists(item.TerrainPath))throw new FileNotFoundException("Файл рельефа отсутствует.",item.TerrainPath);
             args+=" \""+item.TerrainPath+"\"";
         }
+        if(item.ScenePath!=null){
+            GammaProject.DescribeScene(item.ScenePath);
+            args+=" \""+item.ScenePath+"\"";
+        }
         return new ProcessStartInfo(exe,args){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false};
     }
     async void Save(bool launch){
@@ -146,8 +165,9 @@ sealed class Inspector : StudioWindow {
                 busy=true;Enabled=false;status.Text="Сохранение проекта…";
                 string name=title.Text,labels=tags.Text,file=height;
                 bool showForest=forest.Checked;
-                await Task.Run(()=>data.Save(name,labels,file,showForest));
-                height=data.TerrainPath;UpdateLabel();dirty=false;
+                string sceneFile=objects;
+                await Task.Run(()=>data.Save(name,labels,file,showForest,sceneFile));
+                height=data.TerrainPath;objects=data.ScenePath;UpdateLabel();dirty=false;
             }
             status.Text="Проект сохранён.";
             if(launch){
@@ -327,7 +347,17 @@ sealed class ProjectManager : StudioWindow {
         ProjectFiles.Write(b.FileName,new {b.version,b.id,b.name,b.terrain,b.tags},false);
         b=GammaProject.Open(b.FileName);
         Check(b.forest,"Forest default for older projects");
-        a.Save("Северная долина","mountains, demo, demo",height,false);
+        var objects=Path.Combine(dir,"Старая башня.grm");
+        using(var writer=new BinaryWriter(File.Create(objects))){
+            writer.Write(0x314d5247);writer.Write(1);writer.Write(2080);writer.Write(3);writer.Write(0);
+            foreach(float v in new float[]{0,0,0,1,1,1})writer.Write(v);
+            writer.Write(new byte[60]);
+        }
+        a.Save("Северная долина","mountains, demo, demo",height,false,objects);
+        Check(File.Exists(objects)&&File.Exists(GammaProject.Open(a.FileName).ScenePath),"Scene import");
+        using(var f=File.OpenWrite(objects))f.SetLength(45);
+        try{a.Save(a.name,"",height,false,objects);throw new Exception("Accepted truncated GRM");}
+        catch(InvalidDataException){}
         Check(!GammaProject.Open(a.FileName).forest,"Forest option missing");
         Check(a.tags.Length==2&&File.Exists(a.TerrainPath)&&File.Exists(height),"Terrain import");
         Check(GammaProject.Open(a.FileName).id==a.id,"Lost project ID");
@@ -354,7 +384,7 @@ sealed class ProjectManager : StudioWindow {
             Snapshot(app,Path.Combine(output,"manager.png"));
             using(var inspector=new Inspector(root,a))Snapshot(inspector,Path.Combine(output,"inspector.png"));
             if(File.Exists(Path.Combine(root,@".build\axr\OutputDirectory\Binaries\Release\AdvancedXRay.exe"))){
-                Check(Inspector.Preview(root,a).Arguments=="-gamma_horizon_bare \""+a.TerrainPath+"\"","Custom start");
+                Check(Inspector.Preview(root,a).Arguments=="-gamma_horizon_bare \""+a.TerrainPath+"\" \""+a.ScenePath+"\"","Custom start");
                 Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon","Default start");
             }
             app.Forget();

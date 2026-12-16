@@ -91,7 +91,12 @@ function patch(name,edits) {
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h'])put(file,readFileSync('engine/'+file));
 put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
-put('GammaHorizon.inc',Buffer.from('R"gr(\n'+['GammaHorizon','GammaForest'].map(n=>readFileSync('engine/'+n+'.hlsl','utf8')).join('\n')+'\n)gr"\n'));
+put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
+// Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
+put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene'].map(name=>{
+  const source=readFileSync('engine/'+name+'.hlsl','utf8');
+  return 'R"gr(\n#line 1 "'+name+'.hlsl"\n'+source+'\n)gr"\n';
+}).join('')));
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
 put('GammaFrameProfile.h',readFileSync('engine/GammaFrameProfile.h'));

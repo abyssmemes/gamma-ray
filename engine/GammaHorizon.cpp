@@ -195,6 +195,7 @@ struct Stream {
         ++changes;
     }
 };
+#include "GammaScene.inl"
 #include "GammaForest.inl"
 struct Renderer {
     static constexpr UINT width=1440,height=810;
@@ -206,6 +207,7 @@ struct Renderer {
     GammaMemory::Ledger budget{{2*1024*1024,32*1024*1024}};
     GammaMemory::Owner owner{budget,1};
     GammaMemory::Owner forestOwner{budget,2};
+    StaticScene scene{budget};
     bool forestReady=false;
     bool allocated=false;
     Stream stream;
@@ -249,7 +251,7 @@ struct Renderer {
         d.Buffer.NumElements=count;
         dx(device->CreateShaderResourceView(data.Get(),&d,&srv));
     }
-    void init(HWND window){
+    void init(HWND window,bool withScene){
         D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
         DXGI_SWAP_CHAIN_DESC chain{};
         chain.BufferDesc.Width=width;chain.BufferDesc.Height=height;
@@ -300,6 +302,10 @@ struct Renderer {
         check(owner.ensure(payload),"terrain memory limit");
         forest=std::make_unique<Forest>();
         forest->init(device.Get(),compile);
+        if(withScene){
+            budget.resize({8*1024*1024,80*1024*1024});
+            scene.init(device.Get(),compile);
+        }
         stream.init();
         structured(pages,heights,sizeof(Sample),slots*side*side);
         structured(patches,instances,sizeof(Patch),maxTiles);
@@ -321,7 +327,10 @@ struct Renderer {
         context->PSSetConstantBuffers(0,1,constants.GetAddressOf());
         context->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
     }
-    void update(const Camera& cam,bool sync){
+    void update(const Camera& cam,bool sync,bool start=false){
+        const auto revision=scene.uploads+scene.drops;
+        scene.update(device.Get(),cam,sync&&!start);
+        if(revision!=scene.uploads+scene.drops)forest->prepared=0;
         auto upload=[&](unsigned slot,const Page& page){
             D3D11_BOX box{UINT(slot*sizeof(Page)),0,0,UINT((slot+1)*sizeof(Page)),1,1};
             context->UpdateSubresource(pages.Get(),0,&box,&page,0,0);
@@ -385,7 +394,7 @@ struct Renderer {
         prepare(cam,view,cull);
         context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
         if(forestReady){
-            forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists);
+            forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists,scene,view);
             D3D11_VIEWPORT viewport{0,0,float(width),float(height),0,1};
             context->RSSetViewports(1,&viewport);
             context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
@@ -401,6 +410,7 @@ struct Renderer {
             views[0]=views[1]=nullptr;
             context->VSSetShaderResources(0,2,views);
         }
+        scene.draw(context.Get(),view,false);
         if(forestReady){
             forest->prepare(context.Get(),stream,heights.Get(),constants.Get(),width,height,lists,cull);
             context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
@@ -480,7 +490,9 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
 }
 static void inspect(Renderer& renderer){
     auto& s=renderer.stream;
+    auto& scene=renderer.scene;
     renderer.render(cam,0);
+    const auto groups=scene.visible,triangles=scene.triangles,proxies=scene.proxies;
     renderer.snapshot("horizon-walk.bmp");
     const unsigned initial=s.uploads;
     const auto count=s.draw.size();
@@ -530,10 +542,11 @@ static void inspect(Renderer& renderer){
     renderer.render(cam,0);
     check(renderer.forestOwner.snapshot().empty()&&!renderer.forest->args,"forest release");
     cam.forest=true;
-    renderer.budget.resize({2*1024*1024,Renderer::payload.video});
+    const auto limits=renderer.budget.snapshot().limit;
+    renderer.budget.resize({limits.ram,Renderer::payload.video});
     renderer.render(cam,0);
     check(!renderer.forestReady&&renderer.forestOwner.snapshot().empty(),"forest budget denial");
-    renderer.budget.resize({2*1024*1024,32*1024*1024});
+    renderer.budget.resize(limits);
     renderer.render(cam,0);
     check(renderer.forestReady&&renderer.forest->args,"forest reactivation");
     renderer.snapshot("horizon-lod.bmp");
@@ -544,6 +557,37 @@ static void inspect(Renderer& renderer){
         seamCount+=r.mask!=0;
     }
     check(seamCount&&area==extent*extent,"incomplete world");
+    bool lodSwap=false;
+    if(!scene.cells.empty()){
+        auto device=renderer.device.Get();
+        // Exercise both sides of the hysteresis band on small author fixtures.
+        if(scene.cells.size()<=8)for(auto& group:scene.cells){
+            const auto& e=group.index;
+            if(group.current!=0||!e.count[1]||group.distance>350)continue;
+            auto move=cam;
+            move.z=.5*(e.lo.z+e.hi.z);
+            move.x=e.hi.x+512;
+            scene.update(device,move,false);
+            check(group.current==0&&group.wanted==1&&scene.batch,"premature proxy swap");
+            scene.update(device,move,true);
+            check(group.current==1,"proxy missing");
+            move.x=e.hi.x+416;
+            scene.update(device,move,true);
+            check(group.current==1,"proxy hysteresis");
+            scene.update(device,cam,true);
+            check(group.current==0,"detail not restored");
+            lodSwap=true;break;
+        }
+        auto away=cam;away.x=12000;
+        scene.update(device,away,true);
+        check(!scene.owner.snapshot().live.video,"scene eviction");
+        scene.update(device,cam,false);
+        const bool pending=bool(scene.batch);
+        scene.update(device,away,true);
+        check(!scene.owner.snapshot().live.video&&!scene.owner.snapshot().held.ram&&
+            (!pending||scene.discarded),"stale mesh published");
+        scene.update(device,cam,true);
+    }
     auto stats=renderer.budget.snapshot();
     FILE* report=nullptr;
     fopen_s(&report,"horizon.json","wb");
@@ -551,10 +595,13 @@ static void inspect(Renderer& renderer){
     fprintf(report,"{\"extent\":%d,\"initial\":%u,\"inView\":%u,\"visible\":%u,\"resident\":%u,\"seams\":%u,"
         "\"reused\":%u,\"evicted\":%u,\"newPages\":%u,\"workers\":%u,\"requests\":%u,\"diskPages\":%u,"
         "\"cacheBytes\":%llu,\"payloadBytes\":%llu,\"bufferBytes\":%llu,"
-        "\"firstTrees\":[%u,%u,%u],\"drawn3\":%u,\"candidates3\":%u}\n",
+        "\"firstTrees\":[%u,%u,%u],\"drawn3\":%u,\"candidates3\":%u,"
+        "\"sceneGroups\":%u,\"sceneTriangles\":%u,\"sceneProxies\":%u,\"sceneBytes\":%llu,"
+        "\"sceneUploads\":%u,\"sceneDrops\":%u,\"sceneDiscarded\":%u,\"lodSwap\":%s}\n",
         extent,unsigned(count),inView,seen,unsigned(s.draw.size()),seamCount,s.reused,s.evicted,s.uploads-initial,
         s.workers.size(),s.source.requests,s.source.reads,s.source.cacheBytes(),stats.total.live.ram,stats.total.live.video,
-        first[0],first[1],first[2],drawn,available);
+        first[0],first[1],first[2],drawn,available,groups,triangles,proxies,
+        scene.owner.snapshot().live.video,scene.uploads,scene.drops,scene.discarded,lodSwap?"true":"false");
     check(fclose(report)==0,"report flush");
 }
 static int run(bool probe){
@@ -573,14 +620,26 @@ static int run(bool probe){
         check(wnd!=nullptr,"window");
     }
     Renderer r;
-    r.init(wnd);
     int argc=0;
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
-    check(args&&argc>=2&&argc<=3,"expected at most one terrain file");
-    try{if(argc==3)r.stream.source.open(args[2],r.owner);}
+    try{
+        check(args&&argc>=2&&argc<=4,"expected optional GRH and GRM files");
+        const wchar_t* terrain=nullptr;
+        const wchar_t* objects=nullptr;
+        for(int i=2;i<argc;++i){
+            const wchar_t* ext=wcsrchr(args[i],L'.');
+            if(ext&&!_wcsicmp(ext,L".grh")&&!terrain)terrain=args[i];
+            else if(ext&&!_wcsicmp(ext,L".grm")&&!objects)objects=args[i];
+            else check(false,"expected one GRH and/or one GRM file");
+        }
+        r.init(wnd,objects!=nullptr);
+        if(terrain)r.stream.source.open(terrain,r.owner);
+        if(objects)r.scene.open(objects);
+    }
     catch(...){LocalFree(args);throw;}
     LocalFree(args);
-    r.update(cam,true);
+    // Terrain is required for camera support. Only the probe waits for objects.
+    r.update(cam,true,!probe);
     r.stream.support(cam);
     if(probe){inspect(r);return 0;}
     ShowWindow(wnd,SW_SHOWNORMAL);
@@ -604,8 +663,9 @@ static int run(bool probe){
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
-            swprintf_s(text,L"Gamma-Ray  /  Horizon     %s     %u / %u tiles     Forest %s     X %.0f   Z %.0f   Y %.0f     WASD   Shift   F   Q/E   V   Tab   Esc",
-                cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.forestReady?L"ON":L"OFF",cam.x,cam.z,cam.y);
+            swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u / %u tiles   Groups %u (%u far)   Forest %s   X %.0f   Z %.0f   Y %.0f   WASD  Shift  F  Q/E  V  Tab  Esc",
+                cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
+                r.forestReady?L"ON":L"OFF",cam.x,cam.z,cam.y);
             SetWindowTextW(wnd,text);title=now;
         }
     }

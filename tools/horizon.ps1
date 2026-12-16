@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Probe,[string]$Terrain,[switch]$CreateShortcut)
+param([switch]$Probe,[string]$Terrain,[switch]$CreateShortcut,[string]$Scene)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $exe=Join-Path $root '.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe'
@@ -8,6 +8,7 @@ if(!(Test-Path -LiteralPath $exe)){throw 'Build the engine first with ./tools/bu
 if(Get-Process AdvancedXRay,MSBuild -ErrorAction SilentlyContinue){throw 'Wait for the current build or engine run to finish'}
 $dir=Join-Path $root '.build/horizon'
 if($Terrain){$dir=Join-Path $dir 'external'}
+if($Scene){$dir=Join-Path $dir 'scene'}
 $null=New-Item -ItemType Directory -Force -Path $dir
 $option=if($Probe){'-gamma_horizon_probe'}else{'-gamma_horizon'}
 if($Terrain){
@@ -15,11 +16,17 @@ if($Terrain){
     if($source.PSIsContainer -or $source.Extension -ne '.grh'){throw 'Expected a packed .grh file'}
     $option+=' "'+$source.FullName+'"'
 }
+if($Scene){
+    $file=Get-Item -LiteralPath $Scene
+    if($file.PSIsContainer -or $file.Extension -ne '.grm'){throw 'Expected a packed .grm file'}
+    $option+=' "'+$file.FullName+'"'
+}
 if($CreateShortcut){
     if($Probe -or $Terrain){throw 'Create the shortcut separately from the probe or custom terrain'}
     $null=New-Item -ItemType Directory -Force -Path "$root\out"
     $shell=New-Object -ComObject WScript.Shell
-    $link=$shell.CreateShortcut("$root\out\Gamma-Ray - Horizon.lnk")
+    $name=if($Scene){"Horizon - "+$file.BaseName}else{"Horizon"}
+    $link=$shell.CreateShortcut("$root\out\Gamma-Ray - $name.lnk")
     $link.TargetPath=$exe
     $link.WorkingDirectory=$dir
     $link.Arguments=$option
