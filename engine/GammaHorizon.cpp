@@ -225,6 +225,7 @@ struct Stream {
 #include "GammaWeather.inl"
 #include "GammaProbes.inl"
 #include "GammaLampShadows.inl"
+#include "GammaGpuBudget.inl"
 struct Renderer {
     const UINT width,height;
     explicit Renderer(UINT rows):width(rows*16/9),height(rows){}
@@ -239,6 +240,7 @@ struct Renderer {
     // and three half-res buffers (5). Include two tiled visibility grids.
     const UINT hdrExtra=Weather::wetBytes+28*sizeof(Weather::Row)+CloudLayer::bytes+width*height*41+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
+    GpuBudget effects;
     Weather weather{budget};
     Probes probes{budget};
     LampShadows lamps{budget};
@@ -437,6 +439,9 @@ struct Renderer {
         renderView(cam,cam.view(time,float(width)/height,stream.centerX,stream.centerZ),cull);
     }
     void renderView(const Camera& cam,View view,bool cull){
+        effects.begin(device.Get(),context.Get(),swap&&adaptiveEffects&&!weather.measure&&
+            !cam.debug&&!cam.materialMode&&!contactView&&useTAA);
+        weather.effectLevel=effects.policy.level;
         vegetation(cam.forest);
         view.viewport[0]=float(width);view.viewport[1]=float(height);
         view.viewport[2]=cam.materialMode==Camera::clayMode?-1.f:float(cam.materialMode);
@@ -512,6 +517,7 @@ struct Renderer {
         context->Draw(3,0);
         weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0&&!weather.contactDebug(),cam.materialMode==9);
         scene.finishMovement();
+        effects.finish(context.Get());
         if(swap)dx(swap->Present(1,0));
     }
 
@@ -639,6 +645,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='R'&&tour.enabled){useTAA=true;showPlantMotion=false;}
         if(key=='R'||key=='G'||key=='P'||key=='V'||key=='L'||key=='J')++historyRevision;
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
+        if(key==VK_F6){adaptiveEffects=!adaptiveEffects;++historyRevision;}
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::wetMode+1);
         if(key=='F'){
@@ -2306,7 +2313,9 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,0);
 #ifdef GAMMA_MARSH_DEMO
         if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
-            verifyWalk();
+            verifyWalk();verifyPolicy();
+            for(int j=1;j<=24;j++)r.render(cam,j/60.f);
+            check(r.effects.samples>0,"no asynchronous GPU samples");
             D3D11_TEXTURE2D_DESC surface{};
             r.color->GetDesc(&surface);
             check(surface.Width==r.width&&surface.Height==r.height,"swap size");
@@ -2362,8 +2371,8 @@ static int run(bool probe,bool airTest,bool film){
             if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   Shift/X бег   Ctrl присесть   Tab мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
                 minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
             wchar_t caption[384];
-            swprintf_s(caption,L"%u×%u  |  %.1f FPS  |  max %u  |  F11  |  %s",r.width,r.height,
-                (frames-1)/std::chrono::duration<double>(presented-title).count(),GammaFramePacer::maximum,text);
+            swprintf_s(caption,L"%u×%u  |  %.1f FPS  |  max %u  |  F6 %s%u  |  F11  |  %s",r.width,r.height,
+                (frames-1)/std::chrono::duration<double>(presented-title).count(),GammaFramePacer::maximum,adaptiveEffects?L"Auto ":L"Fixed ",r.effects.policy.level,text);
             SetWindowTextW(wnd,caption);title=presented;frames=1;
         }
     }

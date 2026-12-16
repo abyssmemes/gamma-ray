@@ -57,7 +57,7 @@ struct Weather:WeatherProfile {
     float lastFlash=0,lastExposure=0;
     UINT lastLod=0;
     View historyView{},mirrorView{};
-    UINT mirrorBuilds=0,mirrorAge=0,mirrorVersion=0,mirrorLod=0;
+    UINT effectLevel=0,mirrorBuilds=0,mirrorAge=0,mirrorVersion=0,mirrorLod=0;
     UINT64 mirrorTextures=0;
     bool mirrorValid=false;
     bool cacheMirror=GetEnvironmentVariableW(L"GAMMA_FRESH_MIRROR",nullptr,0)==0;
@@ -261,7 +261,7 @@ struct Weather:WeatherProfile {
         data.rates={f(Rain),f(Drizzle),f(Leaves),f(Dust)};
         data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};
         worldLight(v.time);
-        data.simulation={float(simulationSeconds),0,0,0};
+        data.simulation={float(simulationSeconds),data.climate.w>=3?float(effectLevel):0.f,0,0};
         data.optics={0,0,data.climate.y*.28f,0};
         if(simulationSeconds<0&&tour.enabled)tour.apply(data);
         if(tour.enabled&&(tour.showcase||tour.lampFocus||tour.focusMix>0)){
@@ -286,7 +286,7 @@ struct Weather:WeatherProfile {
         slots=q?4096u<<q:0;
         if(!(values[Rain]+values[Drizzle]+values[Leaves]+values[Dust]+values[Pollen])&&
             !((values[FrontSeconds]||dayDemo)&&values[RainPeak]))slots=0;
-        scale=q==3?(height>1080?3:2):q==2?3:5;
+        scale=q==3?(height>1080?3:2)+(effectLevel==2?1:0):q==2?3:5;
         auto snap=[](float x){return std::round(x*.25f)*4;};
         data.clock={std::clamp(v.time-lastTime,0.f,.05f),reset?1.f:0.f,0,float(scale)};
         data.cover={snap(v.camX),snap(v.alt),snap(v.camZ),32};
@@ -605,7 +605,7 @@ struct Weather:WeatherProfile {
         // Rendering diagnostics and untimed comparisons always draw afresh.
         if(enabled&&cacheMirror&&mirrorValid&&temporalActive&&v.jitter[3]>0&&
             mirrorAge<2&&v.time>=mirrorView.time&&v.time-mirrorView.time<=.035f&&
-            v.forward.dot(mirrorView.forward)>.99992f&&step.dot(step)<.05f*.05f&&
+            v.forward.dot(mirrorView.forward)>.99992f&&v.up.dot(mirrorView.up)>.99992f&&step.dot(step)<.05f*.05f&&
             std::abs(v.tx-mirrorView.tx)<.005f*v.tx&&std::abs(v.ty-mirrorView.ty)<.005f*v.ty&&
             data.clock.y==0&&data.pulse.w==0&&
             revision==mirrorVersion&&scene.detailChanges==mirrorLod&&scene.textures.bytesRead==mirrorTextures){

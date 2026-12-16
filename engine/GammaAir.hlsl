@@ -177,7 +177,7 @@ float4 airPS(Sky input):SV_Target{
     // Fix the dense integration interval in metres. A remote wall moving
     // behind the near trees must not move the samples between them.
     float closeEnd=min(end,24.);
-    int steps=climate.w<1.5?5:climate.w<2.5?9:14;
+    int steps=climate.w<1.5?5:climate.w<2.5?9:14-int(simulation.y)*2;
     float phaseOffset=frac(dot(floor(input.clip.xy),float2(.75487767,.56984029)));
     float phase=pow(saturate(dot(ray,sun)),8);
     float3 fogColour=linearRGB(mistRGB.rgb);
@@ -556,8 +556,9 @@ ContactLight groundTruthAO(int2 pixel,float3 dir,float z,float3 view,uint surfac
     float seed=frac(dot(float2(pixel),float2(.75487767,.56984029)));
     float phase=frac(seed+.5*jitter.x*viewport.x);
     float stratum=frac(3.17*seed+.5*jitter.y*viewport.y);
-    [loop]for(int i=0;i<4;i++){
-        float angle=(i+phase)*.7853981634;
+    int directions=4-int(simulation.y);
+    [loop]for(int i=0;i<directions;i++){
+        float angle=(i+phase)*(3.14159265/directions);
         float2 axis=float2(cos(angle),sin(angle));
         float3 along=rightAxis.xyz*axis.x-upAxis.xyz*axis.y;
         float3 tangent=normalize(along-view*dot(view,along));
