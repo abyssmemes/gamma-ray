@@ -19,7 +19,7 @@ sealed class Atmosphere : StudioWindow {
         "Пыльца","Импульс воздуха","Намокание","Качество",
         "Просвет · красный","Просвет · зелёный","Просвет · синий","Азимут просвета",
         "Сила просвета","Затемнение облаков","Низкая дымка","Рябь",
-        "Начало X","Высота Y","Начало Z","Азимут луча","Наклон вниз","Радиус","Длина","Яркость",
+        "Просвет X","Высота Y","Просвет Z","Азимут луча","Наклон вниз","Радиус дымки","Длина области","Рассеяние",
         "Центр X","Высота Y","Центр Z","Радиус влияния","Небо · красный","Небо · зелёный","Небо · синий","Сила подсветки"
     };
     static readonly string[] quality={"Без частиц","Экономное","Среднее","Высокое"};
@@ -30,7 +30,7 @@ sealed class Atmosphere : StudioWindow {
         "Порывы идут волной по траве, кронам и туману. Завихрения отклоняют стебли и частицы.",
         "Качество 0–3 задаёт до 0, 8192, 16 384 или 32 768 частиц и точность расчёта тумана.",
         "Просвет у горизонта регулируется отдельно от солнца. Дымка сгущается вблизи высоты слоя.",
-        "Координаты заданы в мировых метрах. Наклон 90° направляет луч вниз. Яркость 0 отключает луч.",
+        "Свет идёт от солнца. Направление и цвет задаются на вкладке «Солнце». Здесь меняются положение и плотность дымки под кронами.",
         "Поставьте центр над просветом в кронах. Подсветка плавно ослабевает до границы радиуса и работает при выключенном луче."
     };
     static int[][] ReadFields(){
@@ -114,11 +114,16 @@ sealed class Atmosphere : StudioWindow {
             int i=page*8+r;
             names[r].Text=labels[i];
             var bar=bars[r];var num=inputs[r];
-            bar.SetRange(spec[i][0],spec[i][1]);bar.Value=values[i];
+            // GRW retains the two legacy angles for file compatibility.
+            // Show the direction of travel, opposite the direction to the sun.
+            bool derived=i==43||i==44;
+            var shown=i==43?(values[0]<0?values[0]+180:values[0]-180):i==44?values[1]:values[i];
+            bar.Enabled=num.Enabled=!derived;
+            bar.SetRange(spec[i][0],spec[i][1]);bar.Value=shown;
             num.DecimalPlaces=Divisor(i)==100?2:Divisor(i)==10?1:0;
             num.Increment=1/Divisor(i);
             num.Minimum=spec[i][0]/Divisor(i);num.Maximum=spec[i][1]/Divisor(i);
-            num.Value=values[i]/Divisor(i);
+            num.Value=shown/Divisor(i);
             units[r].Width=i==31?125:52;
             units[r].Text=i==31?quality[values[i]]:i==8?"EV":i==0||i==1||i==20||i==35||i==43||i==44?"°":i==14||i==15||(i>=40&&i<=46)||(i>=48&&i<=51)?"м":i==21?"м/с":"%";
         }

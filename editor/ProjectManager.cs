@@ -439,7 +439,7 @@ sealed class ProjectManager : StudioWindow {
                     foreach(int value in Atmosphere.Preset(4).Take(48))old.Write(value);
                 }
                 var migrated=Atmosphere.LoadProfile(b.Weather);
-                Check(migrated[48]==-764&&migrated[51]==165&&migrated[55]==100,"GRW1 import");
+                Check(migrated[48]==migrated[40]&&migrated[51]==migrated[46]*3&&migrated[55]==Math.Min(100,migrated[47]),"GRW1 import");
                 migrated[47]=0;
                 Atmosphere.WriteProfile(b.Weather,migrated);
                 Check(Atmosphere.LoadProfile(b.Weather).SequenceEqual(migrated),"Independent sky light");

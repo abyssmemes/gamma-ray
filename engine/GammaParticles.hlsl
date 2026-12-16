@@ -160,10 +160,12 @@ float4 speckPS(AirPixel p):SV_Target{
         colour*=(.5+.5*light+.3*back)*(.9+.18*step(vein,.054));
     }else{
         float g=saturate(1-dot(q,q));
-        float shaft=localIrradiance(p.delta);
-        a*=g*g*((.09+.49*light)*(.55+.85*back)+.76*shaft);
+        float3 offset=p.delta+camera.xzy-beam.xyz;
+        float density=shaftDensity(offset,dot(offset,-sun))*shaft.y*mistRGB.w;
+        float3 lit=light*sunlight();
+        a*=g*g*(.09+dot(lit,float3(.2126,.7152,.0722))*(.55+.85*back+.76*density));
         colour=kind==3?float3(1,.83,.55):float3(1,.66,.13);
-        colour*=.58+.32*light+1.32*shaft;
+        colour*=.58+lit*(.32+1.32*density);
     }
     return float4(colour,saturate(a));
 }

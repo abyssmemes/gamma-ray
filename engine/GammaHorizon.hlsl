@@ -68,12 +68,12 @@ cbuffer Weather : register(b3){
     float4 breeze;   // velocity xz, gust, turbulence
     float4 rates;    // rain, drizzle, leaves, dust
     float4 climate;  // pollen, wetness, clouds, quality
-    float4 clockAir; // dt, reset, pass (sun/roof/near/beam), quality divisor
+    float4 clockAir; // dt, reset, pass (sun/roof/near), quality divisor
     float4 pulse;    // impulse in world space, strength
     float4 cover;    // centre xyz, scale
     float4 band;     // horizon RGB and azimuth
     float4 water;    // horizon strength, storm cover, low fog, ripples
-    float4 beam,beamAxis,beamTint; // position/radius, direction/length, tint/power
+    float4 beam,shaft; // scattering region XYZ/radius, length, strength, reserved ZW
     float4 crowns[8]; // nearby GRM3 crowns, world centre and influence radius
     float4 grassGrid; // previous centre (integer cell XZ), reset, enabled
     float4 grassBody; // feet XYZ, influence radius (zero in free flight)
@@ -209,7 +209,6 @@ float4 skyPS(Sky i):SV_Target{
 float standDensity(float2 p);
 float canopyLight(float3 delta);
 float surfaceSun(float3 delta,float3 normal);
-float localIrradiance(float3 delta);
 float4 landPS(Pixel p):SV_Target{
     float3 n=normalize(p.normal);
     float distanceM=length(p.delta);
@@ -240,8 +239,6 @@ float4 landPS(Pixel p):SV_Target{
         if(y<0&&camera.z>0&&focus.w>0)shadow=surfaceSun(p.delta*(camera.z/-p.delta.y),float3(0,1,0));
         return float4(shadow.xxx,1);
     }
-    float local=localIrradiance(p.delta);
-    if(viewport.z==9)return float4(saturate(local).xxx,1);
     float access=skyAccess(p.delta);
     float3 window=windowLight(p.delta,n,access,false)*.33;
     if(viewport.z==10)return float4(displayRGB(window),1);
@@ -250,7 +247,6 @@ float4 landPS(Pixel p):SV_Target{
     if(viewport.z<0)wet=0;
     float3 color=linearRGB(albedo)*(1-.25*wet)*(window+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow)+
         1.35*sunlight()*lit*cloudShade*shadow);
-    color+=linearRGB(albedo)*local*beamTint.rgb*.44*saturate(dot(n,-beamAxis.xyz));
     float3 reflected=reflect(dir,n);
     color+=wet*(.18*pow(1-saturate(dot(-dir,n)),4)*haze(reflected)+
         .68*pow(saturate(dot(reflected,sun)),48)*shadow*sunlight());

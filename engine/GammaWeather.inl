@@ -39,7 +39,7 @@ static int weatherChoice=0;
 static bool airBurst=false,autoExposure=false;
 struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
-    struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,axis,beamTint;
+    struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;} data{};
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
     bool contactDemo=false;
@@ -112,10 +112,8 @@ struct Weather:WeatherProfile {
         data.tint={f(FogRed),f(FogGreen),f(FogBlue),f(Shafts)};
         data.band={f(BandR),f(BandG),f(BandB),rad(BandYaw)};
         data.water={f(BandLight),f(CloudShade),f(Bank),f(Ripples)};
-        float yaw=rad(BeamYaw),tilt=rad(BeamTilt);
         data.beam={values[BeamX]*.1f,values[BeamY]*.1f,values[BeamZ]*.1f,f(BeamWidth)};
-        data.axis={std::sin(yaw)*std::cos(tilt),-std::sin(tilt),std::cos(yaw)*std::cos(tilt),values[BeamLength]*.1f};
-        data.beamTint={.88f,1.f,.84f,f(BeamPower)};
+        data.shaft={values[BeamLength]*.1f,f(BeamPower),0,0};
         data.skyWindow={values[SkyX]*.1f,values[SkyY]*.1f,values[SkyZ]*.1f,values[SkyRadius]*.1f};
         data.skyTint={f(SkyRed),f(SkyGreen),f(SkyBlue),f(SkyPower)};
         data.wind={std::sin(w)*f(Speed)*10,std::cos(w)*f(Speed)*10,f(Gusts),f(Turbulence)};
@@ -382,7 +380,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(11,1,&clear);
         ctx->PSSetShaderResources(17,1,&clear);
     }
-    void finish(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky,ID3D11Buffer* view,bool show){
+    void finish(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky,ID3D11Buffer* view,bool show,bool sunShaftView){
         ID3D11ShaderResourceView* noGrass=nullptr;
         ctx->VSSetShaderResources(18,1,&noGrass);
         if(measure)ctx->End(timing[2].Get());
@@ -390,7 +388,7 @@ struct Weather:WeatherProfile {
         ctx->VSSetShader(sky,nullptr,0);
         ctx->PSSetShaderResources(2,1,depth.GetAddressOf());
         ctx->PSSetSamplers(2,1,filter.GetAddressOf());
-        if(show&&data.climate.w>0){
+        if((show||sunShaftView)&&data.climate.w>0){
             viewport(ctx,width/scale,height/scale);
             ctx->OMSetRenderTargets(1,air.GetAddressOf(),nullptr);
             ctx->PSSetShader(integrate.Get(),nullptr,0);ctx->Draw(3,0);

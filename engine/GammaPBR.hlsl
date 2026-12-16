@@ -112,10 +112,8 @@ float4 mappedPS(SurfacePixel p):SV_Target{
 
     float dist=length(p.delta);
     float3 v=-p.delta/dist,l=normalize(sun);
-    float shaftLight=localIrradiance(p.delta);
     bool tree=response.y>0;
     float access=skyAccess(p.delta,tree?geometric.xz:float2(0,0));
-    if(mode==9)return float4(saturate(shaftLight).xxx,1);
     float3 side=thinSurface?n:normalize(geometric*.52+n*.48);
     float3 window=windowLight(p.delta,side,access,thinSurface)*(thinSurface?.32:tree?1.08:.36);
     if(tree&&!thinSurface)window*=lerp(.48,1,smoothstep(.04,1.05,p.rest.y));
@@ -143,10 +141,9 @@ float4 mappedPS(SurfacePixel p):SV_Target{
             float facing=saturate(dot(n,v));
             float power=lerp(12,106,(1-rough)*(1-rough));
             float3 fromSun=sunlight()*sunlit*pow(saturate(dot(r,l)),power);
-            float3 fromBeam=beamTint.rgb*shaftLight*pow(saturate(dot(r,-beamAxis.xyz)),power);
             float3 fromSky=haze(r)*solar.w*access*smoothstep(.06,.64,r.y);
             float fresnel=.035+.23*pow(1-facing,4);
-            reflectedLight=(fromSun+fromBeam+fromSky*.65)*film*height*
+            reflectedLight=(fromSun+fromSky*.65)*film*height*
                 fresnel*smoothstep(0,.12,facing)*(1-.65*rough);
             // Only resolved beads receive a separate, light-dependent sparkle.
             if(climate.w>=2&&climate.y>.01&&response.z==0&&dist<9){
@@ -157,11 +154,10 @@ float4 mappedPS(SurfacePixel p):SV_Target{
                 float radius2=.11*.11;
                 float area=radius2+.18*footprint*footprint;
                 float drop=exp(-dot(q,q)*2/area)*radius2/area;
-                float3 sparkle=sunlight()*sunlit*(.29+.76*back)+beamTint.rgb*shaftLight*.56+fromSky*.38;
+                float3 sparkle=sunlight()*sunlit*(.29+.76*back)+fromSky*.38;
                 reflectedLight+=drop*step(.67,seed)*sparkle*film*height*2.1*(1-smoothstep(4,9,dist));
             }
         }
-        irradiance+=beamTint.rgb*shaftLight*(.24+.83*abs(dot(n,beamAxis.xyz)));
         float3 thin=(irradiance+window)*albedo+reflectedLight+glow;
         if(forwardAxis.w>0)thin=displayRGB(thin);
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
@@ -218,12 +214,10 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float reflection=pow(saturate(dot(reflected,normalize(float3(-.24,.49,.84)))),34);
     indirect+=film*film*float3(.93,.87,.98)*(.005+.995*pool)*(.52+.48*visibleSun)*
         (.013*sheen+2.72*reflection*relief)*saturate(n.y)*specVisibility;
-    float sheenLight=pow(saturate(dot(reflected,-beamAxis.xyz)),22);
-    direct+=shaftLight*beamTint.rgb*(albedo*.33+.23*sheenLight*film*specVisibility);
     // Weathered metal reflects a broad sky lobe in shadow.
     indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
     // Broad diffuse light is less sensitive to a narrow hole in the canopy.
-    if(clay)direct=albedo*(1.3*nl*sunlight()*shade*cloud+shaftLight*beamTint.rgb*.33);
+    if(clay)direct=albedo*(1.3*nl*sunlight()*shade*cloud);
     float3 color=direct+occlusion*(diffuseSky*sqrt(access)+(clay?0:indirect*access))+glow;
     if(forwardAxis.w>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);

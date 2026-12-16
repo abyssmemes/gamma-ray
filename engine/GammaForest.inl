@@ -4,9 +4,9 @@ struct Forest {
     static constexpr UINT sideCount=extent/leaf;
     static constexpr UINT capacity[3]={52*52,150*150,352*352};
     static constexpr UINT vertices[3]={20*6+11*20*3,5*6+6*5*3,6};
-    static constexpr UINT shadowSize=1280,nearSize=1024,beamSize=512;
+    static constexpr UINT shadowSize=1280,nearSize=1024;
     static constexpr UINT bytes(UINT w,UINT h){
-        return (capacity[0]+capacity[1]+capacity[2]+88*88)*16+64+(shadowSize*shadowSize+nearSize*nearSize+beamSize*beamSize)*2+
+        return (capacity[0]+capacity[1]+capacity[2]+88*88)*16+64+(shadowSize*shadowSize+nearSize*nearSize)*2+
             sideCount*sideCount*4+((w+7)/8)*((h+7)/8)*4;
     }
     struct Storage {
@@ -33,8 +33,8 @@ struct Forest {
         }
     };
     Storage map,blocks,instances[3],casters;
-    ComPtr<ID3D11ShaderResourceView> lightDepth,nearDepth,beamDepth;
-    ComPtr<ID3D11DepthStencilView> lightTarget,nearTarget,beamTarget;
+    ComPtr<ID3D11ShaderResourceView> lightDepth,nearDepth;
+    ComPtr<ID3D11DepthStencilView> lightTarget,nearTarget;
     ComPtr<ID3D11SamplerState> lightFilter;
     ComPtr<ID3D11ComputeShader> lightSelect;
     ComPtr<ID3D11VertexShader> lightVS;
@@ -49,7 +49,7 @@ struct Forest {
         map={};blocks={};casters={};
         for(auto& group:instances)group={};
         depth.Reset();args.Reset();lightDepth.Reset();lightTarget.Reset();lightFilter.Reset();
-        nearDepth.Reset();nearTarget.Reset();beamDepth.Reset();beamTarget.Reset();
+        nearDepth.Reset();nearTarget.Reset();
         published=prepared=shadowRevision=0;
         std::vector<UINT>().swap(owners);
     }
@@ -83,7 +83,6 @@ struct Forest {
             dx(dev->CreateDepthStencilView(mapZ.Get(),&target,write));
         };
         extra(nearSize,&nearDepth,&nearTarget);
-        extra(beamSize,&beamDepth,&beamTarget);
         D3D11_SAMPLER_DESC filter{};
         filter.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
         filter.AddressU=filter.AddressV=filter.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -137,7 +136,7 @@ struct Forest {
             shadowRevision=revision;
         }
         ctx->PSSetShaderResources(6,1,empty);
-        ctx->PSSetShaderResources(15,2,empty);
+        ctx->PSSetShaderResources(15,1,empty);
         auto& data=weather.data;
         // Build one offscreen terrain list for all shadow passes. The shelter
         // map is already finished and its patch buffer can now be reused.
@@ -181,17 +180,10 @@ struct Forest {
             StaticScene::ShadowVolume close{eye,{data.sunDir.x,data.sunDir.y,data.sunDir.z},17.1f,-192,192};
             draw(2,nearSize,nearTarget.Get(),&close);
         }
-        const Vec anchor{data.beam.x,data.beam.y,data.beam.z};
-        const Vec rel=anchor+eye*(-1.f);
-        const bool local=detail&&data.beamTint.w>0&&rel.dot(rel)<170*170;
-        if(local){
-            StaticScene::ShadowVolume shaft{anchor,{data.axis.x,data.axis.y,data.axis.z},data.beam.w*5.7f,0,data.axis.w};
-            draw(3,beamSize,beamTarget.Get(),&shaft);
-        }
         data.clock.z=0;
         weather.bind(ctx);
-        ID3D11ShaderResourceView* detailMaps[]={detail?nearDepth.Get():nullptr,local?beamDepth.Get():nullptr};
-        ctx->PSSetShaderResources(15,2,detailMaps);
+        ID3D11ShaderResourceView* fine=detail?nearDepth.Get():nullptr;
+        ctx->PSSetShaderResources(15,1,&fine);
         ctx->PSSetShaderResources(6,1,lightDepth.GetAddressOf());
         ctx->PSSetSamplers(0,1,lightFilter.GetAddressOf());
     }

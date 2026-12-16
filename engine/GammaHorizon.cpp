@@ -438,7 +438,7 @@ struct Renderer {
             context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
             forest->draw(context.Get());
         }
-        weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0);
+        weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0,cam.materialMode==9);
         if(swap)dx(swap->Present(1,0));
     }
 
@@ -915,6 +915,13 @@ static void inspectAir(Renderer& r){
             Camera debug=cam;debug.materialMode=mode;
             r.render(debug,6.033f);
             r.snapshot(mode==8?"horizon-sun-visibility.bmp":"horizon-beam-visibility.bmp",false);
+            if(mode==9){
+                const int power=w.values[Weather::Intensity];
+                w.values[Weather::Intensity]=0;
+                r.render(debug,6.033f);
+                for(auto pixel:r.pixels(true))check((pixel&0xffffff)==0,"sun shaft without sunlight");
+                w.values[Weather::Intensity]=power;
+            }
         }
     }
     inspectMeter(r);
@@ -1059,7 +1066,7 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
-            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Beam",L"Sky fill",L"Clay"};
+            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
             swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,

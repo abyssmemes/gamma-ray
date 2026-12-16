@@ -16,46 +16,51 @@ float exposureAt(float3 d){
     }
     return lerp(broad,fine,blend);
 }
-// Integrate only the segment between the eye and the first visible surface.
-// Sample the cone's cross section AND its visibility at the same depth.
+// The artist marks a volume of suspended droplets below a gap in the
+// canopy. Its axis always follows the sun. Nothing here lights a surface.
+float shaftDensity(float3 offset,float depth){
+    float f=depth/shaft.x;
+    float3 radial=offset+sun*depth;
+    float r2=dot(radial,radial)/(beam.w*beam.w);
+    return (exp(-r2*1.65)+.19*exp(-r2*.48))*smoothstep(0,.1,f)*(1-smoothstep(.65,1,f));
+}
 float beamLight(float3 ray,float end){
-    if(beamTint.w<=0)return 0;
-    float3 offset=beam.xyz-camera.xzy,axis=beamAxis.xyz;
-    float h=dot(axis,ray),s2=max(1e-5,1-h*h);
-    float along=clamp((dot(ray,offset)*h-dot(axis,offset))/s2,0,beamAxis.w);
-    float3 center=offset+along*axis;
-    float t=dot(center,ray);
-    float3 diff=ray*t-center;
-    float reach=min(beamAxis.w,beam.w*3.5*rsqrt(s2));
-    float start=max(0,t-reach),stop=min(end,t+reach);
-    if(stop<=start||dot(diff,diff)>16*beam.w*beam.w)return 0;
-    bool shadows=focus.w>0&&climate.w>=2&&dot(offset,offset)<170*170;
+    if(shaft.y<=0||mistRGB.w<=0||daylight.w<=0)return 0;
+    float3 axis=-sun,origin=camera.xzy-beam.xyz;
+    float h=dot(ray,axis),z=dot(origin,axis);
+    // Intersect the finite cylinder with the visible ray segment, including
+    // views parallel to the shaft and views from inside the medium.
+    float start=0,stop=end;
+    if(abs(h)<1e-5){
+        if(z<=0||z>=shaft.x)return 0;
+    }else{
+        float lo=-z/h,hi=(shaft.x-z)/h;
+        start=max(start,min(lo,hi));stop=min(stop,max(lo,hi));
+    }
+    float3 o=origin-axis*z,v=ray-axis*h;
+    float a=dot(v,v),b=dot(o,v),c=dot(o,o)-12*beam.w*beam.w;
+    if(a>1e-6){
+        float disc=b*b-a*c;
+        if(disc<=0)return 0;
+        float root=sqrt(disc);
+        start=max(start,(-b-root)/a);stop=min(stop,(-b+root)/a);
+    }else if(c>=0)return 0;
+    if(stop<=start)return 0;
     int steps=climate.w>=3?16:climate.w>=2?10:6;
     float stride=(stop-start)/steps,sum=0;
     [loop]for(int i=0;i<steps;i++){
         float3 d=ray*(start+(i+.5)*stride);
-        float3 p=beamProjection(d);
-        float f=1-p.z;
-        if(f<=0||f>=1)continue;
-        float2 q=p.xy*4/(.58+f);
-        float r2=dot(q,q);
-        if(r2>6)continue;
-        float vis=1;
-        if(shadows){
-            float angle=i*2.399963;
-            float2 tap=float2(cos(angle),sin(angle))*sqrt(frac(i*.618034));
-            float2 uv=p.xy*float2(.5,-.5)+.5+tap*(.003+.042*f);
-            vis=beamOccluder.SampleCmpLevelZero(shadowFilter,uv,p.z+.00016);
-        }
         float3 world=d+camera.xzy;
-        float2 flow=airDrift(world.xz);
-        float billow=noise((world.xz+world.y*.47-flow*.13)*2.5);
-        float gaps=noise(p.xy*12-flow*.078);
-        float density=(.24+1.10*billow)*(.26+.69*smoothstep(.17,.86,gaps));
-        float width=exp(-r2*2.6)+.26*exp(-r2*.48);
-        sum+=width*vis*density*smoothstep(0,.17,f)*(1-smoothstep(.43,.96,f));
+        float density=shaftDensity(world-beam.xyz,dot(world-beam.xyz,axis));
+        float billow=noise((world.xz+world.y*.47-airDrift(world.xz)*.13)*2.5);
+        sum+=density*exposureAt(d)*(.24+.76*billow);
     }
     return sum*stride/beam.w;
+}
+float3 shaftScattering(float optical,float3 ray){
+    float phase=.78+.74*pow(saturate(dot(ray,sun)),4);
+    float medium=saturate((fogLayer.x+fogLayer.y)*160);
+    return sunlight()*phase*mistRGB.w*(1-exp(-.28*shaft.y*medium*optical));
 }
 float4 airPS(Sky input):SV_Target{
     float2 pixel=input.clip.xy*clockAir.w;
@@ -137,8 +142,7 @@ float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
     float nearLight=saturate(sums.y/max(.001,sums.x));
     c+=scatter*.085*water.z*nearLight*(1-trans);
     float shafts=(1-exp(-sums.y*fogLayer.y*2.45))*(.095+phase*.63)*lerp(.05,1,clearance);
-    float beamAmount=beamTint.w*.102*sums.z;
-    c=c*exp(-beamAmount)+beamTint.rgb*float3(.77,1,.73)*beamAmount;
+    c+=shaftScattering(sums.z,ray);
     return c+shafts*mistRGB.w*sunlight()*.23*exp(-sums.x*fogLayer.y*.42);
 }
 float2 ringWave(float2 pos){
@@ -228,6 +232,11 @@ float4 composePS(Sky input):SV_Target{
     float2 texel=1/viewport.xy;
     float2 uv=input.clip.xy*texel;
     float3 c=sceneColour.Load(int3(p,0)).rgb;
+    if(viewport.z==9){
+        if(climate.w<=0)return float4(0,0,0,1);
+        float integratedLight=integrated.SampleLevel(frameFilter,uv,0).z;
+        return float4(displayRGB(shaftScattering(integratedLight,normalize(input.ray))),1);
+    }
     if(viewport.z>0||forwardAxis.w>0)return float4(c,1);
     float z=sceneZ.Load(int3(p,0));
     float3 ray=normalize(input.ray);
