@@ -9,17 +9,20 @@ function randomStream(seed){
 export function reedMaps(write){
   const rand=randomStream(1748);
   for(const seed of [false,true]){
-    const w=128,h=512,pixels=Buffer.alloc(w*h*3);
+    const w=128,h=512,pixels=Buffer.alloc(w*h*3),rough=Buffer.alloc(w*h);
     for(let i=0;i<w*h;i++){
       const x=i%w,y=Math.floor(i/w),u=x/w,v=y/h;
       const hair=sin(2.3*x+.33*sin(y*.034))*.17+.06*cos(x*4.7)+.04*sin(y*.22+x);
       const veins=.78+hair+.14*rand()+.27*Math.exp(-abs(x-64)*.32);
+      // Longitudinal fibres, with a smoother keel and rougher dry tip.
+      rough[i]=Math.round(255*(.73+.07*(1-v)+.064*sin(u*47+v*3)-.21*hair-.09*Math.exp(-abs(x-64)*.23)));
       const fleck=rand()**5+.42*rand()+.26*sin(x*.75+y*.81);
       const rgb=seed?[117,61,40].map(c=>c*(.46+.84*fleck)):
         [153+92*(1-v),143+44*(1-v),48+41*(1-v)].map(c=>c*veins*(1-.56*v*v));
       for(let k=0;k<3;k++)pixels[3*i+k]=Math.max(0,Math.min(255,Math.round(rgb[k])));
     }
     write(seed?'catkin.png':'blade.png',imagePNG(w,h,3,pixels));
+    if(!seed)write('blade-rough.png',imagePNG(w,h,1,rough));
   }
 }
 

@@ -42,6 +42,7 @@ SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
     o.normal=rotatePlacement(v.normal.xyz*2-1,t)/t.originScale.w;
     o.normal.y-=dot(o.normal.xz,tilt);
     o.albedo=v.color.rgb;
+    o.rest=v.position*t.originScale.w;
     o.uv=uv;
     return o;
 }

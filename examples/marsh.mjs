@@ -72,10 +72,13 @@ if(!scanned.length)materials[living]=materials.bark;
 write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(name===living)return 'newmtl '+name+'\nKd '+rgb.join(' ')+
     '\nPr 1\nmap_Kd mossBark-base.png\nnorm mossBark-normal.png\nmap_Pr mossBark-rough.png\nmap_AO mossBark-ao.png\ngr_canopy 1';
-  let text='newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr '+(['steel','pane','pad','timber','plank'].includes(name)?.49:.84);
+  const blade=name==='reedStalk'||name==='reedDry';
+  const roughness=blade?1:name==='catkin'?.97:['steel','pane','pad','timber','plank'].includes(name)?.49:.84;
+  let text='newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr '+roughness;
   if(['silverBark','bark','birch','timber','slab',...scanned].includes(name))text+='\nmap_Kd '+name+'.png\nnorm '+name+'-n.png';
   if(name==='rust'||name==='steel'||name==='oxide')text+='\nPm .69';
-  if(['reedStalk','reedDry'].includes(name))text+='\nmap_Kd blade.png\ngr_wind 1';
+  if(blade)text+='\nmap_Kd blade.png\nmap_Pr blade-rough.png\ngr_wind 1';
+  if(['catkin','twig','soil'].includes(name))text+='\ngr_porous 1';
   if(name==='catkin')text+='\nmap_Kd catkin.png\ngr_wind 1';
   if(name==='typha')text+='\ngr_wind 1';
   if(name==='birchScan')text+='\nmap_Kd birchScan.png\nnorm birchScan-n.png';

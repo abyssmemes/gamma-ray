@@ -7,7 +7,7 @@ cbuffer Surface : register(b1) {
     float4 factors; // roughness, metallic, ready, resident top mip
     float4 emission;
     float4 averageColour;
-    float4 response;
+    float4 response; // wind, canopy, porous, reserved
 };
 struct SurfacePixel {
     float4 clip:SV_Position;
@@ -15,6 +15,7 @@ struct SurfacePixel {
     float3 normal:TEXCOORD1;
     float3 albedo:COLOR;
     float2 uv:TEXCOORD2;
+    float3 rest:TEXCOORD3;
 };
 SurfacePixel mappedVS(Building v,float2 uv:TEXCOORD){
     SurfacePixel o;
@@ -22,6 +23,7 @@ SurfacePixel mappedVS(Building v,float2 uv:TEXCOORD){
     o.clip=project(o.delta);
     o.normal=v.normal.xyz*2-1;
     o.albedo=v.color.rgb;
+    o.rest=v.position;
     o.uv=uv;
     return o;
 }
@@ -53,10 +55,6 @@ float4 mappedPS(SurfacePixel p):SV_Target{
         if(emission.w>0)glow*=radianceMap.Sample(tiled,uv).rgb;
     }
     float3 albedo=p.albedo*base.rgb;
-    if(response.x>0){
-        float vein=noise((p.delta.xz+camera.xy)*97+p.delta.y*13);
-        albedo*=.78+.39*vein;
-    }
     bool cutout=factors.z>1.5;
     if(factors.z<0)discard;
     if(cutout)clip(base.a-.38);
@@ -66,10 +64,12 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float3 geometric=normalize(p.normal);
     float3 n=mappedNormal(geometric,p.delta,p.uv,packed.rg*2-1);
     bool thinSurface=cutout||response.x>0;
+    float3 eyeRay=p.delta;
+    if(viewport.w>0)eyeRay.y+=2*camera.z;
     // Horizon submits both sides. Orient opaque back faces as a unit, so a
     // flipped microfacet cannot light the underside of a rough surface.
     if(thinSurface){
-        if(dot(n,p.delta)>0)n=-n;
+        if(dot(n,eyeRay)>0)n=-n;
     }else if(dot(geometric,p.delta)>0){
         geometric=-geometric;
         n=-n;
@@ -78,9 +78,20 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     // Water darkens a draining surface without polishing away its roughness.
     float catchment=smoothstep(.24,.9,geometric.y);
     float moisture=climate.y*lerp(.28,1,catchment);
-    float film=thinSurface?0:moisture*catchment;
-    if(thinSurface)moisture=climate.y*saturate(n.y*.73+.28)*(cutout?.3:1);
-    float rough=lerp(dryRough,min(dryRough,.24),film);
+    float film=moisture*catchment;
+    if(thinSurface){
+        // Sample the undeformed plant, so streaks of water follow the blade.
+        // Very rough fibres (seed heads, woody twigs) retain a matte finish.
+        float2 grain=p.rest.xz*13+float2(p.rest.y*4,-p.rest.y*6);
+        float streak=noise(grain);
+        float retention=1-smoothstep(.77,.98,dryRough);
+        moisture=climate.y*(cutout?.3:1)*(.56+.44*abs(geometric.y));
+        film=cutout?0:climate.y*retention*smoothstep(.22,.79,streak);
+        if(response.x>0)albedo*=.85+.25*streak;
+    }
+    // Absorbent surfaces darken but do not develop a glossy water layer.
+    if(response.z>0)film=0;
+    float rough=lerp(dryRough,min(dryRough,thinSurface?.39:.24),film);
     int mode=int(viewport.z);
     if(mode==1)return float4(displayRGB(albedo),1);
     if(mode==2)return float4(n*.5+.5,1);
@@ -92,7 +103,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
         lerp(float3(.16,.93,.58),float3(.96,.21,.08),saturate(factors.w/5)),1);
     float visibleSun=focus.w>0?surfaceSun(p.delta,geometric):1;
     if(mode==8)return float4(visibleSun.xxx,1);
-    albedo*=1-.26*moisture*(1-metal);
+    albedo*=1-(.26*moisture+(thinSurface?.27*film:0))*(1-metal);
 
     float dist=length(p.delta);
     float3 v=-p.delta/dist,l=normalize(sun);
@@ -100,37 +111,42 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float access=skyAccess(p.delta);
     if(mode==9)return float4(saturate(shaftLight).xxx,1);
     if(thinSurface){
+        v=-normalize(eyeRay);
         float sunlit=visibleSun;
         float wrap=.26+.74*abs(dot(n,l));
-        float rim=pow(saturate(dot(-v,l)),4);
+        float back=pow(saturate(dot(-v,l)),4);
         float3 irradiance=float3(.47,.57,.73)*solar.w*lerp(.62,1,access)*(.85+.15*n.y)+
-            sunlight()*(wrap+.53*rim)*sunlit;
+            sunlight()*(wrap+.53*back)*sunlit;
+        float3 reflectedLight=0;
         if(!cutout){
-            // Thin blades transmit light at grazing angles. A damp cuticle
-            // catches the sky along the curled margin, with darker roots.
-            float glint=pow(saturate(dot(reflect(-v,n),normalize(float3(-.51,.57,.65)))),17);
-            float edge=pow(abs(2*frac(p.uv.x)-1),8);
-            float height=saturate(camera.z+p.delta.y);
-            irradiance*=float3(1.18,.98,.65)*(.36+.88*height);
-            albedo*=.66+.34*noise((p.delta.xz+camera.xy)*23);
-            float rimSpec=pow(saturate(dot(reflect(-v,n),-beamAxis.xyz)),18);
-            float transmissive=pow(saturate(1-dot(n,v)),3);
-            glow+=climate.y*(.41*glint+.12*edge*rim+.029*transmissive)*(.22+.78*sunlit)*height;
-            glow+=beamTint.rgb*shaftLight*(.31*rimSpec+.24*edge+.038)*height;
-            // Local UVs keep droplets attached to a bending blade.
-            if(climate.w>=2&&climate.y>.01&&dist<9){
-                float2 beadUV=p.uv*float2(1,39);
+            float height=saturate(p.rest.y);
+            irradiance*=float3(1.07,1,.83)*(.36+.86*height);
+            // Keep transmission tinted by the plant. The wet lobe responds
+            // only to visible light, with a narrower response on smooth films.
+            float3 r=reflect(-v,n);
+            float facing=saturate(dot(n,v));
+            float power=lerp(12,106,(1-rough)*(1-rough));
+            float3 fromSun=sunlight()*sunlit*pow(saturate(dot(r,l)),power);
+            float3 fromBeam=beamTint.rgb*shaftLight*pow(saturate(dot(r,-beamAxis.xyz)),power);
+            float3 fromSky=haze(r)*solar.w*access*smoothstep(.06,.64,r.y);
+            float fresnel=.035+.23*pow(1-facing,4);
+            reflectedLight=(fromSun+fromBeam+fromSky*.65)*film*height*
+                fresnel*smoothstep(0,.12,facing)*(1-.65*rough);
+            // Only resolved beads receive a separate, light-dependent sparkle.
+            if(climate.w>=2&&climate.y>.01&&response.z==0&&dist<9){
+                float2 beadUV=p.uv*float2(1,34);
                 float seed=random2(floor(beadUV));
                 float2 q=frac(beadUV)-float2(.12+.76*seed,.28+.42*seed);
                 float footprint=max(length(ddx(beadUV)),length(ddy(beadUV)));
-                float spread=.085+min(.26,footprint*.46);
-                float drop=exp(-dot(q,q)*2/(spread*spread))*(.085*.085)/(spread*spread);
-                float sparkle=saturate(.28+sunlit*.41+shaftLight*.55);
-                glow+=drop*step(.69,seed)*sparkle*climate.y*float3(.84,.91,1)*height*(1-smoothstep(4,9,dist));
+                float radius2=.11*.11;
+                float area=radius2+.18*footprint*footprint;
+                float drop=exp(-dot(q,q)*2/area)*radius2/area;
+                float3 sparkle=sunlight()*sunlit*(.29+.76*back)+beamTint.rgb*shaftLight*.56+fromSky*.38;
+                reflectedLight+=drop*step(.67,seed)*sparkle*film*height*2.1*(1-smoothstep(4,9,dist));
             }
         }
         irradiance+=beamTint.rgb*shaftLight*(.24+.83*abs(dot(n,beamAxis.xyz)));
-        float3 thin=irradiance*albedo+glow;
+        float3 thin=irradiance*albedo+reflectedLight+glow;
         if(forwardAxis.w>0)thin=displayRGB(thin);
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
         return float4(thin,1);

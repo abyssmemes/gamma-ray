@@ -41,6 +41,18 @@ test('GRM2 shares one PBR chain across cells, preserves UV, linear light and rou
   assert.deepEqual([...data.subarray(0,16)],[0,0,0,250,255,255,255,50,128,128,0,10,128,128,255,90]);
   assert.deepEqual([...data.subarray(24)],[188,188,188,150,128,128,180,50,188,188,0,0]);
 });
+test('porosity is a material flag and does not allocate another texture plane',t=>{
+  const {pack,out,write}=setup(t);
+  write('wall.mtl','newmtl brick\ngr_porous 2');
+  assert.throws(pack,/0 or 1/);
+  write('wall.mtl','newmtl brick\ngr_porous 1');
+  assert.throws(pack,/requires a diffuse map/);
+  write('wall.mtl','newmtl brick\nmap_Kd base.png\ngr_porous 1\nmap_Pr r.png');
+  pack();
+  const b=readFileSync(out),pos=8+2*36+6*32+4;
+  assert.equal(b.readUInt32LE(pos+8),512|1|4);
+  assert.equal(b.length-pos-32,3*8);
+});
 test('bad UV, damaged PNG and inconsistent resolutions do not leave a partial GRM',t=>{
   const {pack,out,write,base,obj}=setup(t);
   const bad=Buffer.from(base);bad[bad.length-1]^=1;
