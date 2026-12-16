@@ -669,6 +669,23 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
     }
     return DefWindowProcW(wnd,msg,key,lp);
 }
+static void updateCaption(HWND wnd,Renderer& r,double fps){
+    wchar_t text[512];
+    static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8",L"Sky access",L"Wet / Film / Roughness"};
+    static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
+    const int minutes=int(r.weather.hour*60);
+    _snwprintf_s(text,_countof(text),_TRUNCATE,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   %02d:%02d %s   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
+        cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
+        conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
+        autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
+    static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
+    if(tour.enabled)_snwprintf_s(text,_countof(text),_TRUNCATE,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   Shift/X бег   Ctrl присесть   Tab мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
+        minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
+    wchar_t caption[640];
+    _snwprintf_s(caption,_countof(caption),_TRUNCATE,L"%u×%u  |  %.1f FPS  |  max %u  |  F6 %s%u  |  F11  |  %s",r.width,r.height,
+        fps,GammaFramePacer::maximum,adaptiveEffects?L"Auto ":L"Fixed ",r.effects.policy.level,text);
+    SetWindowTextW(wnd,caption);
+}
 static void inspect(Renderer& renderer){
     auto& s=renderer.stream;
     auto& scene=renderer.scene;
@@ -2326,6 +2343,10 @@ static int run(bool probe,bool airTest,bool film){
 #ifdef GAMMA_MARSH_DEMO
         if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
             verifyWalk();verifyPolicy();
+            cam.materialMode=Camera::wetMode;contactView=3;tour.fastFront=true;
+            updateCaption(wnd,r,144.);
+            check(GetWindowTextLengthW(wnd)>120,"interactive title missing");
+            cam.materialMode=0;contactView=0;tour.fastFront=false;
             for(int j=1;j<=24;j++)r.render(cam,j/60.f);
             check(r.effects.samples>0,"no asynchronous GPU samples");
             D3D11_TEXTURE2D_DESC surface{};
@@ -2371,21 +2392,8 @@ static int run(bool probe,bool airTest,bool film){
         if(!frames)title=presented;
         ++frames;
         if(presented-title>std::chrono::milliseconds(500)){
-            wchar_t text[256];
-            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8",L"Sky access",L"Wet / Film / Roughness"};
-            static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
-            const int minutes=int(r.weather.hour*60);
-            swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   %02d:%02d %s   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
-                cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
-                conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
-                autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
-            static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   Shift/X бег   Ctrl присесть   Tab мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
-                minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
-            wchar_t caption[384];
-            swprintf_s(caption,L"%u×%u  |  %.1f FPS  |  max %u  |  F6 %s%u  |  F11  |  %s",r.width,r.height,
-                (frames-1)/std::chrono::duration<double>(presented-title).count(),GammaFramePacer::maximum,adaptiveEffects?L"Auto ":L"Fixed ",r.effects.policy.level,text);
-            SetWindowTextW(wnd,caption);title=presented;frames=1;
+            updateCaption(wnd,r,(frames-1)/std::chrono::duration<double>(presented-title).count());
+            title=presented;frames=1;
         }
     }
 }
