@@ -5,14 +5,14 @@
 // Stable settings indices shared by the pause screen, config and headless tests.
 namespace GammaVideo {
 enum Option { Resolution,Fullscreen,Limit,Vsync,Dynamic,Effects,Reflections,Clouds,
-              Shadows,Contacts,Taa,Autofocus,Volume,Count };
+              Shadows,Contacts,Taa,Autofocus,Volume,MultipleScatter,Count };
 inline constexpr unsigned heights[]={720,810,900,1080,1440};
 inline constexpr unsigned caps[]={30,60,75,90,100,120,144};
-inline constexpr int maxima[]={4,1,6,1,1,3,2,1,1,1,1,1,10};
+inline constexpr int maxima[]={4,1,6,1,1,3,2,1,1,1,1,1,10,1};
 inline constexpr const wchar_t* keys[]={L"Resolution",L"Fullscreen",L"Limit",L"Vsync",L"Dynamic",
-    L"Effects",L"Reflections",L"Clouds",L"Shadows",L"Contacts",L"TAA",L"Autofocus",L"Volume"};
+    L"Effects",L"Reflections",L"Clouds",L"Shadows",L"Contacts",L"TAA",L"Autofocus",L"Volume",L"MultipleScatter"};
 struct Settings {
-    int v[Count]={3,0,6,1,0,1,2,1,1,1,1,1,7};
+    int v[Count]={3,0,6,1,0,1,2,1,1,1,1,1,7,1};
     void set(int key,int value){
         if(key>=0&&key<Count&&value>=0&&value<=maxima[key])v[key]=value;
     }
@@ -27,7 +27,7 @@ struct Settings {
     }
     void maximum(){
         v[Effects]=1;v[Dynamic]=0;v[Reflections]=2;
-        v[Clouds]=v[Shadows]=v[Contacts]=v[Taa]=v[Autofocus]=1;
+        v[Clouds]=v[Shadows]=v[Contacts]=v[Taa]=v[Autofocus]=v[MultipleScatter]=1;
     }
 };
 

@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdio>
 #include "GammaVideo.h"
+#include "GammaScattering.h"
 #include "GammaWaterTrail.h"
 #include "GammaPause.inl"
 int main(int argc,char** argv){
@@ -20,6 +21,8 @@ int main(int argc,char** argv){
   int saved=m.draft.v[i];m.draft.set(i,-2);m.draft.set(i,maxima[i]+1);assert(m.draft.v[i]==saved);
   for(int k=0;k<=maxima[i];k++){m.draft.set(i,k);assert(!m.value(i).empty());}
  }
+ m.pointer(1168,531,true,false);assert(!m.draft.v[MultipleScatter]);
+ m.pointer(122,642,true,false);assert(m.draft.v[MultipleScatter]);
  m.key(VK_ESCAPE);assert(m.page==Menu::Pause&&!m.commit);
  m.key(VK_RETURN);
  assert(m.page==Menu::Options&&m.draft.v[Volume]==7);
@@ -83,5 +86,35 @@ int main(int argc,char** argv){
  }
  assert(Gait::dust(Gait::Landing,.7f,0,0)==0&&Gait::dust(Gait::Stride,0,1,0)==0);
  assert(Gait::dust(Gait::Landing,0,0,0)>Gait::dust(Gait::Stride,0,0,0));
+ using namespace GammaAtmosphere;
+ Table lut;
+ double maxError=0,remaining=0,tableError=0;
+ for(double angle:{.04,.18,.47,.95,1.})for(double tau:{0.,.02,.15,.7,1.,2.,4.,8.}){
+    auto flux=solve(tau,angle);
+    assert(std::abs(flux.total()-1)<1e-12);
+    assert(std::abs(flux.direct-std::exp(-tau/angle))<1e-12);
+    auto full=solve<96,24>(tau,angle,.90,48);
+    assert(std::abs(full.total()-1)<1e-12);
+    assert(flux.up>=0&&flux.down>=0);
+    assert(!tau?flux.up+flux.down==0:flux.up+flux.down>0);
+    auto black=solve(tau,angle,0);
+    assert(black.single==0&&black.up==0&&black.down==0);
+    auto first=solve(tau,angle,.90,1);
+    assert(first.up==0&&first.down==0);
+    maxError=std::max({maxError,std::abs(flux.up-full.up),std::abs(flux.down-full.down)});
+    remaining=std::max(remaining,flux.remaining);
+    double x=std::sqrt(tau/8)*(Table::width-1),y=angle*(Table::height-1);
+    int i=std::min(int(x),int(Table::width)-2),j=std::min(int(y),int(Table::height)-2);
+    double up=0,down=0;
+    for(int a=0;a<2;a++)for(int b=0;b<2;b++){
+        const auto& entry=lut.values[j+b][i+a];
+        double weight=(a?x-i:1-x+i)*(b?y-j:1-y+j);
+        up+=entry.up*weight;down+=entry.down*weight;
+    }
+    tableError=std::max({tableError,std::abs(up-full.up),std::abs(down-full.down)});
+ }
+ printf("Slab max absolute flux error %.7f, max residual %.7f\n",maxError,remaining);
+ printf("Bilinear LUT max absolute error %.7f\n",tableError);
+ assert(maxError<.015&&tableError<.02&&remaining<.007);
  puts("Menu, rollback, GPU timing, gait and water contact policy OK");
 }

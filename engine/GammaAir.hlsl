@@ -179,6 +179,18 @@ float4 localMedia(float3 ray,float end,bool directOnly){
     }
     return float4(result.rgb*((1-exp(-result.w))/max(.0001,result.w)),result.w);
 }
+// Tabulated higher orders only. The ray march already includes direct
+// attenuation and first-order scattering. No second extinction term.
+Texture2D<float2> scatterFlux:register(t43);
+float3 diffuseOrders(float tau,float3 ray,float sky){
+    [branch]if(scattering.x==0||tau<=.0001||viewport.z==9)return 0;
+    float elevation=saturate(abs(sun.y));
+    float2 index=float2(sqrt(saturate(tau*.125)),elevation);
+    float2 uv=(index*float2(63,15)+.5)/float2(64,16);
+    float2 flux=scatterFlux.SampleLevel(frameFilter,uv,0);
+    float indirect=lerp(flux.x,flux.y,.5+.5*ray.y);
+    return sunlight()*(elevation*.31830989*indirect*saturate(sky))*lerp(1,mistRGB.rgb,.35);
+}
 float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
     if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
     bool directOnly=viewport.z==9;
@@ -289,6 +301,7 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
             prev=next;
         }
     }
+    light+=diffuseOrders(optical,ray,cloudNear*lerp(.18,1.,litFraction));
     // Small lights have their own bounded intervals. Sampling them on the
     // far terrain grid would miss the lamp when a ray ends at the horizon.
     [loop]for(int lamp=0;lamp<(directOnly?0:int(cycle.z));lamp++){
@@ -506,6 +519,8 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
         through*=trans;
     }
     float tail=(distance-span)*fogLayer.x;
+    if(scattering.x>0)
+        light+=diffuseOrders(-log(max(through,.0001))+tail,r,cloudTransmission(origin+r*(span*.5)));
     return light+through*lerp(tint*.55,colour,exp(-tail));
 }
 // Fade before the filter footprint runs off the cached image. A clamped

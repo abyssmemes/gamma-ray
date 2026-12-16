@@ -38,7 +38,7 @@ struct WeatherProfile {
 };
 static int weatherChoice=0;
 static bool airBurst=false,autoExposure=false,showMist=true,showMirror=true;
-static bool hybridReflection=true,walkAutoFocus=false;
+static bool hybridReflection=true,walkAutoFocus=false,multipleScattering=true;
 static bool useTAA=true,showPlantMotion=false;
 static UINT historyRevision=0;
 static int contactView=0; // lit, previous filter, visibility, bounced light
@@ -96,7 +96,21 @@ struct Weather:WeatherProfile {
         Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation,broadLight,broadEye;
         Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms],reflectionControl;
         GammaContact::Stamp footsteps[GammaContact::Trail::capacity];
-        Row cubeCentre[8],cubeHalf[8];} data{};
+        Row cubeCentre[8],cubeHalf[8],scattering;} data{};
+    ComPtr<ID3D11ShaderResourceView> scatteringTable;
+    void initScattering(ID3D11Device* dev){
+        using Table=GammaAtmosphere::Table;
+        static const Table table;
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=Table::width;d.Height=Table::height;
+        d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R32G32_FLOAT;d.Usage=D3D11_USAGE_IMMUTABLE;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA src{table.values,sizeof(table.values[0]),0};
+        ComPtr<ID3D11Texture2D> lut;
+        dx(dev->CreateTexture2D(&d,&src,&lut));
+        dx(dev->CreateShaderResourceView(lut.Get(),nullptr,&scatteringTable));
+    }
     ComPtr<ID3D11ShaderResourceView> reflectionBoxes;
     static constexpr UINT cubeBytes=6*4*(1024+256+64+16+4+1);
     void readCubes(ID3D11Device* dev,ID3D11DeviceContext* ctx,const wchar_t* scene,UINT hash){
@@ -270,7 +284,7 @@ struct Weather:WeatherProfile {
         owner.cancel();
     }
     ~Weather(){
-        lut.Reset();reflectionBoxes.Reset();lightBuffer.Reset();
+        scatteringTable.Reset();lut.Reset();reflectionBoxes.Reset();lightBuffer.Reset();
         clouds={};wetRead.Reset();wetWrite.Reset();
         resolved.Reset();historyRead.Reset();history.Reset();priorAir.Reset();priorAirRead.Reset();airScale=0;priorSurface.Reset();priorSurfaceRead.Reset();
         previousContact.Reset();previousContactRead.Reset();
@@ -458,8 +472,9 @@ struct Weather:WeatherProfile {
         // Full-res RGBA16F scene, R11G11B10F composite. Half-res fog,
         // reflection (coverage in alpha) and reflected depth.
         const GammaMemory::Amount bytes{0,width*height*(8+4)+(width/2)*(height/2)*(8+8+4)+
-            512*512*4+capacity*32+grassBytes+wetBytes+rippleBytes+sizeof(GammaLighting::Grid)+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)+sizeof(Row)};
+            512*512*4+capacity*32+grassBytes+wetBytes+rippleBytes+sizeof(GammaAtmosphere::Table)+sizeof(GammaLighting::Grid)+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)+sizeof(Row)};
         check(owner.ensure(bytes),"weather budget");
+        initScattering(dev);
         auto colour=[&](DXGI_FORMAT fmt,UINT w,UINT h,ID3D11RenderTargetView** rt,ID3D11ShaderResourceView** srv){
             d.Width=w;d.Height=h;d.Format=fmt;
             d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
@@ -589,6 +604,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetConstantBuffers(3,1,constants.GetAddressOf());
         ctx->CSSetConstantBuffers(3,1,constants.GetAddressOf());
         ctx->PSSetShaderResources(42,1,reflectionBoxes.GetAddressOf());
+        ctx->PSSetShaderResources(43,1,scatteringTable.GetAddressOf());
         ctx->PSSetConstantBuffers(7,1,lightBuffer.GetAddressOf());
         ctx->CSSetConstantBuffers(7,1,lightBuffer.GetAddressOf());
     }
@@ -729,6 +745,7 @@ struct Weather:WeatherProfile {
         twilight*=std::clamp(values[Intensity]/84.f,0.f,1.5f);
         data.reflectionControl={showMirror&&hybridReflection&&data.climate.w>=3?1.f:0.f,
             float(compareDusk),twilight,twilight*smooth(altitude/.065f)};
+        data.scattering={multipleScattering&&data.climate.w>=2?1.f:0.f,0,0,0};
         data.simulation.z=float(lutSize);data.simulation.w=lutStrength;
         const Vec foot=feet?*feet:Vec{v.camX,v.alt-1.78f,v.camZ};
         float ground=0;
