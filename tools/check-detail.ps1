@@ -9,7 +9,7 @@ $envScript=Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
 
 Push-Location $root
 try{
-    node tools/horizon-shaders.mjs "$build/GammaHorizon.inc"
+    node tools/horizon-shaders.mjs "$build/GammaHorizon.inc" "$build/GammaBridge.inc"
     if($LASTEXITCODE){throw 'Shader preparation failed'}
 }finally{Pop-Location}
 Push-Location $build

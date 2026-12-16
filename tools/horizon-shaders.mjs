@@ -1,16 +1,25 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
+export function materialShader(name){
+  const source=readFileSync('engine/'+name+'.hlsl','utf8');
+  return source.replace('#include "GammaMaterialFilter.hlsl"',()=>
+    readFileSync('engine/GammaMaterialFilter.hlsl','utf8'));
+}
 export function horizonShaders(){
   // Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
   return Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances','GammaRipples','GammaAir','GammaRelight','GammaParticles','GammaClouds'].map(name=>{
-    const source=readFileSync('engine/'+name+'.hlsl','utf8');
+    const source=materialShader(name);
     // Keep each literal below MSVC's limit and avoid concatenating the
     // entire shader library into a single compiler string token.
     const text='\n#line 1 "'+name+'.hlsl"\n'+source.replaceAll('\r\n','\n')+'\n';
     return text.match(/[\s\S]{1,4096}/gu).map(chunk=>'R"gr('+chunk+')gr",\n').join('');
   }).join(''));
 }
+export function bridgeShaders(){
+  return Buffer.from('R"gr(\n'+materialShader('GammaBridge')+'\n)gr"\n');
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   writeFileSync(process.argv[2],horizonShaders());
+  if(process.argv[3])writeFileSync(process.argv[3],bridgeShaders());
 }

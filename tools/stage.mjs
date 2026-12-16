@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {horizonShaders} from './horizon-shaders.mjs';
+import {horizonShaders,bridgeShaders} from './horizon-shaders.mjs';
 import {patchPhysics} from './patch-physics.mjs';
 
 process.chdir(fileURLToPath(new URL('..',import.meta.url)));
@@ -485,7 +485,7 @@ patch('../Layers/xrRenderDX10/dx10Texture.cpp',[
     'if(!strncmp(fname,"jupiter\\\\lmap#",13)&&FS.exist(fn,"$game_levels$",fname,".dds"))goto _DDS;\n    '+s]
 ]);
 put(r4+'GammaPortals.inl',readFileSync('engine/GammaPortals.inl'));
-put(r4+'GammaBridge.inc',Buffer.from('R"gr(\n'+readFileSync('engine/GammaBridge.hlsl','utf8')+'\n)gr"\n'));
+put(r4+'GammaBridge.inc',bridgeShaders());
 patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../../xrEngine/IGame_Level.h"\n#include "GammaDraw.inl"'],
   [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']

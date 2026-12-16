@@ -19,23 +19,31 @@ float noise(float2 p){
     return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),
                 lerp(hash(i+float2(0,1)),hash(i+1),f.x),f.y);
 }
+#include "GammaMaterialFilter.hlsl"
 struct Targets {float4 pos:SV_Target0;float4 albedo:SV_Target1;};
 Targets PS(V v){
     float2 xz=v.world.xz-float2(255.703,549);
     float x=dot(xz,float2(-.96,.28)),s=dot(xz,float2(-.28,-.96));
     float2 uv=abs(v.n.y)>.8?float2(x,s):float2(abs(v.n.x)>.6?s:x,v.world.y);
-    float weather=noise(uv*1.55)*.52+noise(uv*6.2)*.31+noise(uv*27)*.17;
-    float grit=hash(floor(uv*95));
+    float2 span=fwidth(uv);
+    float resolution=max(span.x,span.y);
+    float grit=.5;
+    [branch]if(resolution*95<1)grit=lerp(hash(floor(uv*95)),.5,smoothstep(.18,1,resolution*95));
+    float weather=.5;
+    [branch]if(v.mat<6)weather=terrainBand(uv,1.55,resolution,0)*.52+
+        terrainBand(uv,6.2,resolution,0)*.31+terrainBand(uv,27,resolution,0)*.17;
     float3 base=float3(.45,.44,.39);
     if(v.mat==0){
         base=float3(.24,.245,.23);
         float lane=abs(x);
-        bool paint=(abs(lane-3.59)<.055)||(lane<.064&&frac(s*.25)<.45);
-        if(paint && v.n.y>.9)base=lerp(base,float3(.85,.79,.57),smoothstep(.3,.57,weather+.18*grit));
+        float width=fwidth(x);
+        float stripe=stripeCoverage(lane-3.59,.055,width);
+        float dash=stripeCoverage(x,.064,width)*dashCoverage(s*.25,.45,fwidth(s)*.25);
+        if(v.n.y>.9)base=lerp(base,float3(.85,.79,.57),max(stripe,dash)*smoothstep(.3,.57,weather+.18*grit));
         base*=1-.21*smoothstep(3.25,4,lane);
     }else if(v.mat==1){
-        base*=.76+.24*smoothstep(0,.013,abs(frac(uv.x*.46)-.5));
-        if(abs(v.n.y)<.2)base*=.68+.32*noise(uv*float2(12,.55));
+        base*=1-.24*dashCoverage(uv.x*.46-.4935,.013,span.x*.46);
+        if(abs(v.n.y)<.2)base*=.68+.32*terrainBand(uv*float2(12,.55),1,max(span.x*12,span.y*.55),0);
     }else if(v.mat==2 || v.mat==4){
         base=lerp(float3(.16,.22,.2),float3(.49,.225,.096),smoothstep(.31,.65,weather));
     }else if(v.mat==3)base=float3(.93,.59,.14);
@@ -43,9 +51,10 @@ Targets PS(V v){
     if(v.mat>=6){
         float2 uvLand=v.world.xz;
         float footprint=max(length(ddx(uvLand)),length(ddy(uvLand)));
-        float flecks=lerp(noise(uvLand*25.5),.5,smoothstep(.012,.075,footprint));
+        float flecks=terrainBand(uvLand,25.5,footprint,0);
         float sand=lerp(grit,.5,smoothstep(.003,.027,footprint));
-        float marbling=noise(uvLand*.29)*.55+noise(uvLand*1.8)*.30+noise(uvLand*7)*.15;
+        float marbling=terrainBand(uvLand,.29,footprint,0)*.55+
+            terrainBand(uvLand,1.8,footprint,0)*.30+terrainBand(uvLand,7,footprint,0)*.15;
         float wet=smoothstep(.0,1.0,(v.mat==8?.52:v.weights.x)+(marbling-.5)*.75);
         float3 needles=float3(.34,.282,.17);
         float3 moss=float3(.268,.296,.178);
@@ -64,12 +73,13 @@ Targets PS(V v){
             float approach=smoothstep(427,450,station)*(1-smoothstep(882,910,station));
             float lane=abs(v.weights.x)*lerp(1.94,1,approach);
             float edge=lane+.64*(marbling-.5)+.12*(flecks-.5);
-            float stripe=1-smoothstep(.04,.095,abs(lane-2.64));
-            float dash=(1-smoothstep(.035,.085,lane))*step(.55,frac(uvLand.y*.115));
+            float width=max(.055,fwidth(v.weights.x)*lerp(1.94,1,approach));
+            float stripe=stripeCoverage(lane-2.64,.0675,width);
+            float dash=stripeCoverage(lane,.06,width)*dashCoverage(uvLand.y*.115-.55,.45,fwidth(uvLand.y)*.115);
             float paint=approach*max(dash,stripe)*smoothstep(.35,.77,marbling+.17*sand);
             float tyre=1-smoothstep(.12,.38,abs(abs(lane-1.36)-.82));
             float3 asphalt=float3(.237,.229,.207)*(.67+.56*marbling+.32*(sand-.5)+.21*(flecks-.5)-.07*tyre);
-            float patch=smoothstep(.51,.58,noise(uvLand*.52)+.21*(flecks-.5));
+            float patch=smoothstep(.51,.58,terrainBand(uvLand,.52,footprint,0)+.21*(flecks-.5));
             asphalt=lerp(asphalt,gravel,.35*patch);
             asphalt=lerp(asphalt,float3(.75,.69,.52),paint);
             asphalt=lerp(gravel,asphalt,.25+.75*approach);

@@ -584,13 +584,7 @@ float4 surfaceData(float3 rgb,float3 n,float3 delta,float3 ambient,float3 albedo
     uint bits=reflectance.r|(reflectance.g<<5)|(reflectance.b<<10);
     return float4(rgb,f16tof32(0x400u+bits));
 }
-// Blend unresolved procedural bands to their mean. Avoid evaluating
-// their lattice hashes altogether once the band is subpixel.
-float terrainBand(float2 xz,float frequency,float footprint,float fade){
-    float blend=max(fade,smoothstep(.23,.85,frequency*footprint));
-    [branch]if(blend>=1)return .5;
-    return lerp(noise(xz*frequency),.5,blend);
-}
+#include "GammaMaterialFilter.hlsl"
 float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     float3 n=normalize(p.normal);
@@ -606,7 +600,7 @@ float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
         return float4(0,0,0,1);
     float slope=1-saturate(n.y);
     float broad=noise(xz*.008);
-    float rough=noise(xz*.071);
+    float rough=terrainBand(xz,.071,footprint,0);
     float detail=terrainBand(xz,.62,footprint,smoothstep(80,470,distanceM));
     float micro=terrainBand(xz,6.8,footprint,smoothstep(6,46,distanceM));
     float field=saturate(.58*broad+.32*rough+.3*detail-.11);

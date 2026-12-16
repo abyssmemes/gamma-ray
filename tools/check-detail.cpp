@@ -156,6 +156,44 @@ static void coverage(ID3D11Device* dev,ID3D11DeviceContext* ctx){
     }
     ctx->Unmap(read.Get(),0);
     puts("DX11: all 63 masks, 4032 pixels exactly once, exact coverage");
+    // Reuse the tiny target to exercise the actual R4 material function.
+    code=
+#include "GammaBridge.inc"
+    ;
+    code+=R"(
+        float2 bridgeTestPS(float4 position:SV_Position):SV_Target{
+            V sample=(V)0;
+            sample.n=float3(0,1,0);
+            sample.mat=3;
+            float2 coord=position.xy*(position.y<4?.0005:1.);
+            sample.world=float3(coord.x,0,coord.y);
+            float first=PS(sample).albedo.x;
+            sample.world.x+=.011;
+            float second=PS(sample).albedo.x;
+            return float2(abs(first-second),dashCoverage(position.x*.37,.45,4));
+        }
+    )";
+    auto bridge=compile("bridgeTestPS","ps_5_0");
+    ComPtr<ID3D11PixelShader> road;
+    dx(dev->CreatePixelShader(bridge->GetBufferPointer(),bridge->GetBufferSize(),nullptr,&road));
+    ctx->PSSetShader(road.Get(),nullptr,0);
+    ctx->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+    ctx->OMSetRenderTargets(1,out.GetAddressOf(),nullptr);
+    ctx->Draw(3,0);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    ctx->CopyResource(read.Get(),texture.Get());
+    dx(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&result));
+    double nearDelta=0,farDelta=0;
+    for(UINT y=0;y<8;y++){
+        auto row=reinterpret_cast<const float*>(static_cast<const char*>(result.pData)+y*result.RowPitch);
+        for(UINT x=0;x<d.Width;x++){
+            assert(std::abs(row[2*x+1]-.45f)<.00001f);
+            (y<4?nearDelta:farDelta)+=row[2*x];
+        }
+    }
+    ctx->Unmap(read.Get(),0);
+    assert(nearDelta>.01&&farDelta<.001);
+    printf("R4: mean red delta for 11 mm offset, near %.6f, far %.6f, dash coverage OK\n",
+        nearDelta/(4*d.Width),farDelta/(4*d.Width));
 }
 int main()try{
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;
