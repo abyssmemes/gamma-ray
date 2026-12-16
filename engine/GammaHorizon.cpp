@@ -228,6 +228,7 @@ struct Stream {
 #include "GammaProbes.inl"
 #include "GammaLampShadows.inl"
 #include "GammaGpuBudget.inl"
+#include "GammaHud.inl"
 struct Renderer {
     const UINT width,height;
     explicit Renderer(UINT rows):width(rows*16/9),height(rows){}
@@ -243,6 +244,10 @@ struct Renderer {
     const UINT hdrExtra=Weather::wetBytes+28*sizeof(Weather::Row)+CloudLayer::bytes+width*height*41+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     GpuBudget effects;
+    MarshHud hud;
+#ifdef GAMMA_MARSH_DEMO
+    bool captureHud=false;
+#endif
     Weather weather{budget};
     Probes probes{budget};
     LampShadows lamps{budget};
@@ -353,6 +358,11 @@ struct Renderer {
         forest->init(device.Get(),compile);
         weather.init(device.Get(),depth.Get(),target.Get(),compile);
         target=weather.raw;
+        if(window&&tour.enabled){
+            ps("hudPS",&hud.shader);
+            hud.status.init(device.Get(),460,height);
+            hud.keys.init(device.Get(),1120,height);
+        }
         if(withScene){
             budget.resize({40*1024*1024+(probes.file?Probes::cost.ram:0),
                 276*1024*1024+hdrExtra+(probes.file?Probes::cost.video:0)});
@@ -521,7 +531,11 @@ struct Renderer {
         context->Draw(3,0);
         weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0&&!weather.contactDebug(),cam.materialMode==9);
         scene.finishMovement();
+        if(swap&&tour.enabled)hud.draw(context.Get(),weather,skyVS.Get());
         effects.finish(context.Get());
+#ifdef GAMMA_MARSH_DEMO
+        if(captureHud){snapshot("walk-hud.bmp");captureHud=false;}
+#endif
         if(swap)dx(swap->Present(1,0));
     }
 
@@ -610,6 +624,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
     if(msg==WM_KEYDOWN&&!(lp&(1<<30))){
         if(key==VK_F11){mouseLook.release();toggleDisplay(wnd);mouseLook.capture(wnd);return 0;}
         if(key==VK_ESCAPE){DestroyWindow(wnd);return 0;}
+        if(tour.enabled&&key==VK_F1){MarshHud::mode=(MarshHud::mode+1)%3;return 0;}
         if(tour.enabled&&key==VK_TAB){
             mouseLook.freeCursor=!mouseLook.freeCursor;
             if(mouseLook.freeCursor)mouseLook.release();else mouseLook.capture(wnd);
@@ -2349,6 +2364,18 @@ static int run(bool probe,bool airTest,bool film){
             cam.materialMode=0;contactView=0;tour.fastFront=false;
             for(int j=1;j<=24;j++)r.render(cam,j/60.f);
             check(r.effects.samples>0,"no asynchronous GPU samples");
+            check(r.hud.shader&&r.hud.status.used>0&&r.hud.keys.used>0,"missing HUD");
+            SendMessageW(wnd,WM_KEYDOWN,'2',0);
+            SendMessageW(wnd,WM_KEYDOWN,'T',0);
+            for(int k=25;k<=100&&!r.hud.fps;k++)r.render(cam,k/60.f);
+            r.captureHud=GetEnvironmentVariableW(L"GAMMA_HUD_CAPTURE",nullptr,0)!=0;
+            r.render(cam,1.7f);
+            check(r.hud.lastChoice==2&&r.hud.lastClock==1,"HUD weather and clock");
+            check(r.hud.cpu>=0&&r.hud.cpu<=100&&r.hud.fps>0,"HUD counters");
+            for(unsigned i=1;i<=3;++i){
+                SendMessageW(wnd,WM_KEYDOWN,VK_F1,0);
+                check(MarshHud::mode==i%3,"HUD toggle");
+            }
             D3D11_TEXTURE2D_DESC surface{};
             r.color->GetDesc(&surface);
             check(surface.Width==r.width&&surface.Height==r.height,"swap size");
@@ -2375,7 +2402,7 @@ static int run(bool probe,bool airTest,bool film){
             if(msg.message==WM_QUIT)return 0;
             TranslateMessage(&msg);DispatchMessageW(&msg);
         }
-        if(IsIconic(wnd)||GetForegroundWindow()!=wnd){Sleep(50);last=title=Clock::now();frames=0;continue;}
+        if(IsIconic(wnd)||GetForegroundWindow()!=wnd){Sleep(50);last=title=Clock::now();frames=0;r.hud.reset();continue;}
         limiter.wait();
         const auto now=Clock::now();
         float dt=std::min(.05f,std::chrono::duration<float>(now-last).count());

@@ -434,6 +434,15 @@ float3 skyRadiance(float3 ray,float discVisibility){
     return color+solar.rgb*daylight.w*discVisibility*disc*(1-(optics.w>0?1:.84)*clouds)*(1-climate.z*climate.z);
 }
 float3 skyLight(float3 ray){return skyRadiance(ray,1);}
+// Native pixel coordinates keep the HUD sharp through TAA and lens blur.
+Texture2D<float4> hudStrip:register(t39);
+float4 hudPS(Sky i):SV_Target{
+    uint w,h;
+    hudStrip.GetDimensions(w,h);
+    int margin=int(22*max(.9,viewport.y/1080.)+.5);
+    int y=i.clip.y<viewport.y*.5?margin:int(viewport.y)-margin-int(h);
+    return hudStrip.Load(int3(int2(i.clip.xy)-int2(margin,y),0));
+}
 float4 skyPS(Sky i):SV_Target{
     if(viewport.z>=8)return float4(0,0,0,1);
     float3 rgb=skyLight(normalize(i.ray));
