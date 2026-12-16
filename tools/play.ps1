@@ -25,6 +25,7 @@ param(
     [switch]$GateSave,
     [switch]$GateResume,
     [switch]$GateReplay,
+    [switch]$StableTiming,
     [switch]$ThreadProbe,
     [ValidateRange(1,1000)][int]$LuaGcStep=40,
     [switch]$ResidentsCheck,
@@ -43,6 +44,7 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
+if($StableTiming -and !$GateReplay){throw '-StableTiming requires -GateReplay'}
 if($GateReplay){
     if($PrepareOnly -or $CreateShortcut -or $ThreadProbe){throw 'Run -GateReplay separately'}
     $GateResume=$true
@@ -214,6 +216,7 @@ if($WorldSave){$arguments+=' -gamma_world_save'}
 if($GateSave){$arguments+=' -gamma_gate_save'}
 if($GateResume){$arguments+=' -gamma_gate_resume'}
 if($GateReplay){$arguments+=' -gamma_replay_world'}
+if($StableTiming){$arguments+=' -gamma_stable_timing'}
 if($WorldResume){$arguments+=' -gamma_world_resume'}
 if($WorldReturn){$arguments+=' -gamma_world_return'}
 if($WorldReject){$arguments+=' -gamma_stale_save'}

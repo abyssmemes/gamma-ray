@@ -164,6 +164,19 @@ patch('../xrGame/alife_storage_manager.cpp',[
     '            xr_strcpy(m_save_name,save);\n            return;\n        }\n        xr_strcpy(g_last_saved_game,save_name);'],
   [/g_ScriptVars\.load\s*\(source\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaSave::read(source,gammaValid);']
 ]);
+// Replayed client construction and flock direction use independent streams.
+// Nested scopes restore their caller's sequence, including early returns.
+for(const [path,method,key,stream] of [
+  ['Level_network_spawn.cpp',/void CLevel::g_sv_Spawn\s*\(CSE_Abstract\* E\)\s*\{/,'E->ID',4],
+  ['ai/crow/ai_crow.cpp',/void CAI_Crow::shedule_Update\s*\(u32 DT\)\s*\{/,'ID()',5]
+]){
+  const up=path.startsWith('ai/')?'../../':'';
+  patch('../xrGame/'+path,[
+    [/#include "pch_script.h"/,s=>s+'\n#include "'+up+'GammaRegistry.h"\n#include "'+up+'../xrEngine/GammaReplayClock.h"'],
+    [method,s=>s+'\n    GammaReplayClock::Scope gammaStream(Device.dwFrame,'+stream+
+      ',GammaReplayClock::active()?GammaRegistry::identity('+key+'):0);']
+  ]);
+}
 patch('../xrGame/alife_update_manager.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
   [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
@@ -446,7 +459,30 @@ patch('Rain.cpp',['snd_Wind','snd_Ambient','snd_RainOnMask'].map(sound=>[
   new RegExp(sound+'\\.set_position\\s*\\([^;]+;\\s*'+sound+'\\.set_range\\s*\\([^;]+;'),
   calls=>'if ('+sound+'._feedback()) {\n                '+calls+'\n            }'
 ]));
+put('GammaReplayClock.h',readFileSync('engine/GammaReplayClock.h'));
+// QuickStep uses random_device directly, independently of both dRand and XR.
+// Keep the original shuffle in play. Seed the replay solver on its own thread.
+patch('../3rd party/ode/ode/src/quickstep.cpp',[
+  [/#include <algorithm>/,s=>s+'\n'+
+    'static thread_local bool gammaReplayStep=false;\n'+
+    'static thread_local std::minstd_rand gammaSolver;\n'+
+    'extern "C" __declspec(dllexport) void dGammaReplayStep(unsigned seed){\n'+
+    '    gammaSolver.seed(seed); gammaReplayStep=true;\n}'],
+  [/std::shuffle\(order, order \+ m, std::random_device\(\)\);/,s=>
+    'if(gammaReplayStep)std::shuffle(order,order+m,gammaSolver);\n            else '+s]
+]);
+patch('../xrPhysics/PHWorld.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaReplayClock.h"\n'+
+    'extern "C" __declspec(dllimport) void dGammaReplayStep(unsigned seed);'],
+  [/\+\+m_steps_num;/,s=>s+'\n    if(GammaReplayClock::active())dGammaReplayStep(GammaReplayClock::mix(45404u^unsigned(m_steps_num)));']
+]);
+patch('xrSheduler.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaReplayClock.h"'],
+  [/Device\.dwPrecacheFrame == 0 && CPU::QPC\(\) > cycles_limit/,s=>'!GammaReplayClock::active() && '+s]
+]);
 patch('device.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaReplayClock.h"'],
+  [/dwTimeGlobal\s*\+=\s*33;/,s=>s+'\n        if(GammaReplayClock::active())dwTimeContinual=dwTimeGlobal;'],
   [/void CRenderDevice::SecondaryThreadProc\(void\* context\)/,s=>'#include "GammaThreadTrace.inl"\n'+s],
   [/for \(u32 pit = 0; pit < device.seqParallel.size\(\); pit\+\+\)/,()=>
     'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().receive(unsigned(device.seqParallel.size()));\n'+
@@ -457,10 +493,13 @@ patch('device.cpp',[
   [/device.seqParallel.clear\(\);/,s=>
     'if(GammaThreadTrace::enabled()){auto& t=GammaThreadTrace::trace();t.parallelEnd=GammaThreadTrace::stamp();t.executed=pit;}\n        '+s],
   [/device.seqFrameMT.Process\(rp_Frame\);/,s=>s+'\n        if(GammaThreadTrace::enabled())GammaThreadTrace::trace().finish=GammaThreadTrace::stamp();'],
-  [/syncProcessFrame\.Set\(\);/,s=>'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().send();\n            '+s],
+  [/syncProcessFrame\.Set\(\);/,s=>'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().send();\n'+
+    '            if(GammaReplayClock::active())GammaReplayClock::phase(dwFrame,2);\n            '+s+
+    '\n            if(GammaReplayClock::active()){syncFrameDone.Wait();gammaWaited=true;GammaReplayClock::phase(dwFrame,3);}'],
   [/m_pRender->End\(\);/,s=>'extern void GammaCaptureSeam(); GammaCaptureSeam();\n    '+s],
   [/void CRenderDevice::on_idle\s*\(\)/,s=>'#include "GammaWorld.inl"\n\n'+s],
-  [/Device\.seqFrame\.Process\s*\(rp_Frame\);/,()=> 'Device.seqFrame.Process(GammaThreadTrace::enabled()?GammaThreadTrace::frame:rp_Frame);'],
+  [/Device\.seqFrame\.Process\s*\(rp_Frame\);/,()=>
+    'if(GammaReplayClock::active())GammaReplayClock::phase(dwFrame,1);\n    Device.seqFrame.Process(GammaThreadTrace::enabled()?GammaThreadTrace::frame:rp_Frame);'],
   [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s.replace('FrameMove();','if(GammaThreadTrace::enabled())GammaThreadTrace::trace().beginMove();\n    FrameMove();')+
     '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldStart=GammaThreadTrace::stamp();'+
     '\n    GammaWorld::onFrame(gammaSmoke);'+
@@ -469,13 +508,14 @@ patch('device.cpp',[
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>
     'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !strstr(Core.Params, "-gamma_smoke"))'],
   [/const u64 frameStartTime = TimerGlobal.GetElapsed_ms\(\);/,s=>s+
+    '\n    bool gammaWaited=false;'+
     '\n    static const bool gammaSmoke = strstr(Core.Params, "-gamma_smoke") != nullptr;\n'+
     '    static const bool gammaTrace = gammaSmoke || strstr(Core.Params, "-gamma_trace") != nullptr;\n'+
     '    if (gammaSmoke) b_is_Active = TRUE;\n'+
     '    extern void GammaBeginFrame();\n    if (gammaTrace) GammaBeginFrame();\n'+
     '    if (GammaThreadTrace::enabled()) GammaThreadTrace::trace().frameStart=GammaThreadTrace::stamp();'],
-  [/syncFrameDone\.Wait\(\);[^\r\n]*/,s=>
-    'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().wait=GammaThreadTrace::stamp();\n    '+s+'\n'+
+  [/syncFrameDone\.Wait\(\);\s*\/\/ wait until secondary thread[^\r\n]*/,s=>
+    'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().wait=GammaThreadTrace::stamp();\n    if(!gammaWaited)'+s+'\n'+
     '    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().done=GammaThreadTrace::stamp();\n'+
     '    if (gammaTrace) {\n'+
     '        extern void GammaEndFrame(unsigned,const char*,unsigned,int,bool);\n'+

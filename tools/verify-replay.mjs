@@ -72,8 +72,18 @@ export function verifySteps(route,world,gates,revision){
     [gates.end,gates.total,gates.crossed,gates.delivered,1,1]);
 }
 
-export function inspectReplay(save,log,worldText,routeText,mode){
+export function readTiming(log,expected){
+  const markers=[...log.matchAll(/Gamma replay: stable timing ([^\s]+)/g)];
+  if(!markers.length&&expected===undefined)return undefined;
+  assert.equal(markers.length,1,'Expected one replay timing marker');
+  assert.match(markers[0][1],/^[01]$/);
+  const stable=markers[0][1]==='1';
+  if(expected!==undefined)assert.equal(stable,expected,'Wrong replay timing policy');
+  return stable;
+}
+export function inspectReplay(save,log,worldText,routeText,mode,expectedTiming){
   const gates=verifyGates(save,log);
+  const stableTiming=readTiming(log,expectedTiming);
   assert(!log.includes('! Gamma replay:')&&log.includes('Gamma replay: xr seed 45401'),'Unseeded or invalid replay');
   const nav=log.match(/Gamma nav: workers (\d+) terminals (\d+) (\d+) search_us \d+ verified \d/);
   const requested=mode==='0-repeat'?'0':mode;
@@ -92,13 +102,13 @@ export function inspectReplay(save,log,worldText,routeText,mode){
   const crossings=[...log.matchAll(/Gamma access: cross (\d+) link \d+ tick (\d+) held \d+ waited (\d+) delivered (\d+)/g)];
   const actual=route.filter((r,i)=>r.crossed!==(route[i-1]?.crossed??0));
   assert.deepEqual(actual.map(r=>[r.crossed,r.tick,r.waited,r.task]),crossings.map(m=>m.slice(1).map(Number)));
-  return {mode,workers:+nav[1],terminals:nav.slice(2),revision,objects:world[0].objects,links:world[0].links,
+  return {mode,stableTiming,workers:+nav[1],terminals:nav.slice(2),revision,objects:world[0].objects,links:world[0].links,
     frames:world.length-1,steps:route.length,restored:sha(JSON.stringify(world[0])),
     route:sha(JSON.stringify(route)),native:sha(JSON.stringify(world)),world};
 }
 
 export function compareReplay(reference,current){
-  for(const field of ['terminals','revision','steps','frames','restored','route'])
+  for(const field of ['stableTiming','terminals','revision','steps','frames','restored','route'])
     assert.deepEqual(current[field],reference[field],'Replay differs in '+field+' for '+current.mode);
   const drift={};
   for(let i=1;i<reference.world.length;i++){
@@ -113,13 +123,15 @@ export function compareReplay(reference,current){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const [root,slot,...modes]=process.argv.slice(2);
+  const expectedTiming=['--stable','--normal'].includes(modes.at(-1))?modes.pop()==='--stable':undefined;
   assert(modes.length>=2);
   const save=readFileSync(join(root,'checkpoint.log'),'latin1');
   const summary={checkpoint:sha(readFileSync(slot)),seeds:{xr:45401,simulator:45402,spawn:45403},runs:[],matches:true};
   let reference;
   for(const mode of modes){
     const read=name=>readFileSync(join(root,mode,name),'latin1');
-    const result=inspectReplay(save,read('engine.log'),read('gamma-replay-world.csv'),read('gamma-replay-route.csv'),mode);
+    const result=inspectReplay(save,read('engine.log'),read('gamma-replay-world.csv'),read('gamma-replay-route.csv'),mode,expectedTiming);
+    if(result.stableTiming)summary.seeds.quickStepBase=45404;
     result.csv=read('gamma-replay-objects.csv');
     reference??=result;
     const drift=compareReplay(reference,result);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stateChecksum,verifySteps,compareReplay} from './verify-replay.mjs';
+import {stateChecksum,verifySteps,compareReplay,readTiming} from './verify-replay.mjs';
 
 const revision=4016913710;
 const gates={tick:10,waited:12,total:13,end:13,crossed:1,delivered:1};
@@ -22,6 +22,15 @@ test('Preserve stationary waits and allow several steps during one input frame',
 });
 const sample={mode:'0',world:world.map(w=>({...w,ownership:'06c354c5a7b1e0c5',positions:'c740989f91224a9b'})),
   terminals:['702133','667861'],revision,steps:4,frames:2,restored:'restore',route:'delivery'};
+test('Reject mixed timing policies, stale builds and duplicate markers',()=>{
+  const marker='* Gamma replay: stable timing ';
+  assert.equal(readTiming(''),undefined);
+  assert.equal(readTiming(marker+'0',false),false);
+  assert.equal(readTiming(marker+'1\r\n',true),true);
+  for(const bad of ['',marker+'0',marker+'11',marker+'1\n'+marker+'1'])
+    assert.throws(()=>readTiming(bad,true));
+  assert.throws(()=>compareReplay({...sample,stableTiming:true},{...sample,stableTiming:false}));
+});
 test('Locate the first misaligned native frame in each category',()=>{
   const other=structuredClone(sample);
   other.mode='auto';

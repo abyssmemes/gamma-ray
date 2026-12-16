@@ -58,6 +58,7 @@ struct Trace {
     }
     bool write(const CALifeObjectRegistry::OBJECT_REGISTRY& objects,const GammaAccess::Status* route){
         if(!route){
+            Msg("* Gamma replay: stable timing %u",unsigned(GammaReplayClock::active()));
             if(out)fclose(out);
             if(changes)fclose(changes);
             changes=fopen("gamma-replay-objects.csv","wb");
@@ -81,6 +82,8 @@ struct Trace {
                 return false;
             }
             auto* human=smart_cast<CSE_ALifeHumanStalker*>(obj);
+            if(frames==1&&human&&obj->m_bOnline)
+                Msg("* Gamma replay: human %016llx alive %u",id,unsigned(!!human->g_Alive()));
             records.push_back({id,owner,type(*obj->s_name),obj->m_tNodeID,obj->m_tGraphID,
                 human?u32(human->m_tNextGraphID):0,obj->o_Position,!!obj->m_bOnline,human!=nullptr,obj->ID==0});
         }
