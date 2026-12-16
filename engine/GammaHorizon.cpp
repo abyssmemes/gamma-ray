@@ -56,12 +56,12 @@ struct Camera {
     bool fly=false,debug=false,forest=true;
     static constexpr unsigned clayMode=11,probeMode=12;
     unsigned materialMode=0;
-    void move(float dt){
+    void move(float dt,float tourSpeed=0){
         auto down=[](int k){return (GetAsyncKeyState(k)&0x8000)?1.f:0.f;};
         yaw+=(down(VK_RIGHT)-down(VK_LEFT))*1.4f*dt;
         pitch=std::clamp(pitch+(down(VK_UP)-down(VK_DOWN))*dt,-1.48f,1.48f);
         const float a=down('W')-down('S'),b=down('D')-down('A');
-        const float speed=dt*(fly?(down(VK_SHIFT)?460.f:72.f):(down(VK_SHIFT)?11.f:3.8f));
+        const float speed=dt*(tourSpeed>0?tourSpeed:fly?(down(VK_SHIFT)?460.f:72.f):(down(VK_SHIFT)?11.f:3.8f));
         const float step=speed/std::max(1.f,std::sqrt(a*a+b*b));
         x=std::clamp(x+step*(a*std::sin(yaw)+b*std::cos(yaw)),-8190.,8190.);
         z=std::clamp(z+step*(a*std::cos(yaw)-b*std::sin(yaw)),-8190.,8190.);
@@ -201,6 +201,7 @@ struct Stream {
 #include "GammaTextures.inl"
 #include "GammaScene.inl"
 #include "GammaForest.inl"
+#include "GammaMarsh.inl"
 #include "GammaWeather.inl"
 #include "GammaProbes.inl"
 struct Renderer {
@@ -212,7 +213,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+15*sizeof(Weather::Row);
+    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+16*sizeof(Weather::Row);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
@@ -506,11 +507,16 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key==VK_ESCAPE){DestroyWindow(wnd);return 0;}
         if(key==VK_TAB)cam.debug=!cam.debug;
         if(key=='V')cam.forest=!cam.forest;
-        if(key>='0'&&key<='5')weatherChoice=int(key-'0');
+        if(key>='0'&&key<='5'){
+            if(tour.enabled)tour.choice=int(key-'0');
+            else weatherChoice=int(key-'0');
+        }
+        if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
+        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;}
         if(key=='B')airBurst=true;
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::probeMode+1);
-        if(key=='F')cam.fly=!cam.fly;
+        if(key=='F'&&!tour.enabled)cam.fly=!cam.fly;
     }
     static POINT drag{};
     if(msg==WM_LBUTTONDOWN){SetCapture(wnd);GetCursorPos(&drag);}
@@ -1069,6 +1075,68 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
         }
     }
 }
+static void inspectMarsh(Renderer& r){
+    auto& w=r.weather;
+    float t=0;
+    auto particles=[&](){
+        struct Particle {Vec p;float age;Vec velocity;float kind;};
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth=Weather::capacity*sizeof(Particle);d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Buffer> staging;
+        dx(r.device->CreateBuffer(&d,nullptr,&staging));
+        r.context->CopyResource(staging.Get(),w.particles.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        dx(r.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&m));
+        auto* data=static_cast<Particle*>(m.pData);
+        std::array<UINT,7> counts{};
+        for(UINT i=0;i<w.slots;i++)if(data[i].kind>=0&&data[i].kind<=6&&StaticScene::finite(data[i].p))
+            ++counts[int(data[i].kind)];
+        r.context->Unmap(staging.Get(),0);
+        return counts;
+    };
+    auto frame=[&](int mode,int clock,const char* path){
+        tour.choice=mode;tour.clock=clock;
+        for(int j=0;j<75;j++)tour.tick(t+=.05f);
+        r.render(cam,t);
+        r.snapshot(path,false);
+        check(w.data.marsh.x==1&&w.data.climate.w==3,"marsh profile");
+    };
+    check(MarshTour::inside(0,0)&&MarshTour::inside(-1.4,2)&&
+        !MarshTour::inside(0,2)&&!MarshTour::inside(-1.4,2.6),"shoreline");
+    frame(0,0,"walk-start.bmp");
+    frame(1,2,"walk-day.bmp");
+    const auto dry=particles();
+    check(dry[6]&&dry[2]&&!dry[0],"marsh swarm and falling leaves");
+    check(w.data.marsh.z>.5f&&w.data.rates.x<.01f,"insect activity");
+    frame(2,2,"walk-drizzle.bmp");
+    check(particles()[1]>500&&w.data.rates.y>.85f,"drizzle");
+    frame(3,2,"walk-rain.bmp");
+    const auto wet=particles();
+    check(wet[6]<dry[6]&&wet[0]>1000,"marsh rain suppresses insects");
+    check(w.data.rates.x>.8f&&w.data.marsh.z<.1f,"rain");
+    frame(4,2,"walk-fog.bmp");
+    check(w.data.fog.x>.004f,"fog");
+    frame(5,4,"walk-storm.bmp");
+    check(w.data.marsh.y>.5f&&w.data.rates.x>.99f,"storm");
+    frame(1,4,"walk-night.bmp");
+    check(w.data.marsh.y==0&&w.data.cycle.z==1&&w.data.skyScale.w>0,"night");
+    auto step=[&](double u,double v){
+        const double x=cam.x,z=cam.z;
+        cam.x=-74+u*std::cos(.14)+v*std::sin(.14);
+        cam.z=-780+v*std::cos(.14)-u*std::sin(.14);
+        tour.walk(cam,x,z);
+    };
+    step(-1.4,0);step(-1.4,2);
+    check(cam.y>1.82f,"jetty height");
+    cam.pitch=-.29f;
+    frame(0,1,"walk-jetty.bmp");
+    step(-1.4,0);step(0,-1);
+    cam.yaw+=3.14159265f;cam.pitch=-.12f;
+    frame(0,2,"walk-back.bmp");
+    step(0,-5.4);
+    cam.yaw-=3.14159265f;
+    frame(0,3,"walk-return.bmp");
+}
 static int run(bool probe,bool airTest,bool film){
     HWND wnd=nullptr;
     if(!probe){
@@ -1118,6 +1186,9 @@ static int run(bool probe,bool airTest,bool film){
         check(argc<=5,"expected optional GRH, GRM and GRW files");
         const wchar_t* terrain=nullptr;
         const wchar_t* objects=nullptr;
+        if(tour.enabled){
+            terrain=L"terrain/basin.grh";objects=L"scenes/marsh.grm";r.weather.path=L"environment.grw";
+        }
         for(int i=2;i<argc;++i){
             const wchar_t* ext=wcsrchr(args[i],L'.');
             if(ext&&!_wcsicmp(ext,L".grh")&&!terrain)terrain=args[i];
@@ -1134,11 +1205,13 @@ static int run(bool probe,bool airTest,bool film){
     catch(...){LocalFree(args);throw;}
     LocalFree(args);
     // Terrain is required for camera support. Only the probe waits for objects.
-    r.update(cam,true,!probe);
+    r.update(cam,true,!probe&&!tour.enabled);
     r.stream.support(cam);
+    if(tour.enabled&&probe){inspectMarsh(r);return 0;}
     if(film){filmTake(r,stationary,orbit);return 0;}
     if(airTest){inspectAir(r);return 0;}
     if(probe){inspect(r);return 0;}
+    if(tour.enabled)r.render(cam,0);
     ShowWindow(wnd,SW_SHOWNORMAL);
     using Clock=std::chrono::steady_clock;
     auto last=Clock::now(),start=last,title=last;
@@ -1150,13 +1223,16 @@ static int run(bool probe,bool airTest,bool film){
         }
         if(IsIconic(wnd)||GetForegroundWindow()!=wnd){Sleep(50);last=Clock::now();continue;}
         const auto now=Clock::now();
-        cam.move(std::min(.05f,std::chrono::duration<float>(now-last).count()));
+        double oldX=cam.x,oldZ=cam.z;
+        cam.move(std::min(.05f,std::chrono::duration<float>(now-last).count()),
+            tour.enabled?((GetAsyncKeyState(VK_SHIFT)&0x8000)?2.6f:1.43f):0.f);
+        if(tour.enabled)tour.walk(cam,oldX,oldZ);
         last=now;
         r.update(cam,false);
         // Stay inside the near grid even if a slow disk falls behind.
         cam.x=std::clamp(cam.x,r.stream.centerX-120.,r.stream.centerX+120.);
         cam.z=std::clamp(cam.z,r.stream.centerZ-120.,r.stream.centerZ+120.);
-        r.stream.support(cam);
+        if(!tour.enabled)r.stream.support(cam);
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
@@ -1167,6 +1243,8 @@ static int run(bool probe,bool airTest,bool film){
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   B ветер   R сброс   Esc выход",
+                minutes/60,minutes%60,MarshTour::names[tour.choice]);
             SetWindowTextW(wnd,text);title=now;
         }
     }
@@ -1181,3 +1259,17 @@ int GammaHorizonRun(bool probe,bool forest,bool airTest,bool film){
         return 31;
     }
 }
+#ifdef GAMMA_MARSH_DEMO
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
+    wchar_t path[32768];
+    DWORD n=GetModuleFileNameW(instance,path,32768);
+    if(!n||n>=32768||!wcsrchr(path,L'\\'))return 1;
+    *wcsrchr(path,L'\\')=0;
+    if(!SetCurrentDirectoryW(path))return 2;
+    const bool verify=wcscmp(args,L"--verify")==0;
+    GammaHorizon::tour.enabled=true;
+    int result=GammaHorizonRun(verify,true,false,false);
+    if(result&&!verify)MessageBoxW(nullptr,L"Проверьте файлы сцены и поддержку DirectX 11. Подробности в horizon-error.log.",L"Gamma-Ray / Топь",MB_ICONERROR);
+    return result;
+}
+#endif

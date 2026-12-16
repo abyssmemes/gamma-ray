@@ -11,6 +11,24 @@ float pick(uint id,float k){return random2(float2(id%257+(id/257)*.527,k+id/257)
 [numthreads(64,1,1)]
 void moveAir(uint id:SV_DispatchThreadID){
     uint slot=id%16;
+    // Small swarms over the channel. Reuse the existing airborne pool.
+    // Anchors are fixed in world space and survive camera turns.
+    if(marsh.x>0&&slot==15){
+        Speck insect=(Speck)0;
+        uint group=(id/16)%13;
+        insect.kind=-1;
+        float seed=pick(id,161);
+        if(seed<marsh.z*.22){
+            float3 centre=float3(-74+pick(group,28)*4.4-1.6,.38+pick(group,45)*.93,-779.1+pick(group,61)*5.6);
+            float t=camera.w*(2.9+seed*9)+pick(id,48)*64;
+            float3 flight=float3(sin(t*.53)+.26*cos(t*2.2),.48*sin(t*1.4),cos(t*.81)+.23*sin(t*2.76));
+            float2 drift=windAt(centre)*.095;
+            insect.p=centre+.32*flight+float3(drift.x,.12*sin(camera.w+group),drift.y);
+            insect.kind=6;
+        }
+        moving[id]=insect;
+        return;
+    }
     int kind=slot<8?0:slot<11?1:slot==11?2:slot<14?3:4;
     float intensity=kind==0?rates.x:kind==1?rates.y:kind==2?rates.z:kind==3?rates.w:climate.x;
     float seed=pick(id,91);
@@ -126,6 +144,11 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
         width=(.038+.036*seed)*(.29+.71*abs(cos(angle*1.7)));
         height=.057+.062*seed;
         alpha*=.94;
+    }else if(kind==6){
+        width=max(.005,z*.0018);height=width*.67;
+        float angle=seed*52+camera.w*6;
+        axis=float2(cos(angle),sin(angle));
+        alpha*=.84*(1-smoothstep(5,9,z))*(.78+.22*sin(camera.w*39+seed*91));
     }else if(kind==5){
         width=.025+s.age*.43;height=.018;
         alpha*=.6*saturate(1-s.age/.13);
@@ -153,6 +176,10 @@ float4 speckPS(AirPixel p):SV_Target{
     if(kind<2||kind==5){
         a*=saturate(1-abs(q.x))*saturate(1-q.y*q.y);
         colour=linearRGB(mistRGB.rgb)+.18+sunlight()*.3*light;
+    }else if(kind==6){
+        float body=saturate(1-dot(q,q));
+        a*=body;
+        colour=float3(.016,.012,.007)+sunlight()*light*(.045+back*.82);
     }else if(kind==2){
         float vein=abs(q.x+.13*sin(q.y*3));
         clip(1-q.y*q.y-vein*(1.25+.21*sin(15*q.y)));

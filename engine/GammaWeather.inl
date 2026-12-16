@@ -42,7 +42,7 @@ struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
-        Row skyScale,cycle,lampPos[4],lampRGB[4];} data{};
+        Row skyScale,cycle,lampPos[4],lampRGB[4],marsh;} data{};
     bool dayDemo=false,lanternDemo=false;
     float hour=0;
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
@@ -110,14 +110,21 @@ struct Weather:WeatherProfile {
         auto f=[&](int i){return values[i]*.01f;};
         auto ramp=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
         const float preview=std::clamp((time-6.f)/7.958333f,0.f,1.f);
-        const bool dynamic=lanternDemo||dayDemo||values[DayMinutes]>0;
-        const float elapsed=dayDemo?16.f*preview:dynamic?time*.4f/values[DayMinutes]:0.f;
+        const bool dynamic=tour.enabled||lanternDemo||dayDemo||values[DayMinutes]>0;
+        const float elapsed=dayDemo?16.f*preview:values[DayMinutes]>0?time*.4f/values[DayMinutes]:0.f;
         hour=lanternDemo?16.7f+3.2f*preview:std::fmod(values[StartHour]+elapsed,24.f);
+        if(tour.enabled){
+            tour.tick(time);
+            hour=tour.hour;
+        }
         const float period=float(values[FrontSeconds]);
         float phase=dayDemo?preview:period>0?std::fmod(time/period,1.f):0.f;
         float front=ramp((phase-.10f)/.17f)*ramp((.54f-phase)/.20f);
         float rain=ramp((phase-.17f)/.13f)*ramp((.49f-phase)/.11f);
         float wet=ramp((phase-.17f)/.18f)*ramp((.95f-phase)/.48f);
+        if(tour.enabled){
+            front*=tour.mix[0];rain*=tour.mix[0];wet*=tour.mix[0];
+        }
         data.climate.z+=(f(CloudPeak)-data.climate.z)*front;
         data.rates.x+=(f(RainPeak)-data.rates.x)*rain;
         data.climate.y+=(1-data.climate.y)*wet*f(RainPeak);
@@ -183,6 +190,7 @@ struct Weather:WeatherProfile {
         data.rates={f(Rain),f(Drizzle),f(Leaves),f(Dust)};
         data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};
         worldLight(v.time);
+        if(tour.enabled)tour.apply(data);
         int q=values[Quality];
         slots=q?4096u<<q:0;
         if(!(values[Rain]+values[Drizzle]+values[Leaves]+values[Dust]+values[Pollen])&&

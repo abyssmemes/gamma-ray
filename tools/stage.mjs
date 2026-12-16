@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
+import {horizonShaders} from './horizon-shaders.mjs';
 import {patchPhysics} from './patch-physics.mjs';
 
 process.chdir(fileURLToPath(new URL('..',import.meta.url)));
@@ -94,16 +95,9 @@ put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));
 put('GammaNature.inl',readFileSync('engine/GammaNature.inl'));
-for(const name of ['GammaWeather.inc','GammaWeather.inl','GammaProbes.inl'])put(name,readFileSync('engine/'+name));
+for(const name of ['GammaWeather.inc','GammaWeather.inl','GammaMarsh.inl','GammaProbes.inl'])put(name,readFileSync('engine/'+name));
 for(const name of ['GammaGroups.inl','GammaInstanceDraw.inl'])put(name,readFileSync('engine/'+name));
-// Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
-put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances','GammaAir','GammaRelight','GammaParticles'].map(name=>{
-  const source=readFileSync('engine/'+name+'.hlsl','utf8');
-  // Keep each literal below MSVC's limit and avoid concatenating the
-  // entire shader library into a single compiler string token.
-  const text='\n#line 1 "'+name+'.hlsl"\n'+source.replaceAll('\r\n','\n')+'\n';
-  return text.match(/[\s\S]{1,4096}/gu).map(chunk=>'R"gr('+chunk+')gr",\n').join('');
-}).join('')));
+put('GammaHorizon.inc',horizonShaders());
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
 put('GammaFrameProfile.h',readFileSync('engine/GammaFrameProfile.h'));

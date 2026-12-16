@@ -13,6 +13,7 @@ import {scans} from './marsh-scans.mjs';
 import {mossBark} from './marsh-moss.mjs';
 import {wetlandResources} from '../tools/cop-nature.mjs';
 
+const walking=process.argv.includes('--walk');
 const root=resolve('out');
 mkdirSync(root,{recursive:true});
 const resources=process.argv.includes('--cop')?wetlandResources():null;
@@ -68,6 +69,7 @@ materials.reedTip=[.097,.033,.015];materials.reedGreen=[.082,.103,.024];
 write('reed.png',imagePNG(1,1,3,Buffer.from([255,255,255])));
 for(const key of scanned)materials[key]=[.86,.82,.72];
 if(height){
+  if(walking)materials.soil=[.42,.41,.35];
   materials.birchScan=[.53,.52,.56];materials.autumn=[.95,.94,.36];materials.litter=[.51,.44,.19];
   materials.typha=[.64,.38,.19];
   materials.twig=[.19,.125,.078];
@@ -682,7 +684,12 @@ for(let i=0;i<92;i++){
 }
 for(let i=0;i<12;i++){
   const z=range(5.6,11.3);
-  place(resources?'cop/dry':'willow',range(-2.61,-.87),0,z,range(.89,1.39),rand()*360);
+  const x=range(-2.61,-.87),s=range(.89,1.39),a=rand()*360;
+  if(walking&&!resources){
+    place('copse',x-1.4,0,z,s*.57,a);
+    place('arcs',x-.64,0,z,s,a);
+    place('sedge',x-.5,0,z,s,a);
+  }else place(resources?'cop/dry':'willow',x,0,z,s,a);
 }
 for(let i=0;i<18;i++){
   const z=range(3.1,11.7);
@@ -770,6 +777,76 @@ mesh('splinters',()=>{
   for(let i=0;i<3;i++)box(wood,[-.74+i*.065,.054+i*.029,3.22+.18*i],.96-i*.13,.065,.118,range(-.56,.16));
 });
 place('splinters');
+// A short, walkable spit leading to the existing boards. Keep the original
+// composition and seed intact for the material/lighting regression captures.
+if(walking){
+  // Fine, multi-stemmed thickets break up the treeline at the water.
+  mesh('thicket',()=>{
+    for(let i=0;i<31;i++){
+      const a=rand()*tau,r=range(.22,1.56),h=range(.74,2.92);
+      const p=[.26*cos(a),-.12,.26*sin(a)],q=[r*cos(a),h,r*sin(a)];
+      rod('bark',p,q,.022,.004,4);
+      for(let j=0;j<7;j++){
+        const u=add(p,add(q,p,-1),range(.4,.97)),v=add(u,[range(-.43,.43),range(.12,.54),range(-.34,.34)]);
+        rod('bark',u,v,.007,.0015,3);
+        if(j%2)blade(choose(['olive','bronze','rush']),v,add(v,[.11,-.06,.05]),.035,[.014,.016,0]);
+      }
+    }
+  });
+  for(let i=0;i<52;i++){
+    const z=range(10,35),x=range(-.78,.83)*z;
+    if(z>21||x<-.15*z||x>.55*z)place('thicket',x,0,z,range(.65,1.6),rand()*360);
+  }
+  for(let j=0;j<42;j++){
+    const x=range(-29,52),z=range(31,48);
+    place('spires',x,0,z,range(.26,.63),rand()*360);
+  }
+  for(let j=0;j<12;j++)place('thicket',range(-4.3,-2.6),.03,range(5.5,12),range(.68,1.12),rand()*360);
+  mesh('landing',()=>{
+    const floor=(x,z)=>{
+      const bank=Math.max(z-.62,Math.abs(x)-4.3,-7-z);
+      const edge=Math.max(0,bank+.14*sin(x*2.7)+.09*sin(z*3));
+      return [x,.145+.028*sin(x*3.7+z)*sin(z*4)+.016*cos(z*11-x)+.03*sin(x+z*.62)-.46*edge,z];
+    };
+    const mat=scanned.length?'soil':'peat';
+    for(let j=-42;j<10;j++)for(let i=-28;i<28;i++){
+      const a=floor(i/5,j/5),b=floor(i/5,(j+1)/5),c=floor((i+1)/5,(j+1)/5),d=floor((i+1)/5,j/5);
+      for(const face of [[a,b,c],[a,c,d]])tri(mat,...face,face.map(p=>[p[0]*.51+.072*sin(p[2]*3),p[2]*.51+.062*cos(p[0]*2.7)]));
+    }
+    for(let i=0;i<860;i++){
+      const x=range(-4,4),z=range(-7,.6),p=floor(x,z),a=rand()*tau,r=range(.045,.14);
+      p[1]+=.011;
+      const u=[cos(a)*r,0,sin(a)*r],v=[-sin(a)*r*.55,0,cos(a)*r*.55];
+      if(height)dryLeaf(tri,p,u,v,[0,.05,0],i,true);
+      else tri(choose(['peat','olive','bronze']),p,add(p,u),add(p,v));
+    }
+  });
+  place('landing');
+  for(let j=0;j<23;j++){
+    const rear=j>=14,x=rear?(j-18)*1.48:(j%2?1:-1)*range(4.3,5.7),z=rear?range(-9,-7):-Math.floor(j/2)*1.18;
+    place('bank',x,-.16,z,1.45,rand()*360);
+    const birch=j%3===0,s=range(.61,1.03),yaw=rand()*360;
+    if(j%2||rear){
+      place(height?(birch?'pale':'ancient'):(birch?'silver':'willow'),x,0,z,s,yaw);
+      if(height)place(birch?'birchCrown':'willowCrown',x,0,z,s,yaw);
+    }
+    place('sedge',x*.84,.11,z*.86,range(.76,1.25),yaw);
+    if(height)place('fernScan',x*.85,.12,z*.88,.87,yaw);
+    if(height)place('rush'+j%2,x*.93,.08,z*.92,.82,yaw);
+  }
+  for(let i=0;i<52;i++){
+    const side=i%2?1:-1,z=range(-6.7,-.86);
+    const x=side*range(1.62,3.99)+.51*sin(z*.83);
+    place('sedge',x,.115,z,range(.31,.84),rand()*360);
+    if(i%3===1&&height)place('fernScan',x,.145,z,range(.44,.84),rand()*360);
+    if(i%4===0&&height)place('deadwood',x,.17,z,range(.39,.82),rand()*360);
+  }
+  for(let i=0;i<30;i++){
+    place('thicket',range(-10,10),.04,range(-12,-6.9),range(.57,1.3),rand()*360);
+    place('thicket',(i%2?1:-1)*range(4.8,9),0,range(-10,1),range(.61,1.22),rand()*360);
+  }
+  for(let i=0;i<42;i++)place('copse',range(-19,19),-.12,range(-30,-9),range(.81,1.44),rand()*360);
+}
 write('marsh.json',JSON.stringify({version:3,objects},null,2));
 packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);
 bakeProbes(join(dir,'scenes','marsh.grm'),[-12,-1,-100],[5,3,5]);

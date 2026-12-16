@@ -84,6 +84,7 @@ cbuffer Weather : register(b3){
     float4 cycle;       // daylight, twilight, active lamps, diffuse bounce gain
     float4 lampPos[4];  // world centre and range
     float4 lampRGB[4];  // linear colour, power
+    float4 marsh;       // walk demo, sheet lightning, insect activity, drift time
 };
 #define sun daylight.xyz
 Texture2D<float> shelter:register(t14);
@@ -175,11 +176,12 @@ float3 lampDiffuse(float3 delta,float3 n,bool thin){
 }
 // Travelling gusts in world space. All passes use the simulation clock,
 // including shadow and reflection views and film sub-samples.
+float driftTime(){return marsh.x>0?marsh.w:camera.w;}
 float windPhase(float2 xz,float time){
     float speed=length(breeze.xy);
     float2 dir=breeze.xy/max(.001,speed);
     float crosswind=dot(xz,float2(-dir.y,dir.x));
-    return dot(xz,dir)*.28-time*(.89+min(1.8,speed*.21))+.47*sin(crosswind*.29-time*.46);
+    return dot(xz,dir)*.28-time*(marsh.x>0?1.44:.89+min(1.8,speed*.21))+.47*sin(crosswind*.29-time*.46);
 }
 float gustAt(float2 xz,float time){
     float phase=windPhase(xz,time);
@@ -198,7 +200,7 @@ float2 windAt(float3 p){return movingWind(p,camera.w);}
 // elapsed time, which would make the fog jump on a change of wind speed.
 float2 airDrift(float2 xz){
     float freq=.89+min(1.8,length(breeze.xy)*.21);
-    return breeze.xy*(camera.w+.83*min(1,breeze.z)*cos(windPhase(xz,camera.w))/freq);
+    return breeze.xy*(driftTime()+.83*min(1,breeze.z)*cos(windPhase(xz,camera.w))/freq);
 }
 float horizonArc(float3 ray){
     float facing=saturate(dot(ray.xz,float2(sin(band.w),cos(band.w))));
@@ -213,7 +215,7 @@ float3 haze(float3 ray){
 // The shadow uses only the broad bands, with the fine noise averaged out.
 float2 cloudPoint(float3 world,float3 dir){
     float h=max(0,1200-world.y);
-    return (world.xz+dir.xz*h/max(.029,dir.y))*.00096-camera.w*breeze.xy*.00095;
+    return (world.xz+dir.xz*h/max(.029,dir.y))*.00096-driftTime()*breeze.xy*.00095;
 }
 float cloudBands(float2 p){return noise(p)*.49+noise(p*2.17)*.29;}
 float cloudCoverage(float vapor,float elevation){
@@ -238,9 +240,9 @@ float3 skyRadiance(float3 ray,float discVisibility){
     color*=1-water.y*(.61+.31*veil+.12*clouds);
     color+=water.y*float3(.041,.028,.073)*veil;
     color*=1-water.y*.32*smoothstep(.14,.37,ray.y);
-    float cloudEdge=noise(ray.xz*6+ray.y*3-camera.w*breeze.xy*.006)*.6+vapor*.4;
+    float cloudEdge=noise(ray.xz*6+ray.y*3-driftTime()*breeze.xy*.006)*.6+vapor*.4;
     // A second drifting cloud layer breaks up the edge of the opening.
-    float2 cirrus=ray.xz*float2(5,7)+float2(ray.y*3,ray.y*6)-camera.w*breeze.xy*.009;
+    float2 cirrus=ray.xz*float2(5,7)+float2(ray.y*3,ray.y*6)-driftTime()*breeze.xy*.009;
     float coverNoise=.49*noise(cirrus)+.29*noise(cirrus*2.71)+.15*noise(cirrus*5.8)+.07*noise(cirrus*13);
     float opening=smoothstep(.16,.76,.62*coverNoise+.38*cloudEdge);
     color*=1+water.y*.36*(.5-opening);
@@ -248,7 +250,7 @@ float3 skyRadiance(float3 ray,float discVisibility){
     color+=band.rgb*arc*(.49+.64*(.52-cloudEdge)+.36*(.54-opening));
     color*=lerp(1,normalize(max(.01,band.rgb))*1.56,.68*saturate(arc)*water.y);
     float horizonGlow=cycle.y*pow(saturate(1-abs(ray.y)),6);
-    color=skyScale.rgb*color+float3(.51,.18,.065)*horizonGlow*(1-.74*clouds);
+    color=marsh.y*float3(.36,.46,.67)*(.54+clouds)+skyScale.rgb*color+float3(.51,.18,.065)*horizonGlow*(1-.74*clouds);
     float disc=skyScale.w>.5?.15*pow(cosA,90)+2.8*smoothstep(.99991,.99995,cosA):
         .22*pow(cosA,26)+.52*pow(cosA,370)+1.4*smoothstep(.99978,.99993,cosA);
     return color+solar.rgb*daylight.w*discVisibility*disc*(1-.84*clouds)*(1-climate.z*climate.z);

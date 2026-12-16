@@ -1,0 +1,47 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param([switch]$Verify,[switch]$Recompile)
+$ErrorActionPreference='Stop'
+Push-Location (Split-Path $PSScriptRoot)
+try {
+    $build='.build/marsh-demo'
+    $out='out/Gamma-Ray-Marsh'
+    $null=New-Item -ItemType Directory -Force -Path $build,$out
+    $locator=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vs=& $locator -products '*' -version '[17.0,18.0)' -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if(!$vs){throw 'Visual Studio 2022 C++ x64 required'}
+    $envScript=Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+    node tools/horizon-shaders.mjs "$build/GammaHorizon.inc"
+    if($LASTEXITCODE){throw 'Shader staging failed'}
+    Set-Content -LiteralPath "$build/marsh.rc" -Value '1 ICON "branding/gamma-ray.ico"' -Encoding ascii
+    & $env:ComSpec /d /c "call `"$envScript`" >nul && rc /nologo /fo $build/marsh.res $build/marsh.rc && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /MT /DNDEBUG /DGAMMA_MARSH_DEMO /I$build engine/GammaHorizon.cpp $build/marsh.res /Fo$build/marsh.obj /Fe$build/Marsh.exe /link /SUBSYSTEM:WINDOWS user32.lib"
+    if($LASTEXITCODE){throw 'Marsh compilation failed'}
+    if(!$Recompile){
+        node tools/marsh-assets.mjs
+        if($LASTEXITCODE){throw 'Marsh asset preparation failed'}
+        $project=node examples/marsh.mjs --scans --walk
+        if($LASTEXITCODE){throw 'Marsh packing failed'}
+        foreach($dir in @('terrain','scenes')){
+            $null=New-Item -ItemType Directory -Force -Path "$out/$dir"
+        }
+        foreach($file in @('scenes/marsh.grm','scenes/marsh.grm.gri','terrain/basin.grh','environment.grw')){
+            Copy-Item -LiteralPath "$project/$file" -Destination "$out/$file"
+        }
+    }
+    if(!(Test-Path -LiteralPath "$out/scenes/marsh.grm.gri")){throw 'Build the scene first without -Recompile'}
+    Copy-Item -LiteralPath "$build/Marsh.exe" -Destination "$out/Marsh.exe"
+    Copy-Item -LiteralPath 'design/marsh-demo.md' -Destination "$out/README.txt"
+    if($Verify){
+        $proc=Start-Process -FilePath "$PWD/$out/Marsh.exe" -ArgumentList '--verify' -PassThru -WindowStyle Hidden
+        if(!$proc.WaitForExit(45000)){$proc.Kill();throw 'Marsh probe timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Marsh probe failed with code $($proc.ExitCode)"
+        }
+        foreach($view in @('start','day','drizzle','rain','fog','storm','night','jetty','back','return')){
+            Move-Item -LiteralPath "$out/walk-$view.bmp" -Destination "$build/walk-$view.bmp" -Force
+        }
+        Write-Host 'Marsh walk and weather probe passed'
+    }
+    Write-Host "$PWD/$out/Marsh.exe"
+}finally{Pop-Location}
