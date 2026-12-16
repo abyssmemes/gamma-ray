@@ -75,7 +75,7 @@ float3 shaftScattering(float optical,float3 ray){
 // The volume stores premultiplied radiance and optical depth. Reconstruct
 // the exact sampling ray when resolving silhouettes at full resolution.
 float airEnd(float2 pixel){
-    float2 ndc=pixel/viewport.xy*float2(2,-2)+float2(-1,1);
+    float2 ndc=pixel/viewport.xy*float2(2,-2)+float2(-1,1)+jitter.xy;
     float3 dir=forwardAxis.xyz+rightAxis.xyz*(ndc.x*rightAxis.w)+upAxis.xyz*(ndc.y*upAxis.w);
     float z=sceneZ.Load(int3(int2(pixel),0));
     float span=.15/max(1e-7,z);
@@ -121,7 +121,7 @@ float4 airPS(Sky input):SV_Target{
     float3 narrow=shaftScattering(beamDepth,ray);
     if(viewport.z==9)return float4(narrow,0);
     int steps=climate.w<1.5?6:climate.w<2.5?14:28;
-    float jitter=frac(dot(floor(input.clip.xy),float2(.75487767,.56984029)));
+    float phaseOffset=frac(dot(floor(input.clip.xy),float2(.75487767,.56984029)));
     float phase=pow(saturate(dot(ray,sun)),8);
     float3 fogColour=linearRGB(mistRGB.rgb);
     float3 diffuse=skyScale.rgb*lerp(fogColour,haze(ray),.12)*(.49+.14*solar.w);
@@ -139,7 +139,7 @@ float4 airPS(Sky input):SV_Target{
         float f=(i+1.)/steps;
         float next=end*f*f;
         float ds=next-prev;
-        float t=prev+ds*(.19+.62*frac(jitter+i*.618034));
+        float t=prev+ds*(.19+.62*frac(phaseOffset+i*.618034));
         prev=next;
         float3 d=ray*t;
         float2 mist=mistDensity(camera.xzy+d);
@@ -386,7 +386,7 @@ float3 bounceLight(int2 pixel,float3 pos,float3 normal,float3 receiver){
         if(any(q<0)||any(q>=int2(viewport.xy)))continue;
         float z=sceneZ.Load(int3(q,0));
         if(z<=0)continue;
-        float2 ndc=(q+.5)/viewport.xy*float2(2,-2)+float2(-1,1);
+        float2 ndc=(q+.5)/viewport.xy*float2(2,-2)+float2(-1,1)+jitter.xy;
         float3 other=(forwardAxis.xyz+rightAxis.xyz*rightAxis.w*ndc.x+upAxis.xyz*upAxis.w*ndc.y)*(.15/z);
         float3 diff=other-pos;
         float r2=dot(diff,diff);
@@ -414,7 +414,7 @@ float4 composePS(Sky input):SV_Target{
     float3 normal=cross(ddx(pos),ddy(pos));
     normal*=rsqrt(max(1e-16,dot(normal,normal)));
     if(dot(normal,ray)>0)normal=-normal;
-    if(climate.w>=2){
+    if(climate.w>=2&&jitter.z==0){
         // Mild spatial edge filter to soften sub-pixel foliage and wire silhouettes.
         float3 a=sceneColour.SampleLevel(frameFilter,uv+texel*float2(-.62,-.62),0).rgb;
         float3 b=sceneColour.SampleLevel(frameFilter,uv+texel*float2(.62,-.62),0).rgb;
@@ -430,6 +430,83 @@ float4 composePS(Sky input):SV_Target{
     }
     if(z>0&&camera.z+ray.y*d>.002)c=c*contactVisibility(p,z)+bounceLight(p,pos,normal,c);
     return float4(max(airComposite(c,ray,d,z==0,uv),0),1);
+}
+// History is linear HDR on the stable pixel grid. Alpha stores reverse
+// depth, negative for the water surface. Particles never enter this buffer.
+Texture2D<float4> previousHDR:register(t25);
+// Five bilinear reads approximate a separable Catmull-Rom reconstruction.
+// Merge the two positive taps on each axis and drop only the tiny corner
+// terms. Renormalise to preserve uniform fog and clamp against current RGB.
+float3 historyColour(float2 uv){
+    float2 p=uv*viewport.xy-.5;
+    float2 f=frac(p),base=floor(p)+.5;
+    float2 left=-.5*f*(1-f)*(1-f);
+    float2 right=-.5*f*f*(1-f);
+    float2 centre=1-left-right;
+    float2 offset=f*(.5+f*(2-1.5*f))/centre;
+    float2 mid=(base+offset)/viewport.xy;
+    float2 a=(base-1)/viewport.xy,b=(base+2)/viewport.xy;
+    float3 c=previousHDR.SampleLevel(frameFilter,mid,0).rgb*centre.x*centre.y;
+    c+=previousHDR.SampleLevel(frameFilter,float2(a.x,mid.y),0).rgb*left.x*centre.y;
+    c+=previousHDR.SampleLevel(frameFilter,float2(b.x,mid.y),0).rgb*right.x*centre.y;
+    c+=previousHDR.SampleLevel(frameFilter,float2(mid.x,a.y),0).rgb*centre.x*left.y;
+    c+=previousHDR.SampleLevel(frameFilter,float2(mid.x,b.y),0).rgb*centre.x*right.y;
+    return c/(1-(left.x+right.x)*(left.y+right.y));
+}
+float4 temporalPS(Sky input):SV_Target{
+    int2 pixel=int2(input.clip.xy);
+    float2 uv=input.clip.xy/viewport.xy;
+    float3 centre=sceneColour.Load(int3(pixel,0)).rgb;
+    float z=sceneZ.Load(int3(pixel,0));
+    bool pond=z>0&&camera.z>0&&input.ray.y*.15<-(camera.z+.002)*z;
+    if(pond)z=-.15*input.ray.y/camera.z;
+    float depth=pond?-z:z;
+    [branch]if(jitter.w==0)return float4(centre,depth);
+    // Reproject the centre of the pixel, not the current subpixel sample.
+    // A direction at infinity must not translate with the camera.
+    float3 dir=input.ray-rightAxis.xyz*(rightAxis.w*jitter.x)-upAxis.xyz*(upAxis.w*jitter.y);
+    float3 prior=dir+eyeStep.xyz*(z/.15);
+    float forward=dot(prior,oldForward.xyz);
+    float2 back=float2(dot(prior,oldRight.xyz)/oldRight.w,dot(prior,oldUp.xyz)/oldUp.w);
+    float2 pos=.5+back*float2(.5,-.5)/max(.001,forward);
+    [branch]if(forward<=0||any(pos<=0)||any(pos>=1))return float4(centre,depth);
+
+    // Reconstruct today's sample at the grid centre. Use a narrow kernel
+    // and the local envelope to reject stale colours from moving foliage.
+    float2 shift=jitter.xy*viewport.xy*float2(.5,-.5);
+    float3 total=0,lo=centre,hi=centre,second=0,mean=0;
+    float weight=0;
+    [unroll]for(int y=-1;y<=1;y++)[unroll]for(int x=-1;x<=1;x++){
+        float2 d=float2(x,y)+shift;
+        float w=exp2(-4.85*dot(d,d));
+        float3 c=sceneColour.Load(int3(clamp(pixel+int2(x,y),0,int2(viewport.xy)-1),0)).rgb;
+        total+=w*c;weight+=w;
+        lo=min(lo,c);hi=max(hi,c);
+        mean+=c;second+=c*c;
+    }
+    float3 current=total/weight;
+    mean/=9;
+    float3 extent=1.52*sqrt(max(0,second/9-mean*mean));
+    lo=max(lo,min(mean-extent,current));
+    hi=min(hi,max(mean+extent,current));
+
+    float3 old=historyColour(pos);
+    float4 depths=previousHDR.GatherAlpha(frameFilter,pos);
+    float expected=depth/forward;
+    float4 error=abs(depths-expected)/max(abs(expected),.00001);
+    float closest=min(min(error.x,error.y),min(error.z,error.w));
+    float confidence=1-smoothstep(.025,.12,closest);
+    float3 clamped=clamp(old.rgb,lo,hi);
+    float change=length(old.rgb-clamped)/max(.015,length(current)+length(clamped));
+    float speed=length((uv-pos)*viewport.xy);
+    // Retain partial coverage on thin silhouettes during rotation, but
+    // discard mismatched layers during translation and limit wave trails.
+    float parallax=length(eyeStep.xyz)*z*viewport.y/(.3*upAxis.w);
+    float edge=.72*(1-smoothstep(.08,1.6,parallax));
+    float keep=jitter.w*lerp(edge,1,confidence)*(1-.84*smoothstep(.08,.62,change));
+    keep*=1-.54*smoothstep(10,65,speed);
+    if(pond)keep=min(keep,.50);
+    return float4(lerp(current,clamped,keep),depth);
 }
 // One 32x32 stratified log-luminance meter. Limit the influence of very
 // bright and very dark samples before reducing in a single thread group.
@@ -483,10 +560,18 @@ float4 developPS(Sky input):SV_Target{
         float3 west=sceneColour.SampleLevel(frameFilter,uv-float2(texel.x,0),0).rgb;
         float3 low=min(min(north,south),min(east,west));
         float3 high=max(max(north,south),max(east,west));
-        float3 median=clamp(c,low,high);
-        float3 dif=abs(c-median);
-        float strength=smoothstep(.08,.56,length(dif)/max(.035,length(high)));
-        c=lerp(c,median,.74*strength*(1-smoothstep(.32,.76,max(c.r,max(c.g,c.b)))));
+        if(jitter.z>0){
+            // Restore local contrast only in the displayed frame. Never feed
+            // sharpening back into history or create an outline in flat mist.
+            float3 detail=c-(north+south+east+west)*.25;
+            float3 limit=min(.22*c,.36*(high-low));
+            c+=clamp(detail*.66,-limit,limit);
+        }else{
+            float3 median=clamp(c,low,high);
+            float3 dif=abs(c-median);
+            float strength=smoothstep(.08,.56,length(dif)/max(.035,length(high)));
+            c=lerp(c,median,.74*strength*(1-smoothstep(.32,.76,max(c.r,max(c.g,c.b)))));
+        }
     }
     if(grade.w>0){
         float3 bloom=0;

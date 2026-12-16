@@ -191,6 +191,8 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     if(alpha<.007)return o;
     float2 ext=axis*q.y*height+float2(axis.y,-axis.x)*q.x*width;
     o.clip=project(d+rightAxis.xyz*ext.x+upAxis.xyz*ext.y);
+    // Transparent particles are drawn on the resolved pixel grid.
+    o.clip.xy+=jitter.xy*o.clip.w;
     o.coord=q;o.data=float4(kind,seed,alpha,z);o.delta=d;
     return o;
 }
@@ -225,9 +227,14 @@ float4 speckPS(AirPixel p):SV_Target{
         colour=float3(.016,.012,.007)+sunlight()*light*(.045+back*.82);
     }else if(kind==2){
         float vein=abs(q.x+.13*sin(q.y*3));
-        clip(1-q.y*q.y-vein*(1.25+.21*sin(15*q.y)));
+        float edge=1-q.y*q.y-vein*(1.25+.21*sin(15*q.y));
+        float pixel=max(.001,fwidth(edge));
+        a*=saturate(.5+edge/pixel);
+        float ridge=1-smoothstep(.018,.054+fwidth(vein),vein);
+        float veinMap=abs(frac(q.y*3.6-vein*1.75+seed)-.5);
+        float ribs=(1-smoothstep(.01,.095,veinMap))*(1-smoothstep(.028,.092,fwidth(q.y)));
         colour=linearRGB(lerp(float3(.59,.186,.042),float3(1,.68,.12),seed));
-        colour*=(.25*solar.w+sunlight()*light*(.85+.44*back))*(.9+.18*step(vein,.054));
+        colour*=(.25*solar.w+sunlight()*light*(.85+.44*back))*(.84+.18*ridge+.12*ribs);
     }else{
         float g=saturate(1-dot(q,q));
         float3 offset=p.delta+camera.xzy-beam.xyz;

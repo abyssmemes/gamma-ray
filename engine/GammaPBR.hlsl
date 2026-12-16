@@ -138,6 +138,18 @@ float4 mappedPS(SurfacePixel p):SV_Target{
             irradiance=solar.w*float3(.47,.57,.73)*access*(.72+.28*n.y)+
                 sunlight()*sunlit*(.14+.86*saturate(dot(n,l))+.42*through+.68*back);
         }
+        if(response.w>0&&response.z==0){
+            // Sun through a blade favours the thinner edges. Average the
+            // rib across its footprint as a blade narrows below a pixel.
+            float across=abs(frac(p.uv.x)-.5)*2;
+            float footprint=fwidth(p.uv.x);
+            float rib=1-smoothstep(.04,.18+footprint,across);
+            float thickness=lerp(1+.42*rib-.39*across*across,.94,smoothstep(.14,.75,footprint));
+            float through=saturate(-dot(n,l));
+            float3 trans=exp(-float3(.53,.42,.88)*thickness);
+            irradiance+=sunlight()*sunlit*trans*through*(.46+1.34*back);
+            irradiance*=lerp(1,.79+.23*saturate(p.rest.y),.84);
+        }
         float3 reflectedLight=0;
         if(!cutout){
             float height=saturate(p.rest.y);

@@ -174,8 +174,19 @@ float surfaceSun(float3 delta,float3 normal){
     if(blend>0){
         float3 p=sunProjection(delta,true);
         float2 uv=p.xy*float2(.5,-.5)+.5;
-        [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i)
-            fine+=nearCanopy.SampleCmpLevelZero(shadowFilter,uv+float2(i,j)/1024,p.z+(.008+(24./1024.)*(plane.z+dot(plane.xy,float2(i,-j))))/384);
+        // A nearby contact stays compact. A canopy several metres above
+        // the receiver casts a softer penumbra, especially under cloud.
+        float radius=1;
+        if(climate.w>=3){
+            float4 blockers=nearCanopy.GatherRed(frameFilter,uv);
+            float4 gap=saturate(((blockers-p.z)*384-.09)*.24);
+            radius=.78+dot(gap,float4(.25,.25,.25,.25))*(.58+.92*climate.z);
+        }
+        [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i){
+            float2 offset=float2(i,j)*radius;
+            float bias=plane.z+dot(plane.xy,offset*float2(1,-1));
+            fine+=nearCanopy.SampleCmpLevelZero(shadowFilter,uv+offset/1024,p.z+(.008+(24./1024.)*bias)/384);
+        }
     }
     return lerp(lerp(broad,fine,blend)/9,1,fade);
 }

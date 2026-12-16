@@ -5,6 +5,8 @@ cbuffer View : register(b0) {
     float4 camera;       // x, z, altitude, time
     float4 focus;        // committed selection centre relative to camera
     float4 viewport;
+    float4 jitter;
+    float4 oldRight,oldUp,oldForward,eyeStep;
 };
 struct SampleData { float3 fine; float3 coarse; };
 struct PatchData { float2 origin; float size; uint address; };
@@ -18,7 +20,9 @@ struct Pixel {
     nointerpolation float level : TEXCOORD3;
 };
 float4 project(float3 d) {
-    return float4(dot(d,rightAxis.xyz)/rightAxis.w,dot(d,upAxis.xyz)/upAxis.w,.15,dot(d,forwardAxis.xyz));
+    float z=dot(d,forwardAxis.xyz);
+    float2 p=float2(dot(d,rightAxis.xyz)/rightAxis.w,dot(d,upAxis.xyz)/upAxis.w);
+    return float4(p-jitter.xy*z,.15,z);
 }
 Pixel landVS(uint v:SV_VertexID,uint instance:SV_InstanceID){
     PatchData tile=patches[instance];
@@ -45,6 +49,7 @@ Sky skyVS(uint v:SV_VertexID){
     Sky o;
     float2 p=float2((v<<1)&2,v&2)*2-1;
     o.clip=float4(p,0,1);
+    p+=jitter.xy;
     o.ray=forwardAxis.xyz+p.x*rightAxis.xyz*rightAxis.w+p.y*upAxis.xyz*upAxis.w;
     return o;
 }

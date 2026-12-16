@@ -41,6 +41,13 @@ struct View {
     float camX,camZ,alt,time;
     float fx,fz,culling,foliage;
     float viewport[4];
+    // Sample offset in NDC, resolve enabled, history weight. The previous
+    // basis describes the unjittered pixel grid of the stored HDR image.
+    float jitter[4]{};
+    Vec oldRight{};float oldTx=0;
+    Vec oldUp{};float oldTy=0;
+    Vec oldForward{};float pad=0;
+    Vec eyeStep{};float unused=0;
     bool sees(Vec mid,Vec half)const{
         auto inside=[&](Vec plane){
             return plane.dot(mid)+std::abs(plane.x)*half.x+
@@ -214,7 +221,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+Weather::rippleBytes+17*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    static constexpr UINT hdrExtra=width*height*(8+8)+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+Weather::rippleBytes+17*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
@@ -430,6 +437,8 @@ struct Renderer {
         lamps.update(device.Get(),context.Get(),weather,scene,stream,heights.Get(),view,indices);
         if(weather.measure)context->End(weather.lampEnd.Get());
         probes.update(context.Get(),view,constants.Get(),*forest,weather,!swap);
+        // Keep shadow cameras, simulation and streamed visibility stable.
+        weather.temporalView(view,context.Get(),constants.Get());
         if(weather.measure)context->End(weather.mirrorStart.Get());
         weather.reflectScene(context.Get(),scene,view,constants.Get());
         if(weather.measure)context->End(weather.mirrorEnd.Get());
@@ -523,6 +532,9 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='B')airBurst=true;
         if(key=='G')showMist=!showMist;
         if(key=='P')showMirror=!showMirror;
+        if(key=='J')useTAA=!useTAA;
+        if(key=='R'&&tour.enabled)useTAA=true;
+        if(key=='R'||key=='G'||key=='P'||key=='V'||key=='L'||key=='J')++historyRevision;
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::probeMode+1);
@@ -1077,7 +1089,13 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             cam.y=start.y+.63f*t;
             cam.pitch=start.pitch+1.07f*rise;
         }
-        if(r.weather.waterDemo){
+        if(r.weather.reedsDemo){
+            if(!stationary){
+                cam.x=start.x+.37*t;cam.z=start.z+.19*t;
+                cam.yaw=start.yaw+.28f*t;
+                cam.pitch=start.pitch-.085f*t;
+            }
+        }else if(r.weather.waterDemo){
             // Drizzle builds into rain when the lens reaches the foreground.
             tour.choice=i<68?2:3;
             if(!stationary){
@@ -1101,7 +1119,11 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
         const float dx[]={-.125f,.375f,-.375f,.125f},dy[]={-.375f,-.125f,.125f,.375f};
         std::vector<unsigned short> sum(r.width*r.height*4,2);
         std::vector<UINT> frame;
-        for(int j=0;j<4;++j){
+        if(r.weather.reedsDemo){
+            // Exactly one render per frame, just like the interactive walk.
+            r.render(cam,time);
+            frame=r.pixels(true);
+        }else for(int j=0;j<4;++j){
             auto view=cam.view(time,float(r.width)/r.height,r.stream.centerX,r.stream.centerZ);
             view.forward=view.forward+view.right*(dx[j]*2*view.tx/r.width)+view.up*(dy[j]*2*view.ty/r.height);
             // Rotate the view axes by subpixel angles around a fixed eye.
@@ -1382,6 +1404,74 @@ static void inspectMirror(Renderer& r,float time){
     check(full==r.pixels(true),"mirror culling changed the marsh");
     r.render(cam,time,false);
 }
+// Freeze simulation while panning by a fraction of a pixel per frame.
+// Measure second differences in the canopy and contrast across four pixels.
+// A blur alone can suppress shimmer, so require both signals.
+static void inspectTemporal(Renderer& r,float t){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    auto read=[&](ID3D11Query* q,void* data,UINT bytes){
+        HRESULT hr;
+        do{hr=ctx->GetData(q,data,bytes,0);if(hr==S_FALSE)Sleep(1);}while(hr==S_FALSE);
+        dx(hr);
+    };
+    struct Stats{double variation=0,contrast=0,cost=0;int samples=0;};
+    auto pan=[&](bool enabled){
+        w.temporalRequested=enabled;
+        Stats result;
+        std::vector<UINT> last,older;
+        auto light=[](UINT c){return int((c&255)+2*((c>>8)&255)+((c>>16)&255));};
+        for(int i=0;i<18;i++){
+            Camera eye=cam;
+            eye.yaw+=(i-17)*.00047f;
+            r.render(eye,t);
+            auto frame=r.pixels(true);
+            if(i>=10){
+                for(UINT y=20;y<330;y++)for(UINT x=210;x<1220;x++){
+                    UINT k=y*r.width+x;
+                    int c=light(frame[k]);
+                    result.variation+=std::abs(c-2*light(last[k])+light(older[k]));
+                    result.contrast+=std::abs(c-light(frame[k+4]))+std::abs(c-light(frame[k+4*r.width]));
+                }
+                D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+                read(w.disjoint.Get(),&clock,sizeof clock);
+                UINT64 start,end;
+                read(w.temporalStart.Get(),&start,sizeof start);
+                read(w.timing[3].Get(),&end,sizeof end);
+                if(!clock.Disjoint&&clock.Frequency){
+                    result.cost+=1000.*(end-start)/clock.Frequency;
+                    ++result.samples;
+                }
+            }
+            older.swap(last);last.swap(frame);
+        }
+        r.snapshot(enabled?"walk-taa.bmp":"walk-spatial.bmp",false);
+        return result;
+    };
+    const auto baseline=w.owner.snapshot().live.video;
+    auto spatial=pan(false),temporal=pan(true);
+    check(w.owner.snapshot().live.video==baseline+r.width*r.height*8,"temporal memory accounting");
+    check(w.temporalActive&&w.historyView.jitter[3]>.8f,"history failed to converge");
+    check(spatial.variation>0&&spatial.contrast>0,"empty temporal probe");
+    const double change=temporal.variation/spatial.variation,contrast=temporal.contrast/spatial.contrast;
+    FILE* report=nullptr;
+    check(!fopen_s(&report,"temporal.json","wb"),"temporal report");
+    fprintf(report,"{\"variationRatio\":%.4f,\"contrastRatio\":%.4f,\"resolveMs\":%.4f,\"historyBytes\":%u}\n",
+        change,contrast,temporal.samples?temporal.cost/temporal.samples:-1.,r.width*r.height*8);
+    check(!fclose(report),"temporal report flush");
+    check(change<.91&&contrast>.72,"temporal stability or contrast regression");
+    Camera cut=cam;cut.yaw+=1.6f;
+    r.render(cut,t);
+    check(w.historyView.jitter[3]==0,"camera cut retained history");
+    const auto fresh=r.pixels(true);
+    w.historyValid=false;
+    r.render(cut,t);
+    check(fresh==r.pixels(true),"stale history after cut");
+    w.temporalRequested=false;
+    r.render(cam,t);
+    check(!w.temporalActive&&!w.historyValid&&!w.history,"history still enabled");
+    check(w.owner.snapshot().live.video==baseline,"temporal memory leak");
+}
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
     float t=0;
@@ -1417,6 +1507,7 @@ static void inspectMarsh(Renderer& r){
     frame(0,0,"walk-start.bmp");
     inspectMist(r,t);
     inspectMirror(r,t);
+    inspectTemporal(r,t);
     frame(1,2,"walk-day.bmp");
     const auto dry=particles();
     check(dry[6]&&dry[2]&&!dry[0],"marsh swarm and falling leaves");
@@ -1481,6 +1572,10 @@ static int run(bool probe,bool airTest,bool film){
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&(argc>=2||(tour.enabled&&argc==1)),"expected Horizon arguments");
+        if(film&&argc>2&&(!wcscmp(args[argc-1],L"--reeds")||!wcscmp(args[argc-1],L"--reeds-raw"))){
+            useTAA=!wcscmp(args[argc-1],L"--reeds");
+            r.weather.reedsDemo=tour.enabled=true;--argc;
+        }
         if(film&&argc>2&&wcscmp(args[argc-1],L"--water")==0){
             r.weather.waterDemo=tour.enabled=true;tour.choice=2;--argc;
         }
@@ -1529,6 +1624,7 @@ static int run(bool probe,bool airTest,bool film){
             else if(ext&&!_wcsicmp(ext,L".grw")&&r.weather.path.empty())r.weather.path=args[i];
             else check(false,"expected optional GRH, GRM and GRW files");
         }
+        r.weather.temporalRequested=(!probe&&!film)||r.weather.reedsDemo;
         r.weather.measure=airTest||(tour.enabled&&probe&&!film);
         if(objects)r.probes.open(objects);
         r.init(wnd,objects!=nullptr);
@@ -1584,8 +1680,8 @@ static int run(bool probe,bool airTest,bool film){
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   B ветер   R сброс   Esc выход",
-                minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл");
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   J TAA %s   B ветер   R сброс   Esc выход",
+                minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл");
             SetWindowTextW(wnd,text);title=now;
         }
     }
