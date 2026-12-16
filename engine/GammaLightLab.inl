@@ -44,6 +44,33 @@ static void inspectGallery(Renderer& r){
     frame(-2.55f,1.76f,-5.9f,0,-.19f,Camera::skyAccessMode,"sky-window.bmp");
     frame(0,1.76f,-5.8f,0,-.16f,0,"interior.bmp");
     check(readEV()==0,"nonzero manual exposure");
+    // Compare the display transform on an identical frame. It must not
+    // affect the history, material channels or exposure.
+    r.render(eye,time,false);
+    const auto native=r.pixels(true);
+    r.render(eye,time,false);
+    check(native==r.pixels(true),"unstable LUT source");
+    unsigned short table[32]{};
+    for(int i=0;i<8;i++)for(int k=0;k<4;k++)table[4*i+k]=k==3||(i&(1<<k))?65535:0;
+    const auto beforeLut=w.owner.snapshot().live.video;
+    check(w.uploadLut(r.device.Get(),2,100,table),"identity LUT upload");
+    r.render(eye,time,false);
+    auto lutOutput=r.pixels(true);
+    unsigned maxError=0;
+    for(size_t i=0;i<native.size();i++)for(int shift:{0,8,16}){
+        int diff=int((native[i]>>shift)&255)-int((lutOutput[i]>>shift)&255);
+        maxError=std::max(maxError,unsigned(std::abs(diff)));
+    }
+    check(maxError==0,"identity LUT changed display");
+    std::fill_n(table,32,0);
+    check(w.uploadLut(r.device.Get(),2,100,table),"black LUT upload");
+    r.render(eye,time,false);
+    check(centre()<1.f,"LUT missing from display");
+    w.lutStrength=0;
+    r.render(eye,time,false);
+    check(native==r.pixels(true),"disabled LUT changed display");
+    w.clearLut();
+    check(w.owner.snapshot().live.video==beforeLut,"LUT memory leak");
     // Isolate a single lamp below the slab and compare its contribution
     // at corresponding points on the lower and upper floors.
     auto lamp=[&](int power,float height,const char* path){
@@ -354,6 +381,7 @@ static void inspectGallery(Renderer& r){
     check(boundary(-768.5f).skyScale.w==1&&w.data.rates.x==0,"world clock restore");
     FILE* f=nullptr;check(!fopen_s(&f,"gallery.json","wb"),"gallery report");
     fprintf(f,"{\"film\":[%u,%u,%u,%u],\"covered\":%u,\"overlap\":%u,",film(coupon[0]),film(coupon[1]),film(coupon[2]),film(coupon[3]),protectedFloor&255,overlap&255);
+    fprintf(f,"\"lutMaxError\":%u,",maxError);
     fprintf(f,"\"armShadowPixels\":%u,\"smokeTransfer\":%.4f,",armShadowPixels,sent);
     fprintf(f,"\"clear\":%.2f,\"smoke\":%.2f,\"dense\":%.2f,\"lampOff\":%.2f,",clearRoom,single,dense,noLamp);
     fprintf(f,"\"normalChanges\":%u,",normChange);

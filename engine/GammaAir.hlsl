@@ -918,7 +918,8 @@ float focusDepth(float2 uv){
     int2 p=clamp(int2(uv*viewport.xy),0,int2(viewport.xy)-1);
     float z=sceneZ.Load(int3(p,0));
     float depth=.15/max(z,1e-7);
-    float dy=forwardAxis.y+upAxis.w*upAxis.y*(1-2*uv.y+jitter.y);
+    float dy=forwardAxis.y+upAxis.w*upAxis.y*(1-2*uv.y+jitter.y)
+        +rightAxis.w*rightAxis.y*(2*uv.x-1+jitter.x);
     if(z>0&&camera.z>0&&dy<0)depth=min(depth,camera.z/-dy);
     return depth;
 }
@@ -951,6 +952,7 @@ float4 lensPS(Sky input):SV_Target{
     }
     return float4(lerp(c,sum/weight,smoothstep(.55,2,radius)),1);
 }
+Texture3D<float4> displayLut:register(t38);
 float4 developPS(Sky input):SV_Target{
     float2 texel=1/viewport.xy;
     float2 uv=input.clip.xy*texel;
@@ -1010,5 +1012,10 @@ float4 developPS(Sky input):SV_Target{
         c*=lerp(float3(1,1,1),float3(1.055,.98,1.12),day*shade);
         c+=float3(.0013,.00075,.0020)*shade*day;
     }
-    return float4(displayRGB(filmic(c)),1);
+    float3 rgb=displayRGB(filmic(c));
+    [branch]if(simulation.w>0&&simulation.z>=2){
+        float3 p=(saturate(rgb)*(simulation.z-1)+.5)/simulation.z;
+        rgb=saturate(rgb+displayLut.SampleLevel(frameFilter,p,0).rgb*simulation.w);
+    }
+    return float4(rgb,1);
 }

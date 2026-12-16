@@ -478,6 +478,15 @@ sealed class ProjectManager : StudioWindow {
                     Check(Atmosphere.LoadProfile(b.Weather).SequenceEqual(values),"Weather round trip");
                 }
                 Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon \""+b.Weather+"\"","Weather preview");
+                string cube=Path.Combine(Path.GetDirectoryName(b.Weather),"verify.cube");
+                string grl=Path.ChangeExtension(b.Weather,".grl");
+                File.WriteAllText(cube,"LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+                var table=ColourTable.Import(cube);table.strength=67;table.Save(grl);
+                var again=ColourTable.Load(grl);
+                Check(again.size==2&&again.strength==67&&again.pixels[4]==65535&&again.pixels.SequenceEqual(table.pixels),"LUT round trip");
+                File.WriteAllText(cube,"LUT_3D_SIZE 2\n0 0 0\n");
+                try{ColourTable.Import(cube);throw new Exception("Short LUT accepted");}
+                catch(InvalidDataException){}
                 using(var form=new Atmosphere(b.Weather)){
                     for(int i=0;i<9;i++)form.ShowPage(i);
                     Snapshot(form,Path.Combine(output,"lamp.png"));

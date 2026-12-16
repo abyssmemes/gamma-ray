@@ -82,6 +82,7 @@ sealed class Atmosphere : StudioWindow {
             else File.Move(temp,file);
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
+    readonly Button lut;
     readonly Button[] tabs=new Button[headings.Length];
     readonly Label[] names=new Label[8],units=new Label[8];
     readonly TrackBar[] bars=new TrackBar[8];
@@ -112,7 +113,7 @@ sealed class Atmosphere : StudioWindow {
     static decimal Divisor(int i){return i==8||i==45?100:i==21||(i>=40&&i<=42)||i==46||(i>=48&&i<=51)||(i>=64&&i<=67)?10:1;}
     internal void ShowPage(int n){
         page=n;changing=true;
-        lampSlot.Visible=page==8;
+        lampSlot.Visible=page==8;lut.Visible=page==1;
         for(int j=0;j<tabs.Length;j++){
             tabs[j].BackColor=j==page?Studio.Mint:Color.FromArgb(49,72,78);
             tabs[j].ForeColor=j==page?Studio.Ink:Studio.Paper;
@@ -157,6 +158,7 @@ sealed class Atmosphere : StudioWindow {
         lampSlot.SetBounds(560,22,245,28);lampSlot.SelectedIndex=0;
         lampSlot.SelectedIndexChanged+=(s,e)=>ShowPage(8);
         Controls.Add(lampSlot);
+        lut=Studio.Action(this,"Цветовая таблица · LUT",560,17,245,()=>ColourTable.Edit(this,path));
         for(int i=0;i<5;i++){
             int id=i;
             string[] captions={"Рассвет","Морось","Ливень","Осенний вечер","Топь"};

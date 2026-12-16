@@ -135,7 +135,73 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11VertexShader> cast,render;
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
     ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,mirrorStart,mirrorEnd,volumeEnd,temporalStart,disjoint;
+    ComPtr<ID3D11ShaderResourceView> lut;
+    UINT lutSize=0;
+    float lutStrength=0,lutPoll=-1;
+    FILETIME lutStamp{};
+    void clearLut(){
+        if(lutSize){
+            lut.Reset();
+            check(owner.release({0,lutSize*lutSize*lutSize*8}),"LUT release");
+        }
+        lutSize=0;lutStrength=0;lutStamp={};
+    }
+    bool uploadLut(ID3D11Device* dev,UINT n,UINT strength,unsigned short* pixels){
+        if(n<2||n>65||strength>100||!pixels)return false;
+        UINT bytes=n*n*n*8;
+        if(!owner.ensure({0,bytes}))return false;
+        D3D11_TEXTURE3D_DESC d{};
+        d.Width=d.Height=d.Depth=n;d.MipLevels=1;
+        // Store signed offsets from the analytical identity. Hardware
+        // trilinear weight precision must not shift a neutral grade.
+        for(UINT i=0;i<n*n*n;i++){
+            UINT cell=i;
+            for(UINT k=0;k<3;k++,cell/=n){
+                float base=std::round((cell%n)*65535.f/(n-1));
+                const float delta=(float(pixels[i*4+k])-base)*(32767.f/65535.f);
+                pixels[i*4+k]=static_cast<unsigned short>(static_cast<short>(std::round(delta)));
+            }
+        }
+        d.Format=DXGI_FORMAT_R16G16B16A16_SNORM;
+        d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA src{pixels,n*8,n*n*8};
+        ComPtr<ID3D11Texture3D> volumeLut;
+        ComPtr<ID3D11ShaderResourceView> view;
+        if(FAILED(dev->CreateTexture3D(&d,&src,&volumeLut))||
+           FAILED(dev->CreateShaderResourceView(volumeLut.Get(),nullptr,&view))){
+            owner.cancel();return false;
+        }
+        check(owner.commit({0,bytes}),"LUT allocation");
+        clearLut();
+        lut=view;lutSize=n;lutStrength=strength*.01f;
+        return true;
+    }
+    void refreshLut(ID3D11DeviceContext* ctx,float time){
+        if(path.empty()||(time>=lutPoll&&time-lutPoll<.5f))return;
+        lutPoll=time;
+        auto name=path.substr(0,path.find_last_of(L'.'))+L".grl";
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if(!GetFileAttributesExW(name.c_str(),GetFileExInfoStandard,&info)){
+            if(GetLastError()==ERROR_FILE_NOT_FOUND)clearLut();
+            return;
+        }
+        if(lut&&CompareFileTime(&info.ftLastWriteTime,&lutStamp)==0)return;
+        FILE* f=nullptr;
+        if(_wfopen_s(&f,name.c_str(),L"rb"))return;
+        std::unique_ptr<FILE,decltype(&fclose)> file(f,&fclose);
+        UINT header[3]{};
+        if(fread(header,sizeof header,1,f)!=1||header[0]!=0x314c5247||header[1]<2||
+           header[1]>65||header[2]>100)return;
+        const UINT n=header[1],bytes=n*n*n*8;
+        if(info.nFileSizeHigh||info.nFileSizeLow!=12+bytes||!owner.ensure({bytes,0}))return;
+        std::vector<unsigned short> pixels(bytes/2);
+        const bool valid=fread(pixels.data(),1,bytes,f)==bytes&&fgetc(f)==EOF&&!ferror(f);
+        ComPtr<ID3D11Device> dev;ctx->GetDevice(&dev);
+        if(valid&&uploadLut(dev.Get(),n,header[2],pixels.data()))lutStamp=info.ftLastWriteTime;
+        owner.cancel();
+    }
     ~Weather(){
+        lut.Reset();
         clouds={};wetRead.Reset();wetWrite.Reset();
         resolved.Reset();historyRead.Reset();history.Reset();priorSurface.Reset();priorSurfaceRead.Reset();
         previousContact.Reset();previousContactRead.Reset();
@@ -557,6 +623,8 @@ struct Weather:WeatherProfile {
                ID3D11ShaderResourceView* heights,UINT indices,UINT version,const Vec* feet=nullptr){
         const auto old=data.cover;
         prepare(v);
+        refreshLut(ctx,v.time);
+        data.simulation.z=float(lutSize);data.simulation.w=lutStrength;
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}
         updateGrass(ctx,v,view,scene.textures.grass||scene.textures.wind,walk,feet);
@@ -797,6 +865,7 @@ struct Weather:WeatherProfile {
         meter(ctx,autoExposure);
         ctx->VSSetShader(sky,nullptr,0);
         ctx->PSSetShaderResources(17,1,eyeRead.GetAddressOf());
+        ctx->PSSetShaderResources(38,1,lut.GetAddressOf());
         ctx->PSSetShaderResources(11,1,(temporalActive!=focused?source:radiance).GetAddressOf());
         const bool debugMotion=temporalActive&&historyView.plantMotion>1;
         if(debugMotion)ctx->PSSetShaderResources(27,1,motionRead.GetAddressOf());
@@ -805,6 +874,7 @@ struct Weather:WeatherProfile {
         if(debugMotion)ctx->PSSetShaderResources(27,1,&clear);
         ctx->PSSetShaderResources(11,1,&clear);
         ctx->PSSetShaderResources(17,1,&clear);
+        ctx->PSSetShaderResources(38,1,&clear);
     }
     void simulateParticles(ID3D11DeviceContext* ctx,ID3D11Buffer* view){
         ID3D11ShaderResourceView* none=nullptr;
