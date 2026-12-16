@@ -1076,6 +1076,38 @@ float3 historyColour(float2 uv){
     c+=previousHDR.SampleLevel(frameFilter,frameUV(float2(mid.x,b.y)),0).rgb*centre.x*right.y;
     return c/(1-(left.x+right.x)*(left.y+right.y));
 }
+// Independent of the native TAA resolve. Use the unjittered motion of
+// the actual surface sampled this frame, including displacing foliage.
+Texture2D<float> particleCoverage:register(t44);
+struct TemporalInputs {
+    float4 colour:SV_Target0;
+    float2 velocity:SV_Target1;
+    float depth:SV_Target2;
+    float responsive:SV_Target3;
+};
+TemporalInputs upscalePS(Sky input){
+    TemporalInputs o;
+    int3 at=int3(input.clip.xy,0);
+    o.colour=float4(sceneColour.Load(at).rgb,1);
+    float z=sceneZ.Load(at);
+    bool pond=z>0&&camera.z>0&&input.ray.y*.15<-(camera.z+.002)*z;
+    if(pond)z=-.15*input.ray.y/camera.z;
+    o.depth=saturate(z);o.velocity=0;
+    o.colour.a=pond?-z:z;
+    o.responsive=particleCoverage.Load(at);
+    [branch]if(jitter.w==0)return o;
+    uint code=eyeStep.w>0&&!pond?plantMotion.Load(at):0;
+    [branch]if(code==0xc0000000u){o.responsive=1;return o;}
+    float3 prior=input.ray+(eyeStep.xyz+unpackPlantMotion(code))*(z/.15);
+    float forward=dot(prior,oldForward.xyz);
+    [branch]if(forward>.001){
+        float2 back=float2(dot(prior,oldRight.xyz)/oldRight.w,dot(prior,oldUp.xyz)/oldUp.w);
+        float2 previous=(.5+back*float2(.5,-.5)/forward)*viewport.xy;
+        float2 current=input.clip.xy+jitter.xy*viewport.xy*float2(.5,-.5);
+        o.velocity=clamp(previous-current,-viewport.xy,viewport.xy);
+    }
+    return o;
+}
 float4 temporalPS(Sky input):SV_Target{
     int2 pixel=int2(input.clip.xy);
     float2 uv=input.clip.xy/viewport.xy;

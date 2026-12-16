@@ -232,7 +232,7 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     o.coord=q;o.data=float4(kind,seed,alpha,z);o.delta=d;
     return o;
 }
-float4 speckPS(AirPixel p):SV_Target{
+float4 speckPS(AirPixel p,out float4 coverage:SV_Target1):SV_Target0{
     float z=sceneZ.Load(int3(int2(p.clip.xy),0));
     float mask=saturate((.15/max(1e-7,z)-p.data.w)*9);
     clip(mask-.001);
@@ -327,5 +327,7 @@ float4 speckPS(AirPixel p):SV_Target{
         float weight=air.w<.001?ratio:(1-trans)/max(.0001,1-exp(-air.w));
         colour=colour*trans+air.rgb*weight;
     }
+    // SRC_ALPHA / INV_SRC_ALPHA accumulates the union of visible layers.
+    coverage=float4(1,0,0,saturate(a));
     return float4(colour,saturate(a));
 }

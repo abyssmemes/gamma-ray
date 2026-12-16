@@ -9,6 +9,7 @@
 #include "GammaPageFeedback.h"
 #include "GammaBackend12.h"
 #include "GammaDevelop12.h"
+#include "GammaUpscale12.h"
 #include "GammaWaterTrail.h"
 #include "GammaLightGrid.h"
 #include "GammaScattering.h"
@@ -523,11 +524,25 @@ struct Renderer {
     }
     void renderView(const Camera& cam,View view,bool cull){
         const bool regular=swap&&!weather.measure&&!cam.debug&&!cam.materialMode&&contactView<2&&!showPlantMotion;
-        const UINT seen=effects.samples;
-        effects.begin(device.Get(),context.Get(),regular&&(dynamic||(adaptiveEffects&&useTAA&&!contactView)));
-        if(regular&&dynamic&&effects.samples!=seen)scale.observe(effects.lastMs,frameCap);
         if(!weather.measure)weather.effectLevel=adaptiveEffects?effects.policy.level:quality;
-        const UINT rows=regular&&dynamic?scale.rows(outputHeight):outputHeight;
+        if(native&&regular&&Gamma12::Upscale::requested()&&!weather.upscaleFailed){
+            weather.refresh(view.time);
+            if(useTAA&&weather.temporalRequested&&weather.values[Weather::Quality]>=3)
+                weather.configureUpscale(*native,device.Get());
+            else weather.releaseUpscale();
+        }
+        const bool upscale=regular&&weather.upscale&&weather.temporalRequested&&useTAA&&
+            weather.values[Weather::Quality]>=3;
+        if(upscale!=weather.upscaleFrame){
+            weather.historyValid=false;
+            weather.upscaleFrame=upscale;
+            if(weather.upscale)weather.upscale->pendingReset=true;
+        }
+        const UINT seen=effects.samples;
+        const bool rescale=regular&&dynamic&&!upscale;
+        effects.begin(device.Get(),context.Get(),rescale||(regular&&adaptiveEffects&&useTAA&&!contactView));
+        if(rescale&&effects.samples!=seen)scale.observe(effects.lastMs,frameCap);
+        const UINT rows=upscale?weather.upscale->h:rescale?scale.rows(outputHeight):outputHeight;
         if(weather.drawH!=rows){
             weather.historyValid=weather.mirrorValid=false;
             weather.drawH=rows;weather.drawW=rows*16/9;
@@ -781,6 +796,8 @@ static bool changeDisplay(Renderer& r,UINT rows){
     else dx(r.swap->GetBuffer(0,IID_PPV_ARGS(&r.color)));
     dx(r.device->CreateRenderTargetView(r.color.Get(),nullptr,&r.weather.finalView));
     if(FAILED(result))return false;
+    r.weather.releaseUpscale();
+    r.weather.upscaleFailed=false;
     r.outputWidth=r.weather.displayW=rows*16/9;
     r.outputHeight=r.weather.displayH=rows;
     r.hud.status.init(r.device.Get(),550,rows);
@@ -979,9 +996,9 @@ static void updateCaption(HWND wnd,Renderer& r,double fps){
     wchar_t soundLabel[52];
     swprintf_s(soundLabel,L"   F10 звук %d%%  [ ]",soundMuted?0:soundLevel*10);
     wcscat_s(caption,soundReady?soundLabel:L"   Нет аудио");
-    if(r.dynamic){
+    if(r.dynamic||r.weather.upscaleFrame){
         wchar_t scaleLabel[48];
-        swprintf_s(scaleLabel,L"   DRS %u×%u",r.weather.drawW,r.weather.drawH);
+        swprintf_s(scaleLabel,L"   %s %u×%u",r.weather.upscaleFrame?L"XeSS":L"DRS",r.weather.drawW,r.weather.drawH);
         wcscat_s(caption,scaleLabel);
     }
 #endif

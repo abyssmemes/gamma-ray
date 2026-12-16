@@ -209,7 +209,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11DepthStencilView> roofDepth,mirrorDepth;
     ComPtr<ID3D11SamplerState> filter;
     ComPtr<ID3D11BlendState> blend;
-    ComPtr<ID3D11PixelShader> smoothAir,integrate,compose,speck,develop,lensPrefilter,lens;
+    ComPtr<ID3D11PixelShader> smoothAir,integrate,compose,speck,develop,upscaleInputs,lensPrefilter,lens;
     bool focused=false,tracking=false;
     ComPtr<ID3D11ComputeShader> focusMeter;
     ComPtr<ID3D11Buffer> lensState;
@@ -284,6 +284,7 @@ struct Weather:WeatherProfile {
         owner.cancel();
     }
     ~Weather(){
+        releaseUpscale();
         scatteringTable.Reset();lut.Reset();reflectionBoxes.Reset();lightBuffer.Reset();
         clouds={};wetRead.Reset();wetWrite.Reset();
         resolved.Reset();historyRead.Reset();history.Reset();priorAir.Reset();priorAirRead.Reset();airScale=0;priorSurface.Reset();priorSurfaceRead.Reset();
@@ -553,6 +554,7 @@ struct Weather:WeatherProfile {
         ps("airPS",&integrate);ps("composePS",&compose);ps("speckPS",&speck);
         ps("contactPS",&contacts);
         ps("lensPrefilterPS",&lensPrefilter);ps("lensPS",&lens);
+        ps("upscalePS",&upscaleInputs);
         ps("developPS",&develop);ps("temporalPS",&temporal);
         auto code=compile("roofVS","vs_5_0");
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cast));
@@ -1000,15 +1002,63 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(41,1,lensStateRead.GetAddressOf());
         ctx->VSSetShaderResources(41,1,lensStateRead.GetAddressOf());
     }
+    std::unique_ptr<Gamma12::Upscale> upscale;
+    GammaMemory::Ledger upscaleBudget{{0,384ull<<20}};
+    GammaMemory::Owner upscaleOwner{upscaleBudget,1};
+    bool upscaleFrame=false,upscaleFailed=false;
+    void releaseUpscale(){
+        if(!upscale)return;
+        const auto bytes=upscale->bytes;
+        upscale.reset();
+        check(upscaleOwner.release({0,bytes}),"upscale release");
+        upscaleFrame=historyValid=false;
+    }
+    void configureUpscale(Gamma12::Backend& backend,ID3D11Device* dev){
+        if(upscale||upscaleFailed)return;
+        try{
+            auto next=Gamma12::Upscale::open(backend,displayW,displayH);
+            next->bytes+=UINT64(width)*height;
+            const GammaMemory::Amount cost{0,next->bytes};
+            check(upscaleOwner.ensure(cost),"upscale memory limit");
+            next->allocate(dev,width,height);
+            check(upscaleOwner.commit(cost),"upscale allocation");
+            upscale=std::move(next);
+            historyValid=false;
+        }catch(const std::exception& e){
+            upscaleOwner.cancel();upscaleFailed=true;
+            OutputDebugStringA(e.what());
+        }
+    }
+    ID3D11ShaderResourceView* const* previousDepth()const{
+        return (upscaleFrame?upscale->previous:historyRead).GetAddressOf();
+    }
+    bool nativeTaa()const{return temporalActive&&!upscaleFrame;}
+    bool reconstruct(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky,ID3D11ShaderResourceView* image){
+        ID3D11RenderTargetView* targets[]={upscale->inputs[0].Get(),upscale->inputs[1].Get(),upscale->inputs[2].Get(),upscale->inputs[3].Get()};
+        ctx->OMSetRenderTargets(4,targets,nullptr);
+        viewport(ctx,drawW,drawH);
+        ctx->VSSetShader(sky,nullptr,0);
+        ctx->PSSetShaderResources(2,1,depth.GetAddressOf());
+        ctx->PSSetShaderResources(11,1,&image);
+        ctx->PSSetShaderResources(27,1,motionRead.GetAddressOf());
+        ctx->PSSetShaderResources(44,1,upscale->transparency.GetAddressOf());
+        ctx->PSSetShader(upscaleInputs.Get(),nullptr,0);
+        ctx->Draw(3,0);
+        ID3D11ShaderResourceView* clear=nullptr;
+        for(UINT i:{2u,11u,27u,44u})ctx->PSSetShaderResources(i,1,&clear);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        const auto& j=outputView.jitter;
+        return upscale->execute(j[0],j[1],!temporalActive||j[3]==0);
+    }
     void focusScene(ID3D11DeviceContext* ctx){
         if(cacheMirror)ensureScratch(ctx);
         if(!lensScratch)mirrorValid=false;
         viewport(ctx,drawW/2,drawH/2);
         ctx->OMSetRenderTargets(1,(lensScratch?lensScratch:reflection).GetAddressOf(),nullptr);
-        ctx->PSSetShaderResources(11,1,(temporalActive?source:radiance).GetAddressOf());
+        ctx->PSSetShaderResources(11,1,(nativeTaa()?source:radiance).GetAddressOf());
         ctx->PSSetShader(lensPrefilter.Get(),nullptr,0);ctx->Draw(3,0);
         viewport(ctx,drawW,drawH);
-        ctx->OMSetRenderTargets(1,(temporalActive?lit:raw).GetAddressOf(),nullptr);
+        ctx->OMSetRenderTargets(1,(nativeTaa()?lit:raw).GetAddressOf(),nullptr);
         ctx->PSSetShaderResources(13,1,(lensRead?lensRead:mirror).GetAddressOf());
         ctx->PSSetShader(lens.Get(),nullptr,0);ctx->Draw(3,0);
         ID3D11ShaderResourceView* clear=nullptr;
@@ -1025,7 +1075,7 @@ struct Weather:WeatherProfile {
             return;
         }
         ctx->CSSetShader(adapt.Get(),nullptr,0);
-        ctx->CSSetShaderResources(11,1,(temporalActive!=focused?source:radiance).GetAddressOf());
+        ctx->CSSetShaderResources(11,1,(nativeTaa()!=focused?source:radiance).GetAddressOf());
         ctx->CSSetUnorderedAccessViews(7,1,eyeWrite.GetAddressOf(),nullptr);
         ctx->Dispatch(1,1,1);
         ID3D11UnorderedAccessView* empty=nullptr;
@@ -1037,25 +1087,41 @@ struct Weather:WeatherProfile {
     }
     std::unique_ptr<Gamma12::Develop> output12;
     View outputView{};
-    void output(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky){
-        if(output12&&!autoExposure&&!lut&&!showPlantMotion&&outputView.viewport[0]>0){
+    void output(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky,ID3D11Buffer* view=nullptr){
+        if(!upscaleFrame&&output12&&!autoExposure&&!lut&&!showPlantMotion&&outputView.viewport[0]>0){
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
             meter(ctx,false);
             output12->draw(displayW,displayH,outputView,data,finalView.Get(),
-                (temporalActive!=focused?source:radiance).Get(),depth.Get(),
+                (nativeTaa()!=focused?source:radiance).Get(),depth.Get(),
                 temporalActive&&outputView.plantMotion>0?motionRead.Get():nullptr,
                 surfaceRead?(temporalActive?priorSurfaceRead:surfaceRead).Get():nullptr);
             viewport(ctx,displayW,displayH);
             ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
             return;
         }
-        ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
         meter(ctx,autoExposure);
+        auto* image=(nativeTaa()!=focused?source:radiance).Get();
+        bool full=false;
+        if(upscaleFrame&&view){
+            full=reconstruct(ctx,sky,image);
+            if(full){
+                image=upscale->output.Get();
+                auto display=outputView;
+                display.frame[0]=display.viewport[0]=float(displayW);
+                display.frame[1]=display.viewport[1]=float(displayH);
+                ctx->UpdateSubresource(view,0,nullptr,&display,0,0);
+            }else{
+                OutputDebugStringA("Temporal upscaling failed, reverting to native");
+                releaseUpscale();upscaleFailed=true;
+            }
+        }
+        ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
         viewport(ctx,displayW,displayH);
         ctx->VSSetShader(sky,nullptr,0);
         ctx->PSSetShaderResources(17,1,eyeRead.GetAddressOf());
         ctx->PSSetShaderResources(38,1,lut.GetAddressOf());
-        ctx->PSSetShaderResources(11,1,(temporalActive!=focused?source:radiance).GetAddressOf());
+        ctx->PSSetShaderResources(11,1,&image);
         const bool debugMotion=temporalActive&&historyView.plantMotion>1;
         if(debugMotion)ctx->PSSetShaderResources(27,1,motionRead.GetAddressOf());
         ctx->PSSetShader(develop.Get(),nullptr,0);ctx->Draw(3,0);
@@ -1064,6 +1130,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(11,1,&clear);
         ctx->PSSetShaderResources(17,1,&clear);
         ctx->PSSetShaderResources(38,1,&clear);
+        if(full)ctx->UpdateSubresource(view,0,nullptr,&outputView,0,0);
     }
     void simulateParticles(ID3D11DeviceContext* ctx,ID3D11Buffer* view){
         ID3D11ShaderResourceView* none=nullptr;
@@ -1138,7 +1205,7 @@ struct Weather:WeatherProfile {
                 ctx->OMSetRenderTargets(1,air.GetAddressOf(),nullptr);
                 if(reuse){
                     ctx->PSSetShaderResources(40,1,priorAirRead.GetAddressOf());
-                    ctx->PSSetShaderResources(25,1,historyRead.GetAddressOf());
+                    ctx->PSSetShaderResources(25,1,previousDepth());
                     ++airReuses;
                 }
                 ctx->PSSetShaderResources(12,1,lensRead.GetAddressOf());
@@ -1163,7 +1230,7 @@ struct Weather:WeatherProfile {
             if(halfContacts){
                 viewport(ctx,drawW/2,drawH/2);
                 if(temporalActive){
-                    ctx->PSSetShaderResources(25,1,historyRead.GetAddressOf());
+                    ctx->PSSetShaderResources(25,1,previousDepth());
                     ctx->PSSetShaderResources(27,1,motionRead.GetAddressOf());
                     ctx->PSSetShaderResources(36,1,priorSurfaceRead.GetAddressOf());
                     ctx->PSSetShaderResources(37,1,previousContactRead.GetAddressOf());
@@ -1192,7 +1259,11 @@ struct Weather:WeatherProfile {
         }
         ctx->PSSetShaderResources(22,1,none);
         if(measure)ctx->End(temporalStart.Get());
-        if(temporalActive)resolveTemporal(ctx);
+        if(nativeTaa())resolveTemporal(ctx);
+        else if(temporalActive&&surfaceRead){
+            // Contacts still need last frame's surface when XeSS owns colour history.
+            surfaceRead.Swap(priorSurfaceRead);surfaceTarget.Swap(priorSurface);
+        }
         ctx->PSSetShaderResources(24,1,none);
         if(measure)ctx->End(timing[3].Get());
         focused=show&&(data.optics.y>.01f||data.optics.y<0)&&!showPlantMotion;
@@ -1200,6 +1271,14 @@ struct Weather:WeatherProfile {
         if(automatic)trackSubject(ctx,view);
         tracking=automatic;
         if(focused)focusScene(ctx);
+        if(upscaleFrame){
+            const float clear[4]{};
+            ctx->ClearRenderTargetView(upscale->coverage.Get(),clear);
+            if(slots&&show&&!isolateAir){
+                ID3D11RenderTargetView* targets[]={focused?raw.Get():lit.Get(),upscale->coverage.Get()};
+                ctx->OMSetRenderTargets(2,targets,nullptr);
+            }
+        }
         if(slots&&show&&!isolateAir){
             ID3D11ShaderResourceView* inputs[]={points.Get(),roof.Get()};
             ctx->PSSetShaderResources(12,1,volume.GetAddressOf());
@@ -1219,7 +1298,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(14,1,none);
         data.pulse.w=0;
         if(measure)ctx->End(timing[4].Get());
-        if(show)output(ctx,sky);
+        if(show)output(ctx,sky,view);
         if(measure){ctx->End(timing[5].Get());ctx->End(disjoint.Get());}
     }
 };
