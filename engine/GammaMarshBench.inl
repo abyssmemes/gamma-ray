@@ -1,3 +1,68 @@
+// Sample the same motion vectors that TAA consumes. The upward view
+// excludes reeds; the shoreline view measures only rooted grass (tag 1).
+static void inspectTreeMotion(Renderer& r){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=r.width;d.Height=r.height;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+    d.Usage=D3D11_USAGE_STAGING;d.Format=DXGI_FORMAT_R32_UINT;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> copy;
+    dx(r.device->CreateTexture2D(&d,nullptr,&copy));
+    auto component=[](UINT v){
+        int q=int(v&1023);if(q>511)q-=1024;
+        return q*q*(2./(511*511));
+    };
+    auto run=[&](bool tree,int preset,bool calm=false){
+        Camera eye;eye.y=1.78f;
+        if(tree){eye.x=-73.06;eye.yaw=-.69f;eye.pitch=.83f;}
+        else{eye.x=-72.54;eye.z=-779.1;eye.yaw=.68f;eye.pitch=-.07f;eye.lens=.354f;}
+        tour=MarshTour{};tour.enabled=tour.showcase=true;tour.hour=11.5f;
+        tour.choice=preset;tour.showTime=83;
+        tour.mix[0]=0;tour.mix[preset]=1;
+        w.historyValid=false;w.reset=true;w.grassTime=w.lastTime=-1;
+        r.update(eye,true);
+        double square=0;
+        UINT64 samples=0;
+        for(int i=-10;i<=40;++i){
+            r.render(eye,14+std::min(i,39)*.05f);
+            if(i<0)continue;
+            check(w.motionTarget&&w.historyView.plantMotion>0,"missing tree motion field");
+            ComPtr<ID3D11Resource> source;
+            w.motionTarget->GetResource(&source);
+            ctx->CopyResource(copy.Get(),source.Get());
+            D3D11_MAPPED_SUBRESOURCE map{};
+            dx(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&map));
+            UINT moved=0;
+            for(UINT y=0;y<(tree?r.height*2/3:r.height);y+=2){
+                auto row=reinterpret_cast<const UINT*>(static_cast<const char*>(map.pData)+y*map.RowPitch);
+                for(UINT x=0;x<r.width;x+=2){
+                    UINT v=row[x];
+                    if((v>>30)!=(tree?2u:1u))continue;
+                    const double a=component(v),b=component(v>>10),c=component(v>>20);
+                    square+=a*a+b*b+c*c;
+                    ++moved;
+                }
+            }
+            ctx->Unmap(copy.Get(),0);
+            if(i==40)check(!moved,"motion at stopped clock");
+            samples+=moved;
+        }
+        if(calm){check(!samples,"canopy moves in still air");return 0.;}
+        check(samples>2000,"insufficient tree or grass samples");
+        return 20*std::sqrt(square/samples);
+    };
+    double crown=run(true,0),storm=run(true,5),grass=run(false,0),rush=run(false,5);
+    const int speed=w.values[Weather::Speed];
+    w.values[Weather::Speed]=0;
+    run(true,0,true);
+    w.values[Weather::Speed]=speed;
+    check(crown>.002&&crown<grass*.4&&storm>crown*1.1&&storm<rush*.6,"tree response outside expected range");
+    FILE* f=nullptr;
+    check(!fopen_s(&f,"tree-motion.json","wb"),"tree motion output");
+    fprintf(f,"{\"crown\":%.6f,\"stormCrown\":%.6f,\"grass\":%.6f,\"stormGrass\":%.6f}\n",crown,storm,grass,rush);
+    fclose(f);
+}
+
 // Sample the half-float air buffer directly. Exclude changes in solid
 // coverage and measure the second difference to reject steady light drift.
 static double airFlicker(Renderer& r,Camera eye,float hour){
@@ -265,6 +330,7 @@ static void inspectMarshStability(Renderer& r){
 // Fixed-time DX11 comparison. Submit the whole sequence before reading
 // timestamps. No Present, frame cap, encoding or per-frame readback.
 static void inspectMarshPerformance(Renderer& r){
+    if(GetEnvironmentVariableW(L"GAMMA_TREE_MOTION",nullptr,0)){inspectTreeMotion(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_BACKLIGHT",nullptr,0)){inspectBacklight(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_WIND_LIGHT",nullptr,0)){inspectWindLight(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_STABILITY_CHECK",nullptr,0)){inspectMarshStability(r);return;}

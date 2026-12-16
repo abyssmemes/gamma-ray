@@ -336,6 +336,48 @@ float2 windField(float3 p,float time,float4 wind){
     return wind.xy*(max(.14,1-.86*wind.z)+2.65*wind.z*gust)+
         (swirl*.68+side*.32*sin(phase*1.44))*wind.w*(.35+gust*wind.z)*saturate(length(wind.xy));
 }
+// Coherent low-frequency trunk load, delayed limb bending and a much
+// smaller leaf flutter. All offsets are metres, independent of frame rate.
+// Root position, not vertex order or material id, sets the trunk phase so
+// separate bark and crown meshes at the same pivot stay attached.
+float2 treeBend(float2 root,float3 local,float range2,bool leaves,bool prior,out float2 tilt){
+    tilt=0;
+    float h=max(0,local.y);
+    float4 wind=prior?oldBreeze:breeze;
+    float speed2=dot(wind.xy,wind.xy);
+    [branch]if(h<=.6||range2>=110*110||speed2<1e-6)return 0;
+    float time=prior?oldForward.w:camera.w;
+    float2 load=wind.xy*rsqrt(25+speed2)*(1-smoothstep(55*55,110*110,range2));
+    float2 side=float2(-load.y,load.x);
+    float seed=sin(dot(root,float2(1.73,2.13)));
+    float phase=windPhase(root,time-.83-.21*seed,wind);
+    float gust=min(1.25,wind.z);
+    float wave=sin(phase);
+    // Bending increases progressively above the stiff lower trunk.
+    float u=saturate((h-1.4)/13);
+    float flex=u*u*(2-u);
+    float2 trunk=load*(.098+.055*gust*wave)+side*(.013*gust*cos(phase+.55*seed));
+    float2 offset=trunk*flex;
+    tilt=trunk*(u*(4-3*u)/13);
+    float detail=1-smoothstep(14*14,32*32,range2);
+    [branch]if(detail>0){
+        float reach=dot(local.xz,local.xz);
+        float arm=smoothstep(.16,5.76,reach)*smoothstep(.6,3.8,h)*detail;
+        float spring=dot(local,float3(.63,.28,.49))+seed*2;
+        float pressure=sin(spring-time*2.1+.35*wave);
+        float2 limb=load*(.026+.034*pressure*gust)+side*(.017*wind.w*cos(spring+time*1.57));
+        offset+=arm*limb;
+        tilt+=arm*limb*.33;
+        if(leaves){
+            // Leaf flutter affects the shading normal more than the position.
+            float2 flutter=load*sin(spring*4.6-time*6.8)+side*cos(spring*3.2+time*5.3);
+            float amount=detail*smoothstep(.6,3,h)*min(wind.w,1.25);
+            offset+=flutter*(.006*amount);
+            tilt+=flutter*(.06*amount);
+        }
+    }
+    return offset;
+}
 float2 movingWind(float3 p,float time){return windField(p,time,breeze);}
 // Previous minus current position in metres, before camera motion. Signed
 // square-root coding preserves fine movement around zero in one R32 pixel.

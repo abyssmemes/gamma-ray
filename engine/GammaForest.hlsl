@@ -304,14 +304,18 @@ TreePixel pine(uint v,uint instance,uint level){
             if(k==2)shade*=.51;
         }
     }
-    if(climate.w>0){
-        float2 w=movingWind(tree.xyz+camera.xzy,camera.w-.48-.23*seed);
-        float2 sway=p.y*p.y*(.022/sqrt(10+dot(w,w)))*w;
+    // Billboard and distant geometry are beyond the wind fade. The
+    // nearby shadow mesh uses level 1, so it shares the same root load.
+    if(level!=2&&climate.w>0){
+        float2 root=tree.xz+camera.xy,ignored;
+        float2 delta=tree.xz;
+        float2 sway=treeBend(root,p*h,dot(delta,delta),false,false,ignored);
         if(eyeStep.w>0){
-            float2 old=windField(tree.xyz+camera.xzy,oldForward.w-.48-.23*seed,oldBreeze);
-            motion.xz+=p.y*p.y*(.022/sqrt(10+dot(old,old)))*old-sway;
+            delta+=eyeStep.xz;
+            float2 old=treeBend(root,p*h,dot(delta,delta),false,true,ignored);
+            motion.xz+=(old-sway)/h;
         }
-        p.xz+=sway;
+        p.xz+=sway/h;
     }
     TreePixel o;
     o.delta=tree.xyz+p*h;

@@ -23,15 +23,15 @@ float marginOutsideView(float2 d,bool prior){
     float z=dot(d,front.xz)+abs(front.y)*2.5;
     return max(-z,abs(dot(d,side.xz))-side.w*max(0,z));
 }
-float2 windBend(float2 p,bool woody,bool prior){
+float2 grassBend(float2 p,bool prior){
     float time=prior?oldForward.w:camera.w;
     float4 wind=prior?oldBreeze:breeze;
     float phase=dot(p,float2(.81,1.43));
-    float delay=(woody?.48:.07)+.055*sin(phase);
+    float delay=.07+.055*sin(phase);
     float2 movement=windField(float3(p.x,0,p.y),time-delay,wind);
     float2 flutter=float2(sin(phase*2+time*4.1),cos(phase*1.73-time*3.55));
-    movement+=flutter*(woody?.16:.37)*wind.w*saturate(length(wind.xy));
-    return movement*((woody?.38:.32)/sqrt(6.25+dot(movement,movement)));
+    movement+=flutter*.37*wind.w*saturate(length(wind.xy));
+    return movement*(.32/sqrt(6.25+dot(movement,movement)));
 }
 [numthreads(8,8,1)]
 void grassCS(uint3 id:SV_DispatchThreadID){
@@ -52,7 +52,7 @@ void grassCS(uint3 id:SV_DispatchThreadID){
     }
     float2 wind=0;
     if(nearView){
-        wind=windBend(p,false,false);
+        wind=grassBend(p,false);
         if(fresh||s.velocity.x>999){s.pose.xy=wind;s.velocity.xy=0;}
     }
     float dt=clockAir.x*.25;
@@ -99,24 +99,27 @@ float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
     if((response.x>0||response.y>0)&&climate.w>0){
         bool woody=response.y>0;
         float h=max(0,world.y-t.originScale.y);
-        float start=woody?2.3:0;
-        float span=woody?5.2:1.78;
-        float f=saturate((h-start)/span);
-        float flex=f*f*(3-2*f);
-        float slope=6*f*(1-f)/span;
+        float flex=1,slope=0;
         // Resolve local flutter only while it is visible. A distant
         // clump shares a single gust phase at its root in all passes.
         float2 offset=t.originScale.xz-camera.xy+(prior?eyeStep.xz:0);
         float range2=dot(offset,offset);
-        float farWind=smoothstep(14*14,26*26,range2);
         float2 bend=0;
-        [branch]if(farWind>0){
-            float4 air=prior?oldBreeze:breeze;
-            float phase=dot(t.originScale.xz,float2(.21,.17))-(prior?oldForward.w:camera.w)*1.44;
-            bend=air.xy*((.65+.35*sin(phase))*rsqrt(12+dot(air.xy,air.xy))*(woody?.34:.28));
-            bend*=1-smoothstep(55*55,110*110,range2);
+        [branch]if(woody){
+            bend=treeBend(t.originScale.xz,world-t.originScale.xyz,range2,response.x>0,prior,tilt);
+        }else{
+            float f=saturate(h/1.78);
+            flex=f*f*(3-2*f);
+            slope=6*f*(1-f)/1.78;
+            float farWind=smoothstep(14*14,26*26,range2);
+            [branch]if(farWind>0){
+                float4 air=prior?oldBreeze:breeze;
+                float phase=dot(t.originScale.xz,float2(.21,.17))-(prior?oldForward.w:camera.w)*1.44;
+                bend=air.xy*((.65+.35*sin(phase))*rsqrt(12+dot(air.xy,air.xy))*.28);
+                bend*=1-smoothstep(55*55,110*110,range2);
+            }
+            [branch]if(farWind<1)bend=lerp(grassBend(world.xz,prior),bend,farWind);
         }
-        [branch]if(farWind<1)bend=lerp(windBend(world.xz,woody,prior),bend,farWind);
         [branch]if(response.w>0&&grassGrid.w>0&&range2<14*14){
             float2 root=world.xz;
             if(v.normal.w>0){
