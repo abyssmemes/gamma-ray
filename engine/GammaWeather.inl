@@ -95,7 +95,47 @@ struct Weather:WeatherProfile {
         Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh,optics;
         Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation,broadLight,broadEye;
         Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms],reflectionControl;
-        GammaContact::Stamp footsteps[GammaContact::Trail::capacity];} data{};
+        GammaContact::Stamp footsteps[GammaContact::Trail::capacity];
+        Row cubeCentre[8],cubeHalf[8];} data{};
+    ComPtr<ID3D11ShaderResourceView> reflectionBoxes;
+    static constexpr UINT cubeBytes=6*4*(1024+256+64+16+4+1);
+    void readCubes(ID3D11Device* dev,ID3D11DeviceContext* ctx,const wchar_t* scene,UINT hash){
+        auto path=std::filesystem::path(scene);path+=L".grs";
+        if(!std::filesystem::exists(path))return;
+        std::ifstream file(path,std::ios::binary);
+        UINT header[4]{};
+        check(file.read(reinterpret_cast<char*>(header),16)&&header[0]==0x31535247&&
+            header[1]==hash&&header[2]&&header[2]<=8&&header[3]==32,"invalid GRS1 reflection file");
+        const UINT count=header[2];
+        for(UINT i=0;i<count;++i){
+            float p[6]{};
+            check(bool(file.read(reinterpret_cast<char*>(p),24)),"short GRS1 box");
+            for(int k=0;k<3;k++)check(std::abs(p[k])<=20000&&p[k+3]>=.5f&&p[k+3]<=64,"GRS1 bounds");
+            data.cubeCentre[i]={p[0],p[1],p[2],float(count)};
+            data.cubeHalf[i]={p[3],p[4],p[5],0};
+        }
+        GammaMemory::Amount bytes{0,count*cubeBytes};
+        check(owner.ensure(bytes),"reflection cube budget");
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=32;d.ArraySize=6*count;d.MipLevels=6;d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE|D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ComPtr<ID3D11Texture2D> texture;
+        dx(dev->CreateTexture2D(&d,nullptr,&texture));
+        char face[32*32*4];
+        for(UINT j=0;j<6*count;++j){
+            check(bool(file.read(face,sizeof face)),"short GRS1 face");
+            ctx->UpdateSubresource(texture.Get(),D3D11CalcSubresource(0,j,6),nullptr,face,128,0);
+        }
+        check(file.peek()==EOF&&!file.bad(),"GRS1 trailing bytes");
+        D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+        s.Format=d.Format;s.ViewDimension=D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+        s.TextureCubeArray.MipLevels=6;s.TextureCubeArray.NumCubes=count;
+        dx(dev->CreateShaderResourceView(texture.Get(),&s,&reflectionBoxes));
+        ctx->GenerateMips(reflectionBoxes.Get());
+        check(owner.commit(bytes),"reflection cube allocation");
+    }
     GammaContact::Trail trail;
     GammaContact::Gait gait;
     GammaLighting::Grid lights;
@@ -230,7 +270,7 @@ struct Weather:WeatherProfile {
         owner.cancel();
     }
     ~Weather(){
-        lut.Reset();
+        lut.Reset();reflectionBoxes.Reset();lightBuffer.Reset();
         clouds={};wetRead.Reset();wetWrite.Reset();
         resolved.Reset();historyRead.Reset();history.Reset();priorAir.Reset();priorAirRead.Reset();airScale=0;priorSurface.Reset();priorSurfaceRead.Reset();
         previousContact.Reset();previousContactRead.Reset();
@@ -548,6 +588,7 @@ struct Weather:WeatherProfile {
         ctx->VSSetConstantBuffers(3,1,constants.GetAddressOf());
         ctx->PSSetConstantBuffers(3,1,constants.GetAddressOf());
         ctx->CSSetConstantBuffers(3,1,constants.GetAddressOf());
+        ctx->PSSetShaderResources(42,1,reflectionBoxes.GetAddressOf());
         ctx->PSSetConstantBuffers(7,1,lightBuffer.GetAddressOf());
         ctx->CSSetConstantBuffers(7,1,lightBuffer.GetAddressOf());
     }

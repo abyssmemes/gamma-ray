@@ -2,6 +2,8 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
+import {reflectionCubes} from './reflection-cubes.mjs';
+
 const axes=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
 const byte=x=>Math.round(255*Math.max(0,Math.min(1,x)));
 const linear=x=>x<=10?x/3294.6:((x/255+.055)/1.055)**2.4;
@@ -98,7 +100,7 @@ function separators(origin,size){
   return {insert,store};
 }
 
-export function bakeProbes(scene,origin,size,{legacy=false}={}){
+export function bakeProbes(scene,origin,size,{legacy=false,reflections=[]}={}){
   check(origin.length===3&&size.length===3&&origin.every(v=>Number.isInteger(v)&&Math.abs(v)<=1250)&&
     size.every(v=>Number.isInteger(v)&&v>=1&&v<=64));
   const count=size[0]*size[1]*size[2];
@@ -199,6 +201,10 @@ export function bakeProbes(scene,origin,size,{legacy=false}={}){
           byte(.5+.5*x/len),byte(.5+.5*y/len),byte(.5+.5*z/len),byte(d/sum/4)],out);
       }
     }
+  }
+  if(reflections.length){
+    const cubes=reflectionCubes(hash,reflections,{min,sx,sy,sz,grid,cells,coverage});
+    writeFileSync(scene+'.grs',cubes);
   }
   writeFileSync(scene+'.gri',data);
   return {bricks:count,hits,bytes:data.length};

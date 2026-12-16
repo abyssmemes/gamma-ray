@@ -979,7 +979,9 @@ if(forest){
 }
 write('marsh.json',JSON.stringify({version:3,objects},null,2));
 packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);
-bakeProbes(join(dir,'scenes','marsh.grm'),[-12,-1,-100],[5,3,5]);
+bakeProbes(join(dir,'scenes','marsh.grm'),[-12,-1,-100],[5,3,5],{reflections:[
+  [-74,1.6,-780,9,7,9],[-74,1.6,-772,10,8,10]
+]});
 write('basin.r16',Buffer.alloc(33*33*2));
 pack(join(src,'basin.r16'),join(dir,'terrain','basin.grh'),.01,-.7);
 const schema=readFileSync(new URL('../engine/GammaWeather.inc',import.meta.url),'utf8').trim().split(/\r?\n/);

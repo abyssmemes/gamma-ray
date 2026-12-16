@@ -28,7 +28,7 @@ try {
         foreach($dir in @('terrain','scenes')){
             $null=New-Item -ItemType Directory -Force -Path "$out/$dir"
         }
-        foreach($file in @('scenes/marsh.grm','scenes/marsh.grm.gri','terrain/basin.grh','environment.grw')){
+        foreach($file in @('scenes/marsh.grm','scenes/marsh.grm.gri','scenes/marsh.grm.grs','terrain/basin.grh','environment.grw')){
             Copy-Item -LiteralPath "$project/$file" -Destination "$out/$file"
         }
     }

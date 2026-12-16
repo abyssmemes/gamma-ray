@@ -595,11 +595,29 @@ float4 traceLocal(float3 origin,float3 dir,float bias){
     }
     return 0;
 }
-// Existing GRI lobes supply low-frequency radiance beyond the screen.
+// Premultiplied directional reflectance. Open sky texels preserve GRI and
+// the live sky. Project the receiver ray onto each proxy box before lookup.
+TextureCubeArray<float4> reflectionBoxes:register(t42);
 float3 localEnvironment(float3 origin,float3 dir,float3 fallback){
     float skyAccess=1;
     float3 low=probeBounce(origin,dir,skyAccess);
-    return fallback*skyAccess+low*(1-skyAccess);
+    float3 base=fallback*skyAccess+low*(1-skyAccess);
+    float4 value=0;
+    float weight=0;
+    [loop]for(int i=0;i<int(cubeCentre[0].w);++i){
+        float3 p=camera.xzy+origin-cubeCentre[i].xyz;
+        float3 extent=cubeHalf[i].xyz;
+        float border=min(extent.x-abs(p.x),min(extent.y-abs(p.y),extent.z-abs(p.z)));
+        if(border<=0)continue;
+        float3 lengths=(extent-sign(dir)*p)/max(abs(dir),1e-6);
+        float3 lookup=p+dir*min(lengths.x,min(lengths.y,lengths.z));
+        float w=smoothstep(0,1.5,border);
+        value+=w*reflectionBoxes.SampleLevel(frameFilter,float4(lookup,i),1.15);
+        weight+=w;
+    }
+    value/=max(1.,weight);
+    float3 irradiance=skyScale.rgb*solar.w*.48+.18*sunlight();
+    return base*(1-value.a)+value.rgb*irradiance;
 }
 // The low sun lights a distribution of small wave facets. Integrate the
 // unresolved slopes as the projected footprint grows towards the horizon.
