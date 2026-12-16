@@ -20,7 +20,7 @@ param(
     [switch]$GateSave,
     [switch]$GateResume,
     [switch]$ThreadProbe,
-    [ValidateRange(1,1000)][int]$LuaGcStep=10,
+    [ValidateRange(1,1000)][int]$LuaGcStep=40,
     [switch]$ResidentsCheck,
     [switch]$ContactCheck,
     [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$')][string]$LoadSlot,
@@ -37,7 +37,7 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
-if(!$ThreadProbe -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -ThreadProbe'}
+if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
 if($ThreadProbe){
     if($Capture){throw 'Run -ThreadProbe without screenshots'}
     $Yanov=$true
@@ -176,7 +176,8 @@ if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
-if($ThreadProbe){$arguments+=" -gamma_threads -gamma_gcstep $LuaGcStep"}
+if($ThreadProbe){$arguments+=' -gamma_threads'}
+if($PSBoundParameters.ContainsKey('LuaGcStep')){$arguments+=" -gamma_gcstep $LuaGcStep"}
 if($NavCheck){$arguments+=' -gamma_nav'}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}

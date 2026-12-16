@@ -44,31 +44,22 @@ function frameSection(label,pattern){
   return [pattern,s=>'{const auto gammaStart=GammaThreadTrace::beginSection();\n        '+s+
     '\n        GammaThreadTrace::section("'+label+'",gammaStart);}'];
 }
+function partScope(name){
+  return 'GammaThreadTrace::PartScope gammaPart(GammaThreadTrace::Part::'+name+');';
+}
 function patch(name,edits) {
   const source=join(dir,name).replaceAll('\\','/');
   let src=git('show',revision+':'+source).toString('latin1');
   if(name==='../xrGame/Level.cpp'){
     edits=[...edits,
-      [/#include "GammaAtlasObjects.inl"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+      [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+      [/cl_Process_Spawn\(P\);/,s=>partScope('Spawn')+'\n                    '+s],
+      [/cl_Process_Event\(dest, type, P\);/,s=>partScope('Event')+'\n                    '+s],
       frameSection('network',/ClientReceive\s*\(\s*\);/),
       frameSection('events',/ProcessGameEvents\s*\(\s*\);/),
       frameSection('scripts',/ai\(\)\.script_engine\(\)\.script_process\s*\(ScriptEngine::eScriptProcessorLevel\)->update\(\);/),
       frameSection('atlas',/GammaAtlasRefresh\(\*this\);/),
-      [/lua_gc\s*\(ai\(\)\.script_engine\(\)\.lua\(\), LUA_GCSTEP, psLUA_GCSTEP\);/,s=>
-        'if(const auto gammaStart=GammaThreadTrace::beginSection()){\n'+
-        '        auto* L=ai().script_engine().lua();\n'+
-        '        static const int probeStep=[](){\n'+
-        '            const char* key="-gamma_gcstep ";\n'+
-        '            const char* value=strstr(Core.Params,key);\n'+
-        '            if(!value||!strstr(Core.Params,"-gamma_smoke"))return 0;\n'+
-        '            const auto number=strtol(value+strlen(key),nullptr,10);\n'+
-        '            return number>=1&&number<=1000?int(number):0;\n'+
-        '        }();\n'+
-        '        const int step=probeStep?probeStep:psLUA_GCSTEP;\n'+
-        '        const int before=lua_gc(L,LUA_GCCOUNT,0);\n'+
-        '        const int cycle=lua_gc(L,LUA_GCSTEP,step);\n'+
-        '        GammaThreadTrace::luaSample(before,lua_gc(L,LUA_GCCOUNT,0),step,cycle,gammaStart);\n'+
-        '    }else '+s]
+      [/lua_gc\s*\(ai\(\)\.script_engine\(\)\.lua\(\), LUA_GCSTEP, psLUA_GCSTEP\);/,()=> '#include "GammaLuaStep.inl"']
     ];
   }
   if(jobNames.has(name)){
@@ -91,6 +82,7 @@ put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
 put('GammaFrameProfile.h',readFileSync('engine/GammaFrameProfile.h'));
+put('../xrGame/GammaLuaStep.inl',readFileSync('engine/GammaLuaStep.inl'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
 put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
@@ -140,6 +132,12 @@ patch('../xrGame/alife_storage_manager.cpp',[
 patch('../xrGame/alife_update_manager.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
   [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
+]);
+patch('xr_object_list.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaFrameProfile.h"'],
+  [/for \(CObject\*\* i = b; i != e; \+\+i\)\s*SingleUpdate\s*\(\*i\);/,s=>'{'+partScope('Update')+'\n            '+s+'}'],
+  [/ZoneScopedN\("net_Relcase"\);/,s=>s+'\n            '+partScope('Release')],
+  [/ZoneScopedN\("net_Destroy\/Destroy"\);/,s=>s+'\n            '+partScope('Dispose')]
 ]);
 patch('IGame_Level.cpp',[
   [/#include "stdafx.h"/i,s=>s+'\n#include "GammaFrameProfile.h"'],

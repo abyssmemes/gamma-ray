@@ -63,6 +63,24 @@ test('Attribute nested sections separately from handlers and count Lua cycles',(
   assert.equal(r.stalls[0].handler.name,'CLevel');
   assert.equal(r.stalls[0].gc.us,11);
 });
+const nested=main.split('\n').map((line,i)=>i?line+',1,'+line.split(',').at(-1):line+',calls,peak_us')
+  .concat(['1,section,events,60,1,60','1,part,spawn,55,4,44','1,part,event,5,1,5',
+    '1,part,update,12,1,12','1,part,release,19,1,19','1,part,dispose,13,1,13','2,part,update,30,1,30']).join('\n');
+test('Attribute frame totals and individual peaks without double-counting the parent',()=>{
+  const r=threadReport(named,frames.replace('2200','60000'),walk,gcJobs,nested,heap);
+  assert.deepEqual(r.stalls[0].part,{name:'spawn',calls:4,us:55,peak:44});
+  assert.equal(r.detail.parts.update.frames,2);
+  assert.equal(r.detail.parts.update.frameUs.max,30);
+  assert.equal(r.detail.parts.spawn.calls,4);
+  assert.equal(r.detail.parts.spawn.peakUs,44);
+});
+test('Reject inconsistent parts, even if they fit within the overall frame',()=>{
+  for(const bad of [nested.replace('spawn,55','spawn,56'),nested.replace('update,12','update,12,1'),
+    nested.replace('55,4,44','55,0,44'),nested.replace('55,4,44','55,4,56'),nested.replace('55,4,44','55,4,12'),
+    nested.replace('part,release','part,missing'),nested.replace('part,release','part,update'),
+    nested.replace('events,60,1,60','events,60,1,61'),nested.replace('event,5,1,5','dispose,5,1,5')])
+    assert.throws(()=>threadReport(named,frames,walk,gcJobs,bad,heap));
+});
 test('Reject incomplete or incoherent Lua and main traces',()=>{
   for(const bad of [heap.replace(',10,0,11',',1,0,11'),heap.replace(',10,0,11',',10,2,11'),
     heap.replace(',10,0,11',',10,0,450'),heap.replace('\n2,','\n1,'),heap.split('\n').slice(0,-1).join('\n')])

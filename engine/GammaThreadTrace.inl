@@ -10,6 +10,7 @@
 namespace GammaThreadTrace {
 static thread_local const char* current=nullptr;
 static thread_local bool measuring=false;
+static thread_local bool inHandler=false,insidePart=false;
 void mark(const char* name){
     if(measuring&&!current)current=name;
 }
@@ -34,6 +35,8 @@ struct Trace {
     struct MainCall {char label[96];long long duration;bool inner;};
     MainCall mainCalls[capacity]{};
     unsigned mainCount=0;
+    struct PartCost {long long elapsed,peak;unsigned calls;};
+    PartCost parts[unsigned(Part::Count)]{};
     struct Lua {int before,after,step,cycle;long long duration;};
     Lua gc{};
     FILE* handlers=nullptr;
@@ -48,7 +51,7 @@ struct Trace {
         jobs=_fsopen("gamma-jobs.csv","wb",_SH_DENYWR);
         handlers=_fsopen("gamma-main.csv","wb",_SH_DENYWR);
         heap=_fsopen("gamma-lua.csv","wb",_SH_DENYWR);
-        if(handlers)fputs("tick,kind,name,elapsed_us\n",handlers);
+        if(handlers)fputs("tick,kind,name,elapsed_us,calls,peak_us\n",handlers);
         if(heap)fputs("tick,before_kib,after_kib,step,cycle,elapsed_us\n",heap);
         if(jobs)fputs("tick,slot,name,elapsed_us\n",jobs);
         if(file)fputs("tick,main,worker,queued,executed,world_us,wake_us,parallel_us,mt_us,main_us,wait_us,private_bytes,working_set,slow_slot,slow_us,setup_us,move_us,prepare_us\n",file);
@@ -56,6 +59,7 @@ struct Trace {
     ~Trace(){if(file)fclose(file);if(jobs)fclose(jobs);if(handlers)fclose(handlers);if(heap)fclose(heap);}
     void beginMove(){
         mainCount=0;
+        for(auto& p:parts)p={};
         gc=Lua{};
         mainId=GetCurrentThreadId();
         moveStart=stamp();
@@ -105,9 +109,15 @@ struct Trace {
         if(handlers){
             for(unsigned i=0;i<mainCount&&i<capacity;++i){
                 const auto& c=mainCalls[i];
-                fprintf(handlers,"%u,%s,%s,%lld\n",tick,c.inner?"section":"frame",c.label,us(c.duration));
+                fprintf(handlers,"%u,%s,%s,%lld,1,%lld\n",tick,c.inner?"section":"frame",c.label,us(c.duration),us(c.duration));
             }
-            if(mainCount>capacity)fprintf(handlers,"%u,overflow,missing,0\n",tick);
+            if(mainCount>capacity)fprintf(handlers,"%u,overflow,missing,0,0,0\n",tick);
+            const char* names[]={"spawn","event","update","release","dispose"};
+            static_assert(_countof(names)==unsigned(Part::Count),"Missing part label");
+            for(unsigned i=0;i<_countof(names);++i){
+                const auto& p=parts[i];
+                if(p.calls)fprintf(handlers,"%u,part,%s,%lld,%u,%lld\n",tick,names[i],us(p.elapsed),p.calls,us(p.peak));
+            }
         }
         if(heap&&gc.step)
             fprintf(heap,"%u,%d,%d,%d,%d,%lld\n",tick,gc.before,gc.after,gc.step,gc.cycle,us(gc.duration));
@@ -117,6 +127,20 @@ struct Trace {
 };
 static Trace& trace(){static Trace instance;return instance;}
 long long beginSection(){return enabled()?stamp():0;}
+// Only the outermost operation owns the time, including reentrant callbacks.
+long long beginPart(){
+    if(!inHandler||insidePart)return 0;
+    insidePart=true;
+    return stamp();
+}
+void finishPart(Part which,long long start){
+    const auto elapsed=stamp()-start;
+    auto& p=trace().parts[unsigned(which)];
+    p.elapsed+=elapsed;
+    ++p.calls;
+    if(elapsed>p.peak)p.peak=elapsed;
+    insidePart=false;
+}
 void section(const char* label,long long start){
     if(start&&GetCurrentThreadId()==trace().mainId)trace().record(label,stamp()-start,true);
 }
@@ -127,7 +151,9 @@ static void __fastcall frame(void* object){
     // Capture the RTTI label before dispatch: a handler can unregister itself.
     const char* label=typeid(*static_cast<pureFrame*>(object)).name();
     const auto start=stamp();
+    inHandler=true;
     rp_Frame(object);
+    inHandler=false;
     trace().record(label,stamp()-start,false);
 }
 static long long beginCall(){
