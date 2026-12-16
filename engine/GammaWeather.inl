@@ -456,13 +456,15 @@ struct Weather:WeatherProfile {
             impulse(Vec{v.camX,v.alt,v.camZ}+v.forward*2.8f,15*f(Impulse));
             airBurst=false;
         }
-        if(airClear){for(auto& c:localAir.clouds)c={};wetStamp=-1;airClear=false;}
+        if(airClear){for(auto& c:localAir.clouds)c={};localAir.gustTick=-1;wetStamp=-1;airClear=false;}
         localAir.step(v.time,{data.wind.x,0,data.wind.y},data.rates.x);
-        if(data.pulse.w>0)localAir.impulse({data.pulse.x,data.pulse.y,data.pulse.z},data.pulse.w);
+        if(data.pulse.w>0)localAir.emit({LocalAir::Cause::Pressure,
+            {data.pulse.x,data.pulse.y,data.pulse.z},LocalAir::Dust,data.pulse.w});
         if(airEvent>=0){
             Vec p=Vec{v.camX,v.alt,v.camZ}+v.forward*2.f;
             if(airEvent!=LocalAir::Smoke)p.y=std::max(.15f,v.alt-1.42f);
-            localAir.spawn(p,LocalAir::Kind(airEvent),airEvent==LocalAir::Smoke?.32f:.18f);
+            localAir.emit({LocalAir::Cause::Emission,p,LocalAir::Kind(airEvent),
+                airEvent==LocalAir::Smoke?.32f:.18f});
             airEvent=-1;
         }
         localAir.publish(data,v,showMist&&data.climate.w>=2);
@@ -764,13 +766,16 @@ struct Weather:WeatherProfile {
             using Gait=GammaContact::Gait;
             const auto step=gait.advance(foot.x,foot.z,rise>0,crouch,data.clock.x);
             if(step!=Gait::None&&supported&&showMist&&!deck&&!trail.wet){
-                const float amount=Gait::dust(step,data.climate.y,data.rates.x+data.rates.y,crouch);
-                if(amount>0){
-                    localAir.spawn(foot+Vec{0,.09f,0},LocalAir::Dust,amount);
-                    localAir.publish(data,v,true);
-                }
+                localAir.emit({LocalAir::Cause::Contact,foot+Vec{0,.09f,0},LocalAir::looseSurface(ground),
+                    Gait::dust(step,0,0,crouch)},data.climate.y,data.rates.x+data.rates.y);
             }
         }else gait={};
+        if(showMist&&data.climate.w>=2){
+            if(walk&&supported&&!deck)
+                localAir.gust(v.time,foot,{data.wind.x,0,data.wind.y},data.wind.z,data.climate.y,
+                    data.rates.x+data.rates.y,[&](float x,float z,float& y){return stream.groundHeight(x,z,y);});
+            localAir.publish(data,v,true);
+        }
         memcpy(data.footsteps,trail.rings,sizeof trail.rings);
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}

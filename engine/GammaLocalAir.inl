@@ -13,6 +13,12 @@ struct LocalAir {
         float open,speed;
     };
     Room rooms[maxRooms]{};
+    // Static room metadata belongs to the host's layout revision.
+    bool sheltered[maxRooms]{};
+    bool exposed(Vec point)const{
+        for(unsigned i=0;i<count;i++)if(contains(bounds(i),point))return !sheltered[i];
+        return false;
+    }
     Portal doors[maxPortals]{};
     unsigned count=1,doorCount=0;
     Room bounds(unsigned index)const{return index?rooms[index]:Room{lo,hi};}
@@ -118,14 +124,15 @@ struct LocalAir {
             }
         }
     }
+    #include "GammaAirEvents.inl"
     void step(float time,Vec wind,float rain){
-        if(time<last)for(auto& c:clouds)c={};
+        if(time<last){for(auto& c:clouds)c={};gustTick=-1;}
         float dt=last<0?0:std::min(.1f,time-last);last=time;
         if(dt<=0)return;
         for(auto& c:clouds)if(c.mass>0){
             const bool smoke=c.kind==Smoke,sand=c.kind==Sand;
             c.age+=dt;
-            Vec target=wind*(smoke?.19f:.33f);
+            Vec target=sheltered[c.room]?Vec{}:wind*(smoke?.19f:.33f);
             target.y+=smoke?.15f:sand?-.29f:-.07f;
             target.x+=.09f*std::sin(2*c.age+c.p.z);
             target.z+=.07f*std::cos(1.7f*c.age+c.p.x);
@@ -136,7 +143,7 @@ struct LocalAir {
             c.p.y=std::clamp(c.p.y,box.lo.y,box.hi.y);
             c.p.z=std::clamp(c.p.z,box.lo.z,box.hi.z);
             c.r=std::min(2.2f,c.r+dt*(smoke?.17f:.26f));
-            c.mass*=std::exp(-dt*((smoke?.16f:sand?1.5f:.85f)+rain*1.8f));
+            c.mass*=std::exp(-dt*((smoke?.16f:sand?1.5f:.85f)+(sheltered[c.room]?0.f:rain*1.8f)));
             if(c.mass<((smoke&&doorCount)?.0001f:.006f))c={};
         }
         exchange(dt);
