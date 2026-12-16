@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gamma-Ray · Воздух в коридоре</title>
+<style>
+*{box-sizing:border-box}
+body{background:#111617;color:#e4e8df;font:16px/1.5 "Segoe UI",sans-serif;margin:0}
+main{width:min(1120px,93%);margin:6vh auto}
+header,.row,.stats{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+header,.stats{justify-content:space-between}
+header,.stats,.legend{font:13px/1.6 Consolas,monospace;letter-spacing:.07em;text-transform:uppercase;color:#9caaa7}
+strong,output{color:#b4e6c2}
+h1{font-size:clamp(26px,4vw,44px);letter-spacing:-.03em;font-weight:550;margin:22px 0 2px}
+p{color:#afbbb8;margin:0 0 24px}
+canvas{display:block;width:100%;background:#172222}
+figure{margin:0;background:#192021;border:1px solid #394546}
+.stats{padding:13px 20px;border-top:1px solid #394546}
+.legend{display:flex;gap:20px;align-items:center}
+.legend span:before{display:inline-block;content:"";height:9px;width:9px;border-radius:50%;margin-right:7px;background:currentColor}
+button,label{background:#20292b;color:#e0e9e4;border:1px solid #3d4a4b;padding:10px 16px;border-radius:5px;font:inherit;cursor:pointer}
+button:hover,label:hover{border-color:#acd9b9}
+label:has(:checked),#burst{background:#b0dabb;color:#12291f}
+label input{accent-color:#284e39;margin-right:8px}
+.row{margin-top:14px}
+footer{margin-top:28px;border-top:1px solid #334142;padding-top:18px;font-size:14px;color:#9eadaa}
+</style>
+<main>
+<header><strong>Γ &nbsp; Gamma-Ray &nbsp; / &nbsp; World Lab</strong>Визуализация плотности · 2D</header>
+<h1>Воздух в коридоре</h1>
+<p>Добавь дым, раздвинь облако импульсом и открой дверь. Порыв ветра поднимает песок во дворе.</p>
+<figure>
+<canvas width="1200" height="366" id="scene" aria-label="Слева коридор с вытяжкой, справа двор с песком"></canvas>
+<div class="stats">
+<div class="legend"><span style="color:#b4cfde">Дым</span><span style="color:#dbba91">Пыль</span><span style="color:#e0a658">Песок</span></div>
+<div>Дым внутри &nbsp;<output id="mass">0</output> у.е.</div>
+<output id="time">0 с</output>
+</div>
+</figure>
+<div class="row">
+<button id="burst">Серия выбросов</button><button id="puff">Один выброс</button>
+<button id="push">Импульс без дыма</button><button id="jump">Приземление</button><button id="wind">Порыв ветра</button>
+</div>
+<div class="row">
+<label><input type="checkbox" id="door">Дверь открыта</label>
+<label><input type="checkbox" id="fan">Вытяжка</label>
+<label><input type="checkbox" id="wet">Мокрый пол и песок</label>
+<button id="pause">Пауза</button><button id="reset">Сброс</button>
+</div>
+<footer>Продольный разрез · 120 × 32 ячейки · 30 шагов в секунду. Цвета различают примеси. Для сравнения сбрось опыт и повтори серию с вытяжкой. Сброс сохраняет настройки.</footer>
+</main>
+<script src="corridor.js"></script>
+<script>
+const el=id=>document.getElementById(id),ctx=el('scene').getContext('2d');
+let air=new CorridorAir(),remaining=10,paused=false,stamp=0,dt=0;
+const layer=document.createElement('canvas');
+layer.width=120;layer.height=32;
+const field=layer.getContext('2d'),pixels=field.createImageData(120,32);
+function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
+function text(x,y,str,color='#a0b7b6'){
+  ctx.fillStyle=color;ctx.font='16px Consolas, monospace';ctx.fillText(str,x,y);
+}
+function draw(){
+  const {smoke,dust,sand,door,extract,wet,tick}=air;
+  let total=0;
+  for(let i=0;i<smoke.length;i++){
+    if(i%120<80)total+=smoke[i];
+    const a=smoke[i],b=dust[i]*1.7,c=sand[i]*1.5,s=a+b+c;
+    const j=4*((31-Math.floor(i/120))*120+i%120);
+    if(!s){pixels.data[j+3]=0;continue}
+    pixels.data[j]=(180*a+228*b+240*c)/s;
+    pixels.data[j+1]=(207*a+188*b+156*c)/s;
+    pixels.data[j+2]=(222*a+147*b+66*c)/s;
+    pixels.data[j+3]=245*(1-Math.exp(-s*3.4));
+  }
+  field.putImageData(pixels,0,0);
+  rect(0,0,1200,366,'#152023');
+  rect(800,0,400,340,'#314344');
+  for(let x=0;x<800;x+=100){
+    rect(x,22,2,318,'#0e1617');
+    rect(x+6,120,89,1,'#233032');
+    rect(x+6,225,89,1,'#233032');
+  }
+  for(let x of [180,490]){
+    const glow=ctx.createRadialGradient(x,36,0,x,36,200);
+    glow.addColorStop(0,'#c9f6ba38');glow.addColorStop(1,'#94b7ab00');
+    rect(x-200,25,400,230,glow);rect(x-36,24,72,4,'#d2efc4');
+  }
+  rect(0,0,800,22,'#0b1113');rect(560,18,140,8,extract?'#b4e6c2':'#4a5d5e');
+  text(34,64,'01  /  КОРИДОР');text(867,64,'02  /  ДВОР');
+  text(579,58,extract?'ВЫТЯЖКА ↑':'ВЫТЯЖКА');
+  if(air.gust)text(951,222,'←  ВЕТЕР','#e1c49c');
+  rect(0,340,1200,26,'#0e1516');
+  rect(0,340,800,4,wet?'#76bacc':'#77746b');
+  rect(940,340,190,4,wet?'#76bacc':'#d5ab6a');
+  text(259,318,'↓  КОНТАКТ','#d6c1a5');
+  ctx.drawImage(layer,0,20,1200,320);
+  for(const p of air.grains)if(p.life){
+    ctx.globalAlpha=Math.min(1,p.life/12);
+    rect(p.x*10,340-p.y*10,p.sand?2.8:1.9,1.9,p.sand?'#f2b459':'#ffdfbb');
+  }
+  ctx.globalAlpha=1;
+  rect(795,0,10,door?120:340,'#090e0f');
+  rect(794,120,12,door?4:220,door?'#b4e6c2':'#a57a52');
+  text(820,113,door?'ОТКРЫТО':'ЗАКРЫТО',door?'#b4e6c2':'#f3c796');
+  el('mass').value=total.toFixed(1);el('time').value=(tick/30).toFixed(1)+' с';
+}
+function sync(){
+  air.door=el('door').checked;air.extract=el('fan').checked;air.wet=el('wet').checked;
+}
+function action(fn){return ()=>{sync();fn();draw()}}
+for(const id of ['door','fan','wet'])el(id).onchange=action(()=>{});
+el('burst').onclick=action(()=>remaining=10);
+el('push').onclick=action(()=>air.impulse(40,14,2));
+el('puff').onclick=action(()=>air.pulse());
+el('jump').onclick=action(()=>air.land());
+el('wind').onclick=action(()=>air.gust=95);
+el('pause').onclick=()=>{paused=!paused;el('pause').textContent=paused?'Продолжить':'Пауза'};
+el('reset').onclick=()=>{air=new CorridorAir();remaining=0;dt=0;sync();draw()};
+function frame(now){
+  if(!paused)dt+=Math.min(100,now-stamp)*.03;
+  stamp=now;
+  if(dt>=1){
+    while(dt>=1){
+      if(remaining&&air.tick%6===0){air.pulse();remaining--}
+      air.step();dt--;
+    }
+    draw();
+  }
+  requestAnimationFrame(frame);
+}
+sync();draw();requestAnimationFrame(frame);
+</script>
+</html>
