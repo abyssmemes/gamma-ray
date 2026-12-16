@@ -78,18 +78,23 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     if(mode==6)return float4(displayRGB(glow),1);
     if(mode==7)return float4(factors.w<0?float3(.25,.25,.25):
         lerp(float3(.16,.93,.58),float3(.96,.21,.08),saturate(factors.w/5)),1);
+    float3 geometric=normalize(p.normal);
+    float visibleSun=focus.w>0?surfaceSun(p.delta,geometric):1;
+    if(mode==8)return float4(visibleSun.xxx,1);
     float moisture=climate.y*saturate(n.y*.73+.28)*(cutout?.3:1);
     rough=lerp(rough,min(rough,.24),moisture);
     albedo*=1-.26*moisture*(1-metal);
 
     float dist=length(p.delta);
     float3 v=-p.delta/dist,l=normalize(sun);
+    float shaftLight=localIrradiance(p.delta);
+    if(mode==9)return float4(saturate(shaftLight).xxx,1);
     if(cutout||response.x>0){
-        float sunlit=focus.w>0?canopyLight(p.delta):1;
+        float sunlit=visibleSun;
         float wrap=.26+.74*abs(dot(n,l));
         float rim=pow(saturate(dot(-v,l)),4);
-        float3 irradiance=float3(.46,.55,.67)*solar.w*(.85+.15*n.y)+
-            sunlight()*(wrap+.53*rim)*(.18+.82*sunlit);
+        float3 irradiance=float3(.45,.55,.73)*solar.w*(.85+.15*n.y)+
+            sunlight()*(wrap+.53*rim)*sunlit;
         if(!cutout){
             // Thin blades transmit light at grazing angles. A damp cuticle
             // catches the sky along the curled margin, with darker roots.
@@ -98,8 +103,23 @@ float4 mappedPS(SurfacePixel p):SV_Target{
             float height=saturate(camera.z+p.delta.y);
             irradiance*=float3(1.18,.98,.65)*(.19+.52*height);
             albedo*=.66+.34*noise((p.delta.xz+camera.xy)*23);
-            glow+=climate.y*(.21*glint+.039*edge*rim)*height;
+            float rimSpec=pow(saturate(dot(reflect(-v,n),-beamAxis.xyz)),18);
+            float transmissive=pow(saturate(1-dot(n,v)),3);
+            glow+=climate.y*(.41*glint+.12*edge*rim+.029*transmissive)*(.22+.78*sunlit)*height;
+            glow+=beamTint.rgb*shaftLight*(.24*rimSpec+.17*edge+.013)*height;
+            // Local UVs keep droplets attached to a bending blade.
+            if(climate.w>=2&&climate.y>.01&&dist<9){
+                float2 beadUV=p.uv*float2(1,39);
+                float seed=random2(floor(beadUV));
+                float2 q=frac(beadUV)-float2(.12+.76*seed,.28+.42*seed);
+                float footprint=max(length(ddx(beadUV)),length(ddy(beadUV)));
+                float spread=.085+min(.26,footprint*.46);
+                float drop=exp(-dot(q,q)*2/(spread*spread))*(.085*.085)/(spread*spread);
+                float sparkle=saturate(.28+sunlit*.41+shaftLight*.55);
+                glow+=drop*step(.69,seed)*sparkle*climate.y*float3(.84,.91,1)*height*(1-smoothstep(4,9,dist));
+            }
         }
+        irradiance+=beamTint.rgb*shaftLight*(.24+.83*abs(dot(n,beamAxis.xyz)));
         float3 thin=displayRGB(irradiance*albedo+glow);
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
         return float4(thin,1);
@@ -109,26 +129,35 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float3 f0=lerp(.04,albedo,metal);
     float3 f=fresnelSchlick(f0,dot(v,h));
     // GGX normal distribution and height-correlated Smith visibility.
-    float a2=rough*rough*rough*rough;
+    // A cloud-softened sun subtends a wider solid angle than a point source.
+    // Broaden its specular lobe without increasing total specular energy.
+    float a2=min(1,rough*rough*rough*rough+.053*climate.z*climate.z);
     float den=nh*nh*(a2-1)+1;
     float distribution=a2/max(1e-10,3.14159265*den*den);
     float visibility=.5/max(.00001,nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2));
     float3 diffuse=(1-metal)*(1-f)*albedo/3.14159265;
-    float shade=focus.w>0?canopyLight(p.delta):1;
+    float shade=visibleSun;
     float cloud=.62+.38*smoothstep(.13,.65,noise((p.delta.xz+camera.xy)*.00092));
     float3 direct=(diffuse+distribution*visibility*f)*nl*4.1*sunlight()*shade*cloud;
     float3 ambient=solar.w*float3(.46,.56,.69)*(.59+.41*n.y);
     float3 reflected=reflect(-v,n);
-    float3 env=lerp(float3(.078,.096,.067),skyLight(reflected),smoothstep(-.22,.06,reflected.y));
+    float3 env=lerp(float3(.078,.096,.067),skyRadiance(reflected,0),smoothstep(-.22,.06,reflected.y));
     float3 indirect=ambient*albedo*(1-metal)+lerp(env*env,ambient*.45,rough)*
         fresnelSchlick(f0,nv)*(1-.55*rough);
     // A thin wet coat picks up the broad sky opening even on dark timber.
     float sheen=pow(1-saturate(dot(normalize(p.normal),v)),3);
     float2 wetUV=(p.delta.xz+camera.xy)*float2(1,2.2);
-    float pool=smoothstep(.45,.81,.62*noise(wetUV*4)+.23*noise(wetUV*32)+.15*noise(wetUV*96));
+    float pool=smoothstep(.52,.73,.53*noise(wetUV*4)+.23*noise(wetUV*32)+.24*noise(wetUV*116));
     float reflection=pow(saturate(dot(reflected,normalize(float3(-.24,.49,.84)))),23);
-    indirect+=moisture*moisture*float3(.68,.78,.93)*(.02+.98*pool)*
-        (.012*sheen+.31*reflection)*saturate(n.y);
+    indirect+=moisture*moisture*float3(.68,.78,.93)*(.02+.98*pool)*(.52+.48*visibleSun)*
+        (.013*sheen+.49*reflection)*saturate(n.y);
+    float sheenLight=pow(saturate(dot(reflected,-beamAxis.xyz)),22);
+    direct+=shaftLight*beamTint.rgb*(albedo*.33+.23*sheenLight*moisture);
+    // Reflected light from the open sky forms a narrow wet rim on rough edges.
+    float rimSky=pow(1-saturate(abs(dot(n,v))),4)*smoothstep(-.22,.38,reflected.y);
+    indirect+=float3(.16,.22,.32)*rimSky*climate.y*solar.w;
+    // Weathered metal reflects a broad sky lobe in shadow.
+    indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
     float3 color=displayRGB(direct+occlusion*indirect+glow);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
     return float4(color,1);

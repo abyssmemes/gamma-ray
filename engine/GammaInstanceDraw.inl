@@ -118,7 +118,20 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
         ctx->UpdateSubresource(gpu.source.Get(),0,&box,records.data(),0,0);
     }
 }
-void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirrored=false){
+// Conservative cylinder around a shadow projection. The light list also
+// contains offscreen objects, including those behind the current eye.
+struct ShadowVolume {
+    Vec origin,direction;
+    float radius,start,end;
+    bool intersects(const Instance& a)const{
+        Vec delta=a.center+origin*(-1.f);
+        const float z=delta.dot(direction),r=std::sqrt(a.radius.dot(a.radius));
+        if(z+r<start||z-r>end)return false;
+        return delta.dot(delta)-z*z<=(radius+r)*(radius+r);
+    }
+};
+void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirrored=false,
+                const ShadowVolume* volume=nullptr){
     const bool light=pass==Light&&!mirrored;
     ctx->IASetInputLayout(gpu.layout.Get());
     ctx->VSSetShader(light?gpu.shadow.Get():gpu.vs.Get(),nullptr,0);
@@ -130,20 +143,32 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
     for(auto* c:selection){
         const auto& span=sets[c->index.key].pass[pass];
         if(!span.count)continue;
+        auto draw=[&](UINT count,UINT first){
+            if(!volume){ctx->DrawInstanced(count,span.count,first,span.first);return;}
+            UINT begin=span.first;
+            const UINT end=begin+span.count;
+            while(begin<end){
+                while(begin<end&&!volume->intersects(records[begin]))++begin;
+                UINT stop=begin;
+                while(stop<end&&volume->intersects(records[stop]))++stop;
+                if(stop>begin)ctx->DrawInstanced(count,stop-begin,first,begin);
+                begin=stop;
+            }
+        };
         ID3D11Buffer* vb[]={c->mesh.Get(),indirect?gpu.output.Get():gpu.source.Get()};
         ctx->IASetVertexBuffers(0,2,vb,strides,offsets);
         bool masked=false;
         if(light)for(UINT j=0;j<c->runCount;++j)masked|=(textures.all[c->runs[j].material].d.flags&192)!=0;
         if(light&&!masked&&!textures.wind){
             ctx->PSSetShader(nullptr,nullptr,0);
-            ctx->DrawInstanced(c->index.count[0],span.count,0,span.first);
+            draw(c->index.count[0],0);
         }else for(UINT j=0;j<c->runCount;++j){
             const auto& r=c->runs[j];
             const bool alpha=(textures.all[r.material].d.flags&64)!=0;
             if(light)ctx->PSSetShader(alpha?gpu.mask.Get():nullptr,nullptr,0);
             if(last!=r.material)textures.bind(ctx,last=r.material);
             if(indirect)ctx->DrawInstancedIndirect(gpu.commands.Get(),(span.arg+j)*16);
-            else ctx->DrawInstanced(r.count,span.count,r.first,span.first);
+            else draw(r.count,r.first);
         }
     }
     ID3D11ShaderResourceView* none[3]{};

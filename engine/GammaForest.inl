@@ -4,9 +4,9 @@ struct Forest {
     static constexpr UINT sideCount=extent/leaf;
     static constexpr UINT capacity[3]={52*52,150*150,352*352};
     static constexpr UINT vertices[3]={20*6+11*20*3,5*6+6*5*3,6};
-    static constexpr UINT shadowSize=1280;
+    static constexpr UINT shadowSize=1280,nearSize=1024,beamSize=512;
     static constexpr UINT bytes(UINT w,UINT h){
-        return (capacity[0]+capacity[1]+capacity[2]+88*88)*16+64+shadowSize*shadowSize*2+
+        return (capacity[0]+capacity[1]+capacity[2]+88*88)*16+64+(shadowSize*shadowSize+nearSize*nearSize+beamSize*beamSize)*2+
             sideCount*sideCount*4+((w+7)/8)*((h+7)/8)*4;
     }
     struct Storage {
@@ -33,8 +33,8 @@ struct Forest {
         }
     };
     Storage map,blocks,instances[3],casters;
-    ComPtr<ID3D11ShaderResourceView> lightDepth;
-    ComPtr<ID3D11DepthStencilView> lightTarget;
+    ComPtr<ID3D11ShaderResourceView> lightDepth,nearDepth,beamDepth;
+    ComPtr<ID3D11DepthStencilView> lightTarget,nearTarget,beamTarget;
     ComPtr<ID3D11SamplerState> lightFilter;
     ComPtr<ID3D11ComputeShader> lightSelect;
     ComPtr<ID3D11VertexShader> lightVS;
@@ -49,6 +49,7 @@ struct Forest {
         map={};blocks={};casters={};
         for(auto& group:instances)group={};
         depth.Reset();args.Reset();lightDepth.Reset();lightTarget.Reset();lightFilter.Reset();
+        nearDepth.Reset();nearTarget.Reset();beamDepth.Reset();beamTarget.Reset();
         published=prepared=shadowRevision=0;
         std::vector<UINT>().swap(owners);
     }
@@ -74,6 +75,15 @@ struct Forest {
         D3D11_DEPTH_STENCIL_VIEW_DESC target{};
         target.Format=DXGI_FORMAT_D16_UNORM;target.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
         dx(dev->CreateDepthStencilView(shadow.Get(),&target,&lightTarget));
+        auto extra=[&](UINT size,ID3D11ShaderResourceView** read,ID3D11DepthStencilView** write){
+            tex.Width=tex.Height=size;
+            ComPtr<ID3D11Texture2D> mapZ;
+            dx(dev->CreateTexture2D(&tex,nullptr,&mapZ));
+            dx(dev->CreateShaderResourceView(mapZ.Get(),&srv,read));
+            dx(dev->CreateDepthStencilView(mapZ.Get(),&target,write));
+        };
+        extra(nearSize,&nearDepth,&nearTarget);
+        extra(beamSize,&beamDepth,&beamTarget);
         D3D11_SAMPLER_DESC filter{};
         filter.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
         filter.AddressU=filter.AddressV=filter.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -106,8 +116,9 @@ struct Forest {
         auto code=compile("pinePS","ps_5_0");
         dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&material));
     }
-    void shadowPass(ID3D11DeviceContext* ctx,const Stream& stream,ID3D11ShaderResourceView* pages,
-                    ID3D11Buffer* constants,UINT revision,StaticScene& scene,const View& view){
+    template<class WeatherPass>void shadowPass(ID3D11DeviceContext* ctx,const Stream& stream,ID3D11ShaderResourceView* pages,
+                    ID3D11Buffer* constants,UINT revision,StaticScene& scene,const View& view,
+                    WeatherPass& weather,UINT indices){
         ID3D11ShaderResourceView* empty[5]{};
         if(shadowRevision!=revision){
             upload(ctx,stream);
@@ -126,17 +137,61 @@ struct Forest {
             shadowRevision=revision;
         }
         ctx->PSSetShaderResources(6,1,empty);
-        ctx->OMSetRenderTargets(0,nullptr,lightTarget.Get());
-        ctx->ClearDepthStencilView(lightTarget.Get(),D3D11_CLEAR_DEPTH,0,0);
-        const D3D11_VIEWPORT viewport{0,0,float(shadowSize),float(shadowSize),0,1};
-        ctx->RSSetViewports(1,&viewport);
-        ctx->VSSetShaderResources(5,1,casters.view.GetAddressOf());
-        ctx->VSSetShader(lightVS.Get(),nullptr,0);
-        ctx->PSSetShader(nullptr,nullptr,0);
-        ctx->DrawInstancedIndirect(args.Get(),48);
-        ctx->VSSetShaderResources(5,1,empty);
-        scene.draw(ctx,view,true);
-        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->PSSetShaderResources(15,2,empty);
+        auto& data=weather.data;
+        // Build one offscreen terrain list for all shadow passes. The shelter
+        // map is already finished and its patch buffer can now be reused.
+        Patch list[maxTiles];UINT count=0;
+        for(const auto& obj:stream.draw){
+            const auto& t=obj.tile;
+            float x=t.x-view.camX,z=t.z-view.camZ;
+            if(x>450||z>450||x+t.size< -450||z+t.size< -450)continue;
+            list[count++]={x,z,float(t.size),obj.slot|(obj.mask<<16)};
+        }
+        if(count){
+            D3D11_BOX box{0,0,0,count*UINT(sizeof(Patch)),1,1};
+            ctx->UpdateSubresource(weather.tiles.Get(),0,&box,list,0,0);
+        }
+        auto draw=[&](float mode,UINT size,ID3D11DepthStencilView* target,const StaticScene::ShadowVolume* clip){
+            data.clock.z=mode;
+            weather.bind(ctx);
+            ctx->OMSetRenderTargets(0,nullptr,target);
+            ctx->ClearDepthStencilView(target,D3D11_CLEAR_DEPTH,0,0);
+            weather.viewport(ctx,size,size);
+            ctx->VSSetShaderResources(5,1,casters.view.GetAddressOf());
+            ctx->VSSetShader(lightVS.Get(),nullptr,0);
+            ctx->PSSetShader(nullptr,nullptr,0);
+            ctx->DrawInstancedIndirect(args.Get(),48);
+            ctx->VSSetShaderResources(5,1,empty);
+            if(count){
+                ID3D11ShaderResourceView* input[]={pages,weather.patches.Get()};
+                ctx->VSSetShaderResources(0,2,input);
+                ctx->VSSetShader(weather.cast.Get(),nullptr,0);
+                ctx->DrawIndexedInstanced(indices,count,0,0,0);
+                ctx->VSSetShaderResources(0,2,empty);
+            }
+            if(clip&&!scene.regions.empty())scene.drawGroups(ctx,StaticScene::Light,false,false,clip);
+            else scene.draw(ctx,view,true);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        };
+        draw(0,shadowSize,lightTarget.Get(),nullptr);
+        const bool detail=data.climate.w>=2;
+        const Vec eye{view.camX,view.alt,view.camZ};
+        if(detail){
+            StaticScene::ShadowVolume close{eye,{data.sunDir.x,data.sunDir.y,data.sunDir.z},17.1f,-192,192};
+            draw(2,nearSize,nearTarget.Get(),&close);
+        }
+        const Vec anchor{data.beam.x,data.beam.y,data.beam.z};
+        const Vec rel=anchor+eye*(-1.f);
+        const bool local=detail&&data.beamTint.w>0&&rel.dot(rel)<170*170;
+        if(local){
+            StaticScene::ShadowVolume shaft{anchor,{data.axis.x,data.axis.y,data.axis.z},data.beam.w*5.7f,0,data.axis.w};
+            draw(3,beamSize,beamTarget.Get(),&shaft);
+        }
+        data.clock.z=0;
+        weather.bind(ctx);
+        ID3D11ShaderResourceView* detailMaps[]={detail?nearDepth.Get():nullptr,local?beamDepth.Get():nullptr};
+        ctx->PSSetShaderResources(15,2,detailMaps);
         ctx->PSSetShaderResources(6,1,lightDepth.GetAddressOf());
         ctx->PSSetSamplers(0,1,lightFilter.GetAddressOf());
     }

@@ -26,10 +26,13 @@ float4 buildingShadowVS(Building v):SV_Position{
 float4 buildingPS(BuildingPixel p):SV_Target{
     float3 n=normalize(p.normal);
     float diffuse=saturate(dot(n,sun));
-    float shade=focus.w>0?canopyLight(p.delta):1;
+    float shade=focus.w>0?surfaceSun(p.delta,n):1;
+    if(viewport.z==8)return float4(shade.xxx,1);
+    float local=localIrradiance(p.delta);
+    if(viewport.z==9)return float4(saturate(local).xxx,1);
     float cloud=.62+.38*smoothstep(.13,.65,noise((p.delta.xz+camera.xy)*.00092));
     float3 ambient=float3(.51,.61,.75)*(.62+.38*n.y);
-    float3 color=p.albedo*(ambient*solar.w+1.34*sunlight()*diffuse*cloud*shade)*(1-.18*climate.y);
+    float3 color=p.albedo*(ambient*solar.w+beamTint.rgb*local*.5*saturate(dot(n,-beamAxis.xyz))+1.34*sunlight()*diffuse*cloud*shade)*(1-.18*climate.y);
     float distanceM=length(p.delta);
     float3 ray=p.delta/distanceM;
     float3 refl=reflect(ray,n);
@@ -39,7 +42,7 @@ float4 buildingPS(BuildingPixel p):SV_Target{
     color=pow(saturate(color),1/2.2);
     if(p.spec.x>.1){
         float fresnel=pow(1-saturate(abs(dot(n,ray))),5);
-        float3 env=lerp(float3(.13,.19,.15),skyLight(refl),smoothstep(-.22,.06,refl.y));
+        float3 env=lerp(float3(.13,.19,.15),skyRadiance(refl,shade),smoothstep(-.22,.06,refl.y));
         color=lerp(color,env,saturate(p.spec.x*(.22+gloss+fresnel)));
     }
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);

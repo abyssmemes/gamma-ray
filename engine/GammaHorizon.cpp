@@ -208,7 +208,7 @@ struct Renderer {
         sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
     static constexpr GammaMemory::Amount foliage{Forest::sideCount*Forest::sideCount*sizeof(UINT),Forest::bytes(width,height)};
     std::unique_ptr<Forest> forest;
-    GammaMemory::Ledger budget{{2*1024*1024,44*1024*1024}};
+    GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024}};
     Weather weather{budget};
     GammaMemory::Owner owner{budget,1};
     GammaMemory::Owner forestOwner{budget,2};
@@ -385,6 +385,8 @@ struct Renderer {
             ID3D11ShaderResourceView* empty=nullptr;
             ID3D11SamplerState* sampler=nullptr;
             context->PSSetShaderResources(6,1,&empty);
+            context->PSSetShaderResources(15,1,&empty);
+            context->PSSetShaderResources(16,1,&empty);
             context->PSSetSamplers(0,1,&sampler);
             forest->release();
             check(forestOwner.release(foliage),"forest release");
@@ -409,7 +411,7 @@ struct Renderer {
             if(forestReady)forest->prepared=0;
         }
         if(forestReady){
-            forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists,scene,view);
+            forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists,scene,view,weather,indices);
         }
         weather.reflectScene(context.Get(),scene,view,constants.Get());
         weather.viewport(context.Get(),width,height);
@@ -452,7 +454,7 @@ struct Renderer {
         context->Unmap(dest.Get(),0);
         return values;
     }
-    void snapshot(const char* path){
+    void snapshot(const char* path,bool requireContrast=true){
         D3D11_TEXTURE2D_DESC desc;
         color->GetDesc(&desc);
         desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -461,7 +463,7 @@ struct Renderer {
         context->CopyResource(dest.Get(),color.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
         dx(context->Map(dest.Get(),0,D3D11_MAP_READ,0,&m));
-        FILE* f=nullptr;
+            FILE* f=nullptr;
         fopen_s(&f,path,"wb");
         check(f!=nullptr,"image output");
         BITMAPFILEHEADER head{};
@@ -483,7 +485,7 @@ struct Renderer {
         }
         context->Unmap(dest.Get(),0);
         const bool ok=!ferror(f);
-        check(!fclose(f)&&ok&&hi-lo>45,"empty GPU frame");
+        check(!fclose(f)&&ok&&(!requireContrast||hi-lo>45),"empty GPU frame");
     }
 };
 static Camera cam;
@@ -495,7 +497,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='V')cam.forest=!cam.forest;
         if(key>='0'&&key<='5')weatherChoice=int(key-'0');
         if(key=='B')airBurst=true;
-        if(key=='M')cam.materialMode=(cam.materialMode+1)%8;
+        if(key=='M')cam.materialMode=(cam.materialMode+1)%10;
         if(key=='F')cam.fly=!cam.fly;
     }
     static POINT drag{};
@@ -740,8 +742,34 @@ static void inspectAir(Renderer& r){
             "\"particleMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
             json.back()=='['?"":",",names[k],ms(0),ms(1),ms(2),ms(3),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
         json+=row;
+        if(k==0){
+            // Keep the initial measurement. Report subsequent GPU frame times
+            // separately, without forcing the roof map to refresh.
+            json.pop_back();
+            json+=",\"followingGpuMs\":[";
+            for(int sample=0;sample<5;++sample){
+                r.render(cam,t+.033f+(sample+1)/60.f);
+                ctx->Flush();
+                read(w.disjoint.Get(),&result,sizeof result);
+                read(w.timing[0].Get(),&stamps[0],sizeof(UINT64));
+                read(w.timing[4].Get(),&stamps[4],sizeof(UINT64));
+                const double elapsed=result.Disjoint||!result.Frequency?-1.:
+                    1000.*(stamps[4]-stamps[0])/result.Frequency;
+                if(sample)json+=',';
+                json+=std::to_string(elapsed);
+            }
+            json+="]}";
+        }
     }
     FILE* f=nullptr;
+    if(!w.path.empty()){
+        weatherChoice=0;
+        for(UINT mode:{8u,9u}){
+            Camera debug=cam;debug.materialMode=mode;
+            r.render(debug,6.033f);
+            r.snapshot(mode==8?"horizon-sun-visibility.bmp":"horizon-beam-visibility.bmp",false);
+        }
+    }
     check(!fopen_s(&f,"weather.json","wb"),"weather report");
     fprintf(f,"%s]}\n",json.c_str());check(!fclose(f),"weather report flush");
 }
@@ -865,7 +893,7 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
-            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips"};
+            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Beam"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
             swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   B Wind   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
@@ -879,7 +907,7 @@ int GammaHorizonRun(bool probe,bool forest,bool airTest,bool film){
     GammaHorizon::cam.forest=forest;
     try{return GammaHorizon::run(probe,airTest,film);}
     catch(const std::exception& e){
-        FILE* f=nullptr;
+            FILE* f=nullptr;
         if(!fopen_s(&f,"horizon-error.log","w")){fprintf(f,"%s\n",e.what());fclose(f);}
         return 31;
     }

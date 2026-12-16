@@ -93,7 +93,7 @@ struct Weather:WeatherProfile {
         float yaw=rad(BeamYaw),tilt=rad(BeamTilt);
         data.beam={values[BeamX]*.1f,values[BeamY]*.1f,values[BeamZ]*.1f,f(BeamWidth)};
         data.axis={std::sin(yaw)*std::cos(tilt),-std::sin(tilt),std::cos(yaw)*std::cos(tilt),values[BeamLength]*.1f};
-        data.beamTint={.91f,1.f,.75f,f(BeamPower)};
+        data.beamTint={.88f,1.f,.84f,f(BeamPower)};
         data.wind={std::sin(w)*f(Speed)*10,std::cos(w)*f(Speed)*10,f(Gusts),f(Turbulence)};
         data.rates={f(Rain),f(Drizzle),f(Leaves),f(Dust)};
         data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};

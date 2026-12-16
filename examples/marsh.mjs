@@ -30,11 +30,12 @@ const byte=x=>Math.min(255,Math.max(0,Math.round(x)));
 const materials={
   bark:[.25,.18,.14],ash:[.31,.29,.24],birch:[.92,.9,.84],moss:[.15,.16,.047],
   leaf:[.54,.31,.054],bronze:[.25,.145,.046],olive:[.14,.145,.033],fern:[.058,.126,.04],
-  peat:[.061,.046,.035],straw:[.53,.36,.112],rush:[.182,.156,.049],pad:[.19,.27,.049],
+  peat:[.061,.046,.035],straw:[.53,.36,.112],rush:[.182,.156,.049],pad:[.46,.58,.087],
   rust:[.225,.09,.042],steel:[.084,.082,.07],timber:[.44,.315,.215],slab:[.227,.241,.23],
   pane:[.027,.044,.049],amber:[.84,.45,.104],lamp:[1,.16,.021],cloth:[.15,.082,.058]
 };
 materials.silverBark=[1,.98,.96];
+materials.lichen=[.32,.39,.235];materials.flake=[.21,.32,.29];
 for(const type of ['silverBark','bark','birch','timber','slab']){
   const n=256,base=Buffer.alloc(n*n*3),detail=Buffer.alloc(n*n*3);
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
@@ -57,7 +58,7 @@ materials.reedTip=[.097,.033,.015];materials.reedGreen=[.082,.103,.024];
 write('reed.png',imagePNG(1,1,3,Buffer.from([255,255,255])));
 for(const key of scanned)materials[key]=[.86,.82,.72];
 if(height){
-  materials.birchScan=[.76,.77,.76];materials.autumn=[.95,.94,.36];materials.litter=[.51,.44,.19];
+  materials.birchScan=[.53,.52,.56];materials.autumn=[.95,.94,.36];materials.litter=[.51,.44,.19];
   materials.typha=[.64,.38,.19];materials.betula=[.39,.32,.16];
   materials.twig=[.19,.125,.078];
   materials.reedStalk=[.4,.44,.26];materials.reedDry=[.72,.41,.14];materials.catkin=[.66,.48,.37];
@@ -77,6 +78,7 @@ write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(name==='twig')text+='\nmap_Kd bark.png\ngr_wind 1';
   if(name==='fernScan')text+='\ngr_cutout 1\ngr_wind 1';
   if(grass.includes(name))text+='\nmap_Kd reed.png\ngr_wind 1';
+  if(name==='amber')text+='\nKe .109 .057 .002';
   if(name==='lamp')text+='\nKe 3.2 .14 .01';
   return text;
 }).join('\n'));
@@ -120,6 +122,11 @@ function mesh(name,fn){
   lines=null;
 }
 function place(name,x=0,y=0,z=0,scale=1,yaw=0){
+  // Keep a curving channel between the emergent plants. Leave the bank
+  // at the camera intact and recess the right-hand shelf downstream.
+  if(z>3.6&&z<26&&x>0&&['sedge','cop/sedge','cop/small','typha','reeds0','reeds1','reeds2','cop/thorn'].includes(name)){
+    x=Math.max(x,z*(.72+.12*sin(z*.47))+.46);
+  }
   const a=.14;
   objects.push({mesh:name+'.obj',proxy:false,position:[-74+x*cos(a)+z*sin(a),y,-780+z*cos(a)-x*sin(a)],scale,yaw:a*180/PI+yaw});
 }
@@ -130,13 +137,13 @@ function blade(m,a,b,w,sway){
   tri(m,add(mid,left,-1),add(mid,left),b);
 }
 mesh('jetty',()=>{
-  const center=z=>-.3-z*.395+.09*sin(1.7*z);
-  const rail=z=>[center(z)-.72,1.27-.17*Math.max(0,z-3.2),z-.23];
+  const center=z=>-1.45-.055*(z-2)+.1*sin(1.7*z);
+  const rail=z=>[center(z)-.73+.18*Math.max(0,z-2.45),1.59-.46*Math.max(0,z-2.3),z-.23];
   for(let i=0;i<24;i++){
     const z=i*.271+.3,x=center(z);
     if(i===17||i===21)continue;
-    const w=range(1.46,1.96),h=.188+.028*sin(i)+range(-.042,.043)-Math.max(0,z-4.27)*.185;
-    const ang=range(-.36,-.17)+(i===15?.57:0);
+    const w=range(1.43,1.89),h=.188+.028*sin(i)+range(-.042,.043)-Math.max(0,z-3.27)*.36;
+    const ang=range(-.29,-.026)+(i===13?.49:i===12?-.41:i===9?.13:0);
     const at=(u,v,y)=>[x+u*cos(ang)+v*sin(ang),h+y+.027*u,z-u*sin(ang)+v*cos(ang)];
     const p=rand()*.5,q=Math.floor(rand()*6)/6;
     const a=at(-w*.5,-.115,0),b=at(-w*.5,.115,0),c=at(w*.5,.115,0),d=at(w*.5,-.115,0);
@@ -163,7 +170,25 @@ mesh('jetty',()=>{
     rod(iron,add(b,[0,-.072,0]),b,.048,.048,12);
     if(z>5)break;
     const mid=rail(z+.78),end=rail(z+1.58);
-    rod(iron,b,mid,.039,.041,12);rod(iron,mid,end,.041,.04,12);
+    rod(iron,b,mid,.039,.041,16);rod(iron,mid,end,.041,.04,16);
+    const dir=unit(add(mid,b,-1));
+    rod(iron,add(b,dir,-.05),add(b,dir,.067),.049,.05,14);
+    rod('steel',add(b,dir,.065),add(b,dir,.078),.05,.05,14);
+    // Chipped paint, broken up in clusters around the damp top of the rail.
+    const u=unit(cross(dir,[0,1,0])),v=cross(dir,u);
+    const keep=seed;
+    const distance=hypot(...add(mid,b,-1));
+    const surface=(k,h)=>add(add(add(b,dir,h*distance),u,.043*cos(k)),v,.043*sin(k));
+    for(let i=0;i<28;i++){
+      const t=rand(),a=range(PI*.67,PI*1.97);
+      const m=choose(['lichen','flake','moss','rust']);
+      for(let j=0;j<17;j++){
+        const angle=a+range(-.31,.31),s=t+range(-.037,.037);
+        const span=range(.038,.19);
+        tri(m,surface(angle,s),surface(angle+span,s+.005),surface(angle-.025,s+.008));
+      }
+    }
+    seed=keep;
   }
 });
 place('jetty');
@@ -209,14 +234,13 @@ for(const [type,name] of [['bark','alder'],['birch','silver'],['ash','willow']])
   });
 }
 // The two foreground trunks have dedicated bark geometry.
-// The two foreground trunks have dedicated bark geometry.
 place('willow',-3.88,0,5.6,1.04,87);
 if(!height)place('silver',5.41,0,4.63,1.28,15);
 mesh('arch',()=>{
   branch([-3.42,2.56,3.54],unit([.81,.54,.6]),3.45,.146,4,'bark');
   branch([2.85,4.23,2.74],unit([-.73,.34,.89]),2.3,.036,4,'ash');
 });
-place('arch');
+if(!height)place('arch');
 for(let i=0;i<28;i++)place('copse',-12-i*.64,0,9+i*.36,1+sin(i)*.31,i*62);
 mesh('copse',()=>{
   let p=[0,-.6,0];
@@ -282,8 +306,9 @@ mesh('wheel',()=>{
       rod('rust',at(j,3,z),at(j+2,r,z),.043,.026,3);
     }
     rod('rust',at(j,r,-1.1),at(j,r,1.1),.083);
-    box('amber',add(a,[0,-1.08,0]),1.54,.78,2.1);
-    box('rust',add(a,[0,.16,0]),1.97,.22,2.32);
+    box('amber',add(a,[0,-1.08,0]),1.59,.84,2.1);
+    box('amber',add(a,[0,.16,0]),1.97,.27,2.32);
+    box('rust',add(a,[0,.31,0]),1.6,.16,1.97);
     for(const i of [-1,1])rod('steel',add(a,[i*.71,-1,-1]),add(a,[i*.71,.15,-1]),.055);
   }
   for(const z of [-1.6,1.6])for(const i of [-1,1])rod('steel',[i*5.7,-.53,z],[0,15,z],.41,.24,7);
@@ -334,7 +359,7 @@ if(resources){
     place('cop/small',range(2.71,3.64),-.08,range(2.6,4.4),range(.28,.47),rand()*360);
     place('cop/small',range(-4.2,-3.3),-.08,range(3.25,5.9),range(.31,.58),rand()*360);
   }
-  place('cop/thorn',2.82,-.31,3.48,.61,128);
+  place('cop/thorn',3.31,-.51,3.97,.41,128);
 }
 // Irregular banks break the reflection. The scanned stump is shared across placements.
 mesh('bank',()=>{
@@ -379,19 +404,19 @@ for(let i=0;i<38;i++){
   const z=range(3.5,19),side=i%2?1:-1;
   place('sedge',side*range(.68,1.04)*z,0,z,range(.93,1.51),rand()*360);
 }
-place('sedge',2.25,0,2.72,1.15,0);
+place('sedge',2.37,0,2.72,1.15,0);
 place('sedge',2.87,0,3.81,1.26,90);
 place('sedge',-3.12,0,4.22,1.58,36);
 for(let i=0;i<52;i++){
   const x=range(-25,39),z=range(28,42);
-  place(resources?'cop/tall':'copse',x,-.24,z,range(.114,Math.abs(x/z-.54)<.14?.125:.201),rand()*360);
+  place(resources?'cop/tall':'copse',x,-.24,z,range(.127,Math.abs(x/z-.54)<.14?.129:.224),rand()*360);
 }
 for(let i=0;i<47;i++){
   const z=range(11,29);
-  place(resources?'cop/sedge':'reeds1',range(-.48,-.07)*z,0,z,range(.144,.32),rand()*360);
+  place(resources?'cop/sedge':'reeds1',range(-.32,.18)*z,0,z,range(.144,.32),rand()*360);
 }
-for(let i=0;i<9;i++)place(resources?'cop/dry':'alder',range(-7,-3.2),.03,range(7,18),range(.85,1.42),rand()*360);
-for(let i=0;i<14;i++)place('pads',range(-1.03,1.5),0,range(2.3,6.8),range(.45,.94),rand()*360);
+for(let i=0;i<9;i++)place(resources?'cop/dry':'alder',range(-6,-2.75),.03,range(7,18),range(.85,1.42),rand()*360);
+for(let i=0;i<14;i++)place('pads',range(-1.03,1.96),0,range(2.3,6.8),range(.45,.94),rand()*360);
 // Continuous rings share their silhouette and UV seam through each bend.
 function trunk(name,mat,radius,lean){
   mesh(name,()=>{
@@ -408,6 +433,20 @@ function trunk(name,mat,radius,lean){
       tri(mat,a,b,c,[uv(j,k),uv(j+1,k),uv(j+1,k+1)]);
       tri(mat,a,c,d,[uv(j,k),uv(j+1,k+1),uv(j,k+1)]);
     }
+    // Crusts and small moss tufts follow the bark relief towards the wet base.
+    if(lean>0){
+      const saved=seed;
+      for(let i=0;i<132;i++){
+        const y=range(2,21),a=range(13,25);
+        for(let k=0;k<22;k++){
+          const t=y+range(-.91,.91),b=a+range(-.33,.33);
+          const mat=choose(y<10?['moss','fern','olive','moss']:['moss','lichen','peat']);
+          const size=range(.019,.125);
+          tri(mat,point(t,b,.004),point(t+size,b+size*.42,.013),point(t+size*1.3,b-size*.6,.007));
+        }
+      }
+      seed=saved;
+    }
     for(let j=0;j<126;j++){
       const y=range(3,27),t=range(11,25);
       const p=point(y,t,.003);
@@ -415,10 +454,21 @@ function trunk(name,mat,radius,lean){
         // Curl small flakes back from the light side of the trunk.
         if(j%5===0)quad(mat,p,point(y,t+.67,.016),point(y+.18,t+.72,.02),point(y+.22,t,.004),.04,.025);
       }else if(j%29===0){
-        for(let k=0;k<9;k++){
-          const tip=u=>add(p,[cos(u)*.13,-.012,sin(u)*.14]);
-          tri('bronze',add(p,[0,.031,0]),tip(k*tau/9),tip((k+1)*tau/9));
-          tri('peat',add(p,[0,-.046,0]),tip((k+1)*tau/9),tip(k*tau/9));
+        // Layered shelf fungi. The broad lip is attached to the bark at the back.
+        const angle=t*tau/count,rx=.058+.041*sin(j*1.71)**2;
+        const cap=(u,v)=>{
+          const a=PI*(u-.5),length=v*rx*(1+.042*sin(11*a));
+          return add(p,[1.42*length*cos(angle+a),.026*(1-v*v)+.004*sin(6*a)*v,1.42*length*sin(angle+a)]);
+        };
+        for(let k=0;k<18;k++){
+          const a=k/18,b=(k+1)/18;
+          for(let m=0;m<4;m++){
+            const lo=m/4,hi=(m+1)/4;
+            quad(m===3?'bronze':'peat',cap(a,lo),cap(b,lo),cap(b,hi),cap(a,hi),1,1,[0,1,0]);
+          }
+          const lower=v=>add(cap(v,1),[0,-.012,0]);
+          quad('bronze',cap(a,1),cap(b,1),lower(b),lower(a));
+          tri('peat',add(p,[0,-.024,0]),lower(a),lower(b));
         }
       }
     }
@@ -427,13 +477,13 @@ function trunk(name,mat,radius,lean){
 trunk('ancient',scanned.length?'willowBark':'bark',.406,.16);
 if(height)mesh('pale',()=>birchShell(tri,height));
 else trunk('pale','silverBark',.27,-.215);
-place('ancient',-3.73,0,3.67,1,0);
-place('ancient',-3.94,0,4.47,.93,17);
+place('ancient',-3.88,0,3.81,.94,0);
+place('ancient',-3.56,0,4.52,.72,29);
 place('pale',3.67,0,3.11,1,0);
 if(height){
   for(let i=0;i<2;i++)mesh('rush'+i,()=>shoreReeds(tri,i));
-  place('rush0',2.14,0,2.86,1.11,122);
-  place('rush1',2.89,0,3.55,1.16,34);
+  place('rush0',2.38,0,2.84,.99,122);
+  place('rush1',3.34,0,3.55,.96,34);
   place('rush1',-3.19,0,4.42,1.01,127);
   place('rush0',-3.12,0,5.68,.88,-59);
   place('rush1',3.27,0,4.99,1.06,235);
@@ -475,7 +525,7 @@ mesh('twigs',()=>{
   }
   shoot([2.94,3.45,2.93],unit([-.85,.36,.41]),.033,14);
 });
-place('twigs',0,.14,0);
+place('twigs',-.24,.66,0);
 mesh('arcs',()=>{
   for(let i=0;i<108;i++){
     const p=[range(-.66,.66),-.13,range(-.54,.53)];
@@ -492,13 +542,13 @@ mesh('arcs',()=>{
   }
 });
 if(!height)place('arcs',2.39,0,2.81,1.06,8);
-place('arcs',2.95,0,4.21,1.08,46);
+place('arcs',3.52,0,4.21,1.08,46);
 place('arcs',-3.24,0,3.57,.95,9);
-place('arcs',-2.92,0,5.47,1.22,-21);
+place('arcs',-2.74,0,5.47,1.35,-21);
 place('arcs',-3.55,0,5.93,1.48,7);
 for(let j=0;j<19;j++){
   const z=range(11,24);
-  place('arcs',range(-.29,-.06)*z,0,z,range(.76,1.1),rand()*360);
+  place('arcs',range(-.24,.135)*z,0,z,range(.76,1.1),rand()*360);
 }
 if(scanned.length){
   for(const [x,z,s] of [[-2.25,2.02,.81],[-2.61,2.39,1.22],[-2.79,3.08,1.13],[-3.37,3.59,.95],
@@ -511,6 +561,105 @@ if(scanned.length){
     place('deadwood',x,.21,z,range(.24,.55),rand()*360);
   }
 }
+// Sparse gaps high in the canopy, dense undergrowth below the skyline.
+for(let i=0;i<53;i++){
+  const z=range(16,34),x=z*range(-.39,.188);
+  place(resources?'cop/tall':'copse',x-.7,-.37,z,range(.128,.254),rand()*360);
+}
+for(let i=0;i<92;i++){
+  const z=range(32,57),x=z*range(.03,.89);
+  place(resources?'cop/tall':'copse',x,-.28,z,range(.105,.169),rand()*360);
+}
+for(let i=0;i<12;i++){
+  const z=range(5.6,11.3);
+  place(resources?'cop/dry':'willow',range(-2.61,-.87),0,z,range(.89,1.39),rand()*360);
+}
+for(let i=0;i<18;i++){
+  const z=range(3.1,11.7);
+  place('pads',z*(i%3===0?.58:range(-.12,.15)),0,z,range(.24,.69),rand()*360);
+}
+const savedSeed=seed;
+mesh('spires',()=>{
+  rod('ash',[0,-.4,0],[0,15,0],.23,.028,8);
+  for(let j=0;j<117;j++){
+    const a=j*2.4,y=range(1.5,13.3),h=range(1.15,3.27);
+    const d=range(.47,1.57)*(1-.47*y/15),x=d*cos(a),z=d*sin(a);
+    rod('bark',[0,y,0],[x,y+h,z],.043,.008,3);
+    for(let i=0;i<21;i++){
+      const t=range(.53,1.12),b=[x*t+range(-.27,.27),y+h*t,z*t+range(-.27,.27)];
+      blade(choose(['reedGreen','reedDull','reedGreen']),b,add(b,[.07,range(.17,.53),-.03]),range(.067,.17),[.044,0,.093]);
+    }
+  }
+});
+seed=savedSeed;
+place('spires',32.6,0,44,.825,60);
+place('spires',13,0,52,.71,17);
+place('arcs',.39,0,8.45,.65,74);
+place('arcs',-1.61,0,4.92,1.41,84);
+place('arcs',1.73,0,9.85,.68,47);
+place('arcs',5.11,0,8.2,.87,55);
+place('arcs',6.38,0,10.1,1.12,46);
+place('arcs',5.72,0,8.91,.59,108);
+// Imported marsh clusters are asymmetric. Move the entire clump out of
+// the channel using the actual projected blade tips after yaw and scale.
+if(resources)for(const obj of objects){
+  if(!['cop/sedge.obj','cop/small.obj','cop/thorn.obj'].includes(obj.mesh))continue;
+  const c=cos(.14),s=sin(.14),dx=obj.position[0]+74,dz=obj.position[2]+780;
+  const x=dx*c-dz*s,z=dx*s+dz*c;
+  if(z<3||z>26||x<=0)continue;
+  const a=obj.yaw*PI/180-.14,co=cos(a)*obj.scale,si=sin(a)*obj.scale;
+  let shift=0;
+  for(const {p} of resources.meshes.get(obj.mesh)){
+    const px=x+co*p[0]-si*p[2];
+    const pz=z-si*p[0]-co*p[2];
+    const limit=pz*(.655+.072*cos(.68*pz));
+    shift=Math.max(shift,limit-px);
+  }
+  obj.position[0]+=shift*c;obj.position[2]-=shift*s;
+}
+mesh('overhang',()=>{
+  const points=[[-3.36,-.19,4.21],[-2.97,1.24,4.33],[-2.61,2.47,4.19],[-2.17,3.28,4.13],[-1.82,4.08,4.15],[-1.2,5.28,4.39]];
+  // Interpolate a continuous tube along each fork. Transport the cross section
+  // with the tangent so both UVs and normals stay continuous through the bends.
+  function limb(path,r0,r1){
+    const at=t=>{
+      const i=Math.min(path.length-2,Math.floor(t)),s=t-i;
+      const a=path[Math.max(0,i-1)],b=path[i],c=path[i+1],d=path[Math.min(i+2,path.length-1)];
+      return b.map((v,k)=>v+.5*s*(c[k]-a[k]+s*(2*a[k]-5*v+4*c[k]-d[k]+s*(-a[k]+3*v-3*c[k]+d[k]))));
+    };
+    const steps=(path.length-1)*10,sides=19;
+    let prev,right=[0,0,1],v=0;
+    for(let j=0;j<=steps;j++){
+      const t=j/10,p=at(t),axis=unit(add(at(Math.min(path.length-1,t+.01)),at(Math.max(0,t-.01)),-1));
+      const front=unit(cross(axis,right));right=unit(cross(front,axis));
+      if(j)v+=hypot(...add(p,at(t-.1),-1))*.78;
+      const ring=[];
+      for(let k=0;k<=sides;k++){
+        const a=k*tau/sides,dir=add(right.map(x=>x*cos(a)),front,sin(a));
+        const r=(r1+(r0-r1)*(1-j/steps))*(1+.074*sin(5*a+t*1.6)+.054*cos(a*8-t)+.02*sin(11*a+t*6));
+        ring.push({p:add(p,dir,r),n:dir,uv:[k/sides,v]});
+        if(j&&k){
+          const q=[prev[k-1],prev[k],ring[k],ring[k-1]];
+          for(const f of [[0,1,2],[0,2,3]])tri(height?'willowBark':'bark',...f.map(i=>q[i].p),f.map(i=>q[i].uv),f.map(i=>q[i].n));
+        }
+      }
+      prev=ring;
+    }
+  }
+  limb(points,.255,.078);
+  const b=[points[3],[-1.22,3.46,4.36],[-.47,3.94,4.75],[.31,4.19,5.2],[1.18,4.34,5.68],[2.3,4.49,5.86],[3.44,4.73,6.28]];
+  for(let i=0;i<6;i++){
+    if(i===0)limb(b,.092,.009);
+    branch(b[i+1],unit([1,range(-.17,.57),range(-.29,.71)]),range(.58,1.33),.02,2,'bark');
+  }
+});
+place('overhang');
+place('twigs',.49,.74,.26,.95,4);
+place('twigs',.51,1.47,5.96,.82,176);
+mesh('splinters',()=>{
+  for(let i=0;i<3;i++)box(wood,[-.74+i*.065,.054+i*.029,3.22+.18*i],.96-i*.13,.065,.118,range(-.56,.16));
+});
+place('splinters');
 write('marsh.json',JSON.stringify({version:3,objects},null,2));
 packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);
 write('basin.r16',Buffer.alloc(33*33*2));

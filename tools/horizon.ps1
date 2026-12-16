@@ -64,6 +64,7 @@ if($report.LastWriteTimeUtc -lt $start){throw "Missing fresh report"}
 $result=Get-Content -Raw -LiteralPath $report.FullName | ConvertFrom-Json
 if($result.firstTextureBytes){$views+='normals'}
 if($WeatherProbe){$views=@($result.profiles.name)}
+if($WeatherProbe -and $EnvironmentFile){$views+=@('sun-visibility','beam-visibility')}
 foreach($view in $views){
     $name="horizon-$view.bmp"
     $file=Get-Item -LiteralPath (Join-Path $dir $name)

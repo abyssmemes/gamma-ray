@@ -118,28 +118,90 @@ void shadowCS(uint3 id:SV_DispatchThreadID){
     float4 tree;
     if(placePine(cell,tree)&&length(tree.xyz)<334)closeSet.Append(tree);
 }
+Texture2D<float> nearCanopy : register(t15);
+Texture2D<float> beamOccluder : register(t16);
+
+float3 sunProjection(float3 d,bool detail){
+    float3 x=normalize(float3(sun.z,0,-sun.x)),y=cross(sun,x);
+    float2 origin=float2(dot(camera.xzy,x),dot(camera.xzy,y));
+    float pitch=detail?24./1024.:.25;
+    float2 snapped=round(origin/pitch)*pitch;
+    return float3((float2(dot(d,x),dot(d,y))+origin-snapped)/(detail?12.:160.),
+                  .5+dot(d,sun)/(detail?384.:768.));
+}
+float3 beamProjection(float3 d){
+    float3 axis=beamAxis.xyz;
+    float3 x=normalize(cross(axis,abs(axis.y)<.9?float3(0,1,0):float3(1,0,0)));
+    float3 y=cross(axis,x),p=d+(camera.xzy-beam.xyz);
+    return float3(float2(dot(p,x),dot(p,y))/(4*beam.w),1-dot(p,axis)/beamAxis.w);
+}
 float3 lightSpace(float3 d){
-    if(clockAir.z>0){
+    if(clockAir.z==1){
         float3 p=d+camera.xzy-cover.xyz;
         return float3(p.xz/cover.w,.5+p.y/512);
     }
-    float3 x=normalize(float3(sun.z,0,-sun.x)),y=cross(sun,x);
-    float3 eye=float3(camera.x,camera.z,camera.y);
-    float2 origin=float2(dot(eye,x),dot(eye,y));
-    float2 snapped=round(origin*4)*.25;
-    return float3((float2(dot(d,x),dot(d,y))+origin-snapped)/160,.5+dot(d,sun)/768);
+    if(clockAir.z==3)return beamProjection(d);
+    return sunProjection(d,clockAir.z==2);
 }
-float canopyLight(float3 delta){
-    float3 p=lightSpace(delta);
+float shaftVisibility(float3 d){
+    float3 offset=camera.xzy-beam.xyz;
+    if(focus.w==0||climate.w<2||dot(offset,offset)>=170*170)return 1;
+    float3 p=beamProjection(d);
+    if(any(abs(p.xy)>=1)||p.z<=0||p.z>=1)return 1;
+    float2 uv=p.xy*float2(.5,-.5)+.5;
+    float bias=.00005+min(.012,.015/beamAxis.w);
+    float s=0;
+    [unroll]for(int i=0;i<4;i++){
+        float2 tap=float2(i&1,i>>1)-.5;
+        s+=beamOccluder.SampleCmpLevelZero(shadowFilter,uv+tap/512,p.z+bias);
+    }
+    return .25*s;
+}
+float localIrradiance(float3 delta){
+    if(beamTint.w<=0)return 0;
+    float3 offset=delta+camera.xzy-beam.xyz;
+    float depth=dot(offset,beamAxis.xyz);
+    float along=saturate(depth/beamAxis.w);
+    float radius=beam.w*(.75+along);
+    float3 radial=offset-depth*beamAxis.xyz;
+    float power=beamTint.w*exp(-dot(radial,radial)/(radius*radius))*
+        smoothstep(0,.6,depth)*(1-smoothstep(.85,1,along));
+    if(power>.0001)power*=shaftVisibility(delta);
+    return power;
+}
+float nearShadowWeight(float3 d){
+    return climate.w<2?0:1-smoothstep(8,11.9,length(d));
+}
+// Offset each comparison along the receiver plane in sun space. An uncorrected
+// kernel compares a sloping plane against itself, producing a grid of dark cells.
+float3 receiverPlane(float3 n){
+    float3 x=normalize(float3(sun.z,0,-sun.x)),y=cross(sun,x);
+    float facing=dot(n,sun);
+    float2 slope=float2(-dot(n,x),dot(n,y))/(facing<0?-max(.21,-facing):max(.21,facing));
+    return float3(slope,.68*(abs(slope.x)+abs(slope.y)));
+}
+float surfaceSun(float3 delta,float3 normal){
     float fade=smoothstep(112,158,length(delta));
     if(fade>=1)return 1;
-    float2 uv=p.xy*float2(.5,-.5)+.5;
-    float lit=0;
-    [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i){
-        lit+=canopyZ.SampleCmpLevelZero(shadowFilter,uv+float2(i,j)/1280,p.z+.00032);
+    float blend=nearShadowWeight(delta);
+    float broad=0,fine=0;
+    float3 plane=receiverPlane(normal);
+    if(blend<1){
+        float3 p=sunProjection(delta,false);
+        float2 uv=p.xy*float2(.5,-.5)+.5;
+        [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i)
+            broad+=canopyZ.SampleCmpLevelZero(shadowFilter,uv+float2(i,j)/1280,p.z+(.022+.25*(plane.z+dot(plane.xy,float2(i,-j))))/768);
     }
-    return lerp(lit/9,1,fade);
+    if(blend>0){
+        float3 p=sunProjection(delta,true);
+        float2 uv=p.xy*float2(.5,-.5)+.5;
+        [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i)
+            fine+=nearCanopy.SampleCmpLevelZero(shadowFilter,uv+float2(i,j)/1024,p.z+(.008+(24./1024.)*(plane.z+dot(plane.xy,float2(i,-j))))/384);
+    }
+    return lerp(lerp(broad,fine,blend)/9,1,fade);
 }
+
+float canopyLight(float3 delta){return surfaceSun(delta,sun);}
 
 struct TreePixel {
     float4 clip : SV_Position;
@@ -223,9 +285,12 @@ float4 pinePS(TreePixel p):SV_Target{
         clip(branch+.95*p.uv.y-.5);
         p.rgb*=.67+.51*branch;
     }
-    if(p.level==0)p.rgb*=.74+.26*canopyLight(p.delta);
-    float3 rgb=p.rgb*(float3(.56,.68,.79)*solar.w+.47*sunlight())*(1-.19*climate.y);
-    rgb+=p.rgb*sunlight()*.72*pow(saturate(dot(p.delta/distanceM,sun)),9);
+    float sunVisible=canopyLight(p.delta);
+    if(viewport.z==8)return float4(sunVisible.xxx,1);
+    float local=localIrradiance(p.delta);
+    if(viewport.z==9)return float4(saturate(local).xxx,1);
+    float3 rgb=p.rgb*(float3(.56,.68,.79)*solar.w+.47*sunlight()*sunVisible+.28*local*beamTint.rgb)*(1-.19*climate.y);
+    rgb+=p.rgb*sunlight()*sunVisible*.72*pow(saturate(dot(p.delta/distanceM,sun)),9);
     if(forwardAxis.w>0)rgb=lerp(rgb,p.level==0?float3(1,.52,.18):p.level==1?float3(.17,.88,.77):float3(.71,.73,1),.65);
     return float4(rgb,1);
 }
