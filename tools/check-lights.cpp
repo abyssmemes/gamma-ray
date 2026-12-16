@@ -8,6 +8,10 @@
 #include <cstdio>
 #include <random>
 #include "GammaLightGrid.h"
+#ifdef GAMMA_COMPARE_DX12
+#include "GammaCompute12.h"
+#include <vector>
+#endif
 using Microsoft::WRL::ComPtr;
 using namespace GammaLighting;
 static const char* sections[]={
@@ -33,6 +37,9 @@ void gridCheck(uint id:SV_DispatchThreadID){
 static void ok(HRESULT result){
     if(FAILED(result)){printf("DX11 error %08x\n",unsigned(result));std::abort();}
 }
+#ifdef GAMMA_COMPARE_DX12
+#include "check-rate-map.inl"
+#endif
 int main(){
     Grid grid;
     std::istringstream file("# two point lights\n  -9 0 0 1 1 .2 .1 4 # red\n 0 8 8 2 1 .1 .2 0\n");
@@ -71,6 +78,18 @@ int main(){
     desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=desc.MiscFlags=desc.StructureByteStride=0;
     desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     ok(device->CreateBuffer(&desc,nullptr,&copy));
+#ifdef GAMMA_COMPARE_DX12
+    ComPtr<IDXGIDevice> dxgi;
+    ok(device.As(&dxgi));
+    ComPtr<IDXGIAdapter> adapter;
+    ok(dxgi->GetAdapter(&adapter));
+    DXGI_ADAPTER_DESC model{};
+    ok(adapter->GetDesc(&model));
+    printf("Testing DX11 and DX12 on %ls\n",model.Description);
+    std::vector<float> other(samples*4);
+    GammaCompute12::GridPass dx12(adapter.Get(),code->GetBufferPointer(),code->GetBufferSize(),sizeof(Grid),samples*16);
+    checkRates(dx12.device());
+#endif
     std::mt19937 random(970);
     for(int pass=0;pass<4;pass++){
         if(pass!=2)grid={};
@@ -92,6 +111,9 @@ int main(){
         ID3D11UnorderedAccessView* none=nullptr;
         ctx->CSSetUnorderedAccessViews(7,1,&none,nullptr);
         ctx->CopyResource(copy.Get(),output.Get());
+#ifdef GAMMA_COMPARE_DX12
+        dx12.dispatch(&grid,other.data(),samples/64);
+#endif
         D3D11_MAPPED_SUBRESOURCE mapped{};
         ok(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&mapped));
         const auto data=static_cast<const float*>(mapped.pData);
@@ -116,6 +138,10 @@ int main(){
             }
             const float* value=data+4*id;
             assert(value[3]==candidates);
+#ifdef GAMMA_COMPARE_DX12
+            assert(other[4*id+3]==candidates);
+            for(int c=0;c<3;c++)assert(std::abs(other[4*id+c]-value[c])<.00001f*(1+rgb[c]));
+#endif
             checked+=value[3];peak=std::max(peak,value[3]);
             for(int c=0;c<3;c++){
                 float e=std::abs(rgb[c]-value[c])/(1+rgb[c]);

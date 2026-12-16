@@ -1,5 +1,6 @@
 #requires -Version 7.0
-# Hardware DX11 compute only, without a scene or window.
+# Isolated hardware compute only, without a scene or window.
+param([switch]$DX12)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $build=Join-Path $root '.build/light-unit'
@@ -14,7 +15,8 @@ try{
 }finally{Pop-Location}
 Push-Location $build
 try{
-    & $env:ComSpec /d /c "call `"$envScript`" >nul && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /UNDEBUG /I. /I`"$root/engine`" `"$root/tools/check-lights.cpp`" /link d3d11.lib d3dcompiler.lib"
+    $extra=if($DX12){'/DGAMMA_COMPARE_DX12 d3d12.lib dxgi.lib'}else{''}
+    & $env:ComSpec /d /c "call `"$envScript`" >nul && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /UNDEBUG $extra /I. /I`"$root/engine`" `"$root/tools/check-lights.cpp`" /link d3d11.lib d3dcompiler.lib"
     if($LASTEXITCODE){throw 'Light grid test compilation failed'}
     ./check-lights.exe
     if($LASTEXITCODE){throw 'Light grid test failed'}
