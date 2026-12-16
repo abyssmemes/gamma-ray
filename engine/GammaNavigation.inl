@@ -1,4 +1,5 @@
 #include "xrLevel.h"
+#include "GammaBatch.h"
 namespace GammaNavigation {
 // Native indices are local to level.ai. The connecting chain is sampled in
 // world space, independently of either level's grid origin or cell size.
@@ -47,6 +48,52 @@ struct Graph {
         return best;
     }
 };
+// Only read the mapped level.ai arrays. FS, collision, logging and route
+// publication stay on the caller. Reduce by ascending ID to break ties.
+struct Terminal {
+    static constexpr unsigned chunks=8;
+    struct Slice {
+        const Graph* graph;
+        Fvector goal;
+        unsigned begin,end,id;
+        float best;
+    } slices[chunks]{};
+    unsigned id=0;
+    static void scan(void* arg,const std::atomic<bool>& cancelled){
+        auto& s=*static_cast<Slice*>(arg);
+        for(unsigned i=s.begin;i<s.end;++i){
+            if(!(i&1023)&&cancelled.load())return;
+            const float d=s.goal.distance_to_sqr(s.graph->position(i));
+            if(d<s.best){s.best=d;s.id=i;}
+        }
+    }
+    static void reduce(void* arg,const std::atomic<bool>&){
+        auto& t=*static_cast<Terminal*>(arg);
+        float best=144.f;
+        for(const auto& s:t.slices)if(s.best<best){best=s.best;t.id=s.id;}
+    }
+    bool submit(GammaTasks::Batch& batch,const Graph& graph,const Fvector& goal){
+        id=graph.h.count;
+        GammaTasks::Batch::Mask needs=0;
+        for(unsigned i=0;i<chunks;++i){
+            const auto bound=[&](unsigned n){return unsigned(size_t(n)*id/chunks);};
+            slices[i]={&graph,goal,bound(i),bound(i+1),id,144.f};
+            const auto token=batch.add(scan,&slices[i]);
+            if(!token)return false;
+            needs|=token;
+        }
+        return batch.add(reduce,this,needs,1)!=0;
+    }
+};
+static unsigned navWorkers(){
+    const char* key="-gamma_workers ";
+    const char* arg=strstr(Core.Params,key);
+    if(!arg)return 0;
+    arg+=strlen(key);
+    if(!strncmp(arg,"auto",4))return GammaTasks::Batch::automatic();
+    const auto n=strtol(arg,nullptr,10);
+    return n>0&&n<=GammaTasks::Batch::limit?unsigned(n):0;
+}
 static bool solid(u16 mat){return !GMLib.GetMaterialByIdx(mat)->Flags.test(SGameMtl::flPassable);}
 static bool support(CDB::MODEL* base,Fvector& p){
     CDB::COLLIDER ray;ray.ray_options(CDB::OPT_CULL);
@@ -91,11 +138,10 @@ struct Route {
 // Search outwards from the destination within the untouched part of its map.
 // A gate must be reachable both ways. No adjacency is inferred from close
 // coordinates alone, even if there are multiple floors in the same cell.
-static bool approach(const Graph& g,const std::vector<Fvector>& road,CDB::MODEL* base,
+static bool approach(const Graph& g,unsigned root,const std::vector<Fvector>& road,CDB::MODEL* base,
                      std::vector<Node>& local,int& attach){
     bool south=g.region==Jupiter;
     auto goal=south?road.back():road.front();
-    auto root=g.nearest(goal,12.f);
     if(root==g.h.count){Msg("! Gamma nav: no terminal near %.2f",goal.z);return false;}
     std::vector<unsigned> prev(g.h.count,g.h.count),queue{root};
     prev[root]=root;
@@ -143,7 +189,22 @@ static bool build(CDB::MODEL* base,const GammaPass::Road& guide,Route& result){
     int a=-1,b=-1;
     Route path;
     std::vector<Node> exit;
-    if(!approach(north,road,base,path.nodes,a)||!approach(south,road,base,exit,b)||a>=b)return false;
+    Terminal northEnd,southEnd;
+    GammaTasks::Batch jobs;
+    const auto workers=navWorkers();
+    LARGE_INTEGER hz,start,end;
+    QueryPerformanceFrequency(&hz);
+    QueryPerformanceCounter(&start);
+    if(!northEnd.submit(jobs,north,road.front())||!southEnd.submit(jobs,south,road.back())||!jobs.run(workers))return false;
+    QueryPerformanceCounter(&end);
+    const bool verify=strstr(Core.Params,"-gamma_nav")&&strstr(Core.Params,"-gamma_smoke");
+    if(verify&&(northEnd.id!=north.nearest(road.front(),12.f)||southEnd.id!=south.nearest(road.back(),12.f))){
+        Msg("! Gamma nav: worker result disagrees with reference");
+        return false;
+    }
+    Msg("* Gamma nav: workers %u terminals %u %u search_us %lld verified %u",workers,northEnd.id,southEnd.id,
+        (end.QuadPart-start.QuadPart)*1000000LL/hz.QuadPart,unsigned(verify));
+    if(!approach(north,northEnd.id,road,base,path.nodes,a)||!approach(south,southEnd.id,road,base,exit,b)||a>=b)return false;
     path.gates[0]=unsigned(path.nodes.size());
     for(int i=a;i<=b;i++)path.nodes.push_back({Pass,unsigned(i),road[i]});
     path.gates[1]=unsigned(path.nodes.size());

@@ -12,6 +12,7 @@ param(
     [switch]$Atlas,
     [switch]$Yanov,
     [switch]$NavCheck,
+    [ValidateSet('0','1','2','3','4','5','6','7','8','auto')][string]$NavWorkers='0',
     [switch]$CourierCheck,
     [switch]$WorldSave,
     [switch]$WorldResume,
@@ -66,6 +67,9 @@ if($NavCheck){
     if($Capture -or $Reverse -or $CreateShortcut){throw '-NavCheck runs the simulation without camera controls'}
     $Yanov=$true
     $Smoke=$true
+}
+if($PSBoundParameters.ContainsKey('NavWorkers') -and !($NavCheck -or ($Yanov -and (!$Smoke -or $worldRuns -or $CourierCheck)))){
+    throw '-NavWorkers requires a Yanov session with navigation'
 }
 if($Yanov){$Atlas=$true}
 if($Atlas -and ($Terrain -or $Road -or $Seam)){throw 'Choose Atlas or one of the smaller routes'}
@@ -179,6 +183,7 @@ if($Yanov){$arguments+=' -gamma_yanov'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($PSBoundParameters.ContainsKey('LuaGcStep')){$arguments+=" -gamma_gcstep $LuaGcStep"}
 if($NavCheck){$arguments+=' -gamma_nav'}
+if($PSBoundParameters.ContainsKey('NavWorkers')){$arguments+=" -gamma_workers $($NavWorkers.ToLowerInvariant())"}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
 if($GateSave){$arguments+=' -gamma_gate_save'}
@@ -357,6 +362,11 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if(!$log){throw 'Missing fresh navigation log'}
+        $search=Select-String -Path $log.FullName -Pattern 'Gamma nav: workers ([0-8]) terminals (\d+) (\d+) search_us (\d+) verified 1$'
+        if(@($search).Count -ne 1 -or ($NavWorkers -ne 'auto' -and $search.Matches[0].Groups[1].Value -ne $NavWorkers)){
+            throw 'Navigation search missing, duplicated or run in the wrong mode'
+        }
+        Write-Host $search.Line
         if($ResumeJourney){
             $status=Select-String -Path $log.FullName -Pattern 'Gamma nav: resumed revision (\d+) initial (\d+) end (\d+) repeated 0$'
             if(!$status -or !(Select-String -Path $log.FullName -SimpleMatch 'Gamma pass: navigation ready')){
