@@ -1,0 +1,85 @@
+#pragma once
+#include "GammaHorizon.h"
+#include "GammaBudget.h"
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <memory>
+#include <stdexcept>
+
+// GRH1 stores a breadth-first pyramid, 32 cells per tile plus a two-sample
+// halo. A worker reads one contiguous block; the draw thread never seeks.
+namespace GammaHorizon {
+class HeightFile {
+    FILE* file=nullptr;
+    unsigned count=0;
+    float scale=0,base=0;
+    std::mutex guard;
+    static constexpr int width=side+4;
+    using Block=std::array<std::uint16_t,width*width>;
+    struct Entry {unsigned tag=0;Block block;};
+    std::unique_ptr<Entry[]> cache;
+    unsigned capacity=0;
+public:
+    static constexpr unsigned cacheLimit=128;
+    unsigned reads=0,requests=0;
+    size_t cacheBytes()const{return capacity*sizeof(Entry);}
+    ~HeightFile(){if(file)fclose(file);}
+    void open(const wchar_t* path,GammaMemory::Owner& budget){
+        if(!path)return;
+        struct Header {char magic[4];unsigned samples;float scale,base;} h{};
+        static_assert(sizeof(h)==16);
+        if(_wfopen_s(&file,path,L"rb")||fread(&h,sizeof h,1,file)!=1||
+           std::memcmp(h.magic,"GRH1",4)||h.samples<33||h.samples>8193||(h.samples-1)%cells||
+           !(h.scale>0&&h.base>=-10000&&h.base+65535.0*h.scale<=10000.01))
+            throw std::runtime_error("Invalid GRH1 header");
+        count=(h.samples-1)/cells;
+        const size_t total=(4*count*count-1)/3;
+        if((count&(count-1))||fseek(file,0,SEEK_END)||ftell(file)!=long(16+total*sizeof(Block)))
+            throw std::runtime_error("Invalid GRH1 length");
+        scale=h.scale;base=h.base;
+        // A low-resolution source may feed many finer render tiles.
+        // A native 8193-square source maps one-to-one and needs no cache.
+        if(count<unsigned(extent/leaf)){
+            capacity=std::min(unsigned(total),cacheLimit);
+            const GammaMemory::Amount bytes{cacheBytes(),0};
+            if(!budget.ensure(bytes))throw std::runtime_error("terrain cache limit");
+            cache=std::make_unique<Entry[]>(capacity);
+            if(!budget.commit(bytes))throw std::runtime_error("terrain cache reservation");
+        }
+    }
+    void retire(GammaMemory::Owner& budget){
+        if(!cache)return;
+        cache.reset();
+        budget.release({cacheBytes(),0});
+        capacity=0;
+    }
+    void fill(Tile tile,Page& page){
+        if(!file){page.fill(tile,Range{});return;}
+        const unsigned n=std::min(count,unsigned(extent/tile.size));
+        const int size=extent/int(n),step=size/cells;
+        const int tx=(tile.x+halfExtent)/size,tz=(tile.z+halfExtent)/size;
+        const unsigned id=(n*n-1)/3+tz*n+tx;
+        Block block;
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            ++requests;
+            Entry* entry=capacity?&cache[id%capacity]:nullptr;
+            if(entry&&entry->tag==id+1)block=entry->block;
+            else{
+                if(fseek(file,long(16+id*sizeof(Block)),SEEK_SET)||fread(block.data(),sizeof(Block),1,file)!=1)
+                    throw std::runtime_error("Invalid terrain page");
+                ++reads;
+                if(entry){entry->tag=id+1;entry->block=block;}
+            }
+        }
+        auto point=[&](int x,int z){
+            const int i=(x+halfExtent-tx*size)/step+2,j=(z+halfExtent-tz*size)/step+2;
+            return base+scale*block[j*width+i];
+        };
+        page.fill(tile,[&](int x,int z){
+            return step==tile.size/cells?point(x,z):surface(point,x,z,step);
+        });
+    }
+};
+}

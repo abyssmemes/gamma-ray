@@ -1,0 +1,549 @@
+// Separate terrain lab in the engine executable, before AXR game startup.
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#pragma comment(lib,"shell32.lib")
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <memory>
+#include <stdexcept>
+#include <chrono>
+#include "GammaHorizon.h"
+#include "GammaBatch.h"
+#include "GammaBudget.h"
+#include "GammaHeightFile.h"
+#pragma comment(lib,"d3d11.lib")
+#pragma comment(lib,"d3dcompiler.lib")
+
+namespace GammaHorizon {
+using Microsoft::WRL::ComPtr;
+static const char shader[]=
+#include "GammaHorizon.inc"
+;
+static void check(bool ok,const char* message){
+    if(!ok)throw std::runtime_error(message);
+}
+static void dx(HRESULT hr){check(SUCCEEDED(hr),"DX11 operation failed");}
+struct Vec {
+    float x,y,z;
+    float dot(Vec b)const{return x*b.x+y*b.y+z*b.z;}
+    Vec operator+(Vec b)const{return {x+b.x,y+b.y,z+b.z};}
+    Vec operator*(float k)const{return {x*k,y*k,z*k};}
+};
+struct View {
+    Vec right; float tx;
+    Vec up; float ty;
+    Vec forward; float debug;
+    float camX,camZ,alt,time;
+    float fx,fz,pad[2];
+    bool sees(Vec mid,Vec half)const{
+        auto inside=[&](Vec plane){
+            return plane.dot(mid)+std::abs(plane.x)*half.x+
+                std::abs(plane.y)*half.y+std::abs(plane.z)*half.z>=-.01f;
+        };
+        return inside(forward)&&inside(forward*tx+right)&&inside(forward*tx+right*(-1))&&
+            inside(forward*ty+up)&&inside(forward*ty+up*(-1));
+    }
+};
+struct Camera {
+    double x=-74,z=-780;
+    float y=0,yaw=.14f,pitch=-.115f;
+    bool fly=false,debug=false;
+    void move(float dt){
+        auto down=[](int k){return (GetAsyncKeyState(k)&0x8000)?1.f:0.f;};
+        yaw+=(down(VK_RIGHT)-down(VK_LEFT))*1.4f*dt;
+        pitch=std::clamp(pitch+(down(VK_UP)-down(VK_DOWN))*dt,-1.48f,1.48f);
+        const float a=down('W')-down('S'),b=down('D')-down('A');
+        const float speed=dt*(fly?(down(VK_SHIFT)?460.f:72.f):(down(VK_SHIFT)?11.f:3.8f));
+        const float step=speed/std::max(1.f,std::sqrt(a*a+b*b));
+        x=std::clamp(x+step*(a*std::sin(yaw)+b*std::cos(yaw)),-8190.,8190.);
+        z=std::clamp(z+step*(a*std::cos(yaw)-b*std::sin(yaw)),-8190.,8190.);
+        if(fly)y+=speed*(down('E')-down('Q'));
+    }
+    View view(float time,float aspect,int sx,int sz)const{
+        float c=std::cos(yaw),s=std::sin(yaw),p=std::sin(pitch),q=std::cos(pitch);
+        auto focus=[](double d){return float(d-std::clamp(d,-6.,6.));};
+        return {{c,0,-s},.66f*aspect,{-s*p,q,-c*p},.66f,{s*q,p,c*q},debug?1.f:0.f,
+            float(x),float(z),y,time,focus(sx-x),focus(sz-z),{}};
+    }
+};
+struct Patch {float x,z,size;unsigned address;};
+struct Job {
+    HeightFile* source;
+    Tile tile;
+    unsigned slot;
+    Page page;
+    static void run(void* data,const std::atomic<bool>& cancel){
+        auto& job=*static_cast<Job*>(data);
+        if(!cancel.load())job.source->fill(job.tile,job.page);
+    }
+};
+struct Resident {Tile tile;unsigned slot,mask;};
+struct Heights {float lo,hi;};
+struct Stream {
+    using Map=std::map<Tile,unsigned>;
+    Map current,next;
+    std::vector<Resident> draw;
+    std::vector<Tile> misses;
+    std::array<Heights,slots> bounds{};
+    HeightFile source;
+    // At most five 128 m parents split on either axis. Keep ground support
+    // for their 100 leaves in each of the two overlapping covers only.
+    static constexpr unsigned maxGround=200;
+    struct Ground {float y[side*side];};
+    std::unique_ptr<Ground[]> ground;
+    std::array<int,slots> groundSlot{};
+    std::vector<unsigned> freeGround;
+    static constexpr unsigned chunk=16;
+    std::unique_ptr<Job[]> jobs;
+    std::unique_ptr<GammaTasks::Batch> batch;
+    GammaTasks::Pool workers;
+    int centerX=0,centerZ=0,targetX=0,targetZ=0;
+    unsigned building=0,uploads=0,reused=0,evicted=0,changes=0;
+    ~Stream(){workers.close();}
+    void init(){
+        ground=std::make_unique<Ground[]>(maxGround);
+        groundSlot.fill(-1);
+        for(unsigned i=0;i<maxGround;++i)freeGround.push_back(i);
+        jobs=std::make_unique<Job[]>(chunk);
+        check(workers.open(std::min(4u,GammaTasks::Batch::automatic())),"terrain workers");
+    }
+    void support(Camera& cam)const{
+        const int x=int(cam.x+halfExtent)/leaf*leaf-halfExtent;
+        const int z=int(cam.z+halfExtent)/leaf*leaf-halfExtent;
+        const auto it=current.find({x,z,leaf});
+        check(it!=current.end()&&groundSlot[it->second]>=0,"missing ground");
+        const auto& g=ground[groundSlot[it->second]];
+        auto sample=[&](int a,int b){return g.y[((b-z)/cell)*side+(a-x)/cell];};
+        const float floorY=std::max(0.f,surface(sample,cam.x,cam.z))+1.78f;
+        cam.y=cam.fly?std::clamp(cam.y,floorY,12000.f):floorY;
+    }
+    void plan(int x,int z){
+        const auto tiles=cover(x,z);
+        check(tiles.size()<=maxTiles,"terrain tile budget");
+        targetX=x;targetZ=z;
+        std::array<bool,slots> pinned{};
+        for(auto& it:current)pinned[it.second]=true;
+        for(auto& tile:tiles){
+            auto old=current.find(tile);
+            if(old==current.end())misses.push_back(tile);
+            else next.emplace(*old);
+        }
+        unsigned slot=0;
+        for(auto& tile:misses){
+            while(slot<slots&&pinned[slot])++slot;
+            check(slot<slots,"no free terrain slot");
+            next.emplace(tile,slot++);
+        }
+    }
+    template<class Upload> void update(double x,double z,Upload upload,bool blocking){
+        if(batch){
+            if(!blocking&&!workers.completed())return;
+            check(workers.wait(),"terrain job cancelled");
+            batch.reset();
+            for(unsigned i=0;i<building;++i){
+                auto& job=jobs[i];
+                Heights limits{1e8f,-1e8f};
+                for(auto& a:job.page.points){
+                    limits.lo=std::min(limits.lo,std::min(a.height,a.parent));
+                    limits.hi=std::max(limits.hi,std::max(a.height,a.parent));
+                }
+                bounds[job.slot]=limits;
+                if(job.tile.size==leaf){
+                    check(!freeGround.empty(),"ground budget");
+                    const auto id=freeGround.back();freeGround.pop_back();
+                    groundSlot[job.slot]=int(id);
+                    for(int p=0;p<side*side;++p)ground[id].y[p]=job.page.points[p].height;
+                }
+                upload(job.slot,job.page);
+                ++uploads;
+            }
+        }
+        if(next.empty()){
+            int sx=int(std::round(x/8))*8,sz=int(std::round(z/8))*8;
+            if(!current.empty()&&sx==centerX&&sz==centerZ)return;
+            plan(sx,sz);
+        }
+        if(!misses.empty()){
+            batch=std::make_unique<GammaTasks::Batch>();
+            building=std::min(chunk,unsigned(misses.size()));
+            for(unsigned i=0;i<building;++i){
+                Job& job=jobs[i];
+                job.source=&source;
+                job.tile=misses.back();misses.pop_back();
+                job.slot=next.at(job.tile);
+                check(batch->add(Job::run,&job)!=0,"terrain batch capacity");
+            }
+            check(workers.submit(*batch),"terrain submission");
+            return;
+        }
+        // The full previous cover stayed pinned until the final upload.
+        for(auto& it:current){
+            if(next.count(it.first)){++reused;continue;}
+            ++evicted;
+            int& id=groundSlot[it.second];
+            if(id>=0){freeGround.push_back(unsigned(id));id=-1;}
+        }
+        current.swap(next);next.clear();
+        centerX=targetX;centerZ=targetZ;
+        draw.clear();
+        for(auto& it:current)draw.push_back({it.first,it.second,edges(it.first,current)});
+        ++changes;
+    }
+};
+struct Renderer {
+    static constexpr UINT width=1440,height=810;
+    static constexpr UINT indices=cells*cells*6;
+    static constexpr GammaMemory::Amount payload{sizeof(Job)*Stream::chunk+sizeof(Stream::Ground)*Stream::maxGround,
+        sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
+    GammaMemory::Ledger budget{{2*1024*1024,32*1024*1024}};
+    GammaMemory::Owner owner{budget,1};
+    bool allocated=false;
+    Stream stream;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IDXGISwapChain> swap;
+    ComPtr<ID3D11Texture2D> color,depth;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> zview;
+    ComPtr<ID3D11DepthStencilState> zstate;
+    ComPtr<ID3D11RasterizerState> raster;
+    ComPtr<ID3D11VertexShader> skyVS,landVS;
+    ComPtr<ID3D11PixelShader> skyPS,landPS;
+    ComPtr<ID3D11Buffer> pages,patches,ib,constants;
+    ComPtr<ID3D11ShaderResourceView> heights,instances;
+    unsigned visible=0,inView=0;
+    Camera previous{};
+    unsigned lastCover=0,lists=0;
+    bool lastCull=false;
+    ~Renderer(){
+        stream.workers.close();
+        stream.source.retire(owner);
+        if(context)context->ClearState();
+        heights.Reset();instances.Reset();
+        pages.Reset();patches.Reset();ib.Reset();constants.Reset();stream.jobs.reset();stream.ground.reset();
+        if(allocated)owner.release(payload);
+    }
+    void buffer(ID3D11Buffer** dst,UINT size,UINT flags,const void* src=nullptr,UINT stride=0){
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=size;desc.BindFlags=flags;
+        if(stride){desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;desc.StructureByteStride=stride;}
+        D3D11_SUBRESOURCE_DATA initial{src,0,0};
+        dx(device->CreateBuffer(&desc,src?&initial:nullptr,dst));
+    }
+    void structured(ComPtr<ID3D11Buffer>& data,ComPtr<ID3D11ShaderResourceView>& srv,UINT stride,UINT count){
+        buffer(data.GetAddressOf(),stride*count,D3D11_BIND_SHADER_RESOURCE,nullptr,stride);
+        D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+        d.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+        d.Buffer.NumElements=count;
+        dx(device->CreateShaderResourceView(data.Get(),&d,&srv));
+    }
+    void init(HWND window){
+        D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
+        DXGI_SWAP_CHAIN_DESC chain{};
+        chain.BufferDesc.Width=width;chain.BufferDesc.Height=height;
+        chain.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        chain.BufferCount=2;chain.OutputWindow=window;chain.Windowed=TRUE;
+        chain.SampleDesc.Count=1;chain.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        if(window){
+            dx(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
+                D3D11_SDK_VERSION,&chain,&swap,&device,nullptr,&context));
+            dx(swap->GetBuffer(0,IID_PPV_ARGS(&color)));
+        }else{
+            dx(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
+                D3D11_SDK_VERSION,&device,nullptr,&context));
+        }
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=chain.BufferDesc.Format;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        if(!window)dx(device->CreateTexture2D(&d,nullptr,&color));
+        dx(device->CreateRenderTargetView(color.Get(),nullptr,&target));
+        d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        dx(device->CreateTexture2D(&d,nullptr,&depth));
+        dx(device->CreateDepthStencilView(depth.Get(),nullptr,&zview));
+        D3D11_DEPTH_STENCIL_DESC ds{};
+        ds.DepthEnable=TRUE;ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;ds.DepthFunc=D3D11_COMPARISON_GREATER_EQUAL;
+        dx(device->CreateDepthStencilState(&ds,&zstate));
+        D3D11_RASTERIZER_DESC rs{};
+        rs.FillMode=D3D11_FILL_SOLID;rs.CullMode=D3D11_CULL_NONE;rs.DepthClipEnable=TRUE;
+        dx(device->CreateRasterizerState(&rs,&raster));
+        auto compile=[](const char* name,const char* profile){
+            ComPtr<ID3DBlob> code,errors;
+            auto hr=D3DCompile(shader,sizeof(shader)-1,"GammaHorizon",nullptr,nullptr,name,profile,
+                D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+            if(FAILED(hr)&&errors)throw std::runtime_error((const char*)errors->GetBufferPointer());
+            dx(hr);
+            return code;
+        };
+        auto vs=[&](const char* name,ID3D11VertexShader** output){
+            auto code=compile(name,"vs_5_0");
+            dx(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,output));
+        };
+        auto ps=[&](const char* name,ID3D11PixelShader** output){
+            auto code=compile(name,"ps_5_0");
+            dx(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,output));
+        };
+        vs("skyVS",&skyVS);vs("landVS",&landVS);ps("skyPS",&skyPS);ps("landPS",&landPS);
+        check(owner.ensure(payload),"terrain memory limit");
+        stream.init();
+        structured(pages,heights,sizeof(Sample),slots*side*side);
+        structured(patches,instances,sizeof(Patch),maxTiles);
+        buffer(&constants,sizeof(View),D3D11_BIND_CONSTANT_BUFFER);
+        unsigned short data[indices];
+        unsigned n=0;
+        for(unsigned j=0;j<cells;++j)for(unsigned i=0;i<cells;++i){
+            unsigned short a=(unsigned short)(j*side+i);
+            for(unsigned k:{0u,side+0u,1u,1u,side+0u,side+1u})data[n++]=(unsigned short)(a+k);
+        }
+        buffer(&ib,sizeof(data),D3D11_BIND_INDEX_BUFFER,data);
+        check(owner.commit(payload),"terrain allocation");allocated=true;
+        D3D11_VIEWPORT viewport{0,0,float(width),float(height),0,1};
+        context->RSSetViewports(1,&viewport);context->RSSetState(raster.Get());
+        context->OMSetDepthStencilState(zstate.Get(),0);
+        context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetConstantBuffers(0,1,constants.GetAddressOf());
+        context->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        context->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
+    }
+    void update(const Camera& cam,bool sync){
+        auto upload=[&](unsigned slot,const Page& page){
+            D3D11_BOX box{UINT(slot*sizeof(Page)),0,0,UINT((slot+1)*sizeof(Page)),1,1};
+            context->UpdateSubresource(pages.Get(),0,&box,&page,0,0);
+        };
+        do{stream.update(cam.x,cam.z,upload,sync);}while(sync&&stream.batch);
+    }
+    void prepare(const Camera& cam,const View& view,bool cull){
+        if(lastCover==stream.changes&&cull==lastCull&&cam.x==previous.x&&cam.z==previous.z&&
+            cam.y==previous.y&&cam.yaw==previous.yaw&&cam.pitch==previous.pitch)return;
+        previous=cam;lastCover=stream.changes;lastCull=cull;++lists;
+        Patch list[maxTiles];
+        Horizon horizon;
+        Horizon::Box boxes[maxTiles];
+        visible=inView=0;
+        for(unsigned i=0;i<stream.draw.size();++i){
+            const auto& r=stream.draw[i];
+            auto& t=r.tile;
+            float x=float(t.x-cam.x),z=float(t.z-cam.z),s=float(t.size);
+            const auto h=stream.bounds[r.slot];
+            if(cull&&!view.sees({x+s*.5f,(h.lo+h.hi)*.5f-cam.y,z+s*.5f},{s*.5f,(h.hi-h.lo)*.5f,s*.5f}))continue;
+            boxes[inView++]=Horizon::project(x+s*.5f,z+s*.5f,s,h.lo-cam.y,h.hi-cam.y,i);
+        }
+        std::sort(boxes,boxes+inView,[](auto& a,auto& b){return a.nearD<b.nearD;});
+        for(unsigned i=0;i<inView;++i){
+            if(cull&&horizon.hidden(boxes[i]))continue;
+            const auto& r=stream.draw[boxes[i].index];
+            list[visible++]={float(r.tile.x-cam.x),float(r.tile.z-cam.z),float(r.tile.size),r.slot|(r.mask<<16)};
+        }
+        if(visible){
+            D3D11_BOX box{0,0,0,UINT(visible*sizeof(Patch)),1,1};
+            context->UpdateSubresource(patches.Get(),0,&box,list,0,0);
+        }
+    }
+    void render(const Camera& cam,float time,bool cull=true){
+        auto view=cam.view(time,float(width)/height,stream.centerX,stream.centerZ);
+        prepare(cam,view,cull);
+        context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
+        context->ClearDepthStencilView(zview.Get(),D3D11_CLEAR_DEPTH,0,0);
+        context->VSSetShader(skyVS.Get(),nullptr,0);context->PSSetShader(skyPS.Get(),nullptr,0);
+        context->Draw(3,0);
+        if(visible){
+            ID3D11ShaderResourceView* views[]={heights.Get(),instances.Get()};
+            context->VSSetShaderResources(0,2,views);
+            context->VSSetShader(landVS.Get(),nullptr,0);context->PSSetShader(landPS.Get(),nullptr,0);
+            context->DrawIndexedInstanced(indices,visible,0,0,0);
+            views[0]=views[1]=nullptr;
+            context->VSSetShaderResources(0,2,views);
+        }
+        if(swap)dx(swap->Present(1,0));
+    }
+
+    std::vector<float> depths(){
+        D3D11_TEXTURE2D_DESC desc;
+        depth->GetDesc(&desc);
+        desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> dest;
+        dx(device->CreateTexture2D(&desc,nullptr,&dest));
+        context->CopyResource(dest.Get(),depth.Get());
+        std::vector<float> values(width*height);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        dx(context->Map(dest.Get(),0,D3D11_MAP_READ,0,&m));
+        for(unsigned j=0;j<height;++j)
+            memcpy(values.data()+j*width,static_cast<char*>(m.pData)+j*m.RowPitch,width*sizeof(float));
+        context->Unmap(dest.Get(),0);
+        return values;
+    }
+    void snapshot(const char* path){
+        D3D11_TEXTURE2D_DESC desc;
+        color->GetDesc(&desc);
+        desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> dest;
+        dx(device->CreateTexture2D(&desc,nullptr,&dest));
+        context->CopyResource(dest.Get(),color.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        dx(context->Map(dest.Get(),0,D3D11_MAP_READ,0,&m));
+        FILE* f=nullptr;
+        fopen_s(&f,path,"wb");
+        check(f!=nullptr,"image output");
+        BITMAPFILEHEADER head{};
+        head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);
+        head.bfSize=head.bfOffBits+width*height*4;
+        BITMAPINFOHEADER info{};
+        info.biSize=sizeof(info);info.biWidth=width;info.biHeight=-int(height);
+        info.biPlanes=1;info.biBitCount=32;
+        fwrite(&head,sizeof head,1,f);fwrite(&info,sizeof info,1,f);
+        unsigned lo=255,hi=0;
+        for(unsigned j=0;j<height;++j){
+            auto* row=static_cast<unsigned char*>(m.pData)+j*m.RowPitch;
+            unsigned char out[width*4];
+            for(unsigned i=0;i<width*4;i+=4){
+                out[i]=row[i+2];out[i+1]=row[i+1];out[i+2]=row[i];out[i+3]=255;
+                lo=std::min(lo,unsigned(out[i+1]));hi=std::max(hi,unsigned(out[i+1]));
+            }
+            fwrite(out,sizeof out,1,f);
+        }
+        context->Unmap(dest.Get(),0);
+        const bool ok=!ferror(f);
+        check(!fclose(f)&&ok&&hi-lo>45,"empty GPU frame");
+    }
+};
+static Camera cam;
+static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
+    if(msg==WM_DESTROY){PostQuitMessage(0);return 0;}
+    if(msg==WM_KEYDOWN&&!(lp&(1<<30))){
+        if(key==VK_ESCAPE){DestroyWindow(wnd);return 0;}
+        if(key==VK_TAB)cam.debug=!cam.debug;
+        if(key=='F')cam.fly=!cam.fly;
+    }
+    static POINT drag{};
+    if(msg==WM_LBUTTONDOWN){SetCapture(wnd);GetCursorPos(&drag);}
+    if(msg==WM_LBUTTONUP&&GetCapture()==wnd)ReleaseCapture();
+    if(msg==WM_MOUSEMOVE&&GetCapture()==wnd){
+        POINT p;GetCursorPos(&p);
+        cam.yaw+=(p.x-drag.x)*.004f;
+        cam.pitch=std::clamp(cam.pitch-(p.y-drag.y)*.004f,-1.48f,1.48f);
+        drag=p;
+    }
+    return DefWindowProcW(wnd,msg,key,lp);
+}
+static void inspect(Renderer& renderer){
+    auto& s=renderer.stream;
+    renderer.render(cam,0);
+    renderer.snapshot("horizon-walk.bmp");
+    const unsigned initial=s.uploads;
+    const auto count=s.draw.size();
+    const unsigned seen=renderer.visible,inView=renderer.inView;
+    check(seen&&seen<count&&count<=maxTiles,"frustum rejection");
+    renderer.update(cam,false);
+    renderer.render(cam,.1f);
+    check(renderer.lists==1&&!s.batch&&s.uploads==initial,"idle terrain work");
+    auto reference=[&](){
+        const auto culled=renderer.depths();
+        renderer.render(cam,0,false);
+        check(culled==renderer.depths(),"culling changed GPU depth");
+    };
+    reference();
+    cam.yaw+=3.14159265f;
+    renderer.update(cam,false);
+    check(!s.batch&&s.uploads==initial,"turn reloaded terrain");
+    renderer.render(cam,0);
+    check(renderer.visible&&renderer.visible<count,"turn culling");
+    reference();
+    cam.yaw-=3.14159265f;
+    cam.x+=184;cam.z+=254;
+    renderer.update(cam,false);
+    check(s.batch&&s.draw.size()==count&&s.uploads==initial,"old cover lost");
+    renderer.update(cam,true);
+    s.support(cam);
+    check(s.reused&&s.evicted&&s.uploads>initial,"no replacement");
+    check(!s.source.requests||s.source.requests==s.uploads,"unexpected terrain requests");
+    cam.y+=228;cam.pitch=-.215f;
+    renderer.render(cam,0);
+    renderer.snapshot("horizon-fly.bmp");
+    reference();
+    cam.debug=true;
+    renderer.render(cam,0);
+    renderer.snapshot("horizon-lod.bmp");
+    unsigned long long area=0;
+    unsigned seamCount=0;
+    for(const auto& r:s.draw){
+        area+=r.tile.size*r.tile.size;
+        seamCount+=r.mask!=0;
+    }
+    check(seamCount&&area==extent*extent,"incomplete world");
+    auto stats=renderer.budget.snapshot();
+    FILE* report=nullptr;
+    fopen_s(&report,"horizon.json","wb");
+    check(report!=nullptr,"report output");
+    fprintf(report,"{\"extent\":%d,\"initial\":%u,\"inView\":%u,\"visible\":%u,\"resident\":%u,\"seams\":%u,"
+        "\"reused\":%u,\"evicted\":%u,\"newPages\":%u,\"workers\":%u,\"requests\":%u,\"diskPages\":%u,"
+        "\"cacheBytes\":%llu,\"payloadBytes\":%llu,\"bufferBytes\":%llu}\n",
+        extent,unsigned(count),inView,seen,unsigned(s.draw.size()),seamCount,s.reused,s.evicted,s.uploads-initial,
+        s.workers.size(),s.source.requests,s.source.reads,s.source.cacheBytes(),stats.total.live.ram,stats.total.live.video);
+    check(fclose(report)==0,"report flush");
+}
+static int run(bool probe){
+    HWND wnd=nullptr;
+    if(!probe){
+        WNDCLASSW c{};
+        c.lpfnWndProc=proc;c.hInstance=GetModuleHandleW(nullptr);
+        c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.lpszClassName=L"GammaRayHorizon";
+        check(RegisterClassW(&c)!=0,"window class");
+        const DWORD style=WS_OVERLAPPED|WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX;
+        int w=std::min(1440,GetSystemMetrics(SM_CXSCREEN)*9/10);
+        w=std::min(w,GetSystemMetrics(SM_CYSCREEN)*8/10*16/9);
+        RECT rect{0,0,w,w*9/16};AdjustWindowRect(&rect,style,FALSE);
+        wnd=CreateWindowW(c.lpszClassName,L"Gamma-Ray | Horizon",style,CW_USEDEFAULT,CW_USEDEFAULT,
+            rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,c.hInstance,nullptr);
+        check(wnd!=nullptr,"window");
+    }
+    Renderer r;
+    r.init(wnd);
+    int argc=0;
+    auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
+    check(args&&argc>=2&&argc<=3,"expected at most one terrain file");
+    try{if(argc==3)r.stream.source.open(args[2],r.owner);}
+    catch(...){LocalFree(args);throw;}
+    LocalFree(args);
+    r.update(cam,true);
+    r.stream.support(cam);
+    if(probe){inspect(r);return 0;}
+    ShowWindow(wnd,SW_SHOWNORMAL);
+    using Clock=std::chrono::steady_clock;
+    auto last=Clock::now(),start=last,title=last;
+    for(;;){
+        MSG msg;
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+            if(msg.message==WM_QUIT)return 0;
+            TranslateMessage(&msg);DispatchMessageW(&msg);
+        }
+        if(IsIconic(wnd)||GetForegroundWindow()!=wnd){Sleep(50);last=Clock::now();continue;}
+        const auto now=Clock::now();
+        cam.move(std::min(.05f,std::chrono::duration<float>(now-last).count()));
+        last=now;
+        r.update(cam,false);
+        // Stay inside the near grid even if a slow disk falls behind.
+        cam.x=std::clamp(cam.x,r.stream.centerX-120.,r.stream.centerX+120.);
+        cam.z=std::clamp(cam.z,r.stream.centerZ-120.,r.stream.centerZ+120.);
+        r.stream.support(cam);
+        r.render(cam,std::chrono::duration<float>(now-start).count());
+        if(now-title>std::chrono::milliseconds(300)){
+            wchar_t text[192];
+            swprintf_s(text,L"Gamma-Ray  /  Horizon     %s     %u / %u tiles     X %.0f   Z %.0f   Y %.0f     WASD   Shift   F   Q/E   Tab   Esc",
+                cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),cam.x,cam.z,cam.y);
+            SetWindowTextW(wnd,text);title=now;
+        }
+    }
+}
+}
+int GammaHorizonRun(bool probe){
+    try{return GammaHorizon::run(probe);}
+    catch(const std::exception& e){
+        FILE* f=nullptr;
+        if(!fopen_s(&f,"horizon-error.log","w")){fprintf(f,"%s\n",e.what());fclose(f);}
+        return 31;
+    }
+}

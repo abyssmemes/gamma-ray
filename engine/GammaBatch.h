@@ -109,6 +109,12 @@ public:
         else batch.consume();
         return true;
     }
+    // The submitting thread can continue rendering the last complete
+    // cover while a new batch is running. wait() still consumes the batch.
+    bool completed(){
+        std::lock_guard<std::mutex> lock(guard);
+        return current&&!remaining;
+    }
     bool wait(){
         std::unique_lock<std::mutex> lock(guard);
         if(!current)return false;
