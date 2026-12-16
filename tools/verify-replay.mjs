@@ -4,6 +4,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {verifyGates} from './verify-gates.mjs';
+import {explain} from './replay-objects.mjs';
 
 const worldHeader='frame,tick,waited,closed,changes,objects,links,humans,online,identities,ownership,positions,graph,goals,presence';
 const pathHeader='frame,attempt,tick,waited,closed,changes,travel,near,task,crossed,delivered,far,returned,x,y,z,checksum';
@@ -119,11 +120,13 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   for(const mode of modes){
     const read=name=>readFileSync(join(root,mode,name),'latin1');
     const result=inspectReplay(save,read('engine.log'),read('gamma-replay-world.csv'),read('gamma-replay-route.csv'),mode);
+    result.csv=read('gamma-replay-objects.csv');
     reference??=result;
     const drift=compareReplay(reference,result);
-    const {world,...info}=result;
+    const {world,csv,...info}=result;
+    const details=explain(reference,result,drift);
     if(Object.keys(drift).length)summary.matches=false;
-    summary.runs.push({...info,drift});
+    summary.runs.push({...info,drift,details});
   }
   writeFileSync(join(root,'report.json'),JSON.stringify(summary,null,2)+'\n');
   console.log(JSON.stringify(summary.runs.map(({mode,workers,frames,steps,drift})=>({mode,workers,frames,steps,drift}))));

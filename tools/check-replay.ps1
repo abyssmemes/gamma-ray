@@ -23,7 +23,7 @@ foreach($mode in $modes){
     if((Get-FileHash -LiteralPath $slot).Hash -ne $stamp){throw 'Gate checkpoint changed during replay'}
     $dir=Join-Path $root $mode
     $null=New-Item -ItemType Directory -Path $dir -Force
-    foreach($leaf in 'gamma-replay-world.csv','gamma-replay-route.csv'){
+    foreach($leaf in 'gamma-replay-world.csv','gamma-replay-route.csv','gamma-replay-objects.csv'){
         Copy-Item -LiteralPath "$work/$leaf" -Destination $dir
     }
     $run=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |

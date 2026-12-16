@@ -313,7 +313,7 @@ if($Smoke){
             }
             if($LASTEXITCODE){throw 'Route access verification failed'}
             if($GateReplay){
-                foreach($leaf in 'gamma-replay-route.csv','gamma-replay-world.csv'){
+                foreach($leaf in 'gamma-replay-route.csv','gamma-replay-world.csv','gamma-replay-objects.csv'){
                     $data=Get-Item -LiteralPath "$work/$leaf"
                     if(!$data.Length -or $data.LastWriteTimeUtc -lt $started){throw "Missing fresh trace $leaf"}
                 }
