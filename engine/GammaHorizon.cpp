@@ -3,6 +3,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#ifdef GAMMA_MARSH_DEMO
+#include <xaudio2.h>
+#pragma comment(lib,"xaudio2.lib")
+#pragma comment(lib,"ole32.lib")
+#endif
 #pragma comment(lib,"shell32.lib")
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -618,6 +623,9 @@ struct Renderer {
 };
 static Camera cam;
 #include "GammaWalk.inl"
+#ifdef GAMMA_MARSH_DEMO
+#include "GammaMarshSound.inl"
+#endif
 static constexpr DWORD windowStyle=WS_OVERLAPPED|WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX;
 static bool borderless=false;
 static RECT windowBounds{};
@@ -636,6 +644,17 @@ static void toggleDisplay(HWND window){
         SWP_FRAMECHANGED|SWP_NOZORDER|SWP_NOACTIVATE);
 }
 static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
+#ifdef GAMMA_MARSH_DEMO
+    if(msg==WM_KEYDOWN&&(key==VK_OEM_4||key==VK_OEM_6)){
+        soundLevel=std::clamp(soundLevel+(key==VK_OEM_4?-1:1),0,10);
+        soundMuted=false;
+        return 0;
+    }
+    if(key==VK_F10&&(msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN||msg==WM_SYSKEYUP)){
+        if(msg!=WM_SYSKEYUP&&!(lp&(1<<30)))soundMuted=!soundMuted;
+        return 0;
+    }
+#endif
     if(msg==WM_DESTROY){mouseLook.reset();PostQuitMessage(0);return 0;}
     if(tour.enabled){
         if(msg==WM_INPUT)mouseLook.raw(lp);
@@ -744,6 +763,11 @@ static void updateCaption(HWND wnd,Renderer& r,double fps){
     wchar_t caption[640];
     _snwprintf_s(caption,_countof(caption),_TRUNCATE,L"%u×%u  |  %.1f FPS  |  max %u  |  F6 %s%u  |  F11  |  %s",r.width,r.height,
         fps,GammaFramePacer::maximum,adaptiveEffects?L"Auto ":L"Fixed ",r.effects.policy.level,text);
+#ifdef GAMMA_MARSH_DEMO
+    wchar_t soundLabel[52];
+    swprintf_s(soundLabel,L"   F10 звук %d%%  [ ]",soundMuted?0:soundLevel*10);
+    wcscat_s(caption,soundReady?soundLabel:L"   Нет аудио");
+#endif
     SetWindowTextW(wnd,caption);
 }
 static void inspect(Renderer& renderer){
@@ -2259,6 +2283,7 @@ static int run(bool probe,bool airTest,bool film){
     std::unique_ptr<void,decltype(&LocalFree)> argvOwner(args,LocalFree);
     bool benchmark=false;
 #ifdef GAMMA_MARSH_DEMO
+    if(argc==2&&!wcscmp(args[1],L"--sound-check")){verifyMarshSound();return 0;}
     benchmark=argc>=2&&!wcscmp(args[1],L"--benchmark");
 #endif
     // Keep captures and the fixed-coordinate regression gallery at 810p.
@@ -2469,6 +2494,10 @@ static int run(bool probe,bool airTest,bool film){
         }
 #endif
     }
+#ifdef GAMMA_MARSH_DEMO
+    MarshSound sound;
+    soundReady=sound.start();
+#endif
     ShowWindow(wnd,SW_SHOWNORMAL);
     mouseLook.capture(wnd);
     using Clock=std::chrono::steady_clock;
@@ -2481,7 +2510,11 @@ static int run(bool probe,bool airTest,bool film){
             if(msg.message==WM_QUIT)return 0;
             TranslateMessage(&msg);DispatchMessageW(&msg);
         }
-        if(IsIconic(wnd)||GetForegroundWindow()!=wnd){Sleep(50);last=title=Clock::now();frames=0;r.hud.reset();continue;}
+        if(IsIconic(wnd)||GetForegroundWindow()!=wnd){
+#ifdef GAMMA_MARSH_DEMO
+            sound.pause(true);
+#endif
+            Sleep(50);last=title=Clock::now();frames=0;r.hud.reset();continue;}
         limiter.wait();
         const auto now=Clock::now();
         float dt=std::min(.05f,std::chrono::duration<float>(now-last).count());
@@ -2494,6 +2527,9 @@ static int run(bool probe,bool airTest,bool film){
         cam.z=std::clamp(cam.z,r.stream.centerZ-120.,r.stream.centerZ+120.);
         if(!tour.enabled)r.stream.support(cam);
         r.render(tour.enabled?eye:cam,std::chrono::duration<float>(now-start).count());
+#ifdef GAMMA_MARSH_DEMO
+        sound.update(eye,walker,r.weather.data,dt);
+#endif
         const auto presented=Clock::now();
         if(!frames)title=presented;
         ++frames;
@@ -2521,7 +2557,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     *wcsrchr(path,L'\\')=0;
     if(!SetCurrentDirectoryW(path))return 2;
     GammaHorizon::lightLab=wcscmp(args,L"--verify-light")==0;
-    const bool verify=GammaHorizon::lightLab||wcscmp(args,L"--verify")==0||
+    const bool verify=GammaHorizon::lightLab||wcscmp(args,L"--sound-check")==0||wcscmp(args,L"--verify")==0||
         wcscmp(args,L"--benchmark")==0||wcsncmp(args,L"--benchmark ",12)==0;
     GammaHorizon::tour.enabled=true;
     int result=GammaHorizonRun(verify,true,false,false);

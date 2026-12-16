@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck,[switch]$CanopyCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck,[switch]$CanopyCheck,[switch]$SoundCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -35,6 +35,16 @@ try {
     if(!(Test-Path -LiteralPath "$out/scenes/marsh.grm.gri")){throw 'Build the scene first without -Recompile'}
     Copy-Item -LiteralPath "$build/Marsh.exe" -Destination "$out/Marsh.exe"
     Copy-Item -LiteralPath 'design/marsh-demo.md' -Destination "$out/README.txt"
+    Copy-Item -LiteralPath 'examples/marsh-audio/marsh.sfx' -Destination "$out/marsh.sfx"
+    Copy-Item -LiteralPath 'examples/marsh-audio/SOURCES.md' -Destination "$out/SOUND-SOURCES.txt"
+    if($SoundCheck){
+        $test=Start-Process -FilePath "$PWD/$out/Marsh.exe" -ArgumentList '--sound-check' -WindowStyle Hidden -PassThru -Wait
+        if($test.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Sound check failed with code $($test.ExitCode)"
+        }
+        Write-Host 'XAudio2, PCM bank, layers, steps, landing, wildlife, gusts and delayed thunder passed'
+    }
     foreach($size in 810,1080,1440){
         $launcher='@start "" "%~dp0Marsh.exe" --'+$size+'p'
         Set-Content -LiteralPath "$out/Marsh-$size.cmd" -Encoding ascii -Value $launcher
