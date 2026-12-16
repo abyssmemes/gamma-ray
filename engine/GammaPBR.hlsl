@@ -242,9 +242,18 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
                 float fringe=pow(1-facing,3)*(.16+.84*back);
                 irradiance+=sunlight()*sunlit*fringe*1.32;
             }
+            // A grazing wet blade catches the canopy gap along its
+            // rolled edge. Keep the narrow highlight off the flat face.
+            if(response.w>0&&response.z==0){
+                float rim=pow(1-facing,3)*smoothstep(.015,.15,facing);
+                float edge=smoothstep(.65,.99,abs(frac(p.uv.x)-.5)*2);
+                float gleam=waterLoad*height*(.42+.58*noise(p.rest.xz*18+p.rest.y*6));
+                float3 edgeLight=window+sunlight()*sunlit*.31;
+                reflectedLight+=edgeLight*gleam*rim*(.62+1.84*edge);
+            }
             float3 fromSky=haze(r)*solar.w*access*smoothstep(.06,.64,r.y);
             float fresnel=.035+.23*pow(1-facing,4);
-            reflectedLight=(fromSun+fromSky*.65)*film*height*
+            reflectedLight+=(fromSun+fromSky*.65)*film*height*
                 fresnel*smoothstep(0,.12,facing)*(1-.65*rough);
             // Only resolved beads receive a separate, light-dependent sparkle.
             if(climate.w>=2&&climate.y>.01&&response.z==0&&dist<9){
@@ -316,9 +325,14 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     float footprint=max(length(ddx(wetUV)),length(ddy(wetUV)));
     float3 resolved=1-smoothstep(.38,1.1,footprint*float3(4,32,116));
     float3 filmNoise=float3(noise(wetUV*4),noise(wetUV*32),noise(wetUV*116));
-    float pool=smoothstep(.54,.78,.5+dot((filmNoise-.5)*resolved,float3(.38,.32,.30)));
+    float pool=smoothstep(.47,.71,.5+dot((filmNoise-.5)*resolved,float3(.38,.32,.30)));
     float relief=saturate(length(packed.rg-.5)*19);
     float reflection=filteredHighlight(dot(reflected,normalize(float3(-.24,.49,.84))),34,variance);
+    // Intermittent specular from the broad real sky window, modulated
+    // by water collected in the actual normal-map recesses.
+    float clearCoat=film*film*pool*specVisibility*smoothstep(.7,.99,geometric.y);
+    float skyLobe=filteredHighlight(gapReflection,7,variance);
+    indirect+=window*clearCoat*skyLobe*(.28+1.8*sheen)*(.38+.62*relief);
     indirect+=skyScale.rgb*film*film*float3(.93,.87,.98)*(.005+.995*pool)*(.52+.48*visibleSun*cloud)*
         (.013*sheen+2.72*reflection*relief)*saturate(n.y)*specVisibility;
     // Weathered metal reflects a broad sky lobe in shadow.

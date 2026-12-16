@@ -36,21 +36,21 @@ struct MarshTour {
     void direct(Camera& eye,float second){
         struct Mark{float t,u,v,y,yaw,pitch,fov,focusM,blur,solarHour;};
         static constexpr Mark track[]={
-            {  0, .18f,-3.60f,1.56f,-14, -3,54, 8,0, 6.12f},
-            {  8,-.26f,-2.04f,1.66f, -6, -4,55, 8,0, 7.05f},
-            { 16, .00f,-.18f,1.78f,  8, -6,65, 8,0, 8.65f},
-            { 22, .22f,-.04f,1.72f,  5, -5,61, 8,0, 9.05f},
+            {  0, -.35f,-4.87f,1.57f,-19, -2,60, 8,0, 6.12f},
+            {  8,-.60f,-2.45f,1.65f,-10, -6,58, 8,0, 7.05f},
+            { 16, .00f,-.03f,1.78f,  8, -6.6f,66.85f, 8,0, 8.65f},
+            { 22, .04f,-.02f,1.76f,  8, -6,64, 8,0, 9.05f},
             { 30,-.48f,-.18f,1.65f,-16,  1,41, 4,0, 9.50f},
             { 36,-1.27f, .19f,1.63f,-12, -1,36, 4,0, 9.86f},
-            { 43,-1.32f,1.18f,1.48f, 14, -8,36, 4,0,10.30f},
-            { 49,-1.30f,1.61f,1.28f, 26, -9,28, 3,0,10.71f},
-            { 54,-1.28f, .20f,1.52f, 29, -8,41, 4,0,11.04f},
+            { 43,-1.32f,1.32f,1.59f, 11,  0,41, 4,0,10.30f},
+            { 49,-1.30f,1.85f,1.51f, 31,  5,31, 3,0,10.71f},
+            { 54,-1.28f, .20f,1.57f, 34,  8,42, 4,0,11.04f},
             { 62, .78f,-.20f,1.67f, 37, -4,44, 4,0,11.70f},
-            { 68,1.49f, .07f,1.63f, 40, -6,34, 3,0,12.32f},
+            { 68,1.43f, .07f,1.68f, 38,  3,35, 3,0,12.32f},
             { 76,1.10f,-.08f,1.52f, 30,-12,39, 4,0,12.95f},
-            { 85, .04f,-.12f,1.44f,  9,-23,42, 4,0,13.72f},
-            { 92,-.32f, .04f,1.47f,  2,-32,40, 3,0,14.29f},
-            {100,-.64f,-.10f,1.57f,-24,-36,49, 3,0,15.22f},
+            { 85, .18f,-.18f,1.59f, 19,  6,56, 4,0,13.72f},
+            { 92,-.32f, .04f,1.38f,  6,-20,42, 3,0,14.29f},
+            {100,-.84f,-.28f,1.52f,-20,-35,48, 3,0,15.22f},
             {107,-1.30f, .16f,1.68f,-20,-22,51, 3,0,16.37f},
             {115,-1.38f, .80f,1.68f, -6, -6,48, 4,0,17.33f},
             {121,-1.30f,1.12f,1.59f, -3, -7,37, 2,0,17.95f},
@@ -59,7 +59,7 @@ struct MarshTour {
             {141,-1.24f,1.34f,1.56f, -8,-11,28, 1.5f,0,21.70f},
             {150,-1.36f, .12f,1.64f,  3,-12,50, 3,0,24.14f},
             {158,-.49f,-.58f,1.72f, 16, -4,54, 6,0,27.78f},
-            {165, .42f,-1.40f,1.67f, 20,  0,51, 6,0,29.94f},
+            {165, .60f,-1.71f,1.67f, 23,  6,53, 6,0,29.94f},
             {173, .25f,-.73f,1.70f, 14, -4,54, 8,0,31.36f},
             {180, .00f, .00f,1.78f,  8, -6.59f,66.85f, 8,0,33.00f}
         };
@@ -88,12 +88,16 @@ struct MarshTour {
         eye.pitch=value(&Mark::pitch)*rad;
         eye.lens=std::tan(.5f*rad*value(&Mark::fov));
         focusDistance=value(&Mark::focusM);blurRadius=value(&Mark::blur);
+        // Foreground to skyline rack, then follow precipitation onto
+        // the water. Interpolate optical power, with zero blur at joins.
         if(s>=42&&s<56){
             const float rise=std::clamp((s-42)/4.f,0.f,1.f),fall=std::clamp((56-s)/4.f,0.f,1.f);
-            blurRadius=5*rise*fall;focusDistance=3.1f;
+            float rack=std::clamp((s-44)/4.f,0.f,1.f);
+            rack=rack*rack*(3-2*rack);
+            blurRadius=12*rise*fall;focusDistance=1/((1-rack)/2.1f+rack/72.f);
         }
         showTime=s;hour=std::fmod(value(&Mark::solarHour),24.f);
-        choice=s<21?0:s<61?1:s<69?4:s<87?2:s<104?3:s<113?2:s<137?1:s<146?2:s<165?1:0;
+        choice=s<21?0:s<61?1:s<69?4:s<77?2:s<82?3:s<89?5:s<104?3:s<113?2:s<137?1:s<146?2:s<165?1:0;
     }
     void tick(float time){
         const float dt=last<0?0:std::clamp(time-last,0.f,.1f);
@@ -111,15 +115,18 @@ struct MarshTour {
             float damp=ramp(9,13)*(1-ramp(22,26));
             float rain=ramp(13,17)*(1-ramp(19,23));
             goal[1]=1-damp;goal[2]=damp-rain;goal[3]=rain;
-        }else goal[choice]=1;
-        const float follow=1-std::exp(-dt*1.65f);
+        }else{
+            goal[choice]=1;
+            if(showcase)ceiling=std::clamp((showTime-61)/7,0.f,1.f)*std::clamp((113-showTime)/10,0.f,1.f);
+        }
+        const float follow=1-std::exp(-(scout?1.f:dt)*1.65f);
         leadingCloud+=(ceiling-leadingCloud)*follow;
         for(int i=0;i<6;i++){
             mix[i]+=(goal[i]-mix[i])*follow;
             if(mix[i]<.0001f)mix[i]=0;
         }
         windDistance+=dt*windScale();
-        stormAge=choice==5?stormAge+dt:0;
+        stormAge=choice==5?(showcase?showTime-82.f:stormAge+dt):0;
         if(showcase)return; // solar time is sampled from the camera track
         constexpr float hours[]={0,6.4f,12,17.6f,0};
         if(clock){

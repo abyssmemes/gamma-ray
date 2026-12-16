@@ -48,8 +48,11 @@ void moveAir(uint id:SV_DispatchThreadID){
     }
     float dt=clockAir.x;
     float3 eye=camera.xzy;
-    float radius=kind<2?19:kind==2?16:kind==3?4.5:8;
-    float range=kind<2?13:kind==2?9:4;
+    // Concentrate one eighth of the drizzle near the viewer. Reuse
+    // existing slots and world-space collisions for larger falling drops.
+    bool drop=kind==1&&slot==10&&pick(id,108)<.375&&climate.w>=2;
+    float radius=drop?6:kind<2?19:kind==2?16:kind==3?4.5:8;
+    float range=drop?4.8:kind<2?13:kind==2?9:4;
     float3 d=s.p-eye;
     float3 extent=float3(radius,range,radius);
     bool reset=clockAir.y>0||s.kind<0;
@@ -75,7 +78,7 @@ void moveAir(uint id:SV_DispatchThreadID){
     float3 target=float3(w.x,0,w.y);
     if(kind<2){
         target*=kind==0?.74:.91;
-        target.y=kind==0?-14-7*seed:-3-3*seed;
+        target.y=kind==0?-14-7*seed:drop?-6-2*seed:-3-3*seed;
     }else if(kind==2){
         target*=.74;
         target.y=.61*smoothstep(2,7,length(w));
@@ -111,7 +114,7 @@ void moveAir(uint id:SV_DispatchThreadID){
                 f=saturate((previous.y-top)/(previous.y-s.p.y));
                 xz=lerp(previous.xz,s.p.xz,f);
             }
-            float strength=kind==0?lerp(.65,1.12,seed):.23;
+            float strength=kind==0?lerp(.65,1.12,seed):drop?.86:.23;
             float age=dt*(1-f);
             bool openWater=surface<.002&&roofAt(xz)<.002;
             recordHit[impact]=float4(xz,camera.w-age,openWater?strength:-strength);

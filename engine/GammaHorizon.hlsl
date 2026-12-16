@@ -410,7 +410,7 @@ float3 skyRadiance(float3 ray,float discVisibility){
     float opening=optics.w>0?.81*clouds+.19*coverNoise:smoothstep(.16,.76,.62*coverNoise+.38*cloudEdge);
     color*=1+water.y*.36*(.5-opening);
     float arc=horizonArc(ray);
-    color+=band.rgb*arc*(.49+.64*(.52-cloudEdge)+.36*(.54-opening));
+    color+=band.rgb*arc*(.55+.64*(.52-cloudEdge)+.36*(.54-opening));
     color*=lerp(1,normalize(max(.01,band.rgb))*1.56,.68*saturate(arc)*water.y);
     float horizonGlow=cycle.y*pow(saturate(1-abs(ray.y)),6);
     color=marsh.y*float3(.36,.46,.67)*(.54+clouds)+skyScale.rgb*color+float3(.51,.18,.065)*horizonGlow*(1-.74*clouds);

@@ -58,8 +58,8 @@ float beamLight(float3 ray,float end){
         float angle=i*2.39996;
         float3 side=normalize(float3(sun.z,0,-sun.x));
         float3 scatter=side*cos(angle)+cross(side,sun)*sin(angle);
-        float spread=.052*sqrt((i+.5)/steps);
-        float nearFade=smoothstep(1.1,3.45,length(d));
+        float spread=lerp(.052,.142,climate.z*climate.z)*sqrt((i+.5)/steps);
+        float nearFade=smoothstep(1.62,3.83,length(d));
         sum+=nearFade*density*exposureAt(d+scatter*spread)*(.32+.99*billow);
     }
     return sum*stride/beam.w*cloudTransmission(beam.xyz-camera.xzy);
@@ -168,6 +168,9 @@ float4 airPS(Sky input):SV_Target{
     float3 diffuse=skyScale.rgb*lerp(fogColour,haze(ray),.12)*(.49+.14*solar.w);
     float3 overcast=lerp(diffuse,diffuse.bgr*float3(1.04,.84,1.38),water.y);
     float3 bankColour=skyScale.rgb*fogColour*float3(.76,.98,.79);
+    // Warm light from the gap in the cloud deck scatters above the
+    // treeline. Keep the cooler foreground and the near reeds separate.
+    float3 gapLight=skyScale.rgb*band.rgb*horizonArc(ray)*(.19*water.y);
     float3 solarLight=sunlight()*mistRGB.w*(.28+.82*phase)*lerp(1,mistRGB.rgb,.55);
     float cloudNear=cloudTransmission(ray*min(6,end));
     float cloudFar=cloudTransmission(ray*end);
@@ -198,6 +201,7 @@ float4 airPS(Sky input):SV_Target{
         float3 ambient=lerp(lerp(diffuse,overcast,altitude),bankColour,thick/max(.000001,thin+thick));
         float3 source=ambient*(.32+.68*openSky)+
             solarLight*exposed*(.49+.65*saturate(local)+1.7*undergrowth);
+        source+=gapLight*smoothstep(12,65,t)*(.35+.65*openSky);
         light+=through*(1-trans)*source;
         through*=trans;
         optical+=tau;
@@ -332,7 +336,7 @@ float3 waterMirror(float3 sky,float3 origin,float3 r,float dist){
     // Inverse depth is zero on sky texels. Divide by coverage before
     // recovering the path length, otherwise fine twigs get a bright halo.
     float z=mirrorZ.SampleLevel(frameFilter,sampleUV,0);
-    float3 skyFill=lerp(sky,linearRGB(mistRGB.rgb)*skyScale.rgb,.19);
+    float3 skyFill=lerp(sky,linearRGB(mistRGB.rgb)*skyScale.rgb,.105);
     float3 colour=skyFill*(1-scene.a)+scene.rgb;
     float forward=max(.01,dot(mirrored,forwardAxis.xyz));
     float travel=max(0,(.15*scene.a/max(z,1e-7)-base.w)/forward);
@@ -355,6 +359,10 @@ float3 reflectedWater(float3 ray,float dist){
     [branch]if(nearWeight>0)rings=impactSlopes(xz)*nearWeight*1.93;
     [branch]if(nearWeight<1&&rates.x+rates.y>0)
         rings+=(1-nearWeight)*(1.35*ringWave(xz*.97)+.58*ringWave(xz*1.63+8));
+    // Fine capillary waves stretch reflections across the channel. Fade
+    // detail before its wavelength falls below the pixel footprint.
+    float ripple=sin(43*windUV.y+2.5*crest+3.1*crossWave);
+    wave+=along*(.062*ripple*(1-smoothstep(5,17,dist))*saturate(speed*.47));
     wave+=rings;
     wave*=water.w*lerp(.023,.004,smoothstep(5,80,dist));
     float3 n=normalize(float3(wave.x,1,wave.y));
@@ -384,8 +392,8 @@ float3 reflectedWater(float3 ray,float dist){
     // The sky-facing side of each crest catches more light. Let the
     // opposite side fall into shade without subtracting the entire reflection.
     float slope=dot(rings,-ray.xz)*water.w*(1-smoothstep(7,20,dist));
-    glint+=.068*max(0,slope);
-    colour*=1+.58*clamp(slope,-.72,.5);
+    glint+=.102*max(0,slope);
+    colour*=1+.78*clamp(slope,-.72,.5);
     float sunVis=cloudTransmission(origin)*(focus.w>0?surfaceSun(origin,float3(0,1,0)):1);
     float3 local=0;
     [loop]for(int k=0;k<int(cycle.z);k++){
@@ -393,7 +401,7 @@ float3 reflectedWater(float3 ray,float dist){
         float3 lamp=lampAt(k,origin,lampDir);
         local+=lamp*pow(saturate(dot(r,lampDir)),74)*.78;
     }
-    float fresnel=climate.w>=3?.245+.66*f:.34+.56*f;
+    float fresnel=climate.w>=3?.35+.59*f:.34+.56*f;
     return local+lerp(skyScale.rgb*float3(.009,.015,.011),colour,fresnel)+skyScale.rgb*glint*.22*(.7+.3*sunVis)+
         sunlight()*pow(saturate(dot(r,sun)),190)*.49*sunVis*(1-.82*climate.z);
 }
@@ -877,5 +885,14 @@ float4 developPS(Sky input):SV_Target{
     }
     float2 edge=uv-.5;
     c*=grade.x*exp2(eyeEV[0])*(1-.45*water.y*dot(edge,edge));
+    // Split tone only in the Marsh exhibit. The luminance masks are
+    // evaluated before the shoulder so the bulb keeps its amber core.
+    if(marsh.x>0){
+        float luma=dot(c,float3(.2126,.7152,.0722));
+        float shade=1-smoothstep(.01,.124,luma);
+        float day=cycle.x*(1-.56*cycle.y);
+        c*=lerp(float3(1,1,1),float3(1.055,.98,1.12),day*shade);
+        c+=float3(.0013,.00075,.0020)*shade*day;
+    }
     return float4(displayRGB(filmic(c)),1);
 }

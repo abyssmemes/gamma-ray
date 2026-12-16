@@ -8,6 +8,7 @@ import {bakeProbes} from '../tools/pack-probes.mjs';
 import {packScene} from '../tools/pack-scene.mjs';
 import {reedMaps,shoreReeds} from './marsh-typha.mjs';
 import {foliageMaps,birchShell,dryLeaf} from './marsh-foliage.mjs';
+import {shoreline} from './marsh-shoreline.mjs';
 import {growTree,growGrove} from './marsh-trees.mjs';
 import {scans} from './marsh-scans.mjs';
 import {mossBark} from './marsh-moss.mjs';
@@ -71,7 +72,7 @@ write('reed.png',imagePNG(1,1,3,Buffer.from([255,255,255])));
 for(const key of scanned)materials[key]=[.86,.82,.72];
 if(height){
   if(walking)materials.soil=[.42,.41,.35];
-  materials.birchScan=[.53,.52,.56];materials.autumn=[.95,.94,.36];materials.litter=[.51,.44,.19];
+  materials.birchScan=[.58,.54,.58];materials.autumn=[.95,.94,.36];materials.litter=[.51,.44,.19];
   materials.typha=[.64,.38,.19];
   materials.twig=[.19,.125,.078];
   materials.reedStalk=[.4,.44,.26];materials.reedDry=[.72,.41,.14];materials.catkin=[.66,.48,.37];
@@ -79,6 +80,10 @@ if(height){
 }
 const forest=walking&&height&&!resources;
 if(forest){
+  materials.slab=[.56,.58,.54];
+  materials.pane=[.035,.043,.041];
+  materials.amber=[1,.55,.083];
+  materials.concrete=[.34,.35,.32];
   const {woodland}=await import('../tools/marsh-geometry/woodland.mjs');
   woodland(write,materials);
 }
@@ -94,10 +99,10 @@ write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
     return 'newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr .93\nmap_Kd '+name+'.png\nnorm '+name+'-n.png\ngr_canopy 1\n'+flags;
   }
   const blade=name==='reedStalk'||name==='reedDry';
-  const roughness=blade?1:name==='catkin'?.97:['steel','pane','pad','timber','plank'].includes(name)?.49:.84;
+  const roughness=forest&&name==='plank'?.61:blade?1:name==='catkin'?.97:['steel','pane','pad','timber','plank'].includes(name)?.49:.84;
   let text='newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr '+roughness;
   if(['silverBark','bark','birch','timber','slab',...scanned].includes(name))text+='\nmap_Kd '+name+'.png\nnorm '+name+'-n.png';
-  if(name==='rust'||name==='steel'||name==='oxide')text+='\nPm .69';
+  if(name==='rust'||name==='steel'||name==='oxide')text+=forest&&name==='oxide'?'\nPm .35':'\nPm .69';
   if(blade)text+='\nmap_Kd blade.png\nmap_Pr blade-rough.png\ngr_wind 1';
   if(['catkin','twig','soil'].includes(name))text+='\ngr_porous 1';
   if(name==='catkin')text+='\nmap_Kd catkin.png\ngr_wind 1';
@@ -178,8 +183,13 @@ mesh('jetty',()=>{
     const w=range(1.43,1.89),h=.188+.028*sin(i)+range(-.042,.043)-Math.max(0,z-3.27)*.36;
     const ang=range(-.29,-.026)+(i===13?.49:i===12?-.41:i===9?.13:0);
     const at=(u,v,y)=>[x+u*cos(ang)+v*sin(ang),h+y+.027*u,z-u*sin(ang)+v*cos(ang)];
+    if(forest&&[2,3,5,7,9,10,11].includes(i)){
+      const side=i%3===0?1:-1;
+      place('wrack',...at(side*(w*.5-.14),.02,-.006),.34+.09*sin(i),ang*180/PI);
+    }
     const p=rand()*.5,q=Math.floor(rand()*6)/6;
-    const a=at(-w*.5,-.115,0),b=at(-w*.5,.115,0),c=at(w*.5,.115,0),d=at(w*.5,-.115,0);
+    const split=forest?.046*sin(i*59):0;
+    const a=at(-w*.5,-.115,0),b=at(-w*.5,.115,0),c=at(w*.5+split,.115,0),d=at(w*.5-split,-.115,0);
     const lower=v=>add(v,[0,-.091,0]);
     const top=[0,1,0];
     tri(wood,a,b,c,[[p,q],[p,q+.14],[p+.73,q+.14]],top);
@@ -193,7 +203,7 @@ mesh('jetty',()=>{
       const t=(rand()<.5?-1:1)*range(.18,.86),s=range(-.14,.14),o=at(t,s,.006+rand()*.014),rot=rand()*tau;
       const v=[.057*cos(rot),.009*rand(),.057*sin(rot)],u=[-v[2],.01,v[0]];
       const mat=choose(['olive','peat','bronze','leaf','peat','moss']);
-      if(height)dryLeaf(tri,o,v.map(x=>x*1.9),[-v[2]*.62,0,v[0]*.62],[0,.095,0],j,true);
+      if(height)dryLeaf(tri,o,v.map(x=>x*(forest?1.3:1.9)),[-v[2]*.54,0,v[0]*.54],[0,.095,0],j,true);
       else for(const k of [-1,1])tri(mat,o,add(add(o,v),u,k*.56),add(o,v,1.84),undefined,top);
     }
   }
@@ -407,10 +417,21 @@ place('wheel',39,0,72,.69,-10);
 mesh('block',()=>{
   box('slab',[0,7.5,0],23,16,8);
   box('slab',[4,15.64,.5],5,1.3,3);
+  if(forest){
+    box('concrete',[0,15.59,0],23.42,.24,8.3);
+    box('concrete',[-7,15.83,0],2.1,.96,2.3);
+    for(let k=0;k<7;k++){
+      const x=-9.1+3.1*k;
+      box('concrete',[x,7.66,-4.06],.14,15.42,.13);
+      if(k%2)box('pane',[x,15.95,1.1],.27,1.38,.26);
+    }
+    for(const side of [-1,1])for(let j=0;j<6;j++)for(const z of [-2,1.6])
+      box('pane',[11.56*side,j*2.32+1.6,z],.2,1.37,1.58);
+  }
   rod('steel',[4,16,0],[4,18.6,0],.066);
   for(let i=0;i<11;i++)for(let j=0;j<6;j++){
     box('pane',[i*2-10,j*2.32+1.6,-4.09],1.16,1.25,.17);
-    if(i%4===1)box('slab',[i*2-10,j*2.32+1.27,-4.42],1.88,.79,.78);
+    if(i%4===1)box(forest?'concrete':'slab',[i*2-10,j*2.32+1.27,-4.42],1.88,.79,.78);
   }
 });
 for(const [x,z,s,a] of [[34,94,.83,6],[82,104,.92,16],[-14,106,.86,-34],[91,96,walking?.82:1.9,-5],[-34,87,1,14]])
@@ -932,6 +953,7 @@ if(walking){
 // Bake relative to the walkable shore. Vary geometry without changing the
 // placement stream, sharing one mesh per species, detail tier and seed.
 if(forest){
+  shoreline({place,mesh,tri,rod,box,wood,iron,objects});
   const species=new Map([['copse','alder'],['alder','alder'],['willow','alder'],
     ['silver','birch'],['poplar','poplar'],['spires','poplar']]);
   const made=new Set();
@@ -963,6 +985,16 @@ pack(join(src,'basin.r16'),join(dir,'terrain','basin.grh'),.01,-.7);
 const schema=readFileSync(new URL('../engine/GammaWeather.inc',import.meta.url),'utf8').trim().split(/\r?\n/);
 const profile=Buffer.alloc(4+schema.length*4);profile.write('GRW3');
 schema.forEach((line,i)=>profile.writeInt32LE(Number(line.slice(0,-1).split(',').at(-1)),4+i*4));
+if(forest){
+  // Keep the grading local to the exhibit. SDK defaults are unchanged.
+  const look={BeamPower:55,BeamWidth:39,SkyPower:306,Bank:132,Falloff:8,Mist:192,Haze:159,
+    FogRed:45,FogGreen:51,FogBlue:45,BandR:108,BandG:133,BandB:51,BandLight:124,
+    Ambient:63,Contrast:112,CloudShade:89,Drizzle:16,Ripples:68,Saturation:88};
+  schema.forEach((line,i)=>{
+    const key=line.split('(')[1].split(',')[0];
+    if(Object.hasOwn(look,key))profile.writeInt32LE(look[key],4+i*4);
+  });
+}
 writeFileSync(join(dir,'environment.grw'),profile);
 writeFileSync(join(dir,'project.gamma.json'),JSON.stringify({version:1,id:'p_'+randomUUID().replaceAll('-',''),
   name:'Топь',tags:['horizon','weather'],forest:true,terrain:'basin.grh',scene:'marsh.grm'},null,2));
