@@ -3,11 +3,13 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
 export function verifyPool(log,count,flags=[]){
-  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices','--scheduler'];
+  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices','--scheduler','--history'];
   assert(Array.isArray(flags)&&flags.every(f=>supported.includes(f)),'Unknown pool check');
   assert(Number.isInteger(count)&&count>0&&count<=30,'Invalid world count');
-  assert(!/! Gamma (?:nav|pool|scheduler):/.test(log),'World lifecycle error');
-  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|scheduler:|spatial: (?:scene|physics) cached|R4: (?:pass storage|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  assert(!/! Gamma (?:nav|pool|scheduler|history):/.test(log),'World lifecycle error');
+  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|scheduler:|history:|spatial: (?:scene|physics) cached|R4: (?:pass storage|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const historyAudit=flags.includes('--history')||events.some(e=>/Gamma history:/.test(e));
+  let offset=0,hash=2166136261,lineCount=0,archived=0;
   const schedulerAudit=flags.includes('--scheduler')||events.some(e=>/Gamma scheduler:/.test(e));
   const indexAudit=flags.includes('--indices')||events.some(e=>/Gamma indices:/.test(e));
   const spatialAudit=flags.includes('--spatial')||events.some(e=>/Gamma spatial:/.test(e));
@@ -89,6 +91,22 @@ export function verifyPool(log,count,flags=[]){
       }
       assert(spatial.scene.before>0,'Scene did not exercise spatial storage');
     }
+    let history;
+    if(historyAudit){
+      const [rows,kept,retired,before,after,disk,sum]=expect(/Gamma history: rows (\d+) kept (\d+) retired (\d+) before (\d+) after (\d+) disk (\d+) hash (\d+)$/);
+      assert(rows>0&&kept===Math.min(rows,4096)&&retired===archived+rows-kept,'Invalid console history window');
+      assert(before>=rows*8&&after>=kept*8&&after<=4096*8,'Invalid log pointer capacity');
+      assert(disk>offset&&disk<=log.length&&log.slice(disk-2,disk)==='\r\n','Invalid log boundary');
+      for(;offset<disk;++offset){
+        const byte=log.charCodeAt(offset);
+        if(byte===10)++lineCount;
+        hash=Math.imul(hash^byte,16777619)>>>0;
+      }
+      assert.equal(lineCount,retired+kept,'Missing log records');
+      assert.equal(hash,sum,'Changed or truncated log prefix');
+      archived=retired;
+      history={rows,kept,retired,before,after,disk,hash};
+    }
     let trim;
     if(trimming){
       const before=memory('before',n);
@@ -106,7 +124,7 @@ export function verifyPool(log,count,flags=[]){
     const signature={workers,zaton,jupiter,north,south,revision,ticks};
     reference??=signature;
     assert.deepEqual(signature,reference,'World result diverged');
-    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,shaderVm,spatial,indices,scheduler});
+    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,shaderVm,spatial,indices,scheduler,history});
   }
   assert.equal(events.length,0,'Unexpected lifecycle event');
   const report={count,...reference,sessions};

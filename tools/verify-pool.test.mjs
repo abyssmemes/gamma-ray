@@ -14,6 +14,24 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+test('Persist all console rows including the tail across multiple disconnects',()=>{
+  let text='render é\r\n'.repeat(4200),retired=0;
+  for(const n of [1,2]){
+    const [start,menu]=world(n).split('* Gamma pool: menu');
+    text+=start;
+    const rows=text.split('\n').length-1-retired;
+    let hash=2166136261;
+    for(const b of Buffer.from(text,'latin1'))hash=Math.imul(hash^b,16777619)>>>0;
+    retired+=rows-4096;
+    text+='* Gamma history: rows '+rows+' kept 4096 retired '+retired+' before 65536 after 32768 disk '+text.length+' hash '+hash+'\r\n';
+    text+='* Gamma pool: menu'+menu;
+  }
+  const read=s=>verifyPool(s,2,['--history']);
+  assert.equal(read(text).sessions[1].history.retired,retired);
+  for(const bad of [log,text.replace('render é','render e'),text.replace('kept 4096','kept 4097'),
+    text.replace('after 32768','after 65536'),text.replace('retired 110','retired 109'),text+'! Gamma history: failure'])
+    assert.throws(()=>read(bad));
+});
 test('A disconnect drains scheduled work and returns the storage of all empty queues',()=>{
   const line='* Gamma scheduler: pending 102 cancelled 80 regular 0 realtime 0 left 0 before 4096 after 0\r\n';
   const rows=log.replaceAll('workers 0\r\n','workers 0\r\n'+line);

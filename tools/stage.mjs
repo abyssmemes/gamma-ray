@@ -208,6 +208,17 @@ patch('../xrGame/alife_update_manager.cpp',[
 // updates from both navigation workers and the legacy queues atomic.
 put('../xrCore/GammaHeap.inl',readFileSync('engine/GammaHeap.inl'));
 put('../xrCore/GammaHeap.h',readFileSync('engine/GammaHeap.h'));
+for(const file of ['GammaLogWindow.h','GammaLog.inl'])put('../xrCore/'+file,readFileSync('engine/'+file));
+patch('../xrCore/log.cpp',[
+  [/void FlushLog\s*\(\)\s*\{/,s=>'#include "GammaLog.inl"\n\n'+s],
+  [/IWriter \*f\s*=\s*FS\.w_open\(logFName\);\s*if \(f\) \{/,s=>
+    'if(LogFile->empty())gammaHistory={};\n'+
+    '        if(gammaHistory.retired){\n'+
+    '            GammaLog::Digest full;\n'+
+    '            if(!gammaWriteLog(LogFile->size(),full))OutputDebugStringA("Gamma-Ray log flush failed\\n");\n'+
+    '            logCS.Leave();\n            return;\n        }\n        '+s],
+  [/void InitLog\(\)\s*\{/,s=>s+'\n    gammaHistory={};']
+]);
 put('../xrCore/GammaCensus.h',readFileSync('engine/GammaCensus.h'));
 put('../xrCore/GammaCensus.inl',readFileSync('engine/GammaCensus.inl'));
 patch('../xrCore/xrMemory.cpp',[
@@ -463,6 +474,9 @@ patch('x_ray.cpp',[
     '\n            Engine.Sheduler.finishLevel(gammaAudit);'+
     '\n            g_SpatialSpace->releaseCachedItems(gammaAudit?"scene":nullptr);'+
     '\n            g_SpatialSpacePhysic->releaseCachedItems(gammaAudit?"physics":nullptr);'+
+    '\n            if(strstr(Core.Params,"-gamma_yanov")){\n'+
+    '                extern XRCORE_API void GammaLogDisconnect(bool);\n'+
+    '                GammaLogDisconnect(gammaAudit);\n            }'+
     '\n        }'],
   [/#define STALKER_PRESENCE_MUTEX "Local\\\\STALKER-COP"/,()=>
     'const char* STALKER_PRESENCE_MUTEX = strstr(lpCmdLine,"-gamma_yanov") ? "Local\\\\GammaRay-Yanov" : "Local\\\\STALKER-COP";'],
