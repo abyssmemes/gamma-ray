@@ -213,7 +213,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+16*sizeof(Weather::Row);
+    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+Weather::rippleBytes+16*sizeof(Weather::Row);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
@@ -886,11 +886,17 @@ static void inspectAir(Renderer& r){
         read(w.disjoint.Get(),&result,sizeof result);
         UINT64 stamps[6]{};
         for(int i=0;i<6;++i)read(w.timing[i].Get(),&stamps[i],sizeof(UINT64));
-        UINT64 grassEnd=0;
+        UINT64 grassEnd=0,movementEnd=0,rippleEnd=0;
+        read(w.movementEnd.Get(),&movementEnd,sizeof movementEnd);
+        read(w.rippleEnd.Get(),&rippleEnd,sizeof rippleEnd);
         read(w.grassEnd.Get(),&grassEnd,sizeof grassEnd);
         double grassMs=result.Disjoint||!result.Frequency?-1.:1000.*(grassEnd-stamps[0])/result.Frequency;
         stamps[0]=grassEnd;
         auto ms=[&](int i){return result.Disjoint||!result.Frequency?-1.:1000.*(stamps[i+1]-stamps[i])/result.Frequency;};
+        const bool valid=!result.Disjoint&&result.Frequency;
+        const double rippleMs=valid?1000.*(rippleEnd-movementEnd)/result.Frequency:-1.;
+        const double particleMs=valid?ms(3)+1000.*(movementEnd-stamps[2])/result.Frequency:-1.;
+        const double fogMs=valid?1000.*(stamps[3]-rippleEnd)/result.Frequency:-1.;
         std::string file=std::string("horizon-")+names[k]+".bmp";
         r.snapshot(file.c_str());
         auto before=states();
@@ -918,8 +924,8 @@ static void inspectAir(Renderer& r){
         }
         char row[600];
         sprintf_s(row,"%s{\"name\":\"%s\",\"grassMs\":%.4f,\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
-            "\"particleMs\":%.4f,\"outputMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
-            json.back()=='['?"":",",names[k],grassMs,ms(0),ms(1),ms(2),ms(3),ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
+            "\"rippleMs\":%.4f,\"particleMs\":%.4f,\"outputMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
+            json.back()=='['?"":",",names[k],grassMs,ms(0),ms(1),fogMs,rippleMs,particleMs,ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
         json+=row;
         if(k==0){
             // Keep the initial measurement. Report subsequent GPU frame times
@@ -1047,6 +1053,10 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             cam.y=start.y+.63f*t;
             cam.pitch=start.pitch+1.07f*rise;
         }
+        if(tour.enabled){
+            tour.choice=i<26?2:i<133?3:1;
+            if(!stationary)cam.pitch=start.pitch-.37f*t;
+        }
         const float time=6.f+float(i)/fps;
         if(i<0)r.render(cam,time);
         if(i<0)continue;
@@ -1075,6 +1085,99 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
         }
     }
 }
+// Exercise the actual GPU collision and slope passes with two isolated
+// drops: one over open water, the other over the landing.
+static void inspectRipples(Renderer& r){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    struct Drop {Vec p;float age;Vec v;float kind;};
+    Drop drops[64]{};
+    for(auto& s:drops)s={{-74,8,-780},0,{0,-16,0},0};
+    // Find the nearest exposed water texel in the channel. Canopy leaves
+    // and duckweed are valid occluders and may change with the asset set.
+    ComPtr<ID3D11Resource> shelter;
+    w.roof->GetResource(&shelter);
+    D3D11_TEXTURE2D_DESC roofDesc{};
+    roofDesc.Width=roofDesc.Height=512;roofDesc.MipLevels=roofDesc.ArraySize=roofDesc.SampleDesc.Count=1;
+    roofDesc.Format=DXGI_FORMAT_R32_TYPELESS;roofDesc.Usage=D3D11_USAGE_STAGING;
+    roofDesc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> roof;
+    dx(r.device->CreateTexture2D(&roofDesc,nullptr,&roof));
+    ctx->CopyResource(roof.Get(),shelter.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    dx(ctx->Map(roof.Get(),0,D3D11_MAP_READ,0,&map));
+    float x0=0,z0=0,best=1.44f;
+    for(int y=0;y<512;y++){
+        auto row=reinterpret_cast<const float*>(static_cast<const char*>(map.pData)+y*map.RowPitch);
+        for(int x=0;x<512;x++){
+            const float u=w.data.cover.x+(x-255.5f)*.125f;
+            const float v=w.data.cover.z-(y-255.5f)*.125f;
+            const float d=(u+73.5f)*(u+73.5f)+(v+776)*(v+776);
+            if(d<best&&w.data.cover.y+(row[x]-.5f)*512<=0){best=d;x0=u;z0=v;}
+        }
+    }
+    ctx->Unmap(roof.Get(),0);
+    check(z0<0,"no open water in channel");
+    drops[0]={{x0,.4f,z0},0,{0,-16,0},0};
+    drops[1]={{-74,.46f,-781},0,{0,-16,0},0};
+    D3D11_BOX box{0,0,0,sizeof drops,1,1};
+    ctx->UpdateSubresource(w.particles.Get(),0,&box,drops,0,0);
+    const UINT clear[4]{};
+    ctx->ClearUnorderedAccessViewUint(w.hits.output.Get(),clear);
+    w.slots=64;w.data.rates={1,0,0,0};w.data.wind={};
+    w.data.clock={.05f,0,0,2};w.reset=false;w.data.pulse={};w.bind(ctx);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=desc.Height=Weather::rippleSide;
+    desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+    desc.Usage=D3D11_USAGE_STAGING;desc.Format=DXGI_FORMAT_R16G16_FLOAT;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> read;
+    dx(r.device->CreateTexture2D(&desc,nullptr,&read));
+    ComPtr<ID3D11Resource> resource;
+    w.rippleField->GetResource(&resource);
+    auto radius=[&](float time,float offset){
+        auto v=cam.view(time,1.78f,0,0);
+        v.camX+=offset;
+        ctx->UpdateSubresource(r.constants.Get(),0,nullptr,&v,0,0);
+        w.lastTime=time;
+        w.simulateParticles(ctx,r.constants.Get());
+        w.drawRipples(ctx);
+        ID3D11ShaderResourceView* none=nullptr;
+        ctx->PSSetShaderResources(22,1,&none);
+        ctx->CopyResource(read.Get(),resource.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        dx(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&data));
+        float reach=0;
+        for(UINT y=0;y<desc.Height;y++){
+            auto row=reinterpret_cast<const UINT*>(static_cast<const char*>(data.pData)+y*data.RowPitch);
+            for(UINT x=0;x<desc.Width;x++)if(row[x]&0x7fff7fffu){
+                float dx=(x+.5f)/32-8+v.camX-x0,dz=(y+.5f)/32-8+v.camZ-z0;
+                reach=std::max(reach,std::sqrt(dx*dx+dz*dz));
+            }
+        }
+        ctx->Unmap(read.Get(),0);
+        return reach;
+    };
+    const float first=radius(61,0);
+    D3D11_BUFFER_DESC b{};
+    b.ByteWidth=32;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> hits;
+    dx(r.device->CreateBuffer(&b,nullptr,&hits));
+    box.right=32;
+    ctx->CopySubresourceRegion(hits.Get(),0,0,0,0,w.hits.buffer.Get(),0,&box);
+    D3D11_MAPPED_SUBRESOURCE data{};
+    dx(ctx->Map(hits.Get(),0,D3D11_MAP_READ,0,&data));
+    auto* p=static_cast<const Weather::Row*>(data.pData);
+    char status[192];
+    sprintf_s(status,"water and ground hit classification: %.3f %.3f %.4f %.3f / %.3f %.3f %.4f %.3f / radius %.4f",
+        p[0].x,p[0].y,p[0].z,p[0].w,p[1].x,p[1].y,p[1].z,p[1].w,first);
+    const bool paired=p[0].w>0&&p[1].w<0&&p[0].z>60.95f&&p[0].z<61;
+    ctx->Unmap(hits.Get(),0);
+    check(paired,status);
+    w.data.clock.x=0;w.bind(ctx);
+    const float later=radius(61.42f,1);
+    check(first>.06f&&first<.15f&&later>first+.13f&&later<.34f,"world-space ripple propagation");
+    check(radius(61.9f,1)==0,"expired ripple");
+}
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
     float t=0;
@@ -1096,7 +1199,11 @@ static void inspectMarsh(Renderer& r){
     };
     auto frame=[&](int mode,int clock,const char* path){
         tour.choice=mode;tour.clock=clock;
-        for(int j=0;j<75;j++)tour.tick(t+=.05f);
+        for(int j=0;j<75;j++){
+            t+=.05f;
+            if(mode==3&&j>=62&&j<74)r.render(cam,t);
+            else tour.tick(t);
+        }
         r.render(cam,t);
         r.snapshot(path,false);
         check(w.data.marsh.x==1&&w.data.climate.w==3,"marsh profile");
@@ -1118,7 +1225,12 @@ static void inspectMarsh(Renderer& r){
     check(w.data.fog.x>.004f,"fog");
     frame(5,4,"walk-storm.bmp");
     check(w.data.marsh.y>.5f&&w.data.rates.x>.99f,"storm");
+    const float soaked=w.data.climate.y;
     frame(1,4,"walk-night.bmp");
+    const float drying=w.data.climate.y;
+    check(drying<soaked&&drying>.8f,"wetness must persist after rain");
+    r.render(cam,t);
+    check(drying==w.data.climate.y,"wetness advanced twice");
     check(w.data.marsh.y==0&&w.data.cycle.z==1&&w.data.skyScale.w>0,"night");
     auto step=[&](double u,double v){
         const double x=cam.x,z=cam.z;
@@ -1136,6 +1248,10 @@ static void inspectMarsh(Renderer& r){
     step(0,-5.4);
     cam.yaw-=3.14159265f;
     frame(0,3,"walk-return.bmp");
+    cam=Camera{};cam.y=1.78f;
+    r.render(cam,t+.025f);
+    inspectProbes(r);
+    inspectRipples(r);
 }
 static int run(bool probe,bool airTest,bool film){
     HWND wnd=nullptr;
@@ -1157,7 +1273,11 @@ static int run(bool probe,bool airTest,bool film){
     bool stationary=false,orbit=false;
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
-        check(args&&argc>=2,"expected Horizon arguments");
+        check(args&&(argc>=2||(tour.enabled&&argc==1)),"expected Horizon arguments");
+        if(film&&argc>2&&wcscmp(args[argc-1],L"--rain")==0){
+            tour.enabled=true;tour.choice=2;tour.hour=17.5f;
+            --argc;
+        }
         r.weather.contactDemo=film&&argc>2&&wcscmp(args[argc-1],L"--contact")==0;
         if(film&&argc>2&&wcscmp(args[argc-1],L"--lantern")==0){
             r.weather.lanternDemo=true;--argc;
@@ -1186,7 +1306,7 @@ static int run(bool probe,bool airTest,bool film){
         check(argc<=5,"expected optional GRH, GRM and GRW files");
         const wchar_t* terrain=nullptr;
         const wchar_t* objects=nullptr;
-        if(tour.enabled){
+        if(tour.enabled&&!film){
             terrain=L"terrain/basin.grh";objects=L"scenes/marsh.grm";r.weather.path=L"environment.grw";
         }
         for(int i=2;i<argc;++i){
@@ -1204,14 +1324,22 @@ static int run(bool probe,bool airTest,bool film){
     }
     catch(...){LocalFree(args);throw;}
     LocalFree(args);
-    // Terrain is required for camera support. Only the probe waits for objects.
+    // Complete the first view before opening the small walkable exhibit.
     r.update(cam,true,!probe&&!tour.enabled);
     r.stream.support(cam);
-    if(tour.enabled&&probe){inspectMarsh(r);return 0;}
+    if(tour.enabled&&probe&&!film){inspectMarsh(r);return 0;}
     if(film){filmTake(r,stationary,orbit);return 0;}
     if(airTest){inspectAir(r);return 0;}
     if(probe){inspect(r);return 0;}
-    if(tour.enabled)r.render(cam,0);
+    if(tour.enabled){
+        r.render(cam,0);
+#ifdef GAMMA_MARSH_DEMO
+        if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
+            DestroyWindow(wnd);
+            return 0;
+        }
+#endif
+    }
     ShowWindow(wnd,SW_SHOWNORMAL);
     using Clock=std::chrono::steady_clock;
     auto last=Clock::now(),start=last,title=last;
@@ -1269,7 +1397,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     const bool verify=wcscmp(args,L"--verify")==0;
     GammaHorizon::tour.enabled=true;
     int result=GammaHorizonRun(verify,true,false,false);
-    if(result&&!verify)MessageBoxW(nullptr,L"Проверьте файлы сцены и поддержку DirectX 11. Подробности в horizon-error.log.",L"Gamma-Ray / Топь",MB_ICONERROR);
+    if(result&&!verify&&!GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0))MessageBoxW(nullptr,L"Проверьте файлы сцены и поддержку DirectX 11. Подробности в horizon-error.log.",L"Gamma-Ray / Топь",MB_ICONERROR);
     return result;
 }
 #endif

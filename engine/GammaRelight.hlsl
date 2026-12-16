@@ -11,7 +11,8 @@ void relightCS(uint3 id:SV_DispatchThreadID){
     uint3 local=id&7;
     uint slot=brick.x+4*brick.y+16*brick.z;
     uint offset=6*(slot*512+local.x+8*local.y+64*local.z);
-    float3 p=probeBase.xyz+float3(id)+.5-camera.xzy;
+    // A shared probe must use the same local origin across window shifts.
+    float3 centre=probeBase.xyz+float3(id)+.5;
     // Upper cone coverage approximates access to the sky below overhangs.
     float access=1-.85*((probeHits[offset+2].x>>24)/255.);
     float3 radiance[6],total=0;
@@ -22,10 +23,11 @@ void relightCS(uint3 id:SV_DispatchThreadID){
             float4 colour=unpackProbe(hit.x),surface=unpackProbe(hit.y);
             float3 n=normalize(surface.xyz*2-1);
             float3 axis=face<2?float3(1,0,0):face<4?float3(0,1,0):float3(0,0,1);
-            float3 d=p+axis*((face&1)?-4:4)*surface.w+n*.09;
+            float3 localHit=axis*((face&1)?-4:4)*surface.w+n*.09;
+            float3 d=(centre-camera.xzy)+localHit;
             float sky=access*solar.w*(.52+.48*n.y);
             float vis=exposureAt(d)*cloudTransmission(d)*saturate(dot(n,sun));
-            float3 flux=float3(.49,.62,.75)*sky+sunlight()*vis+lampDiffuse(d,n,false);
+            float3 flux=float3(.49,.62,.75)*sky+sunlight()*vis+lampDiffuseFrom(centre,localHit,n,false);
             radiance[face]=colour.rgb*colour.w*flux*(1-.22*climate.y);
             total+=radiance[face];
         }

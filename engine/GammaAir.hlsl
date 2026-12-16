@@ -169,16 +169,21 @@ float2 ringWave(float2 pos){
     float2 delta=frac(pos)-.3-.4*float2(seed,random2(cell+15));
     float r=length(delta);
     float t=frac(camera.w*.82+seed*29);
-    float strength=saturate(.21+rates.x+rates.y*.48);
+    float strength=saturate(rates.x+rates.y*.35);
     float phase=r-t*.34;
-    return delta/max(.001,r)*sin(phase*149)*exp(-abs(phase)*26)*(1-t)*step(seed,strength);
+    return delta/max(.001,r)*sin(phase*149)*exp(-abs(phase)*26)*(1-t)*saturate(12*(strength-seed));
 }
 float3 reflectedWater(float3 ray,float dist){
     float3 origin=ray*dist;
     float2 xz=origin.xz+camera.xy;
     float2 p=xz-airDrift(xz)*.25;
     float2 wave=(float2(noise(p*float2(2,16)),noise(p*float2(5,32)))-.5)*.64;
-    wave+=2.12*ringWave(xz*.97)+.68*ringWave(xz*1.63+8);
+    float nearWeight=climate.w>=2?1-smoothstep(5.6,7.85,length(xz-camera.xy)):0;
+    float2 rings=0;
+    [branch]if(nearWeight>0)rings=impactSlopes(xz)*nearWeight*1.57;
+    [branch]if(nearWeight<1&&rates.x+rates.y>0)
+        rings+=(1-nearWeight)*(1.35*ringWave(xz*.97)+.58*ringWave(xz*1.63+8));
+    wave+=rings;
     wave*=water.w*lerp(.023,.004,smoothstep(5,80,dist));
     float3 n=normalize(float3(wave.x,1,wave.y));
     float3 r=reflect(ray,n);
@@ -216,8 +221,7 @@ float3 reflectedWater(float3 ray,float dist){
     }
     float f=pow(1-saturate(dot(-ray,n)),4);
     float glint=abs(wave.y)*1.09+abs(wave.x)*.42;
-    float rings=dot(ringWave(xz*.62),float2(.21,.13))*water.w;
-    glint+=rings*(1-smoothstep(7,20,dist));
+    glint+=dot(rings,float2(.082,.051))*water.w*(1-smoothstep(7,20,dist));
     float sunVis=cloudTransmission(origin)*(focus.w>0?surfaceSun(origin,float3(0,1,0)):1);
     float3 local=0;
     [loop]for(int k=0;k<int(cycle.z);k++){

@@ -157,22 +157,27 @@ float3 probeBounce(float3 delta,float3 n){
         w.z*probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.z),0).rgb);
 }
 float3 sunlight(){return solar.rgb*daylight.w*(1-.66*climate.z);}
-float3 lampAt(int index,float3 delta,out float3 direction){
-    float3 v=lampPos[index].xyz-camera.xzy-delta;
+float3 lampFlux(int index,float3 v,out float3 direction){
     float r2=dot(v,v);
     direction=v*rsqrt(max(.00001,r2));
     float edge=saturate(1-r2/(lampPos[index].w*lampPos[index].w));
     return lampRGB[index].rgb*(lampRGB[index].w*edge*edge/(.16+r2));
 }
-float3 lampDiffuse(float3 delta,float3 n,bool thin){
+float3 lampAt(int index,float3 delta,out float3 direction){
+    return lampFlux(index,lampPos[index].xyz-camera.xzy-delta,direction);
+}
+float3 lampDiffuseFrom(float3 origin,float3 delta,float3 n,bool thin){
     float3 result=0;
     [loop]for(int i=0;i<int(cycle.z);i++){
         float3 l;
-        float3 flux=lampAt(i,delta,l);
+        float3 flux=lampFlux(i,lampPos[i].xyz-origin-delta,l);
         float nl=dot(n,l);
         result+=flux*(saturate(nl)+(thin?.36*saturate(-nl):0));
     }
     return result;
+}
+float3 lampDiffuse(float3 delta,float3 n,bool thin){
+    return lampDiffuseFrom(camera.xzy,delta,n,thin);
 }
 // Travelling gusts in world space. All passes use the simulation clock,
 // including shadow and reflection views and film sub-samples.

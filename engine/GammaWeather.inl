@@ -56,6 +56,15 @@ struct Weather:WeatherProfile {
     float lastTime=-1,lastPoll=-1;
     UINT width=0,height=0,slots=0,scale=3,revision=0;
     static constexpr UINT capacity=32768;
+    static constexpr UINT rippleSide=512,hitCount=capacity/16*11;
+    static constexpr UINT rippleBytes=rippleSide*rippleSide*4+hitCount*16;
+    Forest::Storage hits;
+    ComPtr<ID3D11ShaderResourceView> rippleField;
+    ComPtr<ID3D11RenderTargetView> rippleTarget;
+    ComPtr<ID3D11BlendState> addSlopes;
+    ComPtr<ID3D11VertexShader> ringVS;
+    ComPtr<ID3D11PixelShader> ringPS;
+    float lastRain=-10;
     GammaMemory::Owner owner;
     explicit Weather(GammaMemory::Ledger& ledger):owner(ledger,6){}
     ComPtr<ID3D11Buffer> constants,particles,tiles,grass;
@@ -72,8 +81,9 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11PixelShader> integrate,compose,speck,develop;
     ComPtr<ID3D11VertexShader> cast,render;
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
-    ComPtr<ID3D11Query> timing[6],grassEnd,disjoint;
+    ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,disjoint;
     ~Weather(){
+        hits={};rippleField.Reset();rippleTarget.Reset();
         particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
         volume.Reset();roof.Reset();roofDepth.Reset();points.Reset();patches.Reset();edit.Reset();
         reflection.Reset();mirror.Reset();mirrorDepth.Reset();lit.Reset();radiance.Reset();
@@ -211,7 +221,7 @@ struct Weather:WeatherProfile {
         // Full-res RGBA16F scene and R11G11B10F composite. Half-res fog,
         // reflection (coverage in alpha) and reflected depth.
         const GammaMemory::Amount bytes{0,width*height*(8+4)+(width/2)*(height/2)*(8+8+4)+
-            512*512*4+capacity*32+grassBytes+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)};
+            512*512*4+capacity*32+grassBytes+rippleBytes+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)};
         check(owner.ensure(bytes),"weather budget");
         auto colour=[&](DXGI_FORMAT fmt,UINT w,UINT h,ID3D11RenderTargetView** rt,ID3D11ShaderResourceView** srv){
             d.Width=w;d.Height=h;d.Format=fmt;
@@ -221,6 +231,8 @@ struct Weather:WeatherProfile {
             dx(dev->CreateRenderTargetView(texture.Get(),nullptr,rt));
             dx(dev->CreateShaderResourceView(texture.Get(),nullptr,srv));
         };
+        hits.init(dev,16,hitCount,false,true);
+        colour(DXGI_FORMAT_R16G16_FLOAT,rippleSide,rippleSide,&rippleTarget,&rippleField);
         colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width,height,&raw,&source);
         colour(DXGI_FORMAT_R11G11B10_FLOAT,width,height,&lit,&radiance);
         colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width/2,height/2,&air,&volume);
@@ -270,6 +282,8 @@ struct Weather:WeatherProfile {
         r.BlendOp=r.BlendOpAlpha=D3D11_BLEND_OP_ADD;r.SrcBlendAlpha=D3D11_BLEND_ONE;r.DestBlendAlpha=D3D11_BLEND_ZERO;
         r.RenderTargetWriteMask=7;
         dx(dev->CreateBlendState(&a,&blend));
+        r.SrcBlend=r.DestBlend=D3D11_BLEND_ONE;
+        dx(dev->CreateBlendState(&a,&addSlopes));
         auto ps=[&](const char* entry,ID3D11PixelShader** result){
             auto code=compile(entry,"ps_5_0");
             dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,result));
@@ -280,6 +294,9 @@ struct Weather:WeatherProfile {
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cast));
         code=compile("speckVS","vs_5_0");
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&render));
+        ps("ringPS",&ringPS);
+        code=compile("ringVS","vs_5_0");
+        dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ringVS));
         code=compile("moveAir","cs_5_0");
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&advance));
         code=compile("adaptCS","cs_5_0");
@@ -292,6 +309,8 @@ struct Weather:WeatherProfile {
             query.Query=D3D11_QUERY_TIMESTAMP;
             for(auto& item:timing)dx(dev->CreateQuery(&query,&item));
             dx(dev->CreateQuery(&query,&grassEnd));
+            dx(dev->CreateQuery(&query,&movementEnd));
+            dx(dev->CreateQuery(&query,&rippleEnd));
         }
         check(owner.commit(bytes),"weather allocation");
     }
@@ -453,11 +472,49 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(11,1,&clear);
         ctx->PSSetShaderResources(17,1,&clear);
     }
+    void simulateParticles(ID3D11DeviceContext* ctx,ID3D11Buffer* view){
+        ID3D11ShaderResourceView* none=nullptr;
+        if(reset||data.clock.x>0||data.pulse.w>0){
+            ctx->CSSetShader(advance.Get(),nullptr,0);
+            ctx->CSSetConstantBuffers(0,1,&view);
+            ctx->CSSetShaderResources(14,1,roof.GetAddressOf());
+            ID3D11UnorderedAccessView* outputs[]={hits.output.Get(),edit.Get()};
+            ctx->CSSetUnorderedAccessViews(5,2,outputs,nullptr);
+            ctx->Dispatch(slots/64,1,1);
+            ID3D11UnorderedAccessView* clear[2]{};
+            ctx->CSSetUnorderedAccessViews(5,2,clear,nullptr);
+            ctx->CSSetShaderResources(14,1,&none);ctx->CSSetShader(nullptr,nullptr,0);
+            if(reset)lastRain=-10;
+            reset=false;data.pulse.w=0;
+        }
+    }
+    void drawRipples(ID3D11DeviceContext* ctx){
+        ID3D11ShaderResourceView* none=nullptr;
+        if(data.rates.x+data.rates.y>0)lastRain=lastTime;
+        if(data.climate.w<2||lastTime-lastRain>.84f)return;
+        const float zero[4]{};
+        ctx->ClearRenderTargetView(rippleTarget.Get(),zero);
+        ctx->OMSetRenderTargets(1,rippleTarget.GetAddressOf(),nullptr);
+        viewport(ctx,rippleSide,rippleSide);
+        ctx->VSSetShaderResources(21,1,hits.view.GetAddressOf());
+        ctx->VSSetShader(ringVS.Get(),nullptr,0);
+        ctx->PSSetShader(ringPS.Get(),nullptr,0);
+        ctx->OMSetBlendState(addSlopes.Get(),nullptr,UINT_MAX);
+        ctx->DrawInstanced(6,slots/16*11,0,0);
+        ctx->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+        ctx->VSSetShaderResources(21,1,&none);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->PSSetShaderResources(22,1,rippleField.GetAddressOf());
+    }
     void finish(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky,ID3D11Buffer* view,bool show,bool sunShaftView){
         ID3D11ShaderResourceView* noGrass=nullptr;
         ctx->VSSetShaderResources(18,1,&noGrass);
         if(measure)ctx->End(timing[2].Get());
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        if(slots&&show)simulateParticles(ctx,view);
+        if(measure)ctx->End(movementEnd.Get());
+        if(slots&&show)drawRipples(ctx);
+        if(measure)ctx->End(rippleEnd.Get());
         ctx->VSSetShader(sky,nullptr,0);
         ctx->PSSetShaderResources(2,1,depth.GetAddressOf());
         ctx->PSSetSamplers(2,1,filter.GetAddressOf());
@@ -474,19 +531,9 @@ struct Weather:WeatherProfile {
         ctx->PSSetShader(compose.Get(),nullptr,0);ctx->Draw(3,0);
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(11,3,none);
+        ctx->PSSetShaderResources(22,1,none);
         if(measure)ctx->End(timing[3].Get());
         if(slots&&show){
-            if(reset||data.clock.x>0||data.pulse.w>0){
-                ctx->CSSetShader(advance.Get(),nullptr,0);
-                ctx->CSSetConstantBuffers(0,1,&view);
-                ctx->CSSetShaderResources(14,1,roof.GetAddressOf());
-                ctx->CSSetUnorderedAccessViews(6,1,edit.GetAddressOf(),nullptr);
-                ctx->Dispatch(slots/64,1,1);
-                ID3D11UnorderedAccessView* clear=nullptr;
-                ctx->CSSetUnorderedAccessViews(6,1,&clear,nullptr);
-                ctx->CSSetShaderResources(14,1,none);ctx->CSSetShader(nullptr,nullptr,0);
-                reset=false;data.pulse.w=0;
-            }
             ID3D11ShaderResourceView* inputs[]={points.Get(),roof.Get()};
             ctx->VSSetShaderResources(13,2,inputs);
             ctx->VSSetShader(render.Get(),nullptr,0);ctx->PSSetShader(speck.Get(),nullptr,0);

@@ -32,6 +32,14 @@ try {
     Copy-Item -LiteralPath "$build/Marsh.exe" -Destination "$out/Marsh.exe"
     Copy-Item -LiteralPath 'design/marsh-demo.md' -Destination "$out/README.txt"
     if($Verify){
+        # Exercise the no-argument Explorer path including swap chain and first present.
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_MARSH_SMOKE']='1'
+        $launch=[Diagnostics.Process]::Start($info)
+        if(!$launch.WaitForExit(30000)){$launch.Kill();throw 'Marsh startup timeout'}
+        if($launch.ExitCode){throw "Marsh startup failed with code $($launch.ExitCode)"}
         $proc=Start-Process -FilePath "$PWD/$out/Marsh.exe" -ArgumentList '--verify' -PassThru -WindowStyle Hidden
         if(!$proc.WaitForExit(45000)){$proc.Kill();throw 'Marsh probe timed out'}
         if($proc.ExitCode){

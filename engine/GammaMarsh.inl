@@ -4,6 +4,7 @@ struct MarshTour {
     bool enabled=false;
     int choice=0,clock=0;
     float mix[6]{1},last=-1,hour=9,stormAge=0,windDistance=0;
+    float retained=-1,wetTime=-1;
     float windScale()const{
         return mix[0]+.92f*mix[1]+.78f*mix[2]+1.55f*mix[3]+.35f*mix[4]+2.47f*mix[5];
     }
@@ -54,7 +55,16 @@ struct MarshTour {
         d.rates.y=blend(d.rates.y,0,.91f,.32f,.12f,.47f);
         d.rates.z=blend(d.rates.z,.74f,.45f,.36f,.22f,.88f);
         d.climate.z=blend(d.climate.z,.23f,.84f,.97f,.91f,1);
-        d.climate.y=blend(d.climate.y,.36f,.83f,1,.88f,1);
+        // Wet quickly, then dry over tens of seconds. Only advance once
+        // per simulation time, even when the film takes four sub-samples.
+        const float target=blend(d.climate.y,.36f,.83f,1,.88f,1);
+        const float dt=std::clamp(last-wetTime,0.f,.25f);
+        if(retained<0)retained=target;
+        const float drying=.009f+.043f*d.cycle.x*(1-d.climate.z)+.008f*windScale();
+        const float rate=target>retained?.38f+1.1f*d.rates.x:drying;
+        retained+=(target-retained)*(1-std::exp(-dt*rate));
+        wetTime=last;
+        d.climate.y=retained;
         d.fog.x*=blend(1,.53f,1,1.31f,2.9f,1.55f);
         d.fog.y*=blend(1,.40f,1.12f,1.37f,3.3f,1.6f);
         d.water.z*=blend(1,.31f,.92f,1,1.75f,1.12f);

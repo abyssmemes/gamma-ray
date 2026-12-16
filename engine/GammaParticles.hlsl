@@ -11,6 +11,8 @@ float pick(uint id,float k){return random2(float2(id%257+(id/257)*.527,k+id/257)
 [numthreads(64,1,1)]
 void moveAir(uint id:SV_DispatchThreadID){
     uint slot=id%16;
+    uint impact=(id/16)*11+slot;
+    if(clockAir.y>0&&slot<11)recordHit[impact]=0;
     // Small swarms over the channel. Reuse the existing airborne pool.
     // Anchors are fixed in world space and survive camera turns.
     if(marsh.x>0&&slot==15){
@@ -57,7 +59,7 @@ void moveAir(uint id:SV_DispatchThreadID){
     }
     if(s.kind==5){
         s.age+=dt;
-        if(s.age>.13)s.p.y=eye.y-range-1;
+        if(s.age>.14)s.p.y=eye.y-range-1;
         moving[id]=s;return;
     }
     float2 w=windAt(s.p);
@@ -84,13 +86,29 @@ void moveAir(uint id:SV_DispatchThreadID){
     }
     float drag=kind<2?5:kind==2?2.6:1.63;
     float retention=exp(-drag*dt);
+    float3 previous=s.p;
     s.p+=target*dt+(s.v-target)*((1-retention)/drag);
     s.v=lerp(target,s.v,retention);
     s.age+=dt;
     if(kind<=2&&s.p.y<=roofAt(s.p.xz)){
         float surface=roofAt(s.p.xz);
-        if(kind==0&&s.p.y>=surface-.85&&s.p.y-dt*s.v.y>=surface-.01){
-            s.kind=5;s.p.y=surface+.025;s.v=0;s.age=0;
+        if(kind<2&&previous.y>=surface&&previous.y>s.p.y&&dt>0){
+            // Intersect the last flight segment instead of stamping at the
+            // overshot endpoint. Check the bank again at the crossing.
+            float f=saturate((previous.y-surface)/(previous.y-s.p.y));
+            float2 xz=lerp(previous.xz,s.p.xz,f);
+            float top=roofAt(xz);
+            if(top>surface+.01&&previous.y>=top){
+                surface=top;
+                f=saturate((previous.y-top)/(previous.y-s.p.y));
+                xz=lerp(previous.xz,s.p.xz,f);
+            }
+            float strength=kind==0?lerp(.65,1.12,seed):.23;
+            float age=dt*(1-f);
+            bool openWater=surface<.002&&roofAt(xz)<.002;
+            recordHit[impact]=float4(xz,camera.w-age,openWater?strength:-strength);
+            s.kind=5;s.p=float3(xz.x,surface+.006,xz.y);s.age=age;
+            s.v=float3(strength,openWater?1:0,0);
         }else s.p.y=eye.y-range-1;
     }
     moving[id]=s;
@@ -136,7 +154,7 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
         float2 lineDir=float2(dot(s.v,rightAxis.xyz),dot(s.v,upAxis.xyz));
         axis=normalize(lineDir+float2(.0001,0));
         width=max(.002,z*.0011)*(kind==0?1:.74);
-        height=max(width,length(lineDir)*(kind==0?.009:.005));
+        height=max(width,min(z*.041,length(lineDir)*(kind==0?.007:.004)));
         alpha*=kind==0?.48:.26;
     }else if(kind==2){
         float angle=seed*77+camera.w*(1.8+seed*3)+.28*dot(s.v,rightAxis.xyz);
@@ -150,8 +168,13 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
         axis=float2(cos(angle),sin(angle));
         alpha*=.84*(1-smoothstep(5,9,z))*(.78+.22*sin(camera.w*39+seed*91));
     }else if(kind==5){
-        width=.025+s.age*.43;height=.018;
-        alpha*=.6*saturate(1-s.age/.13);
+        // Short ballistic spray. Solid impacts spread more laterally.
+        float t=s.age,energy=s.v.x;
+        float rise=max(0,t*((.61+.32*s.v.y)*sqrt(energy)-4.905*t));
+        d.y+=rise;
+        width=max(z*.0015,(.009+t*(.59-.23*s.v.y))*energy);
+        height=max(z*.0012,.006*energy+rise*.53);
+        alpha*=.87*energy*(1-smoothstep(.034,.14,t));
     }else{
         width=height=max(.002+seed*.006,z*.0025);
         alpha*=kind==3?.78:.87;
@@ -173,7 +196,13 @@ float4 speckPS(AirPixel p):SV_Target{
     float light=exposureAt(p.delta)*cloudTransmission(p.delta);
     float back=pow(saturate(dot(normalize(p.delta),sun)),5);
     float3 colour;
-    if(kind<2||kind==5){
+    if(kind==5){
+        float rim=abs(q.x);
+        float jet=1-smoothstep(.18,.68,abs(q.y-(rim*1.23-.52)));
+        float spray=.37+.63*pow(abs(sin(q.x*8+seed*48)),3);
+        a*=jet*spray*(1-smoothstep(.62,1,rim));
+        colour=float3(.42,.54,.66)*(.35+solar.w)+.58*sunlight()*light;
+    }else if(kind<2){
         a*=saturate(1-abs(q.x))*saturate(1-q.y*q.y);
         colour=linearRGB(mistRGB.rgb)+.18+sunlight()*.3*light;
     }else if(kind==6){

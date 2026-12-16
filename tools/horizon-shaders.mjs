@@ -3,7 +3,7 @@ import {pathToFileURL} from 'node:url';
 
 export function horizonShaders(){
   // Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
-  return Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances','GammaAir','GammaRelight','GammaParticles'].map(name=>{
+  return Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances','GammaRipples','GammaAir','GammaRelight','GammaParticles'].map(name=>{
     const source=readFileSync('engine/'+name+'.hlsl','utf8');
     // Keep each literal below MSVC's limit and avoid concatenating the
     // entire shader library into a single compiler string token.
