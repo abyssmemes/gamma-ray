@@ -13,6 +13,7 @@ struct LampShadows {
         float time=-1;
         UINT detail=0;
         UINT64 materials=0;
+        bool forest=false,wind=false;
         bool matches(Weather::Row p,UINT v)const{
             return version==v&&light.x==p.x&&light.y==p.y&&light.z==p.z&&light.w==p.w;
         }
@@ -55,7 +56,8 @@ struct LampShadows {
         return true;
     }
     void update(ID3D11Device* dev,ID3D11DeviceContext* ctx,Weather& w,StaticScene& scene,
-                const Stream& stream,ID3D11ShaderResourceView* heights,const View& view,UINT indices){
+                const Stream& stream,ID3D11ShaderResourceView* heights,const View& view,UINT indices,
+                Forest* forest,ID3D11Buffer* constants){
         auto& d=w.data;
         ID3D11ShaderResourceView* none[2]{};
         ctx->CSSetShaderResources(23,1,none);
@@ -73,9 +75,13 @@ struct LampShadows {
             // Skinned and moving placements raise sceneVersion. Wind-driven
             // foliage has a separate cadence. Do not rebuild for a camera turn.
             const auto& slot=cache[i];
-            const bool moving=scene.textures.wind&&distance<16;
-            const float interval=w.effectLevel>0?.12f:.08f;
-            if(slot.matches(p,version)&&slot.detail==scene.detailChanges&&
+            const bool wind=forest&&d.wind.x*d.wind.x+d.wind.y*d.wind.y>=1e-6f;
+            const bool moving=scene.textures.wind||wind;
+            // Keep remote shadows responsive to changing wind without
+            // refreshing all six faces at the near-light rate.
+            const float interval=(w.effectLevel>0?.12f:.08f)*(1+3*std::clamp((distance-16)/24,0.f,1.f));
+            if(slot.matches(p,version)&&slot.forest==bool(forest)&&slot.wind==wind&&
+               slot.detail==scene.detailChanges&&
                slot.materials==scene.textures.bytesRead&&view.time>=slot.time&&
                (!moving||view.time-slot.time<interval))continue;
             Patch tiles[maxTiles];UINT count=0;
@@ -92,6 +98,7 @@ struct LampShadows {
             for(UINT j=0;j<6;j++){
                 const UINT slice=i*6+j;
                 d.clock.z=float(3+slice);w.bind(ctx);
+                if(forest&&!j)forest->selectLamp(ctx,heights,constants);
                 ctx->OMSetRenderTargets(0,nullptr,faces[slice].Get());
                 ctx->ClearDepthStencilView(faces[slice].Get(),D3D11_CLEAR_DEPTH,0,0);
                 if(count){
@@ -101,12 +108,13 @@ struct LampShadows {
                     ctx->DrawIndexedInstanced(indices,count,0,0,0);
                     ctx->VSSetShaderResources(0,2,none);
                 }
+                if(forest)forest->drawLamp(ctx);
                 StaticScene::ShadowVolume face{centre,axes[j],p.w,0,p.w,true};
                 if(!scene.regions.empty())scene.drawGroups(ctx,StaticScene::Light,false,false,&face);
                 else scene.draw(ctx,view,true);
             }
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
-            cache[i]={p,version,view.time,scene.detailChanges,scene.textures.bytesRead};++builds;
+            cache[i]={p,version,view.time,scene.detailChanges,scene.textures.bytesRead,bool(forest),wind};++builds;
         }
         d.clock.z=0;w.bind(ctx);
         ctx->PSSetShaderResources(23,1,map.GetAddressOf());

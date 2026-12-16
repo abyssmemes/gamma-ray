@@ -573,7 +573,8 @@ struct Renderer {
             forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists,scene,view,weather,indices);
         }
         if(weather.measure)context->End(weather.lampStart.Get());
-        lamps.update(device.Get(),context.Get(),weather,scene,stream,heights.Get(),view,indices);
+        lamps.update(device.Get(),context.Get(),weather,scene,stream,heights.Get(),view,indices,
+            forestReady?forest.get():nullptr,constants.Get());
         if(weather.measure)context->End(weather.lampEnd.Get());
         probes.update(context.Get(),view,constants.Get(),*forest,weather,!swap);
         // Keep shadow cameras, simulation and streamed visibility stable.

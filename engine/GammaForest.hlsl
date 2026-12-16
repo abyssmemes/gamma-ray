@@ -136,6 +136,23 @@ void shadowCS(uint3 id:SV_DispatchThreadID){
     float4 tree;
     if(placePine(cell,tree)&&length(tree.xyz)<334)closeSet.Append(tree);
 }
+// Local lights use their own offscreen list. The SDK limits the radius
+// to 100 m. A 32 x 32 lattice covers the radius plus crown and wind.
+[numthreads(8,8,1)]
+void lampForestCS(uint3 id:SV_DispatchThreadID){
+    uint lamp=(uint(clockAir.z)-3)/6;
+    float4 source=lampPos[lamp];
+    int2 cell=int2(floor(source.xz/8))+int2(id.xy)-16;
+    float2 centre=(float2(cell)+.5)*8;
+    if(any(abs(centre-source.xz)>source.w+11))return;
+    float4 tree;
+    if(!placePine(cell,tree))return;
+    float3 d=source.xyz-camera.xzy-tree.xyz;
+    float h=8+14*tree.w;
+    d.y-=clamp(d.y,0,h);
+    float extent=source.w+.21*h+1;
+    if(dot(d,d)<=extent*extent)closeSet.Append(tree);
+}
 Texture2D<float> nearCanopy : register(t15);
 
 float3 sunProjection(float3 d,bool detail){
@@ -330,7 +347,7 @@ TreePixel spruceVS(uint v:SV_VertexID,uint instance:SV_InstanceID){return pine(v
 TreePixel distantVS(uint v:SV_VertexID,uint instance:SV_InstanceID){return pine(v,instance,2);}
 TreePixel canopyVS(uint v:SV_VertexID,uint instance:SV_InstanceID){
     TreePixel p=pine(v,instance,1);
-    p.clip=float4(lightSpace(p.delta),1);
+    p.clip=shadowClip(p.delta);
     return p;
 }
 float4 pinePS(TreePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{

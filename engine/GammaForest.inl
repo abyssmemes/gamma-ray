@@ -4,10 +4,11 @@ struct Forest {
     static constexpr UINT sideCount=extent/leaf;
     static constexpr UINT capacity[3]={52*52,150*150,352*352};
     static constexpr UINT vertices[3]={20*6+11*20*3,5*6+6*5*3,6};
+    static constexpr UINT lampCapacity=32*32;
     static constexpr UINT shadowSize=1280,nearSize=1024;
     static constexpr UINT cacheBytes=nearSize*nearSize*2;
     static constexpr UINT bytes(UINT w,UINT h){
-        return cacheBytes+(capacity[0]+capacity[1]+capacity[2]+88*88)*16+64+(shadowSize*shadowSize+nearSize*nearSize)*2+
+        return cacheBytes+(capacity[0]+capacity[1]+capacity[2]+88*88+lampCapacity)*16+64+16+(shadowSize*shadowSize+nearSize*nearSize)*2+
             sideCount*sideCount*4+((w+7)/8)*((h+7)/8)*4;
     }
     struct Storage {
@@ -33,14 +34,14 @@ struct Forest {
             dx(device->CreateUnorderedAccessView(buffer.Get(),&u,&output));
         }
     };
-    Storage map,blocks,instances[3],casters;
+    Storage map,blocks,instances[3],casters,lampTrees;
     ComPtr<ID3D11ShaderResourceView> lightDepth,nearDepth;
     ComPtr<ID3D11DepthStencilView> lightTarget,nearTarget;
     ComPtr<ID3D11SamplerState> lightFilter;
-    ComPtr<ID3D11ComputeShader> lightSelect;
+    ComPtr<ID3D11ComputeShader> lightSelect,lampSelect;
     ComPtr<ID3D11VertexShader> lightVS;
     ComPtr<ID3D11ShaderResourceView> depth;
-    ComPtr<ID3D11Buffer> args;
+    ComPtr<ID3D11Buffer> args,lampArgs;
     ComPtr<ID3D11ComputeShader> reduce,select;
     ComPtr<ID3D11VertexShader> geometry[3];
     ComPtr<ID3D11PixelShader> material;
@@ -70,7 +71,7 @@ struct Forest {
 #endif
     std::vector<UINT> owners;
     void release(){
-        map={};blocks={};casters={};
+        map={};blocks={};casters={};lampTrees={};lampArgs.Reset();
         for(auto& group:instances)group={};
         depth.Reset();args.Reset();lightDepth.Reset();lightTarget.Reset();lightFilter.Reset();
         nearDepth.Reset();nearTarget.Reset();nearImage.Reset();fixedDepth.Reset();
@@ -125,6 +126,9 @@ struct Forest {
         desc.ByteWidth=sizeof draws;desc.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
         D3D11_SUBRESOURCE_DATA initial{draws,0,0};
         dx(dev->CreateBuffer(&desc,&initial,&args));
+        lampTrees.init(dev,16,lampCapacity,true,true);
+        desc.ByteWidth=16;initial.pSysMem=draws+12;
+        dx(dev->CreateBuffer(&desc,&initial,&lampArgs));
     }
     template<class Compile> void init(ID3D11Device* dev,Compile compile){
         const char* names[]={"pineVS","spruceVS","distantVS"};
@@ -137,11 +141,33 @@ struct Forest {
             dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,output));
         };
         cs("depthCS",&reduce);cs("forestCS",&select);
-        cs("shadowCS",&lightSelect);
+        cs("shadowCS",&lightSelect);cs("lampForestCS",&lampSelect);
         auto caster=compile("canopyVS","vs_5_0");
         dx(dev->CreateVertexShader(caster->GetBufferPointer(),caster->GetBufferSize(),nullptr,&lightVS));
         auto code=compile("pinePS","ps_5_0");
         dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&material));
+    }
+    void selectLamp(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* pages,ID3D11Buffer* view){
+        ID3D11ShaderResourceView* empty=nullptr;
+        UINT reset=0;
+        ctx->CSSetConstantBuffers(0,1,&view);
+        ctx->CSSetShader(lampSelect.Get(),nullptr,0);
+        ctx->CSSetShaderResources(0,1,&pages);ctx->CSSetShaderResources(4,1,map.view.GetAddressOf());
+        ctx->CSSetUnorderedAccessViews(1,1,lampTrees.output.GetAddressOf(),&reset);
+        ctx->Dispatch(4,4,1);
+        ID3D11UnorderedAccessView* unbound=nullptr;
+        ctx->CSSetUnorderedAccessViews(1,1,&unbound,nullptr);
+        ctx->CSSetShaderResources(0,1,&empty);ctx->CSSetShaderResources(4,1,&empty);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        ctx->CopyStructureCount(lampArgs.Get(),4,lampTrees.output.Get());
+    }
+    void drawLamp(ID3D11DeviceContext* ctx){
+        ID3D11ShaderResourceView* empty=nullptr;
+        ctx->VSSetShaderResources(5,1,lampTrees.view.GetAddressOf());
+        ctx->VSSetShader(lightVS.Get(),nullptr,0);
+        ctx->PSSetShader(nullptr,nullptr,0);
+        ctx->DrawInstancedIndirect(lampArgs.Get(),0);
+        ctx->VSSetShaderResources(5,1,&empty);
     }
     template<class WeatherPass>void shadowPass(ID3D11DeviceContext* ctx,const Stream& stream,ID3D11ShaderResourceView* pages,
                     ID3D11Buffer* constants,UINT revision,StaticScene& scene,const View& view,
