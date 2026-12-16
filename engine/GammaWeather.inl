@@ -17,8 +17,9 @@ struct WeatherProfile {
         FILE* f=nullptr;
         if(_wfopen_s(&f,path,L"rb"))return false;
         int header=0,data[Count]{};
-        bool ok=fread(&header,sizeof header,1,f)==1&&(header==0x31575247||header==0x32575247);
-        const int count=header==0x31575247?SkyX:Count;
+        bool ok=fread(&header,sizeof header,1,f)==1&&(header==0x31575247||header==0x32575247||header==0x33575247);
+        const int count=header==0x31575247?SkyX:header==0x32575247?StartHour:Count;
+        for(int i=count;i<Count;++i)data[i]=schema[i][2];
         ok=ok&&fread(data,sizeof(int),count,f)==size_t(count)&&fgetc(f)==EOF&&!ferror(f);
         fclose(f);
         if(!ok)return false;
@@ -40,7 +41,10 @@ static bool airBurst=false,autoExposure=false;
 struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
-        Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;} data{};
+        Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
+        Row skyScale,cycle,lampPos[4],lampRGB[4];} data{};
+    bool dayDemo=false;
+    float hour=0;
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
     bool contactDemo=false;
     float grassTime=-1;
@@ -100,6 +104,65 @@ struct Weather:WeatherProfile {
     void impulse(Vec world,float strength){
         data.pulse={world.x,world.y,world.z,std::clamp(strength,0.f,40.f)};
     }
+    // An absolute world clock shared by every render pass. Neither changing
+    // chunks nor taking several samples of the same frame advances this clock.
+    void worldLight(float time){
+        auto f=[&](int i){return values[i]*.01f;};
+        auto ramp=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
+        const float preview=std::clamp((time-6.f)/7.958333f,0.f,1.f);
+        const bool dynamic=dayDemo||values[DayMinutes]>0;
+        const float elapsed=dayDemo?16.f*preview:dynamic?time*.4f/values[DayMinutes]:0.f;
+        hour=std::fmod(values[StartHour]+elapsed,24.f);
+        const float period=float(values[FrontSeconds]);
+        float phase=dayDemo?preview:period>0?std::fmod(time/period,1.f):0.f;
+        float front=ramp((phase-.10f)/.17f)*ramp((.54f-phase)/.20f);
+        float rain=ramp((phase-.17f)/.13f)*ramp((.49f-phase)/.11f);
+        float wet=ramp((phase-.17f)/.18f)*ramp((.95f-phase)/.48f);
+        data.climate.z+=(f(CloudPeak)-data.climate.z)*front;
+        data.rates.x+=(f(RainPeak)-data.rates.x)*rain;
+        data.climate.y+=(1-data.climate.y)*wet*f(RainPeak);
+        data.climate.x*=1-rain;
+        data.rates.w*=1-.88f*rain;
+        data.fog.y*=1+.6f*front;
+        data.water.w*=1+.55f*rain;
+        data.wind.z*=1+.45f*front;
+        data.wind.w*=1+.25f*front;
+        data.skyScale={1,1,1,0};
+        float dusk=0,day=1;
+        if(dynamic){
+            constexpr float rad=.01745329252f;
+            const float orbit=(hour-6)*15*rad;
+            const float elevation=std::sin(orbit);
+            const bool moon=elevation<0;
+            // One shadow caster. Fade it fully out at the handoff so the
+            // opposite direction cannot produce a one-frame shadow flip.
+            const float az=values[Azimuth]*rad+orbit+(moon?180*rad:0);
+            const float alt=std::abs(elevation)*values[Elevation]*rad;
+            day=ramp((elevation+.18f)/.41f);
+            dusk=1-ramp(std::abs(elevation-.04f)/.40f);
+            const float strength=moon?f(MoonPower):f(Intensity);
+            data.sunDir={std::sin(az)*std::cos(alt),std::sin(alt),std::cos(az)*std::cos(alt),
+                strength*ramp(std::abs(elevation)/.26f)};
+            if(moon)data.solar={.48f,.67f,1.f,data.solar.w};
+            else {data.solar.x*=1+.27f*dusk;data.solar.y*=1-.44f*dusk;data.solar.z*=1-.76f*dusk;}
+            const float sky=(f(NightSky)+(1-f(NightSky))*day)*(1-.30f*front);
+            data.solar.w*=sky;
+            data.skyScale={sky*(.46f+.54f*day+.78f*dusk),sky*(.67f+.33f*day-.12f*dusk),
+                sky*(1.10f-.10f*day-.20f*dusk),moon?1.f:0.f};
+        }
+        static_assert(Count-LampX==4*8,"lamp table");
+        int active=0;
+        for(int j=0;j<4;++j){
+            const int base=8*j;
+            float power=f(LampPower+base);
+            if(power<0)power*=(day-1);
+            if(power<=0)continue;
+            data.lampPos[active]={values[LampX+base]*.1f,values[LampY+base]*.1f,
+                values[LampZ+base]*.1f,values[LampRange+base]*.1f};
+            data.lampRGB[active++]={f(LampR+base),f(LampG+base),f(LampB+base),power};
+        }
+        data.cycle={day,dusk,float(active),f(Bounce)};
+    }
     void prepare(const View& v){
         refresh(v.time);
         auto f=[&](int i){return float(values[i])*.01f;};
@@ -119,9 +182,11 @@ struct Weather:WeatherProfile {
         data.wind={std::sin(w)*f(Speed)*10,std::cos(w)*f(Speed)*10,f(Gusts),f(Turbulence)};
         data.rates={f(Rain),f(Drizzle),f(Leaves),f(Dust)};
         data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};
+        worldLight(v.time);
         int q=values[Quality];
         slots=q?4096u<<q:0;
-        if(!(values[Rain]+values[Drizzle]+values[Leaves]+values[Dust]+values[Pollen]))slots=0;
+        if(!(values[Rain]+values[Drizzle]+values[Leaves]+values[Dust]+values[Pollen])&&
+            !((values[FrontSeconds]||dayDemo)&&values[RainPeak]))slots=0;
         scale=q==3?2:q==2?3:5;
         auto snap=[](float x){return std::round(x*.25f)*4;};
         data.clock={std::clamp(v.time-lastTime,0.f,.05f),reset?1.f:0.f,0,float(scale)};

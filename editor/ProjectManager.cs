@@ -443,6 +443,13 @@ sealed class ProjectManager : StudioWindow {
                 migrated[47]=0;
                 Atmosphere.WriteProfile(b.Weather,migrated);
                 Check(Atmosphere.LoadProfile(b.Weather).SequenceEqual(migrated),"Independent sky light");
+                using(var old=new BinaryWriter(File.Create(b.Weather))){
+                    old.Write(0x32575247);
+                    foreach(int value in migrated.Take(56))old.Write(value);
+                }
+                var fixedSky=Atmosphere.LoadProfile(b.Weather);
+                Check(fixedSky.Take(56).SequenceEqual(migrated.Take(56))&&fixedSky[57]==0&&fixedSky[60]==0&&fixedSky[71]==0,
+                    "GRW2 retains manual lighting");
                 for(int i=0;i<5;i++){
                     var values=Atmosphere.Preset(i);
                     Atmosphere.WriteProfile(b.Weather,values);
@@ -450,7 +457,9 @@ sealed class ProjectManager : StudioWindow {
                 }
                 Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon \""+b.Weather+"\"","Weather preview");
                 using(var form=new Atmosphere(b.Weather)){
-                    for(int i=0;i<7;i++)form.ShowPage(i);
+                    for(int i=0;i<9;i++)form.ShowPage(i);
+                    Snapshot(form,Path.Combine(output,"lamp.png"));
+                    form.ShowPage(7);
                     Snapshot(form,Path.Combine(output,"weather.png"));
                 }
                 File.Copy(b.Weather,Path.Combine(output,"weather.grw"),true);

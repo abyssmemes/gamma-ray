@@ -98,7 +98,6 @@ write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(name==='fernScan')text+='\ngr_cutout 1\ngr_wind 1';
   if(grass.includes(name))text+='\nmap_Kd reed.png\ngr_wind 1';
   if(blade||name==='catkin'||name==='typha'||grass.includes(name))text+='\ngr_grass 1';
-  if(name==='amber')text+='\nKe .109 .057 .002';
   if(name==='lamp')text+='\nKe 3.2 .14 .01';
   return text;
 }).join('\n'));
@@ -183,6 +182,23 @@ mesh('jetty',()=>{
       if(height)dryLeaf(tri,o,v.map(x=>x*1.9),[-v[2]*.62,0,v[0]*.62],[0,.095,0],j,true);
       else for(const k of [-1,1])tri(mat,o,add(add(o,v),u,k*.56),add(o,v,1.84),undefined,top);
     }
+  }
+  // Cage and bracket around the first world light of the marsh preset.
+  // Keep the aperture open so both the bulb and the bank behind are visible.
+  const socket=[-1.2*cos(.14)-2.9*sin(.14),1.3,2.9*cos(.14)-1.2*sin(.14)];
+  const post=rail(2.53),elbow=add(post,[0,.27,0]);
+  const hook=add(socket,[0,.39,0]);
+  rod(iron,post,elbow,.027,.023,10);
+  rod(iron,elbow,hook,.021,.014,10);
+  rod('steel',add(socket,[0,.12,0]),hook,.008,.007,7);
+  const up=h=>add(socket,[0,h,0]);
+  rod(iron,up(.085),up(.124),.108,.044,16);
+  rod('steel',up(.124),up(.14),.044,.003,16);
+  rod(iron,up(-.114),up(-.092),.047,.078,16);
+  rod('steel',up(-.092),up(-.08),.078,.01,16);
+  for(let i=0;i<6;i++){
+    const d=[.065*cos(i*tau/6),0,.065*sin(i*tau/6)];
+    rod(iron,add(up(-.092),d),add(up(.091),d),.004,.004,5);
   }
   for(const z of [1,2.53,4.15,5.72]){
     const b=rail(z),a=add(b,[range(-.13,.12),-1.72,-.04]);
@@ -758,7 +774,7 @@ packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);
 write('basin.r16',Buffer.alloc(33*33*2));
 pack(join(src,'basin.r16'),join(dir,'terrain','basin.grh'),.01,-.7);
 const schema=readFileSync(new URL('../engine/GammaWeather.inc',import.meta.url),'utf8').trim().split(/\r?\n/);
-const profile=Buffer.alloc(4+schema.length*4);profile.write('GRW2');
+const profile=Buffer.alloc(4+schema.length*4);profile.write('GRW3');
 schema.forEach((line,i)=>profile.writeInt32LE(Number(line.slice(0,-1).split(',').at(-1)),4+i*4));
 writeFileSync(join(dir,'environment.grw'),profile);
 writeFileSync(join(dir,'project.gamma.json'),JSON.stringify({version:1,id:'p_'+randomUUID().replaceAll('-',''),

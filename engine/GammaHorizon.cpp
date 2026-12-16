@@ -21,9 +21,9 @@
 
 namespace GammaHorizon {
 using Microsoft::WRL::ComPtr;
-static const char shader[]=
+static const char* const shaderSections[]={
 #include "GammaHorizon.inc"
-;
+};
 static void check(bool ok,const char* message){
     if(!ok)throw std::runtime_error(message);
 }
@@ -211,7 +211,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+5*sizeof(Weather::Row);
+    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+15*sizeof(Weather::Row);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     GammaMemory::Owner owner{budget,1};
@@ -291,9 +291,11 @@ struct Renderer {
         D3D11_RASTERIZER_DESC rs{};
         rs.FillMode=D3D11_FILL_SOLID;rs.CullMode=D3D11_CULL_NONE;rs.DepthClipEnable=TRUE;
         dx(device->CreateRasterizerState(&rs,&raster));
-        auto compile=[](const char* name,const char* profile){
+        std::string shader;
+        for(auto section:shaderSections)shader+=section;
+        auto compile=[&shader](const char* name,const char* profile){
             ComPtr<ID3DBlob> code,errors;
-            auto hr=D3DCompile(shader,sizeof(shader)-1,"GammaHorizon",nullptr,nullptr,name,profile,
+            auto hr=D3DCompile(shader.data(),shader.size(),"GammaHorizon",nullptr,nullptr,name,profile,
                 D3DCOMPILE_OPTIMIZATION_LEVEL3|(profile[0]=='c'?D3DCOMPILE_IEEE_STRICTNESS:0),0,&code,&errors);
             if(FAILED(hr)&&errors)throw std::runtime_error((const char*)errors->GetBufferPointer());
             dx(hr);
@@ -916,16 +918,31 @@ static void inspectAir(Renderer& r){
             r.render(debug,6.033f);
             r.snapshot(mode==8?"horizon-sun-visibility.bmp":"horizon-beam-visibility.bmp",false);
             if(mode==9){
-                const int power=w.values[Weather::Intensity];
-                w.values[Weather::Intensity]=0;
+                const int power=w.values[Weather::Intensity],moon=w.values[Weather::MoonPower];
+                w.values[Weather::Intensity]=w.values[Weather::MoonPower]=0;
                 r.render(debug,6.033f);
                 for(auto pixel:r.pixels(true))check((pixel&0xffffff)==0,"sun shaft without sunlight");
                 w.values[Weather::Intensity]=power;
+                w.values[Weather::MoonPower]=moon;
             }
         }
     }
     inspectMeter(r);
     inspectGrass(r);
+    // Exercise the normal world clock without rendering hours of frames.
+    weatherChoice=5;w.chosen=-1;
+    auto sample=[&](float seconds){
+        w.prepare(cam.view(seconds,1.78f,0,0));
+        return w.data;
+    };
+    auto morning=sample(0),storm=sample(112),evening=sample(1620),night=sample(2700);
+    check(morning.skyScale.w==0&&morning.cycle.z==0&&night.skyScale.w==1&&night.cycle.z==1,"moon and lamp handoff");
+    check(storm.rates.x>morning.rates.x&&storm.climate.z>morning.climate.z&&storm.fog.y>morning.fog.y,"weather front");
+    check(evening.sunDir.w<.001f&&night.sunDir.w>0&&night.solar.w<morning.solar.w,"twilight transition");
+    auto next=sample(4320);
+    check(std::abs(next.sunDir.x-morning.sunDir.x)<.0001f&&std::abs(next.rates.x-morning.rates.x)<.0001f,"day wrap");
+    w.values[Weather::Lamp4Power]=75;
+    check(sample(0).cycle.z==1&&sample(2700).cycle.z==2,"independent lamp slots");
     check(!fopen_s(&f,"weather.json","wb"),"weather report");
     fprintf(f,"%s]}\n",json.c_str());check(!fclose(f),"weather report flush");
 }
@@ -1002,10 +1019,11 @@ static int run(bool probe,bool airTest,bool film){
     try{
         check(args&&argc>=2,"expected Horizon arguments");
         r.weather.contactDemo=film&&argc>2&&wcscmp(args[argc-1],L"--contact")==0;
+        r.weather.dayDemo=film&&argc>2&&wcscmp(args[argc-1],L"--cycle")==0;
         if(film&&argc>2&&wcscmp(args[argc-1],L"--orbit")==0){
             orbit=true;--argc;
         }
-        if(r.weather.contactDemo||(film&&argc>2&&wcscmp(args[argc-1],L"--still")==0)){
+        if(r.weather.contactDemo||r.weather.dayDemo||(film&&argc>2&&wcscmp(args[argc-1],L"--still")==0)){
             stationary=true;--argc;
         }
         // Optional capture pose, in metres and degrees. Validate before streaming.
@@ -1068,9 +1086,11 @@ static int run(bool probe,bool airTest,bool film){
             wchar_t text[192];
             static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
-            swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
+            const int minutes=int(r.weather.hour*60);
+            swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   %02d:%02d %s   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
-                conditions[weatherChoice],autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
+                conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
+                autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
             SetWindowTextW(wnd,text);title=now;
         }
     }

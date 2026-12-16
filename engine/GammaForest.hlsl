@@ -255,11 +255,12 @@ float4 pinePS(TreePixel p):SV_Target{
     }
     float sunVisible=canopyLight(p.delta);
     if(viewport.z==8)return float4(sunVisible.xxx,1);
+    sunVisible*=cloudTransmission(p.delta);
     p.rgb=linearRGB(p.rgb);
     float access=skyAccess(p.delta);
     float3 window=windowLight(p.delta,float3(0,1,0),access,true)*.32;
     if(viewport.z==10)return float4(displayRGB(window),1);
-    float3 rgb=p.rgb*(float3(.56,.68,.79)*solar.w*access+window+.47*sunlight()*sunVisible)*(1-.19*climate.y);
+    float3 rgb=p.rgb*(float3(.56,.68,.79)*solar.w*access+window+lampDiffuse(p.delta,float3(0,1,0),true)+.47*sunlight()*sunVisible)*(1-.19*climate.y);
     rgb+=p.rgb*sunlight()*sunVisible*.72*pow(saturate(dot(p.delta/distanceM,sun)),9);
     if(forwardAxis.w>0||viewport.z>0)rgb=displayRGB(rgb);
     if(forwardAxis.w>0)rgb=lerp(rgb,p.level==0?float3(1,.52,.18):p.level==1?float3(.17,.88,.77):float3(.71,.73,1),.65);

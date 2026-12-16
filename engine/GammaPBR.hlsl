@@ -120,7 +120,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     if(mode==10)return float4(displayRGB(window),1);
     if(thinSurface){
         v=-normalize(eyeRay);
-        float sunlit=visibleSun;
+        float sunlit=visibleSun*cloudTransmission(p.delta);
         float wrap=.26+.74*abs(dot(n,l));
         float back=pow(saturate(dot(-v,l)),4);
         float3 irradiance=float3(.47,.57,.73)*solar.w*lerp(.62,1,access)*(.85+.15*n.y)+
@@ -158,7 +158,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
                 reflectedLight+=drop*step(.67,seed)*sparkle*film*height*2.1*(1-smoothstep(4,9,dist));
             }
         }
-        float3 thin=(irradiance+window)*albedo+reflectedLight+glow;
+        float3 thin=(irradiance+window+lampDiffuse(p.delta,n,true))*albedo+reflectedLight+glow;
         if(forwardAxis.w>0)thin=displayRGB(thin);
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
         return float4(thin,1);
@@ -176,7 +176,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float visibility=.5/max(.00001,nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2));
     float3 diffuse=(1-metal)*(1-f)*albedo/3.14159265;
     float shade=visibleSun;
-    float cloud=.62+.38*smoothstep(.13,.65,noise((p.delta.xz+camera.xy)*.00092));
+    float cloud=cloudTransmission(p.delta);
     float facing=smoothstep(0,.16,dot(n,v));
     float3 direct=(diffuse+distribution*visibility*f*facing)*nl*4.1*sunlight()*shade*cloud;
     float3 ambient=solar.w*float3(.46,.56,.69)*(.59+.41*n.y);
@@ -212,12 +212,19 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float pool=smoothstep(.54,.78,.38*noise(wetUV*4)+.32*noise(wetUV*32)+.30*noise(wetUV*116));
     float relief=saturate(length(packed.rg-.5)*19);
     float reflection=pow(saturate(dot(reflected,normalize(float3(-.24,.49,.84)))),34);
-    indirect+=film*film*float3(.93,.87,.98)*(.005+.995*pool)*(.52+.48*visibleSun)*
+    indirect+=skyScale.rgb*film*film*float3(.93,.87,.98)*(.005+.995*pool)*(.52+.48*visibleSun*cloud)*
         (.013*sheen+2.72*reflection*relief)*saturate(n.y)*specVisibility;
     // Weathered metal reflects a broad sky lobe in shadow.
     indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
     // Broad diffuse light is less sensitive to a narrow hole in the canopy.
     if(clay)direct=albedo*(1.3*nl*sunlight()*shade*cloud);
+    [loop]for(int k=0;k<int(cycle.z);k++){
+        float3 pointDir;
+        float3 flux=lampAt(k,p.delta,pointDir);
+        float gloss=pow(saturate(dot(reflected,pointDir)),lerp(100,5,rough));
+        direct+=flux*saturate(dot(n,pointDir))*(albedo*(1-metal)+
+            (clay?0:gloss*skyF*(1+film*4)*specVisibility));
+    }
     float3 color=direct+occlusion*(diffuseSky*sqrt(access)+(clay?0:indirect*access))+glow;
     if(forwardAxis.w>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);

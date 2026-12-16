@@ -147,7 +147,7 @@ float4 speckPS(AirPixel p):SV_Target{
     float2 q=p.coord;
     float a=mask*p.data.z;
     float seed=p.data.y;
-    float light=exposureAt(p.delta);
+    float light=exposureAt(p.delta)*cloudTransmission(p.delta);
     float back=pow(saturate(dot(normalize(p.delta),sun)),5);
     float3 colour;
     if(kind<2||kind==5){
@@ -167,5 +167,8 @@ float4 speckPS(AirPixel p):SV_Target{
         colour=kind==3?float3(1,.83,.55):float3(1,.66,.13);
         colour*=.58+lit*(.32+1.32*density);
     }
+    float3 lampDirection;
+    colour*=lerp(float3(.35,.47,.70),float3(1,1,1),cycle.x);
+    [loop]for(int i=0;i<int(cycle.z);i++)colour+=lampAt(i,p.delta,lampDirection)*.23;
     return float4(colour,saturate(a));
 }

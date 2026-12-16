@@ -80,6 +80,10 @@ cbuffer Weather : register(b3){
     float4 grassTravel; // XZ distance travelled since the previous step
     float4 skyWindow;   // artist-placed opening, world XYZ and fade radius
     float4 skyTint;     // diffuse sky colour and power, independent of the shaft
+    float4 skyScale;    // sky radiance RGB, lunar flag
+    float4 cycle;       // daylight, twilight, active lamps, diffuse bounce gain
+    float4 lampPos[4];  // world centre and range
+    float4 lampRGB[4];  // linear colour, power
 };
 #define sun daylight.xyz
 Texture2D<float> shelter:register(t14);
@@ -138,6 +142,23 @@ float3 displayRGB(float3 x){
     return lerp(x*12.92,1.055*pow(x,1/2.4)-.055,step(.0031308,x));
 }
 float3 sunlight(){return solar.rgb*daylight.w*(1-.66*climate.z);}
+float3 lampAt(int index,float3 delta,out float3 direction){
+    float3 v=lampPos[index].xyz-camera.xzy-delta;
+    float r2=dot(v,v);
+    direction=v*rsqrt(max(.00001,r2));
+    float edge=saturate(1-r2/(lampPos[index].w*lampPos[index].w));
+    return lampRGB[index].rgb*(lampRGB[index].w*edge*edge/(.16+r2));
+}
+float3 lampDiffuse(float3 delta,float3 n,bool thin){
+    float3 result=0;
+    [loop]for(int i=0;i<int(cycle.z);i++){
+        float3 l;
+        float3 flux=lampAt(i,delta,l);
+        float nl=dot(n,l);
+        result+=flux*(saturate(nl)+(thin?.36*saturate(-nl):0));
+    }
+    return result;
+}
 // Travelling gusts in world space. All passes use the simulation clock,
 // including shadow and reflection views and film sub-samples.
 float windPhase(float2 xz,float time){
@@ -174,13 +195,29 @@ float3 haze(float3 ray){
     return linearRGB(mistRGB.rgb)*(1-.24*climate.z)+float3(.29,.145,.05)*a*sunlight()+
         .12*band.rgb*horizonArc(ray);
 }
+// Project both the sky ray and the light ray onto the same moving layer.
+// The shadow uses only the broad bands, with the fine noise averaged out.
+float2 cloudPoint(float3 world,float3 dir){
+    float h=max(0,1200-world.y);
+    return (world.xz+dir.xz*h/max(.029,dir.y))*.00096-camera.w*breeze.xy*.00095;
+}
+float cloudBands(float2 p){return noise(p)*.49+noise(p*2.17)*.29;}
+float cloudCoverage(float vapor,float elevation){
+    return smoothstep(.56,.81,vapor+climate.z*.52)*smoothstep(.01,.24,elevation);
+}
+float cloudTransmission(float3 delta){
+    float3 world=camera.xzy+delta;
+    if(world.y>=1200||climate.z<=0)return 1;
+    float cover=cloudCoverage(cloudBands(cloudPoint(world,sun))+.11,sun.y);
+    return 1-.55*climate.z*cover;
+}
 float3 skyRadiance(float3 ray,float discVisibility){
     float cosA=saturate(dot(ray,sun));
     float3 sky=linearRGB(lerp(float3(.118,.289,.483),float3(.28,.37,.48),climate.z));
     float3 color=lerp(haze(ray),sky,sqrt(saturate(ray.y*1.95)));
-    float2 p=ray.xz/max(ray.y,.029)*1.15-camera.w*breeze.xy*.00095;
-    float vapor=noise(p)*.49+noise(p*2.17)*.29+noise(p*5.6)*.14+noise(p*13)*.08;
-    float clouds=smoothstep(.56,.81,vapor+climate.z*.52)*smoothstep(.01,.24,ray.y);
+    float2 p=cloudPoint(camera.xzy,ray);
+    float vapor=cloudBands(p)+noise(p*5.6)*.14+noise(p*13)*.08;
+    float clouds=cloudCoverage(vapor,ray.y);
     float3 shade=lerp(float3(.98,.93,.84),float3(.38,.455,.51),saturate(vapor+climate.z*.54-.29));
     color=lerp(color,linearRGB(shade)+.17*sunlight()*pow(cosA,9),clouds);
     float veil=smoothstep(.06,.46,ray.y);
@@ -196,7 +233,10 @@ float3 skyRadiance(float3 ray,float discVisibility){
     float arc=horizonArc(ray);
     color+=band.rgb*arc*(.49+.64*(.52-cloudEdge)+.36*(.54-opening));
     color*=lerp(1,normalize(max(.01,band.rgb))*1.56,.68*saturate(arc)*water.y);
-    float disc=.22*pow(cosA,26)+.52*pow(cosA,370)+1.4*smoothstep(.99978,.99993,cosA);
+    float horizonGlow=cycle.y*pow(saturate(1-abs(ray.y)),6);
+    color=skyScale.rgb*color+float3(.51,.18,.065)*horizonGlow*(1-.74*clouds);
+    float disc=skyScale.w>.5?.15*pow(cosA,90)+2.8*smoothstep(.99991,.99995,cosA):
+        .22*pow(cosA,26)+.52*pow(cosA,370)+1.4*smoothstep(.99978,.99993,cosA);
     return color+solar.rgb*daylight.w*discVisibility*disc*(1-.84*clouds)*(1-climate.z*climate.z);
 }
 float3 skyLight(float3 ray){return skyRadiance(ray,1);}
@@ -233,7 +273,7 @@ float4 landPS(Pixel p):SV_Target{
     }
     albedo=lerp(float3(.45,.38,.28)*(.74+.45*rough),albedo,smoothstep(0,5,y-1.5*detail));
     float lit=saturate(dot(n,sun));
-    float cloudShade=.68+.32*smoothstep(.13,.65,noise((xz-breeze.xy*camera.w)*.00092));
+    float cloudShade=cloudTransmission(p.delta);
     float shadow=focus.w>0?surfaceSun(p.delta,n):1;
     if(viewport.z==8){
         if(y<0&&camera.z>0&&focus.w>0)shadow=surfaceSun(p.delta*(camera.z/-p.delta.y),float3(0,1,0));
@@ -245,11 +285,11 @@ float4 landPS(Pixel p):SV_Target{
     if(viewport.z<0)albedo=.46136;
     float wet=climate.y*(.4+.6*rough);
     if(viewport.z<0)wet=0;
-    float3 color=linearRGB(albedo)*(1-.25*wet)*(window+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow)+
+    float3 color=linearRGB(albedo)*(1-.25*wet)*(lampDiffuse(p.delta,n,false)+window+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow)+
         1.35*sunlight()*lit*cloudShade*shadow);
     float3 reflected=reflect(dir,n);
-    color+=wet*(.18*pow(1-saturate(dot(-dir,n)),4)*haze(reflected)+
-        .68*pow(saturate(dot(reflected,sun)),48)*shadow*sunlight());
+    color+=wet*(.18*pow(1-saturate(dot(-dir,n)),4)*haze(reflected)*skyScale.rgb+
+        .68*pow(saturate(dot(reflected,sun)),48)*shadow*cloudShade*sunlight());
     if(y<0&&camera.z>0){
         float2 w=camera.xy+p.delta.xz*(camera.z/-p.delta.y);
         float ripple=(noise(w*float2(.55,2.4)+camera.w*.18)-.5)*.08;

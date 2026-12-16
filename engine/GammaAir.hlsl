@@ -85,7 +85,8 @@ float4 airPS(Sky input):SV_Target{
         total+=weight;
         light+=weight*exposureAt(d);
     }
-    return float4(total*end/steps,light*end/steps,beamLight(ray,end),end);
+    float transmission=cloudTransmission(ray*(end*.5));
+    return float4(total*end/steps,light*end/steps*transmission,beamLight(ray,end)*transmission,end);
 }
 float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
     float nearEnd=min(150,dist);
@@ -135,12 +136,29 @@ float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
     float3 scatter=lerp(linearRGB(mistRGB.rgb),haze(ray),.08)*(.49+.10*solar.w);
     float elevated=smoothstep(-.06,.27,ray.y);
     scatter=lerp(scatter,scatter.bgr*float3(.94,.78,1.12),water.y*elevated);
-    float3 c=rgb*trans+scatter*(1-trans);
+    float3 c=rgb*trans+scatter*skyScale.rgb*(1-trans);
     // The low bank is denser near the water than above the treeline.
-    if(!sky)c+=water.z*float3(.004,.014,.007)*pocket*(.21+ripple);
-    if(!sky)c+=water.z*ribbon*(.34+.66*saturate(sums.y/max(.01,sums.x)))*float3(.009,.025,.013);
+    if(!sky)c+=skyScale.rgb*water.z*float3(.004,.014,.007)*pocket*(.21+ripple);
+    if(!sky)c+=skyScale.rgb*water.z*ribbon*(.34+.66*saturate(sums.y/max(.01,sums.x)))*float3(.009,.025,.013);
     float nearLight=saturate(sums.y/max(.001,sums.x));
-    c+=scatter*.085*water.z*nearLight*(1-trans);
+    c+=skyScale.rgb*scatter*.085*water.z*nearLight*(1-trans);
+    [loop]for(int lamp=0;lamp<int(cycle.z);lamp++){
+        // Integrate the in-scattered light only over the part of the
+        // sphere visible before the nearest receiver.
+        float3 center=lampPos[lamp].xyz-camera.xzy;
+        float along=dot(center,ray);
+        float3 side=center-ray*along;
+        float r2=dot(side,side);
+        float halfSpan=sqrt(max(0,lampPos[lamp].w*lampPos[lamp].w-r2));
+        float a=max(0,along-halfSpan),b=min(dist,along+halfSpan);
+        if(b>a){
+            float3 dir;
+            float3 flux=0;
+            [unroll]for(int j=0;j<6;j++)flux+=lampAt(lamp,ray*lerp(a,b,(j+.5)/6.),dir);
+            c+=flux*((b-a)/6.)*(fogLayer.x+fogLayer.y)*.63;
+            if(along>0&&along<dist)c+=lampRGB[lamp].rgb*lampRGB[lamp].w*exp(-r2*1250)*3*exp(-along*fogLayer.x);
+        }
+    }
     float shafts=(1-exp(-sums.y*fogLayer.y*2.45))*(.095+phase*.63)*lerp(.05,1,clearance);
     c+=shaftScattering(sums.z,ray);
     return c+shafts*mistRGB.w*sunlight()*.23*exp(-sums.x*fogLayer.y*.42);
@@ -164,7 +182,7 @@ float3 reflectedWater(float3 ray,float dist){
     wave*=water.w*lerp(.023,.004,smoothstep(5,80,dist));
     float3 n=normalize(float3(wave.x,1,wave.y));
     float3 r=reflect(ray,n);
-    float3 colour=lerp(skyRadiance(r,0),linearRGB(mistRGB.rgb),.30)*.83;
+    float3 colour=lerp(skyRadiance(r,0),linearRGB(mistRGB.rgb)*skyScale.rgb,.30)*.83;
     if(climate.w>=3){
         float4 p=project(origin);
         float2 uv=p.xy/p.w*float2(.5,-.5)+.5;
@@ -191,7 +209,7 @@ float3 reflectedWater(float3 ray,float dist){
         float gap=clipPos.w-.15/max(1e-7,z);
         if(gap>0&&gap<.17+travel*.39){
             float3 reflected=sceneColour.SampleLevel(frameFilter,uv,0).rgb;
-            colour=lerp(reflected,linearRGB(mistRGB.rgb),1-exp(-travel*fogLayer.y));
+            colour=lerp(reflected,linearRGB(mistRGB.rgb)*skyScale.rgb,1-exp(-travel*fogLayer.y));
             break;
         }
         travel*=1.34;
@@ -200,8 +218,14 @@ float3 reflectedWater(float3 ray,float dist){
     float glint=abs(wave.y)*1.09+abs(wave.x)*.42;
     float rings=dot(ringWave(xz*.62),float2(.21,.13))*water.w;
     glint+=rings*(1-smoothstep(7,20,dist));
-    float sunVis=focus.w>0?surfaceSun(origin,float3(0,1,0)):1;
-    return lerp(float3(.013,.022,.012),colour,.52+.40*f)+glint*.22*(.7+.3*sunVis)+
+    float sunVis=cloudTransmission(origin)*(focus.w>0?surfaceSun(origin,float3(0,1,0)):1);
+    float3 local=0;
+    [loop]for(int k=0;k<int(cycle.z);k++){
+        float3 lampDir;
+        float3 lamp=lampAt(k,origin,lampDir);
+        local+=lamp*pow(saturate(dot(r,lampDir)),74)*.78;
+    }
+    return local+lerp(skyScale.rgb*float3(.013,.022,.012),colour,.52+.40*f)+skyScale.rgb*glint*.22*(.7+.3*sunVis)+
         sunlight()*pow(saturate(dot(r,sun)),190)*.49*sunVis*(1-.82*climate.z);
 }
 // Opposite depth samples cancel the slope of a flat surface. Reject distant
@@ -227,6 +251,30 @@ float contactVisibility(int2 p,float z){
     }
     return 1-.46*occ/6*(1-smoothstep(15,32,center));
 }
+// One screen-space colour transfer from nearby visible surfaces. Samples
+// are taken from opaque linear HDR, never from the composited result.
+float3 bounceLight(int2 pixel,float3 pos,float3 normal,float3 receiver){
+    float range=length(pos);
+    if(cycle.w<=0||climate.w<3||range>16||camera.z+pos.y<=.002)return 0;
+    float radius=clamp(.65*viewport.y/(2*upAxis.w*range),3,58);
+    float3 sum=0;
+    [unroll]for(int i=0;i<8;i++){
+        float a=i*2.39996323;
+        int2 q=pixel+int2(round(float2(cos(a),sin(a))*radius*(.22+.11*i)));
+        if(any(q<0)||any(q>=int2(viewport.xy)))continue;
+        float z=sceneZ.Load(int3(q,0));
+        if(z<=0)continue;
+        float2 ndc=(q+.5)/viewport.xy*float2(2,-2)+float2(-1,1);
+        float3 other=(forwardAxis.xyz+rightAxis.xyz*rightAxis.w*ndc.x+upAxis.xyz*upAxis.w*ndc.y)*(.15/z);
+        float3 diff=other-pos;
+        float r2=dot(diff,diff);
+        if(r2>.9||other.y+camera.z<.002)continue;
+        float facing=saturate(dot(normal,diff)*rsqrt(r2+.002)-.08);
+        float3 source=min(sceneColour.Load(int3(q,0)).rgb,.8);
+        sum+=source*facing*(1-smoothstep(.05,.9,r2));
+    }
+    return sum*(cycle.w*.085*(1-smoothstep(9,16,range)))*saturate(sqrt(max(0,receiver))*3+.12);
+}
 float4 composePS(Sky input):SV_Target{
     int2 p=int2(input.clip.xy);
     float2 texel=1/viewport.xy;
@@ -241,6 +289,10 @@ float4 composePS(Sky input):SV_Target{
     float z=sceneZ.Load(int3(p,0));
     float3 ray=normalize(input.ray);
     float d=z>0?min(17000,.15/(z*max(.01,dot(ray,forwardAxis.xyz)))):150;
+    float3 pos=ray*d;
+    float3 normal=cross(ddx(pos),ddy(pos));
+    normal*=rsqrt(max(1e-16,dot(normal,normal)));
+    if(dot(normal,ray)>0)normal=-normal;
     if(climate.w>=2){
         // Mild spatial edge filter to soften sub-pixel foliage and wire silhouettes.
         float3 a=sceneColour.SampleLevel(frameFilter,uv+texel*float2(-.62,-.62),0).rgb;
@@ -255,7 +307,7 @@ float4 composePS(Sky input):SV_Target{
         d=camera.z/-ray.y;
         c=reflectedWater(ray,d);
     }
-    if(z>0&&camera.z+ray.y*d>.002)c*=contactVisibility(p,z);
+    if(z>0&&camera.z+ray.y*d>.002)c=c*contactVisibility(p,z)+bounceLight(p,pos,normal,c);
     return float4(max(airComposite(c,ray,d,z==0,uv),0),1);
 }
 // One 32x32 stratified log-luminance meter. Limit the influence of very

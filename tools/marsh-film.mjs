@@ -5,10 +5,11 @@ import {existsSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {once} from 'node:events';
 
-if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark|--light|--contact|--birch] [--still]');
+if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark|--light|--contact|--birch|--cycle] [--still]');
 const root=resolve(process.argv[2]);
 const exe=resolve('.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe');
 const poses=new Map([
+  ['--cycle',['Cycle']],
   ['--birch',['Birch','-72.03','1.78','-779.64','40','-5','53']],
   ['--bark',['Bark','-75.2','1.78','-778.25','-33','5','34']],
   ['--detail',['Foliage','-72.54','1.78','-779.1','39','-4','39']],
@@ -22,7 +23,8 @@ if(selected.length>1)throw Error('Choose one camera per take');
 if(args.some(a=>a.startsWith('--')&&a!=='--still'&&!poses.has(a)))throw Error('Unknown camera option');
 const [name,...pose]=poses.get(selected[0])??['Marsh'];
 const view=pose.length?['--view',...pose]:[];
-if(name==='Contact')view.push('--contact');
+if(name==='Cycle')view.push('--cycle');
+else if(name==='Contact')view.push('--contact');
 else if(still)view.push('--still');
 else if(name==='Birch')view.push('--orbit');
 const ffmpeg=resolve(args.find(a=>!a.startsWith('--'))??'.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');

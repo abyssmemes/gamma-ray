@@ -28,13 +28,14 @@ float4 buildingPS(BuildingPixel p):SV_Target{
     float diffuse=saturate(dot(n,sun));
     float shade=focus.w>0?surfaceSun(p.delta,n):1;
     if(viewport.z==8)return float4(shade.xxx,1);
-    float cloud=.62+.38*smoothstep(.13,.65,noise((p.delta.xz+camera.xy)*.00092));
+    float cloud=cloudTransmission(p.delta);
     float3 ambient=float3(.51,.61,.75)*(.62+.38*n.y);
     float access=skyAccess(p.delta);
     float3 window=windowLight(p.delta,n,access,false)*.36;
     if(viewport.z==10)return float4(displayRGB(window),1);
     if(viewport.z<0){p.albedo=.18;p.spec=0;}
     float3 color=p.albedo*(ambient*solar.w*access+window+1.34*sunlight()*diffuse*cloud*shade)*(viewport.z<0?1:1-.18*climate.y);
+    color+=p.albedo*lampDiffuse(p.delta,n,false);
     float distanceM=length(p.delta);
     float3 ray=p.delta/distanceM;
     float3 refl=reflect(ray,n);

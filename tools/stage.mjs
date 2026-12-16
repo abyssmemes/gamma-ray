@@ -99,7 +99,10 @@ for(const name of ['GammaGroups.inl','GammaInstanceDraw.inl'])put(name,readFileS
 // Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
 put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances','GammaAir','GammaParticles'].map(name=>{
   const source=readFileSync('engine/'+name+'.hlsl','utf8');
-  return 'R"gr(\n#line 1 "'+name+'.hlsl"\n'+source+'\n)gr"\n';
+  // Keep each literal below MSVC's limit and avoid concatenating the
+  // entire shader library into a single compiler string token.
+  const text='\n#line 1 "'+name+'.hlsl"\n'+source.replaceAll('\r\n','\n')+'\n';
+  return text.match(/[\s\S]{1,4096}/gu).map(chunk=>'R"gr('+chunk+')gr",\n').join('');
 }).join('')));
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
