@@ -105,7 +105,7 @@ cbuffer Weather : register(b3){
     float4 lampRGB[4];  // linear colour, power
     float4 localShadow; // point-light visibility blend per active lamp
     float4 marsh;       // walk demo, sheet lightning, insect activity, drift time
-    float4 optics;      // focal plane in metres, blur in pixels, sheltered wetness, volumetric clouds
+    float4 optics;      // focal metres, blur pixels (-1 = GPU autofocus), sheltered wetness, clouds
     float4 airMin,airMax,airShape[12],airMedium[12],wetWindow,simulation;
     float4 broadLight,broadEye;
     float4 roomMin[8],roomMax[8];

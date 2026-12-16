@@ -252,7 +252,7 @@ struct Renderer {
     // reflection to FP16 and adding the packed HDR composite.
     // Full-res HDR + composite (12), GTAO (8), TAA (12), motion (4)
     // and four half-res buffers (7), including the previous mist. Include two tiled visibility grids.
-    const UINT hdrExtra=Forest::cacheBytes+Weather::wetBytes+28*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    const UINT hdrExtra=Forest::cacheBytes+Weather::wetBytes+29*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     GpuBudget effects;
     MarshHud hud;
@@ -374,7 +374,7 @@ struct Renderer {
         target=weather.raw;
         if(window&&tour.enabled){
             ps("hudPS",&hud.shader);
-            hud.status.init(device.Get(),460,height);
+            hud.status.init(device.Get(),550,height);
             hud.keys.init(device.Get(),1360,height);
         }
         if(withScene){
@@ -709,6 +709,10 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key==VK_F6){adaptiveEffects=!adaptiveEffects;++historyRevision;}
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::wetMode+1);
+        if(key==VK_F2&&tour.enabled){
+            walkAutoFocus=tour.lampFocus||!walkAutoFocus;
+            tour.lampFocus=false;tour.focusMix=0;
+        }
         if(key=='F'){
             if(tour.enabled)tour.lampFocus=!tour.lampFocus;
             else cam.fly=!cam.fly;
@@ -736,7 +740,7 @@ static void updateCaption(HWND wnd,Renderer& r,double fps){
         autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
     static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
     if(tour.enabled)_snwprintf_s(text,_countof(text),_TRUNCATE,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   Shift/X бег   Ctrl присесть   Tab мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
-        minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
+        minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"фонарь":walkAutoFocus?L"авто (F2)":L"выкл (F2)",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
     wchar_t caption[640];
     _snwprintf_s(caption,_countof(caption),_TRUNCATE,L"%u×%u  |  %.1f FPS  |  max %u  |  F6 %s%u  |  F11  |  %s",r.width,r.height,
         fps,GammaFramePacer::maximum,adaptiveEffects?L"Auto ":L"Fixed ",r.effects.policy.level,text);
@@ -2395,10 +2399,18 @@ static int run(bool probe,bool airTest,bool film){
     if(airTest){inspectAir(r);return 0;}
     if(probe){inspect(r);return 0;}
     if(tour.enabled){
+        walkAutoFocus=true;
         r.render(cam,0);
 #ifdef GAMMA_MARSH_DEMO
         if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
             verifyWalk();verifyPolicy();
+            check(walkAutoFocus&&r.weather.tracking,"autofocus startup");
+            SendMessageW(wnd,WM_KEYDOWN,VK_F2,0);
+            check(!walkAutoFocus&&!tour.lampFocus,"focus off");
+            SendMessageW(wnd,WM_KEYDOWN,'F',0);
+            check(tour.lampFocus,"lamp focus override");
+            SendMessageW(wnd,WM_KEYDOWN,VK_F2,0);
+            check(walkAutoFocus&&!tour.lampFocus,"autofocus restore");
             for(int index=1;index<=3;++index){
                 SendMessageW(wnd,WM_KEYDOWN,VK_F5,0);
                 auto pose=walker.step(cam,tour,{},.01f);

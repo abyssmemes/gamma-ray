@@ -1182,26 +1182,77 @@ float focusDepth(float2 uv){
     if(z>0&&camera.z>0&&dy<0)depth=min(depth,camera.z/-dy);
     return depth;
 }
+// Reciprocal metres, blur radius, candidate and dwell time. Keep the
+// entire focus loop on the GPU, including water and alpha-tested geometry.
+RWStructuredBuffer<float4> nextLens:register(u6);
+StructuredBuffer<float4> liveLens:register(t41);
+groupshared float centreDepth[25];
+[numthreads(5,5,1)]
+void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
+    float2 uv=.5+(float2(cell.xy)-2)*.006*viewport.y/viewport.xy;
+    float d=focusDepth(uv);
+    centreDepth[i]=d;
+    GroupMemoryBarrierWithGroupSync();
+    // Rank ties by lane so exactly one thread owns the median.
+    uint rank=0,support=0;
+    [unroll]for(uint j=0;j<25;j++){
+        float other=centreDepth[j];
+        rank+=other<d||(other==d&&j<i)?1:0;
+        support+=abs(other-d)<.12*d?1:0;
+    }
+    if(rank!=12)return;
+    float4 state=nextLens[0];
+    float dt=clockAir.x;
+    // A few moving twigs cannot keep pulling focus across the frame.
+    float target=d<5.2&&support>=10?rcp(max(.22,d)):0;
+    float tolerance=max(.028,.17*target);
+    if(abs(target-state.z)>tolerance)state.w=0;
+    state.z=target;
+    state.w=min(1,state.w+dt);
+    if(state.w>=(target>0?.06:.095)){
+        float strength=target>0?1-smoothstep(2.4,5.2,d):0;
+        if(target>0){
+            if(state.y<.1)state.x=target;
+            else if(abs(state.x-target)>.012*target)
+                state.x=lerp(state.x,target,1-exp(-18*dt));
+        }
+        // Keep the last plane while opening back out to a wide view.
+        float maxRadius=clamp(13*viewport.y/1440.,5,18);
+        state.y=lerp(state.y,strength*maxRadius,1-exp(-12*dt));
+        if(state.y<.1&&strength==0)state.xy=0;
+    }
+    nextLens[0]=state;
+}
+float2 lensSettings(){
+    if(optics.y>=0)return optics.xy;
+    float2 live=liveLens[0].xy;
+    return float2(rcp(max(.01,live.x)),live.y);
+}
 float signedBlur(float d){
-    float relative=1-optics.x/max(.05,d);
-    return sign(relative)*min(24,max(0,abs(relative)-.045)*optics.y);
+    float2 lens=lensSettings();
+    float relative=1-lens.x/max(.05,d);
+    float tolerance=optics.y<0?.09:.045;
+    return sign(relative)*min(24,max(0,abs(relative)-tolerance)*lens.y);
 }
 // Reuse the mirror after water composition. The half-size RGB taps cover
 // the gaps between aperture samples. Alpha is signed circle of confusion.
 float4 lensPrefilterPS(Sky input):SV_Target{
+    if(lensSettings().y<.01)return 0;
     float2 uv=input.clip.xy*2/viewport.xy;
     return float4(sceneColour.SampleLevel(frameFilter,uv,0).rgb,signedBlur(focusDepth(uv)));
 }
 float4 lensPS(Sky input):SV_Target{
     float2 uv=input.clip.xy/viewport.xy;
     float3 c=sceneColour.Load(int3(int2(input.clip.xy),0)).rgb;
+    if(lensSettings().y<.01)return float4(c,1);
     float coc=signedBlur(focusDepth(uv)),radius=abs(coc);
     [branch]if(radius<.55)return float4(c,1);
     float3 sum=c;
     float weight=1;
-    [unroll]for(int i=0;i<48;++i){
+    const int taps=optics.y<0?18:48;
+    [loop]for(int i=0;i<taps;++i){
         float a=i*2.399963;
-        float distance=sqrt((i+.5)/48.)*radius;
+        float distance=sqrt((i+.5)/taps)*radius;
         float2 tap=uv+float2(cos(a),sin(a))*distance/viewport.xy;
         float4 source=mirrorColour.SampleLevel(frameFilter,tap,0);
         // A nearer, sharp silhouette must not smear onto a distant layer.

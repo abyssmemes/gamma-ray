@@ -38,7 +38,7 @@ struct WeatherProfile {
 };
 static int weatherChoice=0;
 static bool airBurst=false,autoExposure=false,showMist=true,showMirror=true;
-static bool hybridReflection=true;
+static bool hybridReflection=true,walkAutoFocus=false;
 static bool useTAA=true,showPlantMotion=false;
 static UINT historyRevision=0;
 static int contactView=0; // lit, previous filter, visibility, bounced light
@@ -141,7 +141,11 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11SamplerState> filter;
     ComPtr<ID3D11BlendState> blend;
     ComPtr<ID3D11PixelShader> smoothAir,integrate,compose,speck,develop,lensPrefilter,lens;
-    bool focused=false;
+    bool focused=false,tracking=false;
+    ComPtr<ID3D11ComputeShader> focusMeter;
+    ComPtr<ID3D11Buffer> lensState;
+    ComPtr<ID3D11UnorderedAccessView> lensWrite;
+    ComPtr<ID3D11ShaderResourceView> lensStateRead;
     ComPtr<ID3D11VertexShader> cast,render;
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
     ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,mirrorStart,mirrorEnd,volumeEnd,temporalStart,disjoint;
@@ -221,6 +225,7 @@ struct Weather:WeatherProfile {
         particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
         volume.Reset();roof.Reset();roofDepth.Reset();points.Reset();patches.Reset();edit.Reset();
         lensScratch.Reset();lensRead.Reset();reflection.Reset();mirror.Reset();mirrorZ.Reset();mirrorDepth.Reset();lit.Reset();radiance.Reset();
+        lensStateRead.Reset();lensWrite.Reset();lensState.Reset();
         eyeWrite.Reset();eyeRead.Reset();eye.Reset();
         grassRead.Reset();grassWrite.Reset();grass.Reset();
         owner.cancel();auto used=owner.snapshot();if(!used.empty())owner.release(used.live);
@@ -364,6 +369,8 @@ struct Weather:WeatherProfile {
                 data.optics.y=22*tour.focusMix*ease((plane-.15f)/.45f);
             }
         }
+        if(walkAutoFocus&&tour.enabled&&!tour.showcase&&!tour.lampFocus&&tour.focusMix==0)
+            data.optics.y=-1;
         if(!showMist)data.fog.x=data.fog.y=0;
         int q=values[Quality];
         slots=q?4096u<<q:0;
@@ -396,7 +403,7 @@ struct Weather:WeatherProfile {
         // Full-res RGBA16F scene, R11G11B10F composite. Half-res fog,
         // reflection (coverage in alpha) and reflected depth.
         const GammaMemory::Amount bytes{0,width*height*(8+4)+(width/2)*(height/2)*(8+8+4)+
-            512*512*4+capacity*32+grassBytes+wetBytes+rippleBytes+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)};
+            512*512*4+capacity*32+grassBytes+wetBytes+rippleBytes+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)+sizeof(Row)};
         check(owner.ensure(bytes),"weather budget");
         auto colour=[&](DXGI_FORMAT fmt,UINT w,UINT h,ID3D11RenderTargetView** rt,ID3D11ShaderResourceView** srv){
             d.Width=w;d.Height=h;d.Format=fmt;
@@ -448,6 +455,10 @@ struct Weather:WeatherProfile {
         dx(dev->CreateBuffer(&b,&initial,&eye));
         dx(dev->CreateUnorderedAccessView(eye.Get(),&u,&eyeWrite));
         dx(dev->CreateShaderResourceView(eye.Get(),&s,&eyeRead));
+        b.ByteWidth=b.StructureByteStride=sizeof(Row);
+        dx(dev->CreateBuffer(&b,nullptr,&lensState));
+        dx(dev->CreateUnorderedAccessView(lensState.Get(),&u,&lensWrite));
+        dx(dev->CreateShaderResourceView(lensState.Get(),&s,&lensStateRead));
         b.ByteWidth=sizeof(Patch)*maxTiles;b.StructureByteStride=sizeof(Patch);b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         dx(dev->CreateBuffer(&b,nullptr,&tiles));s.Buffer.NumElements=maxTiles;
         dx(dev->CreateShaderResourceView(tiles.Get(),&s,&patches));
@@ -479,6 +490,8 @@ struct Weather:WeatherProfile {
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ringVS));
         code=compile("moveAir","cs_5_0");
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&advance));
+        code=compile("autofocusCS","cs_5_0");
+        dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&focusMeter));
         code=compile("adaptCS","cs_5_0");
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&adapt));
         code=compile("wetCS","cs_5_0");
@@ -867,6 +880,25 @@ struct Weather:WeatherProfile {
             }
         }
     }
+    void trackSubject(ID3D11DeviceContext* ctx,ID3D11Buffer* view){
+        if(!tracking||data.clock.y>0){
+            const UINT zero[4]{};
+            ctx->ClearUnorderedAccessViewUint(lensWrite.Get(),zero);
+        }
+        ctx->CSSetConstantBuffers(0,1,&view);
+        ctx->CSSetConstantBuffers(3,1,constants.GetAddressOf());
+        ctx->CSSetShaderResources(2,1,depth.GetAddressOf());
+        ctx->CSSetUnorderedAccessViews(6,1,lensWrite.GetAddressOf(),nullptr);
+        ctx->CSSetShader(focusMeter.Get(),nullptr,0);
+        ctx->Dispatch(1,1,1);
+        ID3D11UnorderedAccessView* empty=nullptr;
+        ID3D11ShaderResourceView* clear=nullptr;
+        ctx->CSSetUnorderedAccessViews(6,1,&empty,nullptr);
+        ctx->CSSetShaderResources(2,1,&clear);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        ctx->PSSetShaderResources(41,1,lensStateRead.GetAddressOf());
+        ctx->VSSetShaderResources(41,1,lensStateRead.GetAddressOf());
+    }
     void focusScene(ID3D11DeviceContext* ctx){
         if(cacheMirror)ensureScratch(ctx);
         if(!lensScratch)mirrorValid=false;
@@ -1044,7 +1076,10 @@ struct Weather:WeatherProfile {
         if(temporalActive)resolveTemporal(ctx);
         ctx->PSSetShaderResources(24,1,none);
         if(measure)ctx->End(timing[3].Get());
-        focused=show&&data.optics.y>.01f&&!showPlantMotion;
+        focused=show&&(data.optics.y>.01f||data.optics.y<0)&&!showPlantMotion;
+        bool automatic=focused&&data.optics.y<0;
+        if(automatic)trackSubject(ctx,view);
+        tracking=automatic;
         if(focused)focusScene(ctx);
         if(slots&&show&&!isolateAir){
             ID3D11ShaderResourceView* inputs[]={points.Get(),roof.Get()};
@@ -1056,6 +1091,10 @@ struct Weather:WeatherProfile {
             ctx->OMSetBlendState(nullptr,nullptr,UINT_MAX);
             ctx->VSSetShaderResources(13,2,none);
             ctx->PSSetShaderResources(12,1,none);
+        }
+        if(tracking){
+            ctx->PSSetShaderResources(41,1,none);
+            ctx->VSSetShaderResources(41,1,none);
         }
         ctx->PSSetShaderResources(2,1,none);
         ctx->PSSetShaderResources(14,1,none);

@@ -1,3 +1,70 @@
+// Read back the lens only on this diagnostic route. Compare matching
+// clock samples without airborne particles crossing the measurement area.
+static void inspectAutofocus(Renderer& r){
+    auto& w=r.weather;auto ctx=r.context.Get();
+    w.effectLevel=2;w.isolateAir=true;w.temporalRequested=false;
+    tour=MarshTour{};tour.enabled=true;tour.hour=11.f;
+    D3D11_BUFFER_DESC d{};
+    d.ByteWidth=sizeof(Weather::Row);d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> copy;
+    dx(r.device->CreateBuffer(&d,nullptr,&copy));
+    auto read=[&](){
+        ctx->CopyResource(copy.Get(),w.lensState.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        dx(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&map));
+        Weather::Row state;memcpy(&state,map.pData,sizeof state);ctx->Unmap(copy.Get(),0);
+        return state;
+    };
+    auto pose=[](float u,float v,float yaw,float pitch){
+        Camera eye;eye.x+=u*std::cos(.14)+v*std::sin(.14);eye.z+=v*std::cos(.14)-u*std::sin(.14);
+        eye.y=1.78f;eye.yaw=.14f+yaw;eye.pitch=pitch;return eye;
+    };
+    FILE* log=nullptr;
+    check(!fopen_s(&log,"autofocus.csv","wb"),"focus report");
+    fprintf(log,"view,metres,radius,subjectContrast,backgroundContrast,released\n");
+    float time=10;
+    for(int shot=0;shot<2;shot++){
+        const char* name=shot?"birch":"rail";
+        Camera eye=shot?pose(3.15f,.23f,.022f,.015f):pose(-2.026f,-.22f,0,-.42f);
+        r.update(eye,true);
+        walkAutoFocus=true;
+        for(int i=0;i<32;i++)r.render(eye,time+=1.f/60);
+        check(w.tracking,"autofocus disabled");
+        auto lens=read();
+        const std::string path="autofocus-"+std::string(name);
+        r.snapshot((path+".bmp").c_str());
+        auto result=r.pixels(true),z=r.pixels();
+        walkAutoFocus=false;
+        r.render(eye,time);
+        check(!w.focused,"autofocus did not switch off");
+        auto sharp=r.pixels(true);
+        r.snapshot((path+"-off.bmp").c_str());
+        double sharpEdges[2]{},autoEdges[2]{};
+        for(UINT y=10;y<r.height-10;y++)for(UINT x=10;x<r.width-10;x++){
+            UINT k=y*r.width+x;
+            auto distance=[&](UINT id){float v;memcpy(&v,&z[id],4);return .15f/std::max(v,1e-7f);};
+            bool subject=std::abs(distance(k)*lens.x-1)<.07f&&std::abs(distance(k+2)*lens.x-1)<.07f;
+            if(!subject&&(distance(k)*lens.x<2||distance(k+2)*lens.x<2))continue;
+            auto edge=[&](const std::vector<UINT>& image){
+                return std::abs(int((image[k]>>8)&255)-int((image[k+2]>>8)&255));
+            };
+            sharpEdges[subject]+=edge(sharp);autoEdges[subject]+=edge(result);
+        }
+        walkAutoFocus=true;
+        for(int i=0;i<16;++i)r.render(eye,time+=1.f/60);
+        auto vista=pose(0,0,0,.04f);
+        r.update(vista,true);
+        for(int i=0;i<3;++i)r.render(vista,time+=1.f/60);
+        check(read().y>8,"focus dropped on a momentary interruption");
+        for(int i=3;i<36;++i)r.render(vista,time+=1.f/60);
+        auto released=read();
+        fprintf(log,"%s,%.4f,%.4f,%.4f,%.4f,%.4f\n",name,1/std::max(.001f,lens.x),lens.y,
+            autoEdges[1]/std::max(1.,sharpEdges[1]),autoEdges[0]/std::max(1.,sharpEdges[0]),released.y);
+        fflush(log);
+    }
+    check(!fclose(log),"focus report flush");
+}
+
 // Move through a frozen scene so wind and airborne particles do not mask
 // sampling errors. Compare the cached mirror to a fresh render of each pose.
 static void inspectMarshMotion(Renderer& r){
@@ -468,6 +535,7 @@ static void inspectMarshStability(Renderer& r){
 // Fixed-time DX11 comparison. Submit the whole sequence before reading
 // timestamps. No Present, frame cap, encoding or per-frame readback.
 static void inspectMarshPerformance(Renderer& r){
+    if(GetEnvironmentVariableW(L"GAMMA_AUTOFOCUS",nullptr,0)){inspectAutofocus(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_MOTION_CHECK",nullptr,0)){inspectMarshMotion(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_DUSK",nullptr,0)){inspectSunset(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_TREE_MOTION",nullptr,0)){inspectTreeMotion(r);return;}

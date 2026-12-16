@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -57,6 +57,34 @@ try {
             if($result.denied -or $result.height -ne $size -or $result.limiterFps -gt 144){throw 'Benchmark configuration'}
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
+        }
+    }
+    if($FocusCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_AUTOFOCUS']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(120000)){$proc.Kill();throw 'Focus check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Focus check failed with code $($proc.ExitCode)"
+        }
+        Move-Item -LiteralPath "$out/autofocus.csv" -Destination "$build/autofocus.csv" -Force
+        $report=Import-Csv "$build/autofocus.csv"
+        $report | Format-Table
+        foreach($name in 'rail','birch'){
+            $row=$report | Where-Object view -eq $name
+            $expected=if($name -eq 'rail'){1.04}else{2.38}
+            if(!$row -or [Math]::Abs([double]$row.metres-$expected) -gt .16 -or
+               [double]$row.radius -lt 9 -or [double]$row.subjectContrast -lt .86 -or
+               [double]$row.backgroundContrast -gt .62 -or [double]$row.released -gt .1){
+                throw "Autofocus regression in $name"
+            }
+            foreach($suffix in '.bmp','-off.bmp'){
+                $file="autofocus-$name$suffix"
+                Move-Item -LiteralPath "$out/$file" -Destination "$build/$file" -Force
+            }
         }
     }
     if($MotionCheck){

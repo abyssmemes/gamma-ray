@@ -216,7 +216,7 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     }
     // A particle has its own depth. Spread its footprint with the lens
     // and conserve the integrated opacity of small points of light.
-    if(optics.y>0&&(kind==3||kind==4||kind==6)){
+    if(optics.y!=0&&(kind==3||kind==4||kind==6)){
         float radius=abs(signedBlur(z))*z*(2*upAxis.w/viewport.y);
         float2 size=float2(width,height);
         float2 enlarged=sqrt(size*size+radius*radius);

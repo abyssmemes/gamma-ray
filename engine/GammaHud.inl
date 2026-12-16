@@ -97,7 +97,7 @@ struct MarshHud {
     double fps=0,cpu=-1;
     int lastChoice=-1,lastMinute=-1,lastClock=-1;
     bool lastFront=false,lastSun=false,lastShafts=false,lastRain=false;
-    int lastSunset=0;
+    int lastSunset=0,lastFocus=-1;
     static UINT64 ticks(){
         FILETIME creation,exit,kernel,user;
         if(!GetProcessTimes(GetCurrentProcess(),&creation,&exit,&kernel,&user))return 0;
@@ -144,7 +144,9 @@ struct MarshHud {
             keys.upload(ctx);
             lastChoice=tour.choice;lastFront=tour.fastFront;lastClock=tour.clock;
         }
-        if(refresh||changed||minute!=lastMinute){
+        int focusMode=tour.lampFocus?2:walkAutoFocus?1:0;
+        if(refresh||changed||minute!=lastMinute||lastFocus!=focusMode){
+            lastFocus=focusMode;
             wchar_t text[48];
             status.begin();
             status.label(L"FPS  ",muted);
@@ -156,7 +158,10 @@ struct MarshHud {
             status.divider();swprintf_s(text,L"%02d:%02d",minute/60,minute%60);
             status.label(text,paper,54);
             status.label(tour.fastFront?L"Фронт":MarshTour::names[tour.choice],mint);
-            status.used+=status.px(15);status.upload(ctx);
+            status.divider();
+            if(tour.lampFocus)status.key(L"F",L"Фонарь",true);
+            else status.key(L"F2",L"Автофокус",walkAutoFocus);
+            status.upload(ctx);
             lastMinute=minute;
         }
     }
