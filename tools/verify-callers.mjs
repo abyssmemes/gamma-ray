@@ -64,6 +64,23 @@ export function callers(allocations,stacks,cycles,symbolText,extraSize=0){
   return {cycles,extraSize,sites:seen.size,resolved:symbols.size,groups};
 }
 
+export function checkSupplyDescriptors(report){
+  // In the Yanov fixture the descriptor is private to spawn_supplies.
+  // A frame in another spawn path is not evidence of the same lifetime.
+  for(const group of report.groups){
+    if(group.bytes&&group.bytes===report.extraSize){
+      for(const frame of group.frames.slice(0,3))
+        if(frame.module.toLowerCase()==='xrgame.dll')assert(frame.name,'Missing game symbol for selected size');
+    }
+    const names=group.frames.map(frame=>frame.name??'');
+    if(names[0]==='CSE_Abstract::set_name_replace'||names[0]?.endsWith('::server_object'))
+      assert(names.length>=3,'Incomplete inventory caller chain');
+    if(!names.includes('CLevel::spawn_item')||!names.includes('CInventoryOwner::spawn_supplies'))continue;
+    assert(!names.some(name=>name==='CSE_Abstract::set_name_replace'||name.endsWith('::server_object')),
+      'Retained temporary inventory descriptor or name in world '+group.world+' ('+group.total+' bytes)');
+  }
+}
+
 export function checkIndices(report){
   // An allocation can be attributed to a folded vector implementation. Use
   // all available frames, including those from the most recent world.
@@ -84,10 +101,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const report=callers(read('owners.csv'),read('callers.csv'),Number(cycles),
     options.includes('--symbols')?read('callers.tsv'):undefined,extraSize);
   writeFileSync(join(root,'gamma-callers.json'),JSON.stringify(report,null,2)+'\n');
-  if(process.argv.includes('--indices')){
-    assert(options.includes('--symbols'),'Index audit requires symbol resolution');
-    assert(report.resolved>0,'No stack symbols available');
-    checkIndices(report);
+  if(options.includes('--indices')||options.includes('--supplies')){
+    assert(options.includes('--symbols'),'Lifetime audit requires symbol resolution');
+    assert(report.groups.length===0||report.resolved>0,'No stack symbols available');
+    if(options.includes('--indices'))checkIndices(report);
+    if(options.includes('--supplies'))checkSupplyDescriptors(report);
   }
   console.log(JSON.stringify({groups:report.groups.length,sites:report.sites,resolved:report.resolved}));
 }

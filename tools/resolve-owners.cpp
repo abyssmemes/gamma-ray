@@ -22,6 +22,10 @@ int main(int argc,char** argv){
     if(!SymInitialize(process,".",FALSE))return 3;
     std::string line;
     std::getline(csv,line);
+    // No surviving selected sizes is a valid result. Only accept this
+    // specific empty table, which verify-callers cross-checks with owners.
+    const bool emptyStacks=line=="group,module,offset,frame,world,bytes,blocks"&&
+        csv.peek()==std::char_traits<char>::eof()&&csv.eof()&&!csv.bad();
     std::map<std::string,DWORD64> images;
     std::set<std::pair<std::string,unsigned>> seen;
     unsigned matches=0;
@@ -60,5 +64,5 @@ int main(int argc,char** argv){
     SymCleanup(process);
     report.close();
     std::printf("%u of %zu call sites resolved\n",matches,seen.size());
-    return matches&&report?0:5;
+    return (matches||emptyStacks)&&report&&!csv.bad()?0:5;
 }

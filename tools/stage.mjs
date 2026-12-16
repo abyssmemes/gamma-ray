@@ -200,6 +200,11 @@ patch('../xrGame/ai_space.cpp',[
     '\n    if(!reload&&m_level_graph){\n        m_cover_manager->releaseLevelIndex();\n'+
     '        m_moving_objects->releaseLevelIndex();\n    }']
 ]);
+// With return_item=true the caller owns the temporary server descriptor.
+// This branch never sends a spawn packet or transfers it to a registry.
+patch('../xrGame/InventoryOwner.cpp',[
+  [/bolt->m_can_save\s*=\s*false;/,s=>s+'\n        F_entity_Destroy(abstract);']
+]);
 patch('../xrGame/alife_update_manager.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
   [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
