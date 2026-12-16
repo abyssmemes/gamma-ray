@@ -15,6 +15,7 @@ param(
     [switch]$LowScratch,
     [ValidateRange(1,30)][int]$NavCycles,
     [switch]$TrimHeap,
+    [switch]$HeapOwners,
     [ValidateSet('0','1','2','3','4','5','6','7','8','auto')][string]$NavWorkers='0',
     [switch]$CourierCheck,
     [switch]$WorldSave,
@@ -46,6 +47,7 @@ if($LowScratch){
     $NavCheck=$true
 }
 if($TrimHeap -and !$NavCycles){throw '-TrimHeap requires -NavCycles'}
+if($HeapOwners -and ($NavCycles -lt 2 -or $TrimHeap)){throw 'Use -HeapOwners with -NavCycles 2 or more without -TrimHeap'}
 if($NavCycles){
     if($ResumeJourney -or $ThreadProbe -or $PrepareOnly){throw 'Run -NavCycles separately from other checks'}
     $NavCheck=$true
@@ -201,6 +203,7 @@ if($LowScratch){$arguments+=' -gamma_low_scratch'}
 if($PSBoundParameters.ContainsKey('NavWorkers') -or $NavCycles){$arguments+=" -gamma_workers $($NavWorkers.ToLowerInvariant())"}
 if($NavCycles){$arguments+=" -gamma_cycles $NavCycles"}
 if($TrimHeap){$arguments+=' -gamma_trim_heap'}
+if($HeapOwners){$arguments+=' -gamma_owners'}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
 if($GateSave){$arguments+=' -gamma_gate_save'}
@@ -401,6 +404,13 @@ if($Smoke){
             $heapMode=if($TrimHeap){'--trim'}else{'--heap'}
             node "$PSScriptRoot/verify-pool.mjs" $log.FullName $NavCycles "$work/gamma-pool.json" $heapMode
             if($LASTEXITCODE){throw 'World worker lifetime verification failed'}
+            if($HeapOwners){
+                $owners=Get-Item -LiteralPath "$work/gamma-owners.csv"
+                if($owners.LastWriteTimeUtc -lt $started -or !$owners.Length -or
+                   (Select-String -Path $log.FullName -SimpleMatch '! Gamma heap:')){throw 'Incomplete memory ownership report'}
+                node "$PSScriptRoot/verify-owners.mjs" $owners.FullName $NavCycles "$work/gamma-owners.json"
+                if($LASTEXITCODE){throw 'Invalid memory ownership report'}
+            }
         }
         if($ResumeJourney){
             $status=Select-String -Path $log.FullName -Pattern 'Gamma nav: resumed revision (\d+) initial (\d+) end (\d+) repeated 0$'

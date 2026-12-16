@@ -7,3 +7,4 @@ struct GammaHeapTotals {
     unsigned long long allocated=0,freed=0,resized=0,failed=0;
 };
 XRCORE_API GammaHeapTotals GammaReadHeap();
+XRCORE_API bool GammaHeapBoundary(unsigned closed,unsigned total);

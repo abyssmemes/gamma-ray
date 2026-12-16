@@ -105,6 +105,8 @@ struct World {
                 (end.QuadPart-begin.QuadPart)*1000000LL/hz.QuadPart);
         }
         sample("menu",closed);
+        if(strstr(Core.Params,"-gamma_owners")&&!GammaHeapBoundary(closed,cycles()))
+            Msg("! Gamma heap: incomplete owner table at world %u",closed);
         if(closed<cycles())Console->Execute("start server(all/single/alife/new) client(localhost)");
         else Engine.Event.Defer("KERNEL:quit");
     }

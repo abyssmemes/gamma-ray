@@ -141,6 +141,8 @@ patch('../xrGame/alife_update_manager.cpp',[
 // updates from both navigation workers and the legacy queues atomic.
 put('../xrCore/GammaHeap.inl',readFileSync('engine/GammaHeap.inl'));
 put('../xrCore/GammaHeap.h',readFileSync('engine/GammaHeap.h'));
+put('../xrCore/GammaCensus.h',readFileSync('engine/GammaCensus.h'));
+put('../xrCore/GammaCensus.inl',readFileSync('engine/GammaCensus.inl'));
 patch('../xrCore/xrMemory.cpp',[
   [/stat_counter\s*=\s*0;/,s=>s+'\n    if(strstr(Core.Params,"-gamma_cycles ")&&strstr(Core.Params,"-gamma_smoke")){extern void GammaEnableHeap();GammaEnableHeap();}']
 ]);
@@ -152,9 +154,9 @@ const countCalls=[
 patch('../xrCore/xrMemory_subst_msvc.cpp',[
   ...countCalls,
   [/#include "xrMemory_pure.h"/,s=>s+'\n#include "GammaHeap.inl"'],
-  [/return malloc\(size\);/,()=> 'return GammaHeap::allocate(size);'],
+  [/return malloc\(size\);/,()=> 'return GammaHeap::allocate(size,_ReturnAddress());'],
   [/\bfree\(P\);/,()=> 'GammaHeap::drop(P);'],
-  [/return realloc\(P, size\);/,()=> 'return GammaHeap::resize(P, size);']
+  [/return realloc\(P, size\);/,()=> 'return GammaHeap::resize(P, size,_ReturnAddress());']
 ]);
 patch('Stats.cpp',[
   [/float\s*\(Memory.stat_calls\)/,()=> 'float(u32(InterlockedExchange(reinterpret_cast<volatile LONG*>(&Memory.stat_calls),0)))'],
