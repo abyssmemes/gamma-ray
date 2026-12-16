@@ -84,6 +84,7 @@ cbuffer Weather : register(b3){
     float4 cycle;       // daylight, twilight, active lamps, diffuse bounce gain
     float4 lampPos[4];  // world centre and range
     float4 lampRGB[4];  // linear colour, power
+    float4 localShadow; // point-light visibility blend per active lamp
     float4 marsh;       // walk demo, sheet lightning, insect activity, drift time
 };
 #define sun daylight.xyz
@@ -157,20 +158,44 @@ float3 probeBounce(float3 delta,float3 n){
         w.z*probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.z),0).rgb);
 }
 float3 sunlight(){return solar.rgb*daylight.w*(1-.66*climate.z);}
-float3 lampFlux(int index,float3 v,out float3 direction){
+// Match DX11 cube face orientation and reversed depth. The bulb and its
+// small wire housing sit inside the near plane.
+static const float lampNear=.14;
+float4 shadowClip(float3 d);
+TextureCubeArray<float> lampDepth:register(t23);
+SamplerComparisonState lampFilter:register(s3);
+float lampVisibility(int i,float3 toPoint,bool soft){
+    float weight=localShadow[i];
+    float major=max(abs(toPoint.x),max(abs(toPoint.y),abs(toPoint.z)));
+    [branch]if(weight<=0||major<=lampNear||major>=lampPos[i].w)return 1;
+    float depth=lampNear/max(lampNear,major*.989-.006);
+    float3 axis=toPoint/major;
+    float visible;
+    if(soft){
+        float3 x=normalize(cross(axis,abs(axis.y)<.95?float3(0,1,0):float3(0,0,1)))*.0055;
+        float3 y=cross(normalize(axis),x);
+        visible=.25*(lampDepth.SampleCmpLevelZero(lampFilter,float4(axis+x,i),depth)+
+            lampDepth.SampleCmpLevelZero(lampFilter,float4(axis-x,i),depth)+
+            lampDepth.SampleCmpLevelZero(lampFilter,float4(axis+y,i),depth)+
+            lampDepth.SampleCmpLevelZero(lampFilter,float4(axis-y,i),depth));
+    }else visible=lampDepth.SampleCmpLevelZero(lampFilter,float4(axis,i),depth);
+    return lerp(1,visible,weight);
+}
+float3 lampFlux(int index,float3 v,out float3 direction,bool soft){
     float r2=dot(v,v);
     direction=v*rsqrt(max(.00001,r2));
     float edge=saturate(1-r2/(lampPos[index].w*lampPos[index].w));
-    return lampRGB[index].rgb*(lampRGB[index].w*edge*edge/(.16+r2));
+    [branch]if(edge<=0)return 0;
+    return lampRGB[index].rgb*(lampRGB[index].w*edge*edge/(.16+r2))*lampVisibility(index,-v,soft);
 }
 float3 lampAt(int index,float3 delta,out float3 direction){
-    return lampFlux(index,lampPos[index].xyz-camera.xzy-delta,direction);
+    return lampFlux(index,lampPos[index].xyz-camera.xzy-delta,direction,false);
 }
 float3 lampDiffuseFrom(float3 origin,float3 delta,float3 n,bool thin){
     float3 result=0;
     [loop]for(int i=0;i<int(cycle.z);i++){
         float3 l;
-        float3 flux=lampFlux(i,lampPos[i].xyz-origin-delta,l);
+        float3 flux=lampFlux(i,lampPos[i].xyz-origin-delta,l,false);
         float nl=dot(n,l);
         result+=flux*(saturate(nl)+(thin?.36*saturate(-nl):0));
     }

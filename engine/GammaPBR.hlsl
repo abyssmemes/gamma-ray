@@ -44,6 +44,12 @@ float3 mappedNormal(float3 normal,float3 delta,float2 uv,float2 xy){
 float3 fresnelSchlick(float3 f0,float cosTheta){
     return f0+(1-f0)*pow(1-saturate(cosTheta),5);
 }
+// When several microfacet directions fall inside one pixel, broaden a
+// cosine-power highlight and lower its peak by its change in solid angle.
+float filteredHighlight(float cosine,float power,float variance){
+    float filtered=power/(1+power*variance);
+    return pow(saturate(cosine),filtered)*((filtered+1)/(power+1));
+}
 float4 mappedPS(SurfacePixel p):SV_Target{
     if(viewport.w>0)clip(camera.z+p.delta.y-.025);
     float2 uv=float2(p.uv.x,1-p.uv.y);
@@ -172,7 +178,9 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     // GGX normal distribution and height-correlated Smith visibility.
     // A cloud-softened sun subtends a wider solid angle than a point source.
     // Broaden its specular lobe without increasing total specular energy.
-    float a2=min(1,rough*rough*rough*rough+.053*climate.z*climate.z);
+    float3 nx=ddx(n),ny=ddy(n);
+    float variance=climate.w>=2?min(.055,.12*(dot(nx,nx)+dot(ny,ny))):0;
+    float a2=min(1,rough*rough*rough*rough+.053*climate.z*climate.z+variance);
     float den=nh*nh*(a2-1)+1;
     float distribution=a2/max(1e-10,3.14159265*den*den);
     float visibility=.5/max(.00001,nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2));
@@ -207,13 +215,16 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     // Gate it by actual film coverage so porous bark stays matte.
     float3 gap=skyWindow.xyz-camera.xzy-p.delta;
     float gapReflection=saturate(dot(reflected,gap)*rsqrt(.16+dot(gap,gap)));
-    indirect+=window*film*specVisibility*(.16+.58*(1-nv))*pow(gapReflection,lerp(38,8,rough));
+    indirect+=window*film*specVisibility*(.16+.58*(1-nv))*filteredHighlight(gapReflection,lerp(38,8,rough),variance);
     // A thin wet coat picks up the broad sky opening even on dark timber.
     float sheen=pow(1-saturate(dot(geometric,v)),3);
     float2 wetUV=(p.delta.xz+camera.xy)*float2(1,2.2);
-    float pool=smoothstep(.54,.78,.38*noise(wetUV*4)+.32*noise(wetUV*32)+.30*noise(wetUV*116));
+    float footprint=max(length(ddx(wetUV)),length(ddy(wetUV)));
+    float3 resolved=1-smoothstep(.38,1.1,footprint*float3(4,32,116));
+    float3 filmNoise=float3(noise(wetUV*4),noise(wetUV*32),noise(wetUV*116));
+    float pool=smoothstep(.54,.78,.5+dot((filmNoise-.5)*resolved,float3(.38,.32,.30)));
     float relief=saturate(length(packed.rg-.5)*19);
-    float reflection=pow(saturate(dot(reflected,normalize(float3(-.24,.49,.84)))),34);
+    float reflection=filteredHighlight(dot(reflected,normalize(float3(-.24,.49,.84))),34,variance);
     indirect+=skyScale.rgb*film*film*float3(.93,.87,.98)*(.005+.995*pool)*(.52+.48*visibleSun*cloud)*
         (.013*sheen+2.72*reflection*relief)*saturate(n.y)*specVisibility;
     // Weathered metal reflects a broad sky lobe in shadow.
@@ -222,8 +233,8 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     if(clay)direct=albedo*(1.3*nl*sunlight()*shade*cloud);
     [loop]for(int k=0;k<int(cycle.z);k++){
         float3 pointDir;
-        float3 flux=lampAt(k,p.delta,pointDir);
-        float gloss=pow(saturate(dot(reflected,pointDir)),lerp(100,5,rough));
+        float3 flux=lampFlux(k,lampPos[k].xyz-camera.xzy-p.delta,pointDir,true);
+        float gloss=filteredHighlight(dot(reflected,pointDir),lerp(100,5,rough),variance);
         direct+=flux*saturate(dot(n,pointDir))*(albedo*(1-metal)+
             (clay?0:gloss*skyF*(1+film*4)*specVisibility));
     }

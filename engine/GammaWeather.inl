@@ -42,7 +42,7 @@ struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
-        Row skyScale,cycle,lampPos[4],lampRGB[4],marsh;} data{};
+        Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh;} data{};
     bool dayDemo=false,lanternDemo=false;
     float hour=0;
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
@@ -81,7 +81,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11PixelShader> integrate,compose,speck,develop;
     ComPtr<ID3D11VertexShader> cast,render;
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
-    ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,disjoint;
+    ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,disjoint;
     ~Weather(){
         hits={};rippleField.Reset();rippleTarget.Reset();
         particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
@@ -168,6 +168,7 @@ struct Weather:WeatherProfile {
                 sky*(1.10f-.10f*day-.20f*dusk),moon?1.f:0.f};
         }
         static_assert(Count-LampX==4*8,"lamp table");
+        std::fill_n(data.localShadow,4,0.f);
         int active=0;
         for(int j=0;j<4;++j){
             const int base=8*j;
@@ -309,6 +310,8 @@ struct Weather:WeatherProfile {
             query.Query=D3D11_QUERY_TIMESTAMP;
             for(auto& item:timing)dx(dev->CreateQuery(&query,&item));
             dx(dev->CreateQuery(&query,&grassEnd));
+            dx(dev->CreateQuery(&query,&lampStart));
+            dx(dev->CreateQuery(&query,&lampEnd));
             dx(dev->CreateQuery(&query,&movementEnd));
             dx(dev->CreateQuery(&query,&rippleEnd));
         }

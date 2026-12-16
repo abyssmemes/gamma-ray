@@ -204,6 +204,7 @@ struct Stream {
 #include "GammaMarsh.inl"
 #include "GammaWeather.inl"
 #include "GammaProbes.inl"
+#include "GammaLampShadows.inl"
 struct Renderer {
     static constexpr UINT width=1440,height=810;
     static constexpr UINT indices=cells*cells*6;
@@ -213,10 +214,11 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+Weather::rippleBytes+16*sizeof(Weather::Row);
+    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+Weather::rippleBytes+17*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
+    LampShadows lamps{budget};
     GammaMemory::Owner owner{budget,1};
     GammaMemory::Owner forestOwner{budget,2};
     StaticScene scene{budget};
@@ -424,6 +426,9 @@ struct Renderer {
         if(forestReady){
             forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists,scene,view,weather,indices);
         }
+        if(weather.measure)context->End(weather.lampStart.Get());
+        lamps.update(device.Get(),context.Get(),weather,scene,stream,heights.Get(),view,indices);
+        if(weather.measure)context->End(weather.lampEnd.Get());
         probes.update(context.Get(),view,constants.Get(),*forest,weather,!swap);
         weather.reflectScene(context.Get(),scene,view,constants.Get());
         weather.viewport(context.Get(),width,height);
@@ -512,8 +517,9 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
             else weatherChoice=int(key-'0');
         }
         if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
-        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;}
+        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;LampShadows::enabled=true;}
         if(key=='B')airBurst=true;
+        if(key=='L')LampShadows::enabled=!LampShadows::enabled;
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::probeMode+1);
         if(key=='F'&&!tour.enabled)cam.fly=!cam.fly;
@@ -812,6 +818,7 @@ static std::string inspectProbes(Renderer& r){
     const auto a=p.h.first,s=p.h.size;
     eye.x=center(a.x,s.x);eye.y=float(center(a.y,s.y));eye.z=center(a.z,s.z);
     w.data.climate.w=3;w.data.cycle={0,0,1,1};
+    std::fill_n(w.data.localShadow,4,0.f);
     w.data.solar={};w.data.sunDir={0,.6f,.8f,0};
     w.data.lampPos[0]={float(eye.x)+1,eye.y+2,float(eye.z)+2,13};
     w.data.lampRGB[0]={1,.5f,.2f,2};
@@ -1178,6 +1185,75 @@ static void inspectRipples(Renderer& r){
     check(first>.06f&&first<.15f&&later>first+.13f&&later<.34f,"world-space ripple propagation");
     check(radius(61.9f,1)==0,"expired ripple");
 }
+// Standalone diagnostic only. Freeze camera, wind and weather across A/B
+// captures, then verify cache reuse and invalidation with a second lamp.
+static void inspectLampShadows(Renderer& r,float t){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    auto read=[&](ID3D11Query* q,void* out,UINT bytes){
+        HRESULT hr;
+        do{hr=ctx->GetData(q,out,bytes,0);if(hr==S_FALSE)Sleep(1);}while(hr==S_FALSE);
+        dx(hr);
+    };
+    auto frame=[&](bool enabled,bool rebuild,double& shadowMs){
+        LampShadows::enabled=enabled;
+        if(rebuild)r.lamps.cache[0]={};
+        r.render(cam,t,false);
+        ctx->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+        read(w.disjoint.Get(),&clock,sizeof clock);
+        UINT64 first,last,begin,end;
+        read(w.timing[0].Get(),&first,sizeof first);
+        read(w.timing[5].Get(),&last,sizeof last);
+        read(w.lampStart.Get(),&begin,sizeof begin);
+        read(w.lampEnd.Get(),&end,sizeof end);
+        const bool valid=!clock.Disjoint&&clock.Frequency;
+        shadowMs=valid?1000.*(end-begin)/clock.Frequency:-1.;
+        return valid?1000.*(last-first)/clock.Frequency:-1.;
+    };
+    double cost=0;
+    frame(false,false,cost);
+    r.snapshot("walk-unshadowed.bmp",false);
+    const auto bright=r.pixels(true);
+    const UINT before=r.lamps.builds;
+    frame(true,true,cost);
+    check(r.lamps.builds==before+1&&w.data.localShadow[0]==1,"lamp depth cube");
+    r.snapshot("walk-shadowed.bmp",false);
+    const auto dark=r.pixels(true);
+    UINT affected=0;
+    auto sum=[](UINT rgb){return (rgb&255)+((rgb>>8)&255)+((rgb>>16)&255);};
+    for(size_t i=0;i<bright.size();++i)if(sum(bright[i])>sum(dark[i])+12)++affected;
+    check(affected>250,"no local shadows");
+    double with[5],without[5],cached=0;
+    for(int j=0;j<5;j++){
+        without[j]=frame(false,false,cached);
+        with[j]=frame(true,false,cached);
+    }
+    check(r.lamps.builds==before+1&&dark==r.pixels(true),"unstable cached shadows");
+    const auto original=w.values[Weather::LampPower];
+    w.values[Weather::LampPower]=original/2;
+    Camera turn=cam;turn.yaw+=1.3f;
+    r.render(turn,t);
+    check(r.lamps.builds==before+1,"turn or brightness invalidated cube");
+    w.values[Weather::LampPower]=original;
+    const int second=Weather::Lamp2X;
+    std::array<int,8> previous{};
+    std::copy_n(&w.values[second],8,previous.begin());
+    std::copy_n(&w.values[Weather::LampX],8,&w.values[second]);
+    w.values[second]+=18;
+    r.render(cam,t);
+    check(r.lamps.builds==before+2&&w.data.localShadow[1]==1,"second lamp cache");
+    w.values[second]+=2;
+    r.render(cam,t);
+    check(r.lamps.builds==before+3,"moving lamp invalidation");
+    std::copy_n(previous.begin(),8,&w.values[second]);
+    std::sort(with,with+5);std::sort(without,without+5);
+    FILE* report=nullptr;
+    check(!fopen_s(&report,"local-light.json","wb"),"lamp report");
+    fprintf(report,"{\"cubeBuildMs\":%.4f,\"cachedFrameMs\":%.4f,\"unshadowedFrameMs\":%.4f,"
+        "\"darkenedPixels\":%u,\"videoBytes\":%llu}\n",cost,with[2],without[2],affected,LampShadows::cost.video);
+    check(!fclose(report),"lamp report flush");
+}
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
     float t=0;
@@ -1232,6 +1308,7 @@ static void inspectMarsh(Renderer& r){
     r.render(cam,t);
     check(drying==w.data.climate.y,"wetness advanced twice");
     check(w.data.marsh.y==0&&w.data.cycle.z==1&&w.data.skyScale.w>0,"night");
+    inspectLampShadows(r,t);
     auto step=[&](double u,double v){
         const double x=cam.x,z=cam.z;
         cam.x=-74+u*std::cos(.14)+v*std::sin(.14);
@@ -1316,7 +1393,7 @@ static int run(bool probe,bool airTest,bool film){
             else if(ext&&!_wcsicmp(ext,L".grw")&&r.weather.path.empty())r.weather.path=args[i];
             else check(false,"expected optional GRH, GRM and GRW files");
         }
-        r.weather.measure=airTest;
+        r.weather.measure=airTest||(tour.enabled&&probe&&!film);
         if(objects)r.probes.open(objects);
         r.init(wnd,objects!=nullptr);
         if(terrain)r.stream.source.open(terrain,r.owner);
@@ -1371,8 +1448,8 @@ static int run(bool probe,bool airTest,bool film){
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   B ветер   R сброс   Esc выход",
-                minutes/60,minutes%60,MarshTour::names[tour.choice]);
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   L тени %s   B ветер   R сброс   Esc выход",
+                minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл");
             SetWindowTextW(wnd,text);title=now;
         }
     }

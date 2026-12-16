@@ -3,7 +3,7 @@ Texture2D<float4> sceneColour:register(t11);
 Texture2D<float4> integrated:register(t12);
 Texture2D<float4> mirrorColour:register(t13);
 float4 roofVS(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{
-    return float4(lightSpace(landVS(v,i).delta),1);
+    return shadowClip(landVS(v,i).delta);
 }
 float exposureAt(float3 d){
     if(focus.w==0)return 1;

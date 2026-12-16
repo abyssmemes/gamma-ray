@@ -21,7 +21,7 @@ BuildingPixel buildingVS(Building v){
     return o;
 }
 float4 buildingShadowVS(Building v):SV_Position{
-    return float4(lightSpace(v.position-camera.xzy),1);
+    return shadowClip(v.position-camera.xzy);
 }
 float4 buildingPS(BuildingPixel p):SV_Target{
     float3 n=normalize(p.normal);

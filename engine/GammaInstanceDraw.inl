@@ -123,10 +123,16 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
 struct ShadowVolume {
     Vec origin,direction;
     float radius,start,end;
+    bool local=false;
     bool intersects(const Instance& a)const{
         Vec delta=a.center+origin*(-1.f);
         const float z=delta.dot(direction),r=std::sqrt(a.radius.dot(a.radius));
         if(z+r<start||z-r>end)return false;
+        if(local){
+            float edge=z+1.415f*r;
+            return delta.dot(delta)<=(end+r)*(end+r)&&
+                std::abs(delta.x)<=edge&&std::abs(delta.y)<=edge&&std::abs(delta.z)<=edge;
+        }
         return delta.dot(delta)-z*z<=(radius+r)*(radius+r);
     }
 };
@@ -164,7 +170,9 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
             draw(c->index.count[0],0);
         }else for(UINT j=0;j<c->runCount;++j){
             const auto& r=c->runs[j];
-            const bool alpha=(textures.all[r.material].d.flags&64)!=0;
+            const auto flags=textures.all[r.material].d.flags;
+            if(volume&&volume->local&&(flags&192))continue; // no frozen leaves or cutouts
+            const bool alpha=(flags&64)!=0;
             if(light)ctx->PSSetShader(alpha?gpu.mask.Get():nullptr,nullptr,0);
             if(last!=r.material)textures.bind(ctx,last=r.material);
             if(indirect)ctx->DrawInstancedIndirect(gpu.commands.Get(),(span.arg+j)*16);

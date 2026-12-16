@@ -86,7 +86,7 @@ float4 sampleGrass(float2 p){
 float3 swayingPosition(Building v,PlacementInput t,out float2 tilt){
     float3 world=rotatePlacement(v.position,t)+t.originScale.xyz;
     tilt=0;
-    if((response.x>0||response.y>0)&&climate.w>0){
+    if((response.x>0||response.y>0)&&climate.w>0&&clockAir.z<3){
         bool woody=response.y>0;
         float h=max(0,world.y-t.originScale.y);
         float start=woody?2.3:0;
@@ -147,7 +147,7 @@ ShadowPoint instanceShadowVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
     float2 tilt;
     float3 d=swayingPosition(v,t,tilt);
     ShadowPoint o;
-    o.pos=float4(lightSpace(d),1);o.uv=float2(uv.x,1-uv.y);
+    o.pos=shadowClip(d);o.uv=float2(uv.x,1-uv.y);
     return o;
 }
 void cutoutShadowPS(ShadowPoint p){

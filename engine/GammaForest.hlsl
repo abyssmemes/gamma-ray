@@ -135,6 +135,19 @@ float3 lightSpace(float3 d){
     }
     return sunProjection(d,clockAir.z==2);
 }
+float4 shadowClip(float3 d){
+    if(clockAir.z<3)return float4(lightSpace(d),1);
+    uint slice=uint(clockAir.z)-3,face=slice%6;
+    float3 p=d-(lampPos[slice/6].xyz-camera.xzy);
+    float3 q;
+    if(face==0)q=float3(-p.z,p.y,p.x);
+    else if(face==1)q=float3(p.z,p.y,-p.x);
+    else if(face==2)q=float3(p.x,-p.z,p.y);
+    else if(face==3)q=float3(p.x,p.z,-p.y);
+    else if(face==4)q=p;
+    else q=float3(-p.x,p.y,-p.z);
+    return float4(q.xy,lampNear,q.z);
+}
 float nearShadowWeight(float3 d){
     return climate.w<2?0:1-smoothstep(8,11.9,length(d));
 }
