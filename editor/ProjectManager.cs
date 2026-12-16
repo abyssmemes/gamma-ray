@@ -382,6 +382,17 @@ sealed class ProjectManager : StudioWindow {
             writer.Write(new byte[20+12*(8+2+1)]);
         }
         Check(GammaProject.DescribeScene(materials).Contains("материалов 1"),"GRM2 rectangular mip chain");
+        foreach(int flags in new[]{33|256|512,33|128|1024,33|1024,33|128|256|1024,33|2048}){
+            using(var writer=new BinaryWriter(File.OpenWrite(materials))){
+                writer.BaseStream.Position=8+36+96+4+8;writer.Write(flags);
+            }
+            bool accepted=true;
+            try{GammaProject.DescribeScene(materials);}catch(InvalidDataException){accepted=false;}
+            Check(accepted==(flags==(33|256|512)||flags==(33|128|1024)),"Vegetation material flags");
+        }
+        using(var writer=new BinaryWriter(File.OpenWrite(materials))){
+            writer.BaseStream.Position=8+36+96+4+8;writer.Write(33);
+        }
         using(var f=File.OpenWrite(materials))f.SetLength(f.Length-1);
         try{GammaProject.DescribeScene(materials);throw new Exception("Accepted truncated texture");}
         catch(InvalidDataException){}
@@ -423,6 +434,15 @@ sealed class ProjectManager : StudioWindow {
             if(File.Exists(Path.Combine(root,@".build\axr\OutputDirectory\Binaries\Release\AdvancedXRay.exe"))){
                 Check(Inspector.Preview(root,a).Arguments=="-gamma_horizon_bare \""+a.TerrainPath+"\" \""+a.ScenePath+"\"","Custom start");
                 Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon","Default start");
+                using(var old=new BinaryWriter(File.Create(b.Weather))){
+                    old.Write(0x31575247);
+                    foreach(int value in Atmosphere.Preset(4).Take(48))old.Write(value);
+                }
+                var migrated=Atmosphere.LoadProfile(b.Weather);
+                Check(migrated[48]==-764&&migrated[51]==165&&migrated[55]==100,"GRW1 import");
+                migrated[47]=0;
+                Atmosphere.WriteProfile(b.Weather,migrated);
+                Check(Atmosphere.LoadProfile(b.Weather).SequenceEqual(migrated),"Independent sky light");
                 for(int i=0;i<5;i++){
                     var values=Atmosphere.Preset(i);
                     Atmosphere.WriteProfile(b.Weather,values);
@@ -430,7 +450,7 @@ sealed class ProjectManager : StudioWindow {
                 }
                 Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon \""+b.Weather+"\"","Weather preview");
                 using(var form=new Atmosphere(b.Weather)){
-                    for(int i=0;i<6;i++)form.ShowPage(i);
+                    for(int i=0;i<7;i++)form.ShowPage(i);
                     Snapshot(form,Path.Combine(output,"weather.png"));
                 }
                 File.Copy(b.Weather,Path.Combine(output,"weather.grw"),true);

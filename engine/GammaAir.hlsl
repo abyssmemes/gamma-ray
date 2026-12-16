@@ -2,7 +2,6 @@
 Texture2D<float4> sceneColour:register(t11);
 Texture2D<float4> integrated:register(t12);
 Texture2D<float4> mirrorColour:register(t13);
-SamplerState frameFilter:register(s2);
 float4 roofVS(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{
     return float4(lightSpace(landVS(v,i).delta),1);
 }
@@ -165,7 +164,15 @@ float3 reflectedWater(float3 ray,float dist){
     if(climate.w>=3){
         float4 p=project(origin);
         float2 uv=p.xy/p.w*float2(.5,-.5)+.5;
-        float4 scene=mirrorColour.SampleLevel(frameFilter,uv+wave*float2(.54,-.85),0);
+        float2 sampleUV=uv+wave*float2(.54,-.85);
+        // Rough, wind-ruffled reflections spread horizontally. Filter
+        // premultiplied colour and coverage together across the bank.
+        float2 tap=float2(2.6,1.1)*water.w/viewport.xy;
+        float4 scene=mirrorColour.SampleLevel(frameFilter,sampleUV,0)*.36;
+        [unroll]for(int i=0;i<4;++i){
+            float2 signUV=float2((i&1)?1:-1,(i&2)?1:-1);
+            scene+=mirrorColour.SampleLevel(frameFilter,sampleUV+signUV*tap,0)*.16;
+        }
         colour=colour*(1-scene.a)+scene.rgb*.83;
     }
     float travel=dist*.038;
@@ -190,7 +197,7 @@ float3 reflectedWater(float3 ray,float dist){
     float rings=dot(ringWave(xz*.62),float2(.21,.13))*water.w;
     glint+=rings*(1-smoothstep(7,20,dist));
     float sunVis=focus.w>0?surfaceSun(origin,float3(0,1,0)):1;
-    return lerp(float3(.009,.016,.008),colour,.44+.40*f)+glint*.31*(.7+.3*sunVis)+
+    return lerp(float3(.013,.022,.012),colour,.52+.40*f)+glint*.22*(.7+.3*sunVis)+
         sunlight()*pow(saturate(dot(r,sun)),190)*.49*sunVis*(1-.82*climate.z);
 }
 // Opposite depth samples cancel the slope of a flat surface. Reject distant

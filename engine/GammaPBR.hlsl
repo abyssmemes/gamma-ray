@@ -104,6 +104,11 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float visibleSun=focus.w>0?surfaceSun(p.delta,geometric):1;
     if(mode==8)return float4(visibleSun.xxx,1);
     albedo*=1-(.26*moisture+(thinSurface?.27*film:0))*(1-metal);
+    bool clay=mode<0&&!cutout;
+    if(clay){
+        albedo=.18;rough=1;metal=0;film=0;glow=0;occlusion=1;
+        n=dot(geometric,eyeRay)>0?-geometric:geometric;
+    }
 
     float dist=length(p.delta);
     float3 v=-p.delta/dist,l=normalize(sun);
@@ -111,6 +116,10 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     bool tree=response.y>0;
     float access=skyAccess(p.delta,tree?geometric.xz:float2(0,0));
     if(mode==9)return float4(saturate(shaftLight).xxx,1);
+    float3 side=thinSurface?n:normalize(geometric*.52+n*.48);
+    float3 window=windowLight(p.delta,side,access,thinSurface)*(thinSurface?.32:tree?1.08:.36);
+    if(tree&&!thinSurface)window*=lerp(.48,1,smoothstep(.04,1.05,p.rest.y));
+    if(mode==10)return float4(displayRGB(window),1);
     if(thinSurface){
         v=-normalize(eyeRay);
         float sunlit=visibleSun;
@@ -153,7 +162,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
             }
         }
         irradiance+=beamTint.rgb*shaftLight*(.24+.83*abs(dot(n,beamAxis.xyz)));
-        float3 thin=irradiance*albedo+reflectedLight+glow;
+        float3 thin=(irradiance+window)*albedo+reflectedLight+glow;
         if(forwardAxis.w>0)thin=displayRGB(thin);
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
         return float4(thin,1);
@@ -181,19 +190,11 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float skyWrap=saturate(.28+.72*dot(n,opening));
     float3 fill=solar.w*band.rgb*water.x*(.34*skyWrap*skyWrap);
     if(tree){
-        // Diffuse skylight from the gap above the local shaft. Limit it
-        // to the neighbourhood of the opening, including its shaded bank.
-        float3 toGap=beam.xyz-(p.delta+camera.xzy);
-        float gap2=max(.01,dot(toGap,toGap));
-        float reach=max(.1,beamAxis.w*3);
-        float local=saturate(beamTint.w)*(1-smoothstep(.05,1,gap2/(reach*reach)));
-        float3 side=normalize(geometric*.52+n*.48);
-        float diffuseGap=saturate(dot(side,toGap*rsqrt(gap2)));
         float ground=lerp(.48,1,smoothstep(.04,1.05,p.rest.y));
-        ambient*=ground*lerp(1,.29,local);
-        fill=ground*(fill*1.65+solar.w*beamTint.rgb*local*sqrt(access)*
-            (.81*diffuseGap*diffuseGap+.16*diffuseGap)*(.67+.33*saturate(n.y+.5)));
+        ambient*=ground*(.26+.45*access);
+        fill*=ground*1.65;
     }
+    fill+=window;
     float3 reflected=reflect(-v,n);
     float3 env=lerp(float3(.007,.009,.006),skyRadiance(reflected,0),smoothstep(-.22,.06,reflected.y));
     // One sky reflection lobe. Limit grazing Fresnel on rough surfaces and
@@ -204,6 +205,11 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float specVisibility=facing*horizon*horizon;
     float3 diffuseSky=(ambient+fill)*albedo*(1-metal);
     float3 indirect=lerp(env,ambient*.45,rough)*skyF*(1-.55*rough)*specVisibility;
+    // The same opening lights wet upturned ridges and the boards below.
+    // Gate it by actual film coverage so porous bark stays matte.
+    float3 gap=skyWindow.xyz-camera.xzy-p.delta;
+    float gapReflection=saturate(dot(reflected,gap)*rsqrt(.16+dot(gap,gap)));
+    indirect+=window*film*specVisibility*(.16+.58*(1-nv))*pow(gapReflection,lerp(38,8,rough));
     // A thin wet coat picks up the broad sky opening even on dark timber.
     float sheen=pow(1-saturate(dot(geometric,v)),3);
     float2 wetUV=(p.delta.xz+camera.xy)*float2(1,2.2);
@@ -217,7 +223,8 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     // Weathered metal reflects a broad sky lobe in shadow.
     indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
     // Broad diffuse light is less sensitive to a narrow hole in the canopy.
-    float3 color=direct+occlusion*(diffuseSky*sqrt(access)+indirect*access)+glow;
+    if(clay)direct=albedo*(1.3*nl*sunlight()*shade*cloud+shaftLight*beamTint.rgb*.33);
+    float3 color=direct+occlusion*(diffuseSky*sqrt(access)+(clay?0:indirect*access))+glow;
     if(forwardAxis.w>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
     return float4(color,1);

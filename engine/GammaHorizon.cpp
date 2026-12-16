@@ -54,6 +54,7 @@ struct Camera {
     double x=-74,z=-780;
     float y=0,yaw=.14f,pitch=-.115f,lens=.66f;
     bool fly=false,debug=false,forest=true;
+    static constexpr unsigned clayMode=11;
     unsigned materialMode=0;
     void move(float dt){
         auto down=[](int k){return (GetAsyncKeyState(k)&0x8000)?1.f:0.f;};
@@ -210,7 +211,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+48;
+    static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+5*sizeof(Weather::Row);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     GammaMemory::Owner owner{budget,1};
@@ -402,7 +403,7 @@ struct Renderer {
     void renderView(const Camera& cam,View view,bool cull){
         vegetation(cam.forest);
         view.viewport[0]=float(width);view.viewport[1]=float(height);
-        view.viewport[2]=float(cam.materialMode);
+        view.viewport[2]=cam.materialMode==Camera::clayMode?-1.f:float(cam.materialMode);
         view.culling=cull?1.f:0.f;view.foliage=forestReady?1.f:0.f;
         prepare(cam,view,cull);
         scene.streamTextures(device.Get(),context.Get(),view,!swap,lists);
@@ -437,7 +438,7 @@ struct Renderer {
             context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
             forest->draw(context.Get());
         }
-        weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&!cam.materialMode);
+        weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0);
         if(swap)dx(swap->Present(1,0));
     }
 
@@ -501,7 +502,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key>='0'&&key<='5')weatherChoice=int(key-'0');
         if(key=='B')airBurst=true;
         if(key=='H')autoExposure=!autoExposure;
-        if(key=='M')cam.materialMode=(cam.materialMode+1)%10;
+        if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::clayMode+1);
         if(key=='F')cam.fly=!cam.fly;
     }
     static POINT drag{};
@@ -862,6 +863,36 @@ static void inspectAir(Renderer& r){
             w.output(ctx,r.skyVS.Get());
             r.snapshot("horizon-minus2ev.bmp",false);
             w.data.grade.x=exposure;w.bind(ctx);
+            // Same clock, geometry, weather and particle state for all variants.
+            Camera test=cam;
+            test.materialMode=Camera::clayMode;
+            r.render(test,t+.033f);
+            r.snapshot("horizon-clay.bmp",false);
+            test.materialMode=10;
+            r.render(test,t+.033f);
+            r.snapshot("horizon-sky-fill.bmp",false);
+            const auto sky=r.pixels(true);
+            const int beam=w.values[Weather::BeamPower],fill=w.values[Weather::SkyPower];
+            w.values[Weather::BeamPower]=0;
+            r.render(test,t+.033f);
+            if(r.pixels(true)!=sky){
+                r.snapshot("horizon-sky-recheck.bmp",false);
+                // Indirect instance compaction can reorder equal-depth
+                // fragments. Compare again with the stable placement list.
+                w.values[Weather::BeamPower]=beam;
+                r.render(test,t+.033f,false);
+                const auto reference=r.pixels(true);
+                w.values[Weather::BeamPower]=0;
+                r.render(test,t+.033f,false);
+                check(r.pixels(true)==reference,"sky fill coupled to shaft");
+            }
+            r.render(cam,t+.033f);
+            r.snapshot("horizon-no-beam.bmp",false);
+            w.values[Weather::BeamPower]=beam;
+            w.values[Weather::SkyPower]=0;
+            r.render(cam,t+.033f);
+            r.snapshot("horizon-no-fill.bmp",false);
+            w.values[Weather::SkyPower]=fill;
             json+=",\"followingGpuMs\":[";
             for(int sample=0;sample<5;++sample){
                 r.render(cam,t+.033f+(sample+1)/60.f);
@@ -1028,7 +1059,7 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
-            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Beam"};
+            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Beam",L"Sky fill",L"Clay"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
             swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,

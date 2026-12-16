@@ -37,6 +37,13 @@ const materials={
   pane:[.027,.044,.049],amber:[.84,.45,.104],lamp:[1,.16,.021],cloth:[.15,.082,.058]
 };
 materials.silverBark=[1,.98,.96];
+// Floating leaves have a rough, absorbent surface. Keep the glossy wet
+// response of the boards and shoreline materials separate.
+const pads=['moss','olive','pad','pad','bronze'].map(name=>{
+  const id='floating_'+name;
+  materials[id]=materials[name].map(c=>c*.75);
+  return id;
+});
 materials.lichen=[.32,.39,.235];materials.flake=[.21,.32,.29];
 for(const type of ['silverBark','bark','birch','timber','slab']){
   const n=256,base=Buffer.alloc(n*n*3),detail=Buffer.alloc(n*n*3);
@@ -82,6 +89,7 @@ write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(['catkin','twig','soil'].includes(name))text+='\ngr_porous 1';
   if(name==='catkin')text+='\nmap_Kd catkin.png\ngr_wind 1';
   if(name==='typha')text+='\ngr_wind 1';
+  if(pads.includes(name))text+='\nmap_Kd reed.png\ngr_porous 1';
   if(name==='birchScan')text+='\nmap_Kd birchScan.png\nnorm birchScan-n.png\nmap_AO birchScan-ao.png\ngr_porous 1';
   if(['birchScan','silverBark','twig','autumn'].includes(name))text+='\ngr_canopy 1';
   if(name==='autumn'||name==='litter')text+='\nmap_Kd autumn.png\nnorm autumn-n.png\ngr_cutout 1';
@@ -298,7 +306,7 @@ mesh('pads',()=>{
   for(let i=0;i<198;i++){
     const a=tau*rand(),r=rand(),x=r*cos(a),z=r*sin(a)*.63;
     const y=.01+.028*rand(),o=[x,y,z],size=range(.006,.029),base=tau*rand();
-    const mat=choose(['moss','olive','pad','pad','bronze']);
+    const mat=choose(pads);
     const at=t=>add(o,[size*cos(t),.001+.002*sin(t),size*sin(t)]);
     for(let k=0;k<7;k++)tri(mat,o,at(base+k*.83),at(base+(k+1)*.83),undefined,[0,1,0]);
   }
@@ -750,7 +758,7 @@ packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);
 write('basin.r16',Buffer.alloc(33*33*2));
 pack(join(src,'basin.r16'),join(dir,'terrain','basin.grh'),.01,-.7);
 const schema=readFileSync(new URL('../engine/GammaWeather.inc',import.meta.url),'utf8').trim().split(/\r?\n/);
-const profile=Buffer.alloc(4+schema.length*4);profile.write('GRW1');
+const profile=Buffer.alloc(4+schema.length*4);profile.write('GRW2');
 schema.forEach((line,i)=>profile.writeInt32LE(Number(line.slice(0,-1).split(',').at(-1)),4+i*4));
 writeFileSync(join(dir,'environment.grw'),profile);
 writeFileSync(join(dir,'project.gamma.json'),JSON.stringify({version:1,id:'p_'+randomUUID().replaceAll('-',''),

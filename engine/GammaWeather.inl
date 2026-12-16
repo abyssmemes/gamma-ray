@@ -16,12 +16,23 @@ struct WeatherProfile {
     bool read(const wchar_t* path){
         FILE* f=nullptr;
         if(_wfopen_s(&f,path,L"rb"))return false;
-        int data[Count+1]{};
-        bool ok=fread(data,sizeof data,1,f)==1&&data[0]==0x31575247&&fgetc(f)==EOF;
+        int header=0,data[Count]{};
+        bool ok=fread(&header,sizeof header,1,f)==1&&(header==0x31575247||header==0x32575247);
+        const int count=header==0x31575247?SkyX:Count;
+        ok=ok&&fread(data,sizeof(int),count,f)==size_t(count)&&fgetc(f)==EOF&&!ferror(f);
         fclose(f);
-        for(int i=0;i<Count;++i)if(data[i+1]<schema[i][0]||data[i+1]>schema[i][1])ok=false;
-        if(ok)std::copy_n(data+1,Count,values);
-        return ok;
+        if(!ok)return false;
+        for(int i=0;i<count;++i)if(data[i]<schema[i][0]||data[i]>schema[i][1])return false;
+        if(count==SkyX){
+            // GRW1 used the shaft origin for both lights. Seed independent
+            // controls on import, preserving the authored placement.
+            std::copy_n(data+BeamX,3,data+SkyX);
+            data[SkyRadius]=data[BeamLength]*3;
+            data[SkyRed]=88;data[SkyGreen]=100;data[SkyBlue]=84;
+            data[SkyPower]=std::min(100,data[BeamPower]);
+        }
+        std::copy_n(data,Count,values);
+        return true;
     }
 };
 static int weatherChoice=0;
@@ -29,7 +40,7 @@ static bool airBurst=false,autoExposure=false;
 struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,axis,beamTint;
-        Row crowns[8],grassGrid,grassBody,grassTravel;} data{};
+        Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;} data{};
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
     bool contactDemo=false;
     float grassTime=-1;
@@ -80,7 +91,7 @@ struct Weather:WeatherProfile {
         if(!changed)return;
         if(!weatherChoice&&!path.empty()){
             if(!read(path.c_str())){
-                check(chosen>=0,"Invalid GRW1 environment");return;
+                check(chosen>=0,"Invalid GRW environment");return;
             }
             stamp=modified;
         }else preset(std::max(0,weatherChoice-1));
@@ -105,6 +116,8 @@ struct Weather:WeatherProfile {
         data.beam={values[BeamX]*.1f,values[BeamY]*.1f,values[BeamZ]*.1f,f(BeamWidth)};
         data.axis={std::sin(yaw)*std::cos(tilt),-std::sin(tilt),std::cos(yaw)*std::cos(tilt),values[BeamLength]*.1f};
         data.beamTint={.88f,1.f,.84f,f(BeamPower)};
+        data.skyWindow={values[SkyX]*.1f,values[SkyY]*.1f,values[SkyZ]*.1f,values[SkyRadius]*.1f};
+        data.skyTint={f(SkyRed),f(SkyGreen),f(SkyBlue),f(SkyPower)};
         data.wind={std::sin(w)*f(Speed)*10,std::cos(w)*f(Speed)*10,f(Gusts),f(Turbulence)};
         data.rates={f(Rain),f(Drizzle),f(Leaves),f(Dust)};
         data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};
@@ -318,6 +331,7 @@ struct Weather:WeatherProfile {
             data.clock.z=0;
         }
         bind(ctx);
+        ctx->PSSetSamplers(2,1,filter.GetAddressOf());
         ctx->PSSetShaderResources(14,1,roof.GetAddressOf());
         if(measure)ctx->End(timing[1].Get());
     }
@@ -328,7 +342,7 @@ struct Weather:WeatherProfile {
         const float transparent[4]{};
         ctx->ClearRenderTargetView(reflection.Get(),transparent);
         ctx->ClearDepthStencilView(mirrorDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
-        if(v.alt<=0||v.alt>32||v.debug||v.viewport[2]||scene.regions.empty())return;
+        if(v.alt<=0||v.alt>32||v.debug||v.viewport[2]>0||scene.regions.empty())return;
         // Reuse the conservative caster list. Mirror vertices around y=0 in VS
         // so the original sun shadow coordinates remain valid.
         v.viewport[3]=1;

@@ -78,9 +78,12 @@ cbuffer Weather : register(b3){
     float4 grassGrid; // previous centre (integer cell XZ), reset, enabled
     float4 grassBody; // feet XYZ, influence radius (zero in free flight)
     float4 grassTravel; // XZ distance travelled since the previous step
+    float4 skyWindow;   // artist-placed opening, world XYZ and fade radius
+    float4 skyTint;     // diffuse sky colour and power, independent of the shaft
 };
 #define sun daylight.xyz
 Texture2D<float> shelter:register(t14);
+SamplerState frameFilter:register(s2);
 // Approximate diffuse sky access from a footprint of the overhead depth map.
 // Ignore the local receiver, and fade before the snapped 64 m map boundary.
 float skyAccess(float3 delta,float2 side){
@@ -89,21 +92,41 @@ float skyAccess(float3 delta,float2 side){
     if(climate.w<2||edge>=cover.w-2)return 1;
     float2 uv=p.xz*float2(.5,-.5)/cover.w+.5;
     float blocked=0,total=0;
-    [unroll]for(int i=0;i<12;i++){
-        float angle=2.39996*i,rad=.16+.115*i;
+    // Eight bilinear footprints cover 32 depth tests per fragment.
+    [unroll]for(int i=0;i<8;i++){
+        float angle=2.39996*i,rad=.16+.18*i;
         float2 dir=float2(cos(angle),sin(angle));
         float2 offset=dir*rad;
-        float h=shelter.Load(int3(int2((uv+offset*(.5/cover.w))*512),0));
-        float rise=(h-.5)*512-p.y;
+        float2 sampleUV=uv+offset*(.5/cover.w);
+        // Filter visibility, not world-space heights. Mixing an empty
+        // texel with a rooftop before the test creates false occluders.
+        float4 rise=(shelter.GatherRed(frameFilter,sampleUV)-.5)*512-p.y;
+        float4 mask=smoothstep(.12+rad*.55,.5+rad*1.4,rise);
+        float2 f=frac(sampleUV*512-.5);
+        float occluded=lerp(lerp(mask.w,mask.z,f.x),lerp(mask.x,mask.y,f.x),f.y);
         // A vertical surface gathers most of its sky light from the
         // outward hemisphere. Do not count its own trunk as a roof.
         float weight=max(.08,1+1.65*dot(float2(dir.x,-dir.y),side));
-        blocked+=weight*smoothstep(.12+rad*.55,.5+rad*1.4,rise);
+        blocked+=weight*occluded;
         total+=weight;
     }
     return 1-.69*(blocked/total)*(1-smoothstep(21,29,edge));
 }
 float skyAccess(float3 delta){return skyAccess(delta,float2(0,0));}
+// Approximate a broad opening in the canopy, not a point light. The existing
+// overhead samples provide coarse occlusion. This term adds no shadow pass.
+float3 windowLight(float3 delta,float3 n,float access,bool twoSided){
+    float3 d=skyWindow.xyz-(camera.xzy+delta);
+    float r2=dot(d,d),radius2=skyWindow.w*skyWindow.w;
+    if(skyTint.w<=0||r2>=radius2)return 0;
+    float cosine=dot(n,d)*rsqrt(r2+.16);
+    float wrap=saturate(.09+.91*cosine);
+    float facing=wrap*wrap*(.55+.45*wrap);
+    if(twoSided)facing+=.38*saturate(-cosine);
+    float visibility=smoothstep(.27,.98,access);
+    float fade=1-smoothstep(.04,1,r2/radius2);
+    return skyTint.rgb*(solar.w*skyTint.w*fade*visibility*facing);
+}
 // Legacy weather swatches and procedural palettes were authored for SDR.
 // Convert at the input only. Material texture views already decode sRGB.
 float3 linearRGB(float3 x){
@@ -219,8 +242,13 @@ float4 landPS(Pixel p):SV_Target{
     }
     float local=localIrradiance(p.delta);
     if(viewport.z==9)return float4(saturate(local).xxx,1);
+    float access=skyAccess(p.delta);
+    float3 window=windowLight(p.delta,n,access,false)*.33;
+    if(viewport.z==10)return float4(displayRGB(window),1);
+    if(viewport.z<0)albedo=.46136;
     float wet=climate.y*(.4+.6*rough);
-    float3 color=linearRGB(albedo)*(1-.25*wet)*(skyAccess(p.delta)*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow)+
+    if(viewport.z<0)wet=0;
+    float3 color=linearRGB(albedo)*(1-.25*wet)*(window+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow)+
         1.35*sunlight()*lit*cloudShade*shadow);
     color+=linearRGB(albedo)*local*beamTint.rgb*.44*saturate(dot(n,-beamAxis.xyz));
     float3 reflected=reflect(dir,n);

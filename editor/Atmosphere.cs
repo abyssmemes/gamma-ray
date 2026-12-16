@@ -19,24 +19,26 @@ sealed class Atmosphere : StudioWindow {
         "Пыльца","Импульс воздуха","Намокание","Качество",
         "Просвет · красный","Просвет · зелёный","Просвет · синий","Азимут просвета",
         "Сила просвета","Затемнение облаков","Низкая дымка","Рябь",
-        "Начало X","Высота Y","Начало Z","Азимут луча","Наклон вниз","Радиус","Длина","Яркость"
+        "Начало X","Высота Y","Начало Z","Азимут луча","Наклон вниз","Радиус","Длина","Яркость",
+        "Центр X","Высота Y","Центр Z","Радиус влияния","Небо · красный","Небо · зелёный","Небо · синий","Сила подсветки"
     };
     static readonly string[] quality={"Без частиц","Экономное","Среднее","Высокое"};
-    static readonly string[] headings={"Солнце и небо","Цвет и туман","Ветер","Частицы","Горизонт","Луч"};
+    static readonly string[] headings={"Солнце","Цвет и туман","Ветер","Частицы","Горизонт","Луч","Свет неба"};
     static readonly string[] tips={
         "Азимут 0° направляет солнце вдоль +Z. Цвет задают три независимых множителя.",
         "Высота слоя задаётся в мировых метрах. Чем больше спад, тем выше поднимается туман.",
         "Порывы идут волной по траве, кронам и туману. Завихрения отклоняют стебли и частицы.",
         "Качество 0–3 задаёт до 0, 8192, 16 384 или 32 768 частиц и точность расчёта тумана.",
         "Просвет у горизонта регулируется отдельно от солнца. Дымка сгущается вблизи высоты слоя.",
-        "Координаты заданы в мировых метрах. Наклон 90° направляет луч вниз. Яркость 0 отключает луч."
+        "Координаты заданы в мировых метрах. Наклон 90° направляет луч вниз. Яркость 0 отключает луч.",
+        "Поставьте центр над просветом в кронах. Подсветка плавно ослабевает до границы радиуса и работает при выключенном луче."
     };
     static int[][] ReadFields(){
         using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("GammaWeather.inc"))
         using(var reader=new StreamReader(s)){
             var fields=reader.ReadToEnd().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)
                 .Select(line=>line.Trim().TrimEnd(')').Split(',').Skip(1).Select(int.Parse).ToArray()).ToArray();
-            if(fields.Length!=48||fields.Any(row=>row.Length!=7))throw new InvalidDataException("Ошибка схемы погоды.");
+            if(fields.Length!=56||fields.Any(row=>row.Length!=7))throw new InvalidDataException("Ошибка схемы погоды.");
             return fields;
         }
     }
@@ -49,10 +51,19 @@ sealed class Atmosphere : StudioWindow {
         if(!File.Exists(file))return Preset(0);
         using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))
         using(var r=new BinaryReader(stream)){
-            if(stream.Length!=4+4*spec.Length||r.ReadInt32()!=0x31575247)
+            int magic=stream.Length>=4?r.ReadInt32():0;
+            int count=magic==0x31575247?48:magic==0x32575247?spec.Length:0;
+            if(count==0||stream.Length!=4+4*count)
                 throw new InvalidDataException("Повреждён файл environment.grw.");
-            var values=Enumerable.Range(0,spec.Length).Select(i=>r.ReadInt32()).ToArray();
-            Validate(values);return values;
+            var values=Preset(0);
+            for(int i=0;i<count;i++)values[i]=r.ReadInt32();
+            Validate(values);
+            if(count==48){
+                Array.Copy(values,40,values,48,3);
+                values[51]=values[46]*3;
+                values[52]=88;values[53]=100;values[54]=84;values[55]=Math.Min(100,values[47]);
+            }
+            return values;
         }
     }
     internal static void WriteProfile(string file,int[] values){
@@ -60,7 +71,7 @@ sealed class Atmosphere : StudioWindow {
         string temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
             using(var writer=new BinaryWriter(File.Open(temp,FileMode.CreateNew,FileAccess.Write))){
-                writer.Write(0x31575247);
+                writer.Write(0x32575247);
                 foreach(var v in values)writer.Write(v);
             }
             if(File.Exists(file))File.Replace(temp,file,null);
@@ -78,10 +89,10 @@ sealed class Atmosphere : StudioWindow {
     bool changing,dirty;
     int page;
     void RefreshTint(){
-        var i=page==0?4:page==4?32:16;
+        var i=page==0?4:page==4?32:page==6?52:16;
         tint.BackColor=Color.FromArgb(Math.Min(255,values[i]*2),Math.Min(255,values[i+1]*2),Math.Min(255,values[i+2]*2));
-        tint.Top=page==0?337:181;
-        tint.Visible=page==0||page==2||page==4;
+        tint.Top=page==0||page==6?337:181;
+        tint.Visible=page==0||page==2||page==4||page==6;
     }
     void Change(int r,int raw){
         if(changing)return;
@@ -92,7 +103,7 @@ sealed class Atmosphere : StudioWindow {
         changing=false;dirty=true;RefreshTint();
         status.Text="Есть изменения. Сохраните их, чтобы обновить Horizon.";
     }
-    static decimal Divisor(int i){return i==8||i==45?100:i==21||(i>=40&&i<=42)||i==46?10:1;}
+    static decimal Divisor(int i){return i==8||i==45?100:i==21||(i>=40&&i<=42)||i==46||(i>=48&&i<=51)?10:1;}
     internal void ShowPage(int n){
         page=n;changing=true;
         for(int j=0;j<tabs.Length;j++){
@@ -108,7 +119,8 @@ sealed class Atmosphere : StudioWindow {
             num.Increment=1/Divisor(i);
             num.Minimum=spec[i][0]/Divisor(i);num.Maximum=spec[i][1]/Divisor(i);
             num.Value=values[i]/Divisor(i);
-            units[r].Text=i==31?quality[values[i]]:i==8?"EV":i==0||i==1||i==20||i==35||i==43||i==44?"°":i==14||i==15||(i>=40&&i<=46)?"м":i==21?"м/с":"%";
+            units[r].Width=i==31?125:52;
+            units[r].Text=i==31?quality[values[i]]:i==8?"EV":i==0||i==1||i==20||i==35||i==43||i==44?"°":i==14||i==15||(i>=40&&i<=46)||(i>=48&&i<=51)?"м":i==21?"м/с":"%";
         }
         tip.Text=tips[n];RefreshTint();changing=false;
     }
@@ -132,7 +144,7 @@ sealed class Atmosphere : StudioWindow {
         }
         for(int i=0;i<tabs.Length;i++){
             int id=i;
-            tabs[i]=Studio.Action(this,headings[i],28+131*i,123,125,()=>ShowPage(id));
+            tabs[i]=Studio.Action(this,headings[i],28+112*i,123,106,()=>ShowPage(id));
         }
         for(int i=0;i<8;i++){
             int r=i,y=180+i*39;

@@ -144,7 +144,8 @@ sealed class GammaProject {
                 for(int i=0;i<materials;++i){
                     r.BaseStream.Position=size;
                     int w=r.ReadInt32(),h=r.ReadInt32(),flags=r.ReadInt32();
-                    if(flags<0||flags>255||((flags&128)!=0&&(flags&1)==0)||((flags&64)!=0&&((flags&1)==0||(flags&16)!=0))||(flags==0?w!=0||h!=0:
+                    if(flags<0||flags>=2048||((flags&1024)!=0&&(flags&(128|256))!=128)||
+                        ((flags&(128|256|512))!=0&&(flags&1)==0)||((flags&64)!=0&&((flags&1)==0||(flags&16)!=0))||(flags==0?w!=0||h!=0:
                         w<1||h<1||w>2048||h>2048||(w&(w-1))!=0||(h&(h-1))!=0))
                         throw new InvalidDataException("Проверьте размеры текстур GRM2.");
                     for(int k=0;k<5;k++){
