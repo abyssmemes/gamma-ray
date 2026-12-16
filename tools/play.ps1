@@ -29,6 +29,7 @@ param(
     [switch]$StableTiming,
     [switch]$ThreadProbe,
     [switch]$LegacyRelease,
+    [switch]$SpawnStacks,
     [ValidateRange(1,1000)][int]$LuaGcStep=40,
     [switch]$ResidentsCheck,
     [switch]$ContactCheck,
@@ -66,6 +67,7 @@ if($NavCycles){
 }
 if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
 if($LegacyRelease -and !$ThreadProbe){throw '-LegacyRelease requires -ThreadProbe'}
+if($SpawnStacks -and !$ThreadProbe){throw '-SpawnStacks requires -ThreadProbe'}
 if($ThreadProbe){
     if($Capture){throw 'Run -ThreadProbe without screenshots'}
     $Yanov=$true
@@ -209,6 +211,7 @@ if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($LegacyRelease){$arguments+=' -gamma_legacy_release'}
+if($SpawnStacks){$arguments+=' -gamma_spawn_stacks'}
 if($PSBoundParameters.ContainsKey('LuaGcStep')){$arguments+=" -gamma_gcstep $LuaGcStep"}
 if($NavCheck){$arguments+=' -gamma_nav'}
 if($LowScratch){$arguments+=' -gamma_low_scratch'}
@@ -485,6 +488,10 @@ if($Smoke){
             if($handlers.LastWriteTimeUtc -lt $started -or $heap.LastWriteTimeUtc -lt $started){throw 'Missing fresh main or Lua trace'}
             node "$PSScriptRoot/thread-report.mjs" $profile.FullName $trace.FullName $pass.FullName "$work/thread-report.json" $jobs.FullName $handlers.FullName $heap.FullName $LuaGcStep
             if($LASTEXITCODE){throw 'Incomplete thread or memory trace'}
+            if($SpawnStacks){
+                node "$PSScriptRoot/spawn-stacks.mjs" "$work/thread-report.json" $log.FullName "$work/spawn-stacks.json"
+                if($LASTEXITCODE){throw 'Incomplete peak spawn stack profile'}
+            }
         }
         if($Reverse){
             node "$PSScriptRoot/verify-residents.mjs" $log.FullName

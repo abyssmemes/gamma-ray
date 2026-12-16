@@ -60,7 +60,8 @@ function patch(name,edits) {
     edits=[...edits,
       [/CLevel::~CLevel\(\)\s*\{/,s=>s+'\n    extern void GammaReportRelease();GammaReportRelease();'],
       [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
-      [/cl_Process_Spawn\(P\);/,s=>partScope('Spawn')+'\n                    '+s],
+      [/void CLevel::ProcessGameEvents\s*\(\s*\)\s*\{/,s=>'#include "GammaSpawnStacks.inl"\n'+s+'\n    GammaSpawnStacks::Batch gammaStacks;'],
+      [/cl_Process_Spawn\(P\);/,s=>'gammaStacks.packet();\n                    '+partScope('Spawn')+'\n                    '+s],
       [/cl_Process_Event\(dest, type, P\);/,s=>partScope('Event')+'\n                    '+s],
       frameSection('network',/ClientReceive\s*\(\s*\);/),
       frameSection('events',/ProcessGameEvents\s*\(\s*\);/),
@@ -89,6 +90,7 @@ put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
 put('GammaFrameProfile.h',readFileSync('engine/GammaFrameProfile.h'));
+put('../xrGame/GammaSpawnStacks.inl',readFileSync('engine/GammaSpawnStacks.inl'));
 put('../xrGame/GammaLuaStep.inl',readFileSync('engine/GammaLuaStep.inl'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
