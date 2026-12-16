@@ -245,17 +245,15 @@ float2 localOrders(float3 delta,float weight){
 float3 scatteredRadiance(float incoming){
     return sunlight()*(.90*.07957747*incoming)*lerp(1,mistRGB.rgb,.35);
 }
+#include "GammaFlux.hlsl"
 // Tabulated higher orders only. The ray march already includes direct
 // attenuation and first-order scattering. No second extinction term.
 Texture2D<float2> scatterFlux:register(t43);
 float3 diffuseOrders(float tau,float3 ray,float sky){
     [branch]if(scattering.x==0||tau<=.0001||viewport.z==9)return 0;
-    float elevation=saturate(abs(sun.y));
-    float2 index=float2(sqrt(saturate(tau*.125)),elevation);
-    float2 uv=(index*float2(63,15)+.5)/float2(64,16);
-    float2 flux=scatterFlux.SampleLevel(frameFilter,uv,0);
-    float indirect=lerp(flux.x,flux.y,.5+.5*ray.y);
-    return sunlight()*(elevation*.31830989*indirect*saturate(sky))*lerp(1,mistRGB.rgb,.35);
+    float2 uv=(gammaFluxIndex(tau,sun.y)+.5)/float2(64,16);
+    float response=gammaFluxResponse(scatterFlux.SampleLevel(frameFilter,uv,0),sun.y,ray.y);
+    return sunlight()*(response*saturate(sky))*lerp(1,mistRGB.rgb,.35);
 }
 float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
     if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;

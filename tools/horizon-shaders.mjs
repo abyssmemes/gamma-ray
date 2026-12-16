@@ -4,7 +4,8 @@ import {pathToFileURL} from 'node:url';
 export function materialShader(name){
   const source=readFileSync('engine/'+name+'.hlsl','utf8');
   return source.replace('#include "GammaMaterialFilter.hlsl"',()=>
-    readFileSync('engine/GammaMaterialFilter.hlsl','utf8'));
+    readFileSync('engine/GammaMaterialFilter.hlsl','utf8')).replace('#include "GammaFlux.hlsl"',()=>
+    readFileSync('engine/GammaFlux.hlsl','utf8'));
 }
 export function horizonShaders(){
   // Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
@@ -16,10 +17,14 @@ export function horizonShaders(){
     return text.match(/[\s\S]{1,4096}/gu).map(chunk=>'R"gr('+chunk+')gr",\n').join('');
   }).join(''));
 }
+export function scatterR4Shaders(){
+  return Buffer.from('R"gr(\n'+materialShader('GammaScatterR4')+'\n)gr"\n');
+}
 export function bridgeShaders(){
   return Buffer.from('R"gr(\n'+materialShader('GammaBridge')+'\n)gr"\n');
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   writeFileSync(process.argv[2],horizonShaders());
   if(process.argv[3])writeFileSync(process.argv[3],bridgeShaders());
+  if(process.argv[4])writeFileSync(process.argv[4],scatterR4Shaders());
 }

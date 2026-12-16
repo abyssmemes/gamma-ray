@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {horizonShaders,bridgeShaders} from './horizon-shaders.mjs';
+import {horizonShaders,bridgeShaders,scatterR4Shaders} from './horizon-shaders.mjs';
 import {patchPhysics} from './patch-physics.mjs';
 
 process.chdir(fileURLToPath(new URL('..',import.meta.url)));
@@ -450,6 +450,31 @@ patch('../Layers/xrRender/DetailManager.cpp',[
   [/dtFS->r_chunk_safe\s*\(0,&dtH,sizeof\(dtH\)\);/,s=>s+'\n    dtH.offs_z-=int(shift/dm_slot_size);']
 ]);
 patch(r4+'r4.cpp',[
+  [/HRESULT\s+CRender::shader_compile\s*\(/,s=>'#include "GammaScatterR4.inl"\n'+s],
+  [/u32 const file_crc = crc32\(pSrcData, SrcDataLen\);/,s=>
+    'std::string gammaSource;\n'+
+    '    const DWORD* gammaOriginal=pSrcData;const UINT gammaLength=SrcDataLen;\n'+
+    '    if(pTarget[0]==\'p\' && strstr(name,"combine_1") && strstr(Core.Params,"-gamma_scatter") &&\n'+
+    '       GammaScatterR4::prepare(pSrcData,SrcDataLen,gammaSource)){\n'+
+    '        pSrcData=reinterpret_cast<const DWORD*>(gammaSource.data());SrcDataLen=UINT(gammaSource.size());\n'+
+    '    }\n    '+s.replace("u32 const","u32")],
+  [/&pErrorBuf\s*\);\s*(?=if \(SUCCEEDED\(_result\)\))/,s=>s+
+    'bool gammaCreated=false;\n'+
+    '        if(SUCCEEDED(_result)&&!gammaSource.empty()){\n'+
+    '            _result=create_shader(pTarget,reinterpret_cast<DWORD*>(pShaderBuf->GetBufferPointer()),u32(pShaderBuf->GetBufferSize()),file_name,result,o.disasm);\n'+
+    '            gammaCreated=SUCCEEDED(_result);\n'+
+    '            if(!gammaCreated){SPS* gammaPS=static_cast<SPS*>(result);_RELEASE(gammaPS->ps);}\n'+
+    '        }\n'+
+    '        if(FAILED(_result)&&!gammaSource.empty()){\n'+
+    '            Msg("! Gamma scatter incompatible with combine override, using original");\n'+
+    '            _RELEASE(pShaderBuf);_RELEASE(pErrorBuf);\n'+
+    '            file_crc=crc32(gammaOriginal,gammaLength);\n'+
+    '            _result=D3DCompile(gammaOriginal,gammaLength,"",defines,&Includer,pFunctionName,pTarget,Flags,0,&pShaderBuf,&pErrorBuf);\n'+
+    '        }\n        '],
+  [/_result = create_shader\(pTarget, reinterpret_cast<DWORD\*>\(file->pointer\(\)\),[^;]+;/,s=>
+    '{'+s+'\n                        if(FAILED(_result)&&!gammaSource.empty()){SPS* gammaPS=static_cast<SPS*>(result);_RELEASE(gammaPS->ps);}\n                    }'],
+  [/_result = create_shader\(pTarget, reinterpret_cast<DWORD\*>\(pShaderBuf->GetBufferPointer\(\)\),[^;]+;/,
+    s=>'if(!gammaCreated) '+s+'\n            if(!gammaSource.empty()){_RELEASE(pShaderBuf);_RELEASE(pErrorBuf);}'],
   [/#include "r4.h"/,s=>s+'\nnamespace GammaAtlasR4 {void mountDetails(CRender&);void selectDetails(CRender&);void unloadDetails(CRender&);}'],
   [/Details->Unload\(\);/,s=>'GammaAtlasR4::unloadDetails(*this);\n        '+s],
   [/Details->Load\(\);/,s=>s+'\n        GammaAtlasR4::mountDetails(*this);'],
@@ -486,6 +511,9 @@ patch('../Layers/xrRenderDX10/dx10Texture.cpp',[
 ]);
 put(r4+'GammaPortals.inl',readFileSync('engine/GammaPortals.inl'));
 put(r4+'GammaBridge.inc',bridgeShaders());
+put(r4+'GammaScatterR4.inc',scatterR4Shaders());
+for(const name of ['GammaScattering.h','GammaScatterR4.h','GammaScatterR4.inl'])
+  put(r4+name,readFileSync('engine/'+name));
 patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../../xrEngine/IGame_Level.h"\n#include "GammaDraw.inl"'],
   [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
