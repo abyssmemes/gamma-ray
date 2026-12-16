@@ -49,17 +49,22 @@ if($proc.ExitCode){
     if($log -and $log.LastWriteTimeUtc -ge $start){Get-Content -LiteralPath $log.FullName}
     throw "Horizon probe failed with code $($proc.ExitCode)"
 }
-foreach($name in 'horizon.json','horizon-walk.bmp','horizon-fly.bmp','horizon-lod.bmp'){
+$views=@('walk','fly','lod')
+$report=Get-Item -LiteralPath "$dir/horizon.json"
+if($report.LastWriteTimeUtc -lt $start){throw "Missing fresh report"}
+$result=Get-Content -Raw -LiteralPath $report.FullName | ConvertFrom-Json
+if($result.firstTextureBytes){$views+='normals'}
+foreach($view in $views){
+    $name="horizon-$view.bmp"
     $file=Get-Item -LiteralPath (Join-Path $dir $name)
     if($file.LastWriteTimeUtc -lt $start){throw "Missing fresh output $name"}
 }
 Add-Type -AssemblyName System.Drawing
-foreach($name in 'walk','fly','lod'){
+foreach($name in $views){
     $img=[System.Drawing.Bitmap]::new("$dir/horizon-$name.bmp")
     try{$img.Save("$dir/horizon-$name.png",[System.Drawing.Imaging.ImageFormat]::Png)}
     finally{$img.Dispose()}
 }
-$result=Get-Content -Raw -LiteralPath "$dir/horizon.json" | ConvertFrom-Json
 if($Terrain -and ($result.requests -ne ($result.initial+$result.newPages) -or $result.diskPages -lt 1 -or
     $result.diskPages -gt $result.requests)){throw 'Unexpected disk page count'}
 if(!$Terrain -and $result.diskPages){throw 'Unexpected access to a terrain file'}

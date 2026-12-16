@@ -123,7 +123,7 @@ sealed class Inspector : StudioWindow {
         });
         save=Studio.Action(this,"Сохранить",368,455,140,()=>Save(false));
         run=Studio.Action(this,"▶   Запустить    F5",518,455,212,()=>Save(true),true);
-        status=Studio.Text(this,"Запуск открывает отдельное окно DX11 без NPC и скриптов.",30,516,695,49,10,Studio.Faint);
+        status=Studio.Text(this,"В Horizon нажмите M для просмотра каналов материалов GRM2 и детализации текстур.",30,516,695,49,10,Studio.Faint);
         KeyDown+=(s,e)=>{
             if(e.KeyCode==Keys.F5)run.PerformClick();
             if(e.Control&&e.KeyCode==Keys.S){e.SuppressKeyPress=true;save.PerformClick();}
@@ -348,6 +348,18 @@ sealed class ProjectManager : StudioWindow {
         b=GammaProject.Open(b.FileName);
         Check(b.forest,"Forest default for older projects");
         var objects=Path.Combine(dir,"Старая башня.grm");
+        var materials=Path.Combine(dir,"Карты.grm");
+        using(var writer=new BinaryWriter(File.Create(materials))){
+            writer.Write(0x324d5247);writer.Write(1);writer.Write(2080);writer.Write(3);writer.Write(0);
+            foreach(float v in new float[]{0,0,0,1,1,1})writer.Write(v);
+            writer.Write(new byte[96]);writer.Write(1);
+            writer.Write(4);writer.Write(2);writer.Write(33);
+            writer.Write(new byte[20+12*(8+2+1)]);
+        }
+        Check(GammaProject.DescribeScene(materials).Contains("материалов 1"),"GRM2 rectangular mip chain");
+        using(var f=File.OpenWrite(materials))f.SetLength(f.Length-1);
+        try{GammaProject.DescribeScene(materials);throw new Exception("Accepted truncated texture");}
+        catch(InvalidDataException){}
         using(var writer=new BinaryWriter(File.Create(objects))){
             writer.Write(0x314d5247);writer.Write(1);writer.Write(2080);writer.Write(3);writer.Write(0);
             foreach(float v in new float[]{0,0,0,1,1,1})writer.Write(v);

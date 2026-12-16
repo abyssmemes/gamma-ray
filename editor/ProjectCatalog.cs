@@ -71,26 +71,55 @@ sealed class GammaProject {
         return p;
     }
     internal static string DescribeScene(string path){
-        if(!path.EndsWith(".grm",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Нужна сцена GRM1.");
+        if(!path.EndsWith(".grm",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Нужна сцена GRM.");
         using(var r=new BinaryReader(File.OpenRead(path))){
-            if(r.ReadUInt32()!=0x314d5247)throw new InvalidDataException("Нужна сцена GRM1.");
+            uint magic=r.ReadUInt32();
+            bool mapped=magic==0x324d5247;
+            if(!mapped&&magic!=0x314d5247)throw new InvalidDataException("Нужна сцена GRM1 или GRM2.");
             int count=r.ReadInt32(),previous=-1;
             if(count<1||count>4096)throw new InvalidDataException("Некорректное число участков.");
             long size=8+36*count,triangles=0;
             for(int i=0;i<count;++i){
                 int key=r.ReadInt32(),near=r.ReadInt32(),far=r.ReadInt32();
                 if(key<=previous||key>=4096||near<3||near>196608||near%3!=0||far<0||far>=near||far%3!=0)
-                    throw new InvalidDataException("Повреждён каталог GRM1.");
+                    throw new InvalidDataException("Повреждён каталог GRM.");
                 previous=key;
-                size+=20L*(near+far);triangles+=near/3;
+                size+=(mapped?32L:20L)*(near+far);triangles+=near/3;
                 float x=key%64*256-8192,z=key/64*256-8192;
                 float a=r.ReadSingle(),b=r.ReadSingle(),c=r.ReadSingle();
                 float d=r.ReadSingle(),e=r.ReadSingle(),f=r.ReadSingle();
                 if(!(a>=x-256&&a<=d&&d<=x+512&&b>=-10000&&b<=e&&e<=10000&&c>=z-256&&c<=f&&f<=z+512))
-                    throw new InvalidDataException("Некорректные границы GRM1.");
+                    throw new InvalidDataException("Некорректные границы GRM.");
             }
-            if(size!=r.BaseStream.Length)throw new InvalidDataException("Некорректная длина GRM1.");
-            return Path.GetFileName(path)+"   ·   участков "+count+"   ·   треугольников "+triangles;
+            string info="";
+            if(mapped){
+                r.BaseStream.Position=size;
+                int materials=r.ReadInt32();
+                if(materials<1||materials>4096)throw new InvalidDataException("Некорректное число материалов GRM2.");
+                size+=4;
+                long bytes=0;
+                for(int i=0;i<materials;++i){
+                    r.BaseStream.Position=size;
+                    int w=r.ReadInt32(),h=r.ReadInt32(),flags=r.ReadInt32();
+                    if(flags<0||flags>63||(flags==0?w!=0||h!=0:
+                        w<1||h<1||w>2048||h>2048||(w&(w-1))!=0||(h&(h-1))!=0))
+                        throw new InvalidDataException("Проверьте размеры текстур GRM2.");
+                    for(int k=0;k<5;k++){
+                        float value=r.ReadSingle();
+                        if(!(value>=0&&value<=(k<2?1:64)))throw new InvalidDataException("Некорректный материал GRM2.");
+                    }
+                    size+=32;
+                    while(w>0){
+                        long level=w*h*((flags&32)!=0?12L:8L);
+                        size+=level;bytes+=level;
+                        if(w==1&&h==1)break;
+                        w=Math.Max(1,w/2);h=Math.Max(1,h/2);
+                    }
+                }
+                info="   ·   материалов "+materials+"   ·   карты "+(bytes/1048576.0).ToString("0.##")+" МиБ";
+            }
+            if(size!=r.BaseStream.Length)throw new InvalidDataException("Некорректная длина GRM.");
+            return Path.GetFileName(path)+"   ·   участков "+count+"   ·   треугольников "+triangles+info;
         }
     }
     internal void Save(string title,string labels,string height,bool showForest,string objects){

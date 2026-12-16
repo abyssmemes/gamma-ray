@@ -92,8 +92,9 @@ put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h'])put(file,readFileSync('engine/'+file));
 put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
+put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));
 // Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
-put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene'].map(name=>{
+put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR'].map(name=>{
   const source=readFileSync('engine/'+name+'.hlsl','utf8');
   return 'R"gr(\n#line 1 "'+name+'.hlsl"\n'+source+'\n)gr"\n';
 }).join('')));

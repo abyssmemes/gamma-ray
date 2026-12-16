@@ -53,6 +53,7 @@ struct Camera {
     double x=-74,z=-780;
     float y=0,yaw=.14f,pitch=-.115f;
     bool fly=false,debug=false,forest=true;
+    unsigned materialMode=0;
     void move(float dt){
         auto down=[](int k){return (GetAsyncKeyState(k)&0x8000)?1.f:0.f;};
         yaw+=(down(VK_RIGHT)-down(VK_LEFT))*1.4f*dt;
@@ -195,6 +196,7 @@ struct Stream {
         ++changes;
     }
 };
+#include "GammaTextures.inl"
 #include "GammaScene.inl"
 #include "GammaForest.inl"
 struct Renderer {
@@ -303,7 +305,7 @@ struct Renderer {
         forest=std::make_unique<Forest>();
         forest->init(device.Get(),compile);
         if(withScene){
-            budget.resize({8*1024*1024,80*1024*1024});
+            budget.resize({24*1024*1024,248*1024*1024});
             scene.init(device.Get(),compile);
         }
         stream.init();
@@ -390,8 +392,10 @@ struct Renderer {
     void renderView(const Camera& cam,View view,bool cull){
         vegetation(cam.forest);
         view.viewport[0]=float(width);view.viewport[1]=float(height);
+        view.viewport[2]=float(cam.materialMode);
         view.culling=cull?1.f:0.f;view.foliage=forestReady?1.f:0.f;
         prepare(cam,view,cull);
+        scene.streamTextures(device.Get(),context.Get(),view,!swap,lists);
         context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
         if(forestReady){
             forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists,scene,view);
@@ -475,6 +479,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key==VK_ESCAPE){DestroyWindow(wnd);return 0;}
         if(key==VK_TAB)cam.debug=!cam.debug;
         if(key=='V')cam.forest=!cam.forest;
+        if(key=='M')cam.materialMode=(cam.materialMode+1)%8;
         if(key=='F')cam.fly=!cam.fly;
     }
     static POINT drag{};
@@ -493,7 +498,17 @@ static void inspect(Renderer& renderer){
     auto& scene=renderer.scene;
     renderer.render(cam,0);
     const auto groups=scene.visible,triangles=scene.triangles,proxies=scene.proxies;
+    auto& textures=scene.textures;
+    const auto loaded=textures.resident();
+    const auto read=textures.bytesRead;
+    check(read==loaded&&loaded<=TextureBank::limit&&textures.settled,"initial texture reads");
     renderer.snapshot("horizon-walk.bmp");
+    if(loaded){
+        Camera debugView=cam;
+        debugView.materialMode=2;
+        renderer.render(debugView,0);
+        renderer.snapshot("horizon-normals.bmp");
+    }
     const unsigned initial=s.uploads;
     const auto count=s.draw.size();
     const unsigned seen=renderer.visible,inView=renderer.inView;
@@ -501,6 +516,7 @@ static void inspect(Renderer& renderer){
     renderer.update(cam,false);
     renderer.render(cam,.1f);
     check(renderer.lists==1&&!s.batch&&s.uploads==initial&&renderer.forest->dispatches==1,"idle terrain work");
+    check(textures.bytesRead==read,"idle texture read");
     unsigned drawn=0,available=0;
     std::array<unsigned,3> first{};
     auto reference=[&](){
@@ -588,7 +604,10 @@ static void inspect(Renderer& renderer){
             (!pending||scene.discarded),"stale mesh published");
         scene.update(device,cam,true);
     }
+    const auto distant=textures.resident();
     auto stats=renderer.budget.snapshot();
+    const bool mipSwap=textures.inspect(renderer.device.Get(),renderer.context.Get());
+    check(textures.peakRead<=TextureBank::stripe,"texture upload limit");
     FILE* report=nullptr;
     fopen_s(&report,"horizon.json","wb");
     check(report!=nullptr,"report output");
@@ -597,11 +616,14 @@ static void inspect(Renderer& renderer){
         "\"cacheBytes\":%llu,\"payloadBytes\":%llu,\"bufferBytes\":%llu,"
         "\"firstTrees\":[%u,%u,%u],\"drawn3\":%u,\"candidates3\":%u,"
         "\"sceneGroups\":%u,\"sceneTriangles\":%u,\"sceneProxies\":%u,\"sceneBytes\":%llu,"
-        "\"sceneUploads\":%u,\"sceneDrops\":%u,\"sceneDiscarded\":%u,\"lodSwap\":%s}\n",
+        "\"sceneUploads\":%u,\"sceneDrops\":%u,\"sceneDiscarded\":%u,\"lodSwap\":%s,"
+        "\"materials\":%u,\"firstTextureBytes\":%u,\"firstTextureRead\":%llu,\"flyTextureBytes\":%u,"
+        "\"maxTextureRead\":%u,\"mipSwap\":%s}\n",
         extent,unsigned(count),inView,seen,unsigned(s.draw.size()),seamCount,s.reused,s.evicted,s.uploads-initial,
         s.workers.size(),s.source.requests,s.source.reads,s.source.cacheBytes(),stats.total.live.ram,stats.total.live.video,
         first[0],first[1],first[2],drawn,available,groups,triangles,proxies,
-        scene.owner.snapshot().live.video,scene.uploads,scene.drops,scene.discarded,lodSwap?"true":"false");
+        scene.owner.snapshot().live.video,scene.uploads,scene.drops,scene.discarded,lodSwap?"true":"false",
+        UINT(textures.all.size()),loaded,read,distant,textures.peakRead,mipSwap?"true":"false");
     check(fclose(report)==0,"report flush");
 }
 static int run(bool probe){
@@ -634,7 +656,7 @@ static int run(bool probe){
         }
         r.init(wnd,objects!=nullptr);
         if(terrain)r.stream.source.open(terrain,r.owner);
-        if(objects)r.scene.open(objects);
+        if(objects)r.scene.open(objects,r.device.Get());
     }
     catch(...){LocalFree(args);throw;}
     LocalFree(args);
@@ -663,9 +685,11 @@ static int run(bool probe){
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
-            swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u / %u tiles   Groups %u (%u far)   Forest %s   X %.0f   Z %.0f   Y %.0f   WASD  Shift  F  Q/E  V  Tab  Esc",
+            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips"};
+            swprintf_s(text,L"Gamma-Ray / Horizon   %s   %u/%u tiles   Groups %u (%u far)   Forest %s   X %.0f Z %.0f Y %.0f   M: %s  %.1f MiB   WASD Shift F Q/E V Tab Esc",
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
-                r.forestReady?L"ON":L"OFF",cam.x,cam.z,cam.y);
+                r.forestReady?L"ON":L"OFF",cam.x,cam.z,cam.y,modes[cam.materialMode],
+                r.scene.textures.resident()/1048576.);
             SetWindowTextW(wnd,text);title=now;
         }
     }

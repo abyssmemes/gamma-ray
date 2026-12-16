@@ -2,6 +2,7 @@
 import {mkdtempSync,writeFileSync,mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {packScene} from '../tools/pack-scene.mjs';
+import {finish} from './lookout-materials.mjs';
 
 const base=resolve('.build/horizon');
 mkdirSync(base,{recursive:true});
@@ -11,17 +12,34 @@ const materials={
   slate:[.19,.22,.23],timber:[.24,.118,.06],iron:[.075,.087,.09],cedar:[.56,.235,.086],
   roof:[.55,.085,.04],glass:[.085,.21,.26],ivory:[.89,.79,.54],lamp:[1,.68,.25]
 };
+const finishes={
+  slate:finish(write,'masonry',512,'stone'),
+  timber:finish(write,'larch',1024,'wood'),
+  roof:finish(write,'enamel',512,'roof'),
+  glass:'Pm 0.48\nPr 0.08',
+  iron:'Pm 0.9\nPr 0.36',
+  lamp:'Ke 2 0.77 0.26'
+};
 write('station.mtl',Object.entries(materials).map(([name,rgb])=>{
-  const ks=name==='glass'?.72:name==='iron'?.23:.04;
-  return 'newmtl '+name+'\nKd '+rgb.join(' ')+'\nKs '+[ks,ks,ks].join(' ')+'\nNs '+(name==='glass'?600:30);
+  if(['timber','slate','roof'].includes(name))rgb=[1,1,1];
+  return 'newmtl '+name+'\nKd '+rgb.join(' ')+'\n'+(finishes[name]??'Pr 0.68');
 }).join('\n'));
-function tower(proxy){
+function tower(proxy,cabin=false){
   const lines=['mtllib station.mtl'];
-  let v=0;
+  let v=0,t=0;
   function solid(material,points,faces){
     lines.push('usemtl '+material);
     for(const p of points)lines.push('v '+p.map(x=>+x.toFixed(4)).join(' '));
-    for(const face of faces)lines.push('f '+face.map(i=>v+1+i).join(' '));
+    for(const face of faces){
+      const [p,q,r]=face.map(i=>points[i]);
+      const a=q.map((x,i)=>x-p[i]),b=r.map((x,i)=>x-p[i]);
+      const axes=[[0,1],[2,1],[0,2]];
+      const area=([i,j])=>Math.abs(a[i]*b[j]-a[j]*b[i]);
+      const [s,h]=axes.sort((i,j)=>area(j)-area(i))[0];
+      const tile=material==='timber'?3:4;
+      for(const i of face)lines.push('vt '+points[i][s]/tile+' '+points[i][h]/tile);
+      lines.push('f '+face.map(i=>(v+1+i)+'/'+(++t)).join(' '));
+    }
     v+=points.length;
   }
   function box(m,x,y,z,w,h,d,angle=0,axis=0){
@@ -34,6 +52,33 @@ function tower(proxy){
       points.push([a+x,b+y,c+z]);
     }
     solid(m,points,[[0,1,2,3],[7,6,5,4],[0,4,5,1],[1,5,6,2],[2,6,7,3],[3,7,4,0]]);
+  }
+  if(cabin){
+    box('slate',0,-.6,0,8,4,5.8);
+    box('timber',0,3.05,0,7.85,3.4,5.6);
+    for(const side of [-1,1]){
+      box('roof',0,5.6,side*1.7,8.95,.18,3.92,-side*.49,1);
+      box('ivory',0,4.69,side*3.4,9,.19,.15);
+      solid('timber',[[side*3.925,4.72,-3.18],[side*3.925,4.72,3.18],[side*3.925,6.45,0]],[[0,1,2]]);
+    }
+    box('iron',0,6.54,0,9,.19,.24);
+    box('slate',2.3,6.53,-.84,.76,2.9,.8);
+    box('iron',2.3,8,-.84,1,.21,1.03);
+    if(!proxy){
+      for(const x of [-2.5,-.54,1.47]){
+        box('ivory',x,3.32,2.84,1.36,1.68,.15);
+        box('glass',x,3.32,2.95,1.18,1.52,.08);
+        box('ivory',x,3.32,3,.061,1.54,.07);
+        box('ivory',x,3.59,3,1.2,.06,.065);
+        box('cedar',x,2.42,2.94,1.56,.12,.36);
+      }
+      box('cedar',3.03,2.65,2.87,1.15,2.5,.17);
+      box('iron',3.03,4.2,3.04,.4,.36,.3);
+      box('lamp',3.03,4.15,3.2,.25,.21,.14);
+      for(const x of [-3.88,3.88])box('cedar',x,3.09,2.8,.21,3.44,.24);
+      for(let i=0;i<7;i++)box('slate',3.03,1.32-.195*i,3.1+.3*i,1.76,.2,.34);
+    }
+    return lines.join('\n');
   }
   box('slate',0,-1.4,0,6,6,6);
   box('timber',0,5,0,2.6,7.2,2.6);
@@ -75,7 +120,9 @@ function tower(proxy){
 write('lookout.obj',tower(false));write('silhouette.obj',tower(true));
 const objects=[[-56,80.3,-746],[-194,14.55,-544],[360,83.7,-100],[-600,155.8,40],[-72,91.2,1350]]
   .map((position,i)=>({mesh:'lookout.obj',proxy:'silhouette.obj',position,yaw:19+i*34}));
-write('scene.json',JSON.stringify({version:1,objects},null,2));
-const file=join(dir,'station.grm');
+write('cabin.obj',tower(false,true));write('cabin-far.obj',tower(true,true));
+objects.push({mesh:'cabin.obj',proxy:'cabin-far.obj',position:[-81,75.6,-765],yaw:-19});
+write('scene.json',JSON.stringify({version:2,objects},null,2));
+const file=join(dir,'materials.grm');
 packScene(join(dir,'scene.json'),file);
 console.log(file);

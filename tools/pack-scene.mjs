@@ -1,4 +1,5 @@
-// Offline GRM1 compiler. Bake opaque geometry into independently readable cells.
+// GRM1 / GRM2. Bake opaque geometry into independently readable cells.
+import {Materials,property} from './materials.mjs';
 import {openSync,closeSync,readFileSync,writeSync,unlinkSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -30,17 +31,19 @@ function index(items,id){
   requireValue(Number.isInteger(value)&&item,'Invalid OBJ index');
   return item;
 }
-function model(path){
-  const points=[],normals=[],tris=[],palette=new Map();
+function model(path,materials){
+  const points=[],normals=[],coords=[],tris=[],palette=new Map();
   let material={color:[.6,.6,.6],ks:0,ns:0};
   lines(path,(op,a)=>{
     if(op==='mtllib'){
       let current;
-      lines(resolve(dirname(path),a.join(' ')),(k,b)=>{
+      const library=resolve(dirname(path),a.join(' '));
+      lines(library,(k,b)=>{
         if(k==='newmtl'){
-          current={ks:0,ns:0};
+          current={ks:0,ns:0,color:[1,1,1]};
           palette.set(b.join(' '),current);
         }
+        if(materials&&current)property(current,library,k,b);
         if(k==='Kd'||k==='Ks'){
           const rgb=triple(b);
           requireValue(current&&rgb.every(x=>x>=0&&x<=1),'Expected Kd or Ks in [0,1]');
@@ -60,11 +63,18 @@ function model(path){
     }
     if(op==='v')points.push(triple(a));
     if(op==='vn')normals.push(unit(triple(a)));
+    if(op==='vt'&&materials){
+      const uv=a.slice(0,2).map(Number);
+      requireValue(uv.length===2&&uv.every(v=>Math.abs(v)<=65536),'Invalid texture coordinate');
+      coords.push(uv);
+    }
     if(op!=='f')return;
     requireValue(a.length>=3&&a.length<=64,'Expected a convex polygon');
     const face=a.map(token=>{
-      const [v,,n]=token.split('/');
-      return {p:index(points,v),n:n?index(normals,n):null};
+      const [v,t,n]=token.split('/');
+      const uv=materials&&t?index(coords,t):null;
+      requireValue(!material.maps||uv,'Textured face needs UVs');
+      return {p:index(points,v),n:n?index(normals,n):null,uv};
     });
     const at=i=>face[i%face.length].p;
     const normal=unit(cross(sub(at(1),at(0)),sub(at(2),at(0))));
@@ -76,21 +86,27 @@ function model(path){
     }
     for(let i=1;i+1<face.length;i++){
       unit(cross(sub(at(i),at(0)),sub(at(i+1),at(0))));
-      for(const {p,n} of [face[0],face[i],face[i+1]])tris.push({p,n:n??normal,material});
+      const tri=[face[0],face[i],face[i+1]];
+      if(material.maps?.norm){
+        const [u,v,w]=tri.map(pt=>pt.uv);
+        requireValue(Math.abs((v[0]-u[0])*(w[1]-u[1])-(v[1]-u[1])*(w[0]-u[0]))>1e-10,'Degenerate normal map UVs');
+      }
+      for(const {p,n,uv} of tri)tris.push({p,n:n??normal,material,uv});
     }
   });
   requireValue(tris.length>0&&tris.length<=196608,'Empty or oversized OBJ');
   return tris;
 }
-function bake(list,cell,item){
+function bake(list,cell,item,materials){
   const {position,scale=1,yaw=0}=item;
   requireValue(Number.isFinite(scale)&&scale>0&&Number.isFinite(yaw),'Invalid transform');
   const angle=yaw*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle);
   // Blender OBJ at Y up, -Z forward. Convert to Horizon at Y up, +Z forward.
   const rotate=([x,y,z])=>[c*x-s*z,y,-s*x-c*z];
-  const bytes=Buffer.alloc(list.length*20);
+  const bytes=Buffer.alloc(list.length*(materials?32:20));
   let off=0;
-  for(const {p,n,material} of list){
+  let previous,id;
+  for(const {p,n,material,uv} of list){
     rotate(p).forEach((v,i)=>{
       const value=Math.fround(v*scale+position[i]);
       requireValue(Math.abs(value)<=10000&&Math.abs(value-position[i])<=256,'Split large meshes into local pieces');
@@ -102,19 +118,27 @@ function bake(list,cell,item){
     bytes[off++]=Math.round(255*Math.sqrt(material.ns/1000));
     for(const v of material.color)bytes[off++]=Math.round(255*v);
     bytes[off++]=Math.round(255*material.ks);
+    if(materials){
+      if(material!==previous){id=materials.id(material);previous=material;}
+      bytes.writeFloatLE(uv?.[0]??0,off);
+      bytes.writeFloatLE(uv?.[1]??0,off+4);
+      bytes.writeUInt32LE(id,off+8);
+      off+=12;
+    }
   }
   return bytes;
 }
 export function packScene(file,output){
   const scene=JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''));
-  requireValue(scene.version===1&&Array.isArray(scene.objects)&&scene.objects.length,'Expected v1 scene with objects');
+  requireValue([1,2].includes(scene.version)&&Array.isArray(scene.objects)&&scene.objects.length,'Expected v1 or v2 scene with objects');
+  const materials=scene.version===2?new Materials():null;
   const cells=new Map(),models=new Map();
   function load(name){
     requireValue(typeof name==='string'&&/\.obj$/i.test(name),'Expected OBJ file');
     const path=resolve(dirname(file),name);
     if(!models.has(path)){
       if(models.size===8)models.delete(models.keys().next().value);
-      models.set(path,model(path));
+      models.set(path,model(path,materials));
     }
     return models.get(path);
   }
@@ -128,11 +152,19 @@ export function packScene(file,output){
   }
   // Bake just one group at a time. The directory is published last.
   const index=Buffer.alloc(8+cells.size*36);
-  index.write('GRM1');index.writeUInt32LE(cells.size,4);
+  index.write(materials?'GRM2':'GRM1');index.writeUInt32LE(cells.size,4);
   let offset=8,triangles=0,proxies=0,cursor=index.length,complete=false;
   const fd=openSync(output,'wx');
-  function append(buffers){
-    const block=Buffer.concat(buffers);
+  function append(buffers,geometry=false){
+    let block=buffers.length===1?buffers[0]:Buffer.concat(buffers);
+    if(materials&&geometry){
+      // Stable triangle sort gives one draw per material in each cell.
+      const ids=Array.from({length:block.length/96},(_,i)=>i);
+      ids.sort((i,j)=>block.readUInt32LE(i*96+28)-block.readUInt32LE(j*96+28));
+      const sorted=Buffer.allocUnsafe(block.length);
+      ids.forEach((i,k)=>block.copy(sorted,k*96,i*96,i*96+96));
+      block=sorted;
+    }
     requireValue(writeSync(fd,block,0,block.length,cursor)===block.length,'Partial scene write');
     cursor+=block.length;
   }
@@ -145,12 +177,12 @@ export function packScene(file,output){
         const full=load(item.mesh);
         count+=full.length;
         requireValue(count<=196608,'Cell exceeds 65536 triangles');
-        const detail=bake(full,cell,item);
+        const detail=bake(full,cell,item,materials);
         near.push(detail);
         if(item.proxy!=null){
           const proxy=load(item.proxy);
           requireValue(proxy.length<full.length,'Proxy must use fewer triangles');
-          far.push(bake(proxy,cell,item));
+          far.push(bake(proxy,cell,item,materials));
           distant+=proxy.length;
         }else{
           far.push(detail);
@@ -160,10 +192,11 @@ export function packScene(file,output){
       if(distant===count)distant=0;
       for(const v of [key,count,distant]){index.writeUInt32LE(v,offset);offset+=4;}
       for(const v of [...cell.min,...cell.max]){index.writeFloatLE(v,offset);offset+=4;}
-      append(near);
-      if(distant)append(far);
+      append(near,true);
+      if(distant)append(far,true);
       triangles+=count/3;proxies+=distant/3;
     }
+    if(materials)materials.write(append);
     requireValue(writeSync(fd,index,0,index.length,0)===index.length,'Partial directory write');
     complete=true;
   }finally{

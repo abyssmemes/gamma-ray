@@ -1,25 +1,32 @@
-// GRM1: small permanent directory, one asynchronous read, GPU-only resident meshes.
+// GRM1/2: small permanent directory, one asynchronous read, GPU-only resident meshes.
 // The render thread owns scheduling and publication. No device calls on workers.
 struct StaticScene {
     struct Vertex {Vec p;UINT normal,rgb;};
+    struct Mapped {Vertex v;float u,t;UINT material;};
+    struct Run {UINT material,first,count;};
+    static_assert(sizeof(Mapped)==32,"GRM2 layout");
     struct Entry {UINT key,count[2];Vec lo,hi;};
     static_assert(sizeof(Vertex)==20&&sizeof(Entry)==36,"GRM1 layout");
     static constexpr UINT mib=1024*1024,maxVertices=196608;
-    static constexpr UINT limit=44*mib; // plus 4 MiB reserved for swapping LODs
+    static constexpr UINT limit=44*mib; // GRM2 can need another 6 MiB during a swap
     struct Cell {
         Entry index{};
         long long offset=0;
         float distance=0;
         int current=-1,wanted=-1;
         ComPtr<ID3D11Buffer> mesh;
-        UINT bytes(int level)const{return index.count[level]*UINT(sizeof(Vertex));}
+        std::unique_ptr<Run[]> runs;
+        UINT runCount=0,stride=sizeof(Vertex);
+        UINT bytes(int level)const{return index.count[level]*stride;}
     };
     struct Transfer {
         FILE* file=nullptr;
         Cell* cell=nullptr;
         int level=0;
         bool valid=false;
-        std::unique_ptr<Vertex[]> vertices;
+        std::unique_ptr<unsigned char[]> vertices;
+        std::unique_ptr<Run[]> runs;
+        UINT materials=0,runCount=0;
         static void read(void* raw,const std::atomic<bool>& cancelled){
             auto& t=*static_cast<Transfer*>(raw);
             if(cancelled.load())return;
@@ -27,11 +34,31 @@ struct StaticScene {
             const auto& e=c.index;
             const auto n=e.count[t.level];
             if(_fseeki64(t.file,c.offset+(t.level?c.bytes(0):0),SEEK_SET)||
-                fread(t.vertices.get(),sizeof(Vertex),n,t.file)!=n)return;
+                fread(t.vertices.get(),c.stride,n,t.file)!=n)return;
+            auto* data=reinterpret_cast<const Mapped*>(t.vertices.get());
+            t.runCount=0;
             for(UINT i=0;i<n;++i){
-                const Vec p=t.vertices[i].p;
+                const Vec p=reinterpret_cast<const Vertex*>(t.vertices.get()+i*c.stride)->p;
                 if(!(finite(p)&&p.x>=e.lo.x&&p.x<=e.hi.x&&p.y>=e.lo.y&&p.y<=e.hi.y&&
                     p.z>=e.lo.z&&p.z<=e.hi.z))return;
+                if(t.materials){
+                    const auto& v=data[i];
+                    if(!finite({v.u,v.t,0})||std::abs(v.u)>65536||std::abs(v.t)>65536||
+                        v.material>=t.materials)return;
+                    if(!i||v.material!=data[i-1].material){
+                        if(i%3||(i&&v.material<data[i-1].material))return;
+                        ++t.runCount;
+                    }
+                }
+            }
+            if(t.runCount){
+                t.runs.reset(new(std::nothrow) Run[t.runCount]);
+                if(!t.runs)return;
+                UINT index=0;
+                for(UINT i=0;i<n;i+=3){
+                    if(!i||data[i].material!=data[i-1].material)t.runs[index++]={data[i].material,i,0};
+                    t.runs[index-1].count+=3;
+                }
             }
             t.valid=true;
         }
@@ -42,6 +69,7 @@ struct StaticScene {
         return regular(p.x)&&regular(p.y)&&regular(p.z);
     }
     GammaMemory::Owner owner;
+    TextureBank textures;
     GammaTasks::Pool reader;
     std::unique_ptr<GammaTasks::Batch> batch;
     std::vector<Cell> cells;
@@ -49,14 +77,17 @@ struct StaticScene {
     ComPtr<ID3D11VertexShader> vs,shadow;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11VertexShader> mappedVS;
+    ComPtr<ID3D11PixelShader> mappedPS;
+    ComPtr<ID3D11InputLayout> mappedLayout;
     int centerX=INT_MAX,centerZ=INT_MAX;
     UINT uploads=0,drops=0,discarded=0,visible=0,triangles=0,proxies=0,skipped=0;
     bool settled=false;
-    explicit StaticScene(GammaMemory::Ledger& budget):owner(budget,3){}
+    explicit StaticScene(GammaMemory::Ledger& budget):owner(budget,3),textures(budget){}
     ~StaticScene(){
         reader.close();
         if(transfer.file)fclose(transfer.file);
-        transfer.vertices.reset();owner.cancel();
+        transfer.vertices.reset();transfer.runs.reset();owner.cancel();
         std::vector<Cell>().swap(cells);
         std::vector<Cell*>().swap(selection);
         auto usage=owner.snapshot();
@@ -68,18 +99,25 @@ struct StaticScene {
         const D3D11_INPUT_ELEMENT_DESC attributes[]={
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"NORMAL",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,16,D3D11_INPUT_PER_VERTEX_DATA,0}};
+            {"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,16,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,20,D3D11_INPUT_PER_VERTEX_DATA,0}};
         dx(device->CreateInputLayout(attributes,3,code->GetBufferPointer(),code->GetBufferSize(),&layout));
         code=compile("buildingShadowVS","vs_5_0");
         dx(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shadow));
         code=compile("buildingPS","ps_5_0");
         dx(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps));
+        code=compile("mappedVS","vs_5_0");
+        dx(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mappedVS));
+        dx(device->CreateInputLayout(attributes,4,code->GetBufferPointer(),code->GetBufferSize(),&mappedLayout));
+        code=compile("mappedPS","ps_5_0");
+        dx(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mappedPS));
     }
-    void open(const wchar_t* path){
-        check(!_wfopen_s(&transfer.file,path,L"rb"),"cannot open GRM1 scene");
+    void open(const wchar_t* path,ID3D11Device* device){
+        check(!_wfopen_s(&transfer.file,path,L"rb"),"cannot open GRM scene");
         FILE* file=transfer.file;
         UINT head[2]{};
-        check(fread(head,sizeof(head),1,file)==1&&head[0]==0x314d5247&&head[1]&&head[1]<=4096,"GRM1 header");
+        check(fread(head,sizeof(head),1,file)==1&&(head[0]==0x314d5247||head[0]==0x324d5247)&&head[1]&&head[1]<=4096,"GRM header");
+        const bool mapped=head[0]==0x324d5247;
         GammaMemory::Amount directory{head[1]*(sizeof(Cell)+sizeof(Cell*)),0};
         check(owner.ensure(directory),"scene directory budget");
         cells.resize(head[1]);selection.reserve(head[1]);
@@ -87,6 +125,7 @@ struct StaticScene {
         long long offset=8+head[1]*sizeof(Entry);
         int previous=-1;
         for(auto& c:cells){
+            if(mapped)c.stride=sizeof(Mapped);
             auto& e=c.index;
             check(fread(&e,sizeof e,1,file)==1&&e.key<4096&&int(e.key)>previous&&e.count[0]&&
                 e.count[0]<=maxVertices&&e.count[1]<e.count[0]&&!(e.count[0]%3)&&!(e.count[1]%3),"GRM1 directory");
@@ -97,13 +136,19 @@ struct StaticScene {
                 e.lo.y>=-10000&&e.hi.y<=10000,"GRM1 bounds");
             c.offset=offset;offset+=c.bytes(0)+c.bytes(1);
         }
-        check(!_fseeki64(file,0,SEEK_END)&&_ftelli64(file)==offset,"GRM1 file size");
+        check(!_fseeki64(file,0,SEEK_END),"GRM seek");
+        if(mapped){
+            textures.open(path,offset,_ftelli64(file),device);
+            transfer.materials=UINT(textures.all.size());
+        }else check(_ftelli64(file)==offset,"GRM1 file size");
         check(reader.open(1),"scene reader");
     }
     void release(Cell& c){
         if(c.current<0)return;
         c.mesh.Reset();
-        check(owner.release({0,c.bytes(c.current)}),"scene eviction");
+        c.runs.reset();
+        check(owner.release({sizeof(Run)*c.runCount,c.bytes(c.current)}),"scene eviction");
+        c.runCount=0;
         c.current=-1;++drops;
     }
     void plan(const Camera& camera){
@@ -148,11 +193,12 @@ struct StaticScene {
             D3D11_SUBRESOURCE_DATA data{transfer.vertices.get(),0,0};
             ComPtr<ID3D11Buffer> buffer;
             dx(device->CreateBuffer(&d,&data,&buffer));
-            check(owner.commit({0,d.ByteWidth}),"scene upload");
+            check(owner.commit({sizeof(Run)*transfer.runCount,d.ByteWidth}),"scene upload");
             release(c);
+            c.runs=std::move(transfer.runs);c.runCount=transfer.runCount;
             c.mesh=buffer;c.current=level;++uploads;
         }else ++discarded;
-        transfer.vertices.reset();owner.cancel();
+        transfer.vertices.reset();transfer.runs.reset();owner.cancel();
     }
     void update(ID3D11Device* device,const Camera& camera,bool sync){
         if(cells.empty())return;
@@ -172,34 +218,67 @@ struct StaticScene {
             if(!candidate){settled=true;return;}
             auto& c=*candidate;
             UINT size=c.bytes(c.wanted);
-            check(owner.ensure({size,size}),"scene staging budget");
+            check(owner.ensure({size+sizeof(Run)*transfer.materials,size}),"scene staging budget");
             transfer.cell=&c;transfer.level=c.wanted;transfer.valid=false;
             // fread fills every byte. Avoid zeroing a multi-MiB page on the render thread.
-            transfer.vertices.reset(new Vertex[c.index.count[c.wanted]]);
+            transfer.vertices.reset(new unsigned char[size]);
             batch=std::make_unique<GammaTasks::Batch>();
             check(batch->add(Transfer::read,&transfer)&&reader.submit(*batch),"scene submission");
         }while(sync);
     }
+    static bool seen(const Entry& e,const View& view){
+        const Vec center=(e.lo+e.hi)*.5f+Vec{-view.camX,-view.alt,-view.camZ};
+        const Vec half=(e.hi+e.lo*(-1.f))*.5f;
+        return view.sees(center,half+Vec{.02f,.02f,.02f});
+    }
+    UINT lastView=0,lastMesh=0;
+    void streamTextures(ID3D11Device* dev,ID3D11DeviceContext* ctx,const View& view,bool sync,UINT revision){
+        if(!transfer.materials)return;
+        if(textures.settled&&!textures.aging&&lastView==revision&&lastMesh==uploads+drops)return;
+        lastView=revision;lastMesh=uploads+drops;
+        textures.begin();
+        for(auto* c:selection){
+            const auto& e=c->index;
+            if(!c->runCount||!seen(e,view))continue;
+            auto gap=[](float v,float a,float b){return std::max(0.f,std::max(a-v,v-b));};
+            Vec delta{gap(view.camX,e.lo.x,e.hi.x),gap(view.alt,e.lo.y,e.hi.y),gap(view.camZ,e.lo.z,e.hi.z)};
+            const float distance=std::sqrt(delta.dot(delta));
+            for(UINT i=0;i<c->runCount;++i)textures.request(c->runs[i].material,distance);
+        }
+        textures.update(dev,ctx,sync);
+    }
     void draw(ID3D11DeviceContext* ctx,const View& view,bool light){
         if(cells.empty())return;
         if(!light)visible=triangles=proxies=0;
-        ctx->IASetInputLayout(layout.Get());
-        ctx->VSSetShader(light?shadow.Get():vs.Get(),nullptr,0);
-        ctx->PSSetShader(light?nullptr:ps.Get(),nullptr,0);
-        UINT stride=sizeof(Vertex),offset=0;
+        const bool mapped=transfer.materials&&!light;
+        ctx->IASetInputLayout(mapped?mappedLayout.Get():layout.Get());
+        ctx->VSSetShader(light?shadow.Get():mapped?mappedVS.Get():vs.Get(),nullptr,0);
+        ctx->PSSetShader(light?nullptr:mapped?mappedPS.Get():ps.Get(),nullptr,0);
+        if(mapped){
+            ctx->PSSetSamplers(1,1,textures.sampler.GetAddressOf());
+            ctx->PSSetConstantBuffers(1,1,textures.constants.GetAddressOf());
+        }
+        UINT stride=cells.front().stride,offset=0,last=UINT_MAX;
         for(auto* c:selection){
             if(c->current<0)continue;
             const auto& e=c->index;
-            const Vec center=(e.lo+e.hi)*.5f+Vec{-view.camX,-view.alt,-view.camZ};
-            const Vec half=(e.hi+e.lo*(-1.f))*.5f;
             if(light){
                 if(c->distance>416)continue;
             }else{
-                if(view.culling>0&&!view.sees(center,half+Vec{.02f,.02f,.02f}))continue;
+                if(view.culling>0&&!seen(e,view))continue;
                 ++visible;triangles+=e.count[c->current]/3;proxies+=c->current;
             }
             ctx->IASetVertexBuffers(0,1,c->mesh.GetAddressOf(),&stride,&offset);
-            ctx->Draw(e.count[c->current],0);
+            if(!mapped)ctx->Draw(e.count[c->current],0);
+            else for(UINT i=0;i<c->runCount;++i){
+                const auto& run=c->runs[i];
+                if(last!=run.material)textures.bind(ctx,last=run.material);
+                ctx->Draw(run.count,run.first);
+            }
+        }
+        if(mapped){
+            ID3D11ShaderResourceView* none[3]{};
+            ctx->PSSetShaderResources(7,3,none);
         }
         ID3D11Buffer* empty=nullptr;
         ctx->IASetVertexBuffers(0,1,&empty,&stride,&offset);
