@@ -12,7 +12,8 @@ copyFileSync('out/Gamma-Ray-Marsh/terrain/basin.grh',join(dir,'terrain/basin.grh
 const write=(name,data)=>writeFileSync(join(dir,name),data);
 const obj=['mtllib gallery.mtl'];
 write('gallery.mtl',['newmtl plaster','Kd .46 .46 .46','Pr .93','newmtl rail','Kd .14 .10 .07',
-  'Pr .62','newmtl trim','Kd .52 .23 .06','Pr .71'].join('\n'));
+  'Pr .62','newmtl timber','Kd .35 .21 .1','Pr .69','newmtl soil','Kd .19 .13 .07','Pr .97',
+  'newmtl road','Kd .18 .18 .18','Pr .82','newmtl steel','Kd .53 .53 .53','Pr .4','Pm .95','newmtl trim','Kd .52 .23 .06','Pr .71'].join('\n'));
 function box(x0,y0,z0,x1,y1,z1,mat='plaster'){
   obj.push('usemtl '+mat);
   for(const z of [z0,z1])for(const y of [y0,y1])for(const x of [x0,x1])obj.push('v '+[x,y,-z].join(' '));
@@ -38,6 +39,8 @@ for(let i=0;i<16;i++)box(1.6,.2,i*.36,3.65,3.4-i*.2,(i+1)*.36);
 for(const x of [1.6,3.6])for(let i=0;i<=16;i+=4)
   box(x,3.4-i*.2,i*.36,x+.055,4.42-i*.2,i*.36+.055,'rail');
 box(-5,.42,1,-1.25,.53,1.1,'rail');
+for(const [i,key] of ['timber','soil','road','steel'].entries())
+  box(-4+2*i,.2,8,-2+2*i,.26,10,key);
 // Thin square beam over a single matte receiver and a contact post.
 box(-5,.2,4,-4.9,2.25,4.1,'rail');
 box(-5,2.14,4,-1.25,2.25,4.1,'rail');

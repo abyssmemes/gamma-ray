@@ -151,13 +151,90 @@ static void inspectGallery(Renderer& r){
     panel();check(w.historyView.jitter[3]>0,"missing exposure recovery");
     ++r.scene.lodRevision;
     panel();check(w.historyView.jitter[3]==0,"LOD history");
+    // The same water input reaches four different roughness/metal pairs.
+    // Diagnostic channels are water load, surface film and roughness.
+    w.values[Weather::Wet]=50;
+    time+=1;
+    auto wetSample=[&](float x,float z){
+        frame(x,1.78f,z,0,-1.5707f,Camera::wetMode);
+        return r.pixels(true)[405*r.width+720];
+    };
+    UINT coupon[4]{};
+    for(int i=0;i<4;i++)coupon[i]=wetSample(-3.f+i*2,9);
+    UINT protectedFloor=wetSample(0,-4);
+    auto film=[](UINT colour){return (colour>>8)&255;};
+    check(film(coupon[3])>film(coupon[0])&&film(coupon[0])>film(coupon[2])&&
+          film(coupon[2])>film(coupon[1]),"surface film response");
+    check((protectedFloor&255)<(coupon[0]&255)*.65,"sheltered wetness");
+    // Move the wet grid one strip, keeping the same sample in the overlap.
+    w.values[Weather::Wet]=0;
+    wetSample(-3,9);
+    wetSample(3,9);
+    UINT overlap=wetSample(-3,9);
+    check((overlap&255)>110,"wet history seam");
+    time+=1;
+    check((wetSample(-3,9)&255)==0,"expired moisture");
+    // Compare the same receiver with one plume, accumulated emissions,
+    // the local lamp off, and a source hidden behind the wall.
+    w.temporalRequested=false;showMist=true;w.values[Weather::Exposure]=0;
+    auto room=[&](const char* path){
+        frame(-1.5f,1.65f,-5.5f,0,0,0,path);
+        return centre();
+    };
+    auto& air=w.localAir;
+    air.lo={-77.85f,.2f,-786.85f};air.hi={-70.15f,3.2f,-780.14f};
+    const Vec plume{-75.5f,1.62f,-783.2f};
+    w.values[Weather::LampX]=-755;w.values[Weather::LampY]=21;
+    w.values[Weather::LampZ]=-7830;w.values[Weather::LampPower]=160;
+    float clearRoom=room("air-clear.bmp");
+    air.spawn(plume,LocalAir::Smoke,.14f);
+    float single=room("air-single.bmp");
+    for(int k=0;k<5;k++)air.spawn(plume,LocalAir::Smoke,.18f);
+    float dense=room("air-dense.bmp");
+    w.values[Weather::LampPower]=0;
+    float noLamp=room("air-dark.bmp");
+    check(w.data.airMin.w==1&&air.clouds[0].mass>.8f,"smoke accumulation");
+    float initial=air.clouds[0].p.x;
+    w.impulse({-76.3f,1.62f,-783.2f},14);
+    room(nullptr);
+    for(int k=0;k<9;k++)room(nullptr);
+    check(air.clouds[0].p.x>initial+.3f,"smoke impulse");
+    air.spawn({-75.5f,.35f,-783},LocalAir::Dust,.3f);
+    air.spawn({-75,.42f,-783},LocalAir::Sand,.3f);
+    room("air-impulse.bmp");
+    check(w.data.airMin.w==3,"local suspension");
+    for(int k=0;k<45;k++)air.step(air.last+.08f,{1,0,0},0);
+    check(air.clouds[0].mass>.3f&&air.clouds[1].mass<.05f&&air.clouds[2].mass==0,"air lifetimes");
+    air={};
+    float baseline=room(nullptr);
+    air.spawn({-75.5f,1.65f,-779},LocalAir::Smoke,2);
+    check(std::abs(room(nullptr)-baseline)<.01f,"smoke visible through wall");
+    air={};
+    // Cross a 256 m boundary with a world-owned time, independent of
+    // the camera clock. Sample the same wet front and then switch to night.
+    w.values[Weather::FrontSeconds]=360;
+    w.setWorldClock(108,12);
+    auto boundary=[&](float z){
+        eye.z=z;eye.x=-74;eye.y=2;
+        r.update(eye,true,false);
+        r.render(eye,time+=.05f,false);
+        return w.data;
+    };
+    auto left=boundary(-768.25f),right=boundary(-767.75f);
+    check(left.rates.x>.5f&&left.rates.x==right.rates.x&&left.climate.z==right.climate.z&&
+        left.sunDir.y==right.sunDir.y&&w.hour==12,"weather front at boundary");
+    w.setWorldClock(360,0);
+    check(boundary(-768.5f).skyScale.w==1&&w.data.rates.x==0,"world clock restore");
     FILE* f=nullptr;check(!fopen_s(&f,"gallery.json","wb"),"gallery report");
-    fprintf(f,"{\"windowDeltaEV\":%.5f,",opening-neutral);
+    fprintf(f,"{\"film\":[%u,%u,%u,%u],\"covered\":%u,\"overlap\":%u,",film(coupon[0]),film(coupon[1]),film(coupon[2]),film(coupon[3]),protectedFloor&255,overlap&255);
+    fprintf(f,"\"clear\":%.2f,\"smoke\":%.2f,\"dense\":%.2f,\"lampOff\":%.2f,",clearRoom,single,dense,noLamp);
+    fprintf(f,"\"windowDeltaEV\":%.5f,",opening-neutral);
     fprintf(f,"\"contactPixels\":%.2f,\"raisedPixels\":%.2f,\"cascadeStep\":%.2f,",contact,raised,maxJump);
     fprintf(f,"\"sky\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"lampBelow\":%.3f,\"lampAbove\":%.3f,"
         "\"insideEV\":%.3f,\"outsideEV\":%.3f,\"returnEV\":%.3f,\"maxStepEV\":%.4f,\"stairRange\":[%.1f,%.1f]}\n",
         sky[0],sky[1],sky[2],sky[3],sky[4],sky[5],sky[6],lower,upper,dark,bright,back,maxStep,stairMin,stairMax);
     check(!fclose(f),"gallery flush");
+    check(std::abs(clearRoom-single)>1&&std::abs(dense-single)>1&&std::abs(dense-noLamp)>5,"local air light response");
     check(contact>0&&raised>contact*1.12f&&maxJump<36,"penumbra or cascade discontinuity");
     check(sky[6]>sky[0]+80&&sky[4]>sky[0]+3,"sky under cover");
     check(lower>2&&std::abs(upper)<.1*lower+1,"light crossed floor");

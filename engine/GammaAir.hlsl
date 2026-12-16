@@ -1,8 +1,6 @@
 // Low-resolution, depth-aware integration of airborne mist and sun visibility.
 Texture2D<float4> sceneColour:register(t11);
 Texture2D<float4> integrated:register(t12);
-Texture2D<float4> mirrorColour:register(t13);
-Texture2D<float> mirrorZ:register(t24);
 float4 roofVS(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{
     return shadowClip(landVS(v,i).delta);
 }
@@ -112,8 +110,51 @@ float canopyOpenness(float3 d){
     float4 height=(shelter.GatherRed(frameFilter,uv)-.5)*512;
     return 1-.62*dot(smoothstep(.25,2.1,height-p.y),float4(.25,.25,.25,.25))*(1-smoothstep(22,29,edge));
 }
+// Analytic ray intervals keep small plumes visible even across a long
+// depth range. Integrate overlapping plumes by optical depth, independent
+// of the CPU pool order. Both walls and the authored bounds clip the ray.
+float4 localMedia(float3 ray,float end){
+    float3 inv=lerp(-1.,1.,step(0,ray))/max(abs(ray),.00001);
+    float3 t0=(airMin.xyz-camera.xzy)*inv,t1=(airMax.xyz-camera.xzy)*inv;
+    float3 enter=min(t0,t1),leave=max(t0,t1);
+    float lo=max(0,max(enter.x,max(enter.y,enter.z)));
+    float hi=min(end,min(leave.x,min(leave.y,leave.z)));
+    if(hi<=lo)return 0;
+    float4 result=0;
+    [loop]for(int i=0;i<int(airMin.w);i++){
+        float3 p=airShape[i].xyz-camera.xzy;
+        float r=airShape[i].w;
+        float mid=dot(p,ray);
+        float3 side=p-mid*ray;
+        float span=sqrt(max(0,r*r-dot(side,side)));
+        float a=max(lo,mid-span),b=min(hi,mid+span);
+        if(a>=b)continue;
+        float3 q=ray*((a+b)*.5);
+        float tau=0;
+        // Resolve billows along the ray, not just at the projected centre.
+        [unroll]for(int slice=0;slice<4;slice++){
+            float3 local=(ray*lerp(a,b,(slice+.5)/4)-p)/r;
+            float2 flow=local.xy+local.z*float2(.62,.39)-airMedium[i].z*float2(.13,.34);
+            float fold=noise(flow*2.9+.9*noise(local.zy*3.7+flow.x));
+            float curl=.7*fold+.3*noise(flow*8.3+fold);
+            float mass=saturate(1-dot(local,local));
+            tau+=mass*mass*smoothstep(.19,.77,curl);
+        }
+        tau*=(b-a)*airMedium[i].x*.55;
+        float3 light=solar.w*float3(.21,.24,.27)*canopyOpenness(q)+
+            sunlight()*exposureAt(q)*cloudTransmission(q)*(.37+.63*pow(saturate(dot(ray,sun)),5));
+        [loop]for(int k=0;k<int(cycle.z);k++){
+            float3 axis;
+            light+=lampAt(k,q,axis)*.39;
+        }
+        float kind=airMedium[i].y;
+        float3 tint=kind>1.5?float3(.47,.50,.54):kind>.5?float3(.79,.49,.24):float3(.87,.76,.58);
+        result+=float4(light*tint,1)*tau;
+    }
+    return float4(result.rgb*((1-exp(-result.w))/max(.0001,result.w)),result.w);
+}
 float4 airPS(Sky input):SV_Target{
-    if(fogLayer.x+fogLayer.y<=0)return 0;
+    if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
     float2 pixel=input.clip.xy*clockAir.w;
     float3 ray=normalize(input.ray);
     float end=max(.001,airEnd(pixel));
@@ -181,7 +222,13 @@ float4 airPS(Sky input):SV_Target{
             light+=flux*((b-a)/6.)*.60;
         }
     }
-    return float4(max(0,light+narrow*exp(-optical*min(.5,length(beam.xyz-camera.xzy)/end))),optical);
+    light=max(0,light+narrow*exp(-optical*min(.5,length(beam.xyz-camera.xzy)/end)));
+    [branch]if(airMin.w>0){
+        float4 local=localMedia(ray,end);
+        light=light*exp(-local.w)+local.rgb;
+        optical+=local.w;
+    }
+    return float4(light,optical);
 }
 float4 resolveAir(float2 uv,float end){
     float2 coord=uv*viewport.xy/clockAir.w-.5;

@@ -52,6 +52,37 @@ float filteredHighlight(float cosine,float power,float variance){
     float filtered=power/(1+power*variance);
     return pow(saturate(cosine),filtered)*((filtered+1)/(power+1));
 }
+// Reproject a wet receiver into the reflected geometry that is already
+// available for water. Fade to the sky and local diffuse probe as confidence
+// drops near screen edges, high steps and grazing depth discontinuities.
+float3 wetEnvironment(float3 env,float3 bounce,float3 p,float3 ray,float film,float rough,float up){
+    float h=p.y+camera.z;
+    if(viewport.w>0||viewport.z!=0||climate.w<3||film<.02||h<0||h>.9||up<.65||ray.y<=0)return env;
+    float3 mirrored=p-float3(0,2*h,0);
+    float3 dir=ray*float3(1,-1,1);
+    float4 start=project(mirrored);
+    if(start.w<.16)return env;
+    float2 uv=start.xy/start.w*float2(.5,-.5)+.5;
+    float slope=dot(dir,forwardAxis.xyz);
+    float travel=0;
+    [unroll]for(int stepIndex=0;stepIndex<2;stepIndex++){
+        float depth=mirrorZ.SampleLevel(frameFilter,uv,0);
+        travel=(.15/max(depth,1e-6)-start.w)/max(.08,slope);
+        float4 hit=project(mirrored+dir*clamp(travel,0,32));
+        uv=hit.xy/max(.15,hit.w)*float2(.5,-.5)+.5;
+    }
+    float2 edge=min(uv,1-uv);
+    float visible=smoothstep(.002,.10,min(edge.x,edge.y))*smoothstep(.08,.4,slope);
+    visible*=smoothstep(.03,.46,travel)*(1-smoothstep(18,32,travel));
+    float4 colour=mirrorColour.SampleLevel(frameFilter,uv,0);
+    float depth=mirrorZ.SampleLevel(frameFilter,uv,0);
+    float error=abs((start.w+travel*slope)*depth-.15);
+    visible*=1-smoothstep(.008,.055,error);
+    float3 fallback=env+.42*bounce;
+    float3 reflection=colour.rgb+fallback*(1-colour.a);
+    float coverage=film*(1-rough)*smoothstep(.65,.96,up)*(1-smoothstep(.32,.9,h));
+    return lerp(env,lerp(fallback,reflection,visible),coverage);
+}
 float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     motion=any(abs(p.motion)>2)?0xc0000000u:packPlantMotion(p.motion,response.w>0?1u:(response.x>0||response.y>0)?2u:3u);
@@ -134,6 +165,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     }
     float rough=lerp(dryRough,min(dryRough,thinSurface?.39:.24),film);
     int mode=int(viewport.z);
+    if(mode==14)return float4(waterLoad,film,rough,1);
     if(mode==1)return float4(displayRGB(albedo),1);
     if(mode==2)return float4(n*.5+.5,1);
     if(mode==3)return float4(rough.xxx,1);
@@ -264,6 +296,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     fill+=window;
     float3 reflected=reflect(-v,n);
     float3 env=lerp(float3(.007,.009,.006),skyRadiance(reflected,0),smoothstep(-.22,.06,reflected.y));
+    env=wetEnvironment(env,bounce,p.delta,reflected,film,rough,geometric.y);
     // One sky reflection lobe. Limit grazing Fresnel on rough surfaces and
     // mask normal-map facets that face away from the eye or below the horizon.
     float3 grazing=max(f0,1-rough);

@@ -42,8 +42,16 @@ static bool useTAA=true,showPlantMotion=false;
 static UINT historyRevision=0;
 static int contactView=0; // lit, previous filter, visibility, bounced light
 #include "GammaClouds.inl"
+#include "GammaLocalAir.inl"
 struct Weather:WeatherProfile {
     CloudLayer clouds;
+    LocalAir localAir;
+    float wetStamp=-1;
+    Vec wetOrigin{};
+    static constexpr UINT wetBytes=128*128*4;
+    ComPtr<ID3D11ShaderResourceView> wetRead;
+    ComPtr<ID3D11UnorderedAccessView> wetWrite;
+    ComPtr<ID3D11ComputeShader> wetStep;
     bool temporalRequested=false,temporalActive=false,historyValid=false,reedsDemo=false,deckDemo=false;
     UINT sampleIndex=0,historyStamp=0;
     float lastFlash=0,lastExposure=0;
@@ -65,9 +73,19 @@ struct Weather:WeatherProfile {
     Row previousWind{};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
-        Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh,optics;} data{};
+        Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh,optics;
+        Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation;} data{};
     bool dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
+    // The simulation may restore an absolute hour and phase before drawing.
+    // A negative phase releases ownership to the local demonstration clock.
+    double simulationSeconds=-1;
+    float simulationHour=0;
+    void setWorldClock(double seconds,float localHour){
+        check(std::isfinite(seconds)&&std::isfinite(localHour),"weather clock");
+        simulationSeconds=seconds;
+        simulationHour=std::fmod(std::fmod(localHour,24.f)+24.f,24.f);
+    }
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
     bool contactDemo=false;
     float grassTime=-1;
@@ -107,7 +125,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
     ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,mirrorStart,mirrorEnd,volumeEnd,temporalStart,disjoint;
     ~Weather(){
-        clouds={};
+        clouds={};wetRead.Reset();wetWrite.Reset();
         resolved.Reset();historyRead.Reset();history.Reset();
         surfaceTarget.Reset();surfaceRead.Reset();contactTarget.Reset();contactRead.Reset();
         motionTarget.Reset();motionRead.Reset();oldGrassRead.Reset();oldGrass.Reset();
@@ -148,20 +166,22 @@ struct Weather:WeatherProfile {
         auto f=[&](int i){return values[i]*.01f;};
         auto ramp=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
         const float preview=std::clamp((time-6.f)/7.958333f,0.f,1.f);
-        const bool dynamic=tour.enabled||lanternDemo||dayDemo||values[DayMinutes]>0;
+        const bool dynamic=simulationSeconds>=0||tour.enabled||lanternDemo||dayDemo||values[DayMinutes]>0;
         const float elapsed=dayDemo?16.f*preview:values[DayMinutes]>0?time*.4f/values[DayMinutes]:0.f;
         hour=lanternDemo?16.7f+3.2f*preview:std::fmod(values[StartHour]+elapsed,24.f);
-        if(tour.enabled){
+        if(simulationSeconds<0&&tour.enabled){
             tour.tick(time);
             hour=tour.hour;
         }
+        if(simulationSeconds>=0)hour=simulationHour;
         const float period=float(values[FrontSeconds]);
         float phase=dayDemo?preview:period>0?std::fmod(time/period,1.f):0.f;
+        if(simulationSeconds>=0)phase=period>0?float(std::fmod(simulationSeconds,double(period))/period):0;
         float front=ramp((phase-.10f)/.17f)*ramp((.54f-phase)/.20f);
         float rain=ramp((phase-.17f)/.13f)*ramp((.49f-phase)/.11f);
         float wet=ramp((phase-.17f)/.18f)*ramp((.95f-phase)/.48f);
-        if(tour.showcase)front=rain=wet=0; // the take schedules precipitation explicitly
-        if(tour.enabled){
+        if(simulationSeconds<0&&tour.showcase)front=rain=wet=0; // the take schedules precipitation explicitly
+        if(simulationSeconds<0&&tour.enabled){
             front*=tour.mix[0];rain*=tour.mix[0];wet*=tour.mix[0];
         }
         data.climate.z+=(f(CloudPeak)-data.climate.z)*front;
@@ -230,8 +250,9 @@ struct Weather:WeatherProfile {
         data.rates={f(Rain),f(Drizzle),f(Leaves),f(Dust)};
         data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};
         worldLight(v.time);
+        data.simulation={float(simulationSeconds),0,0,0};
         data.optics={0,0,data.climate.y*.28f,0};
-        if(tour.enabled)tour.apply(data);
+        if(simulationSeconds<0&&tour.enabled)tour.apply(data);
         if(tour.enabled&&(tour.showcase||tour.lampFocus||tour.focusMix>0)){
             const Vec lamp{values[LampX]*.1f-v.camX,values[LampY]*.1f-v.alt,values[LampZ]*.1f-v.camZ};
             const float plane=lamp.dot(v.forward);
@@ -262,6 +283,16 @@ struct Weather:WeatherProfile {
             impulse(Vec{v.camX,v.alt,v.camZ}+v.forward*2.8f,15*f(Impulse));
             airBurst=false;
         }
+        if(airClear){localAir={};wetStamp=-1;airClear=false;}
+        localAir.step(v.time,{data.wind.x,0,data.wind.y},data.rates.x);
+        if(data.pulse.w>0)localAir.impulse({data.pulse.x,data.pulse.y,data.pulse.z},data.pulse.w);
+        if(airEvent>=0){
+            Vec p=Vec{v.camX,v.alt,v.camZ}+v.forward*2.f;
+            if(airEvent!=LocalAir::Smoke)p.y=std::max(.15f,v.alt-1.42f);
+            localAir.spawn(p,LocalAir::Kind(airEvent),airEvent==LocalAir::Smoke?.32f:.18f);
+            airEvent=-1;
+        }
+        localAir.publish(data,v,showMist&&data.climate.w>=2);
         lastTime=v.time;
     }
     template<class Compile>void init(ID3D11Device* dev,ID3D11Texture2D* z,ID3D11RenderTargetView* out,Compile compile){
@@ -271,7 +302,7 @@ struct Weather:WeatherProfile {
         // Full-res RGBA16F scene, R11G11B10F composite. Half-res fog,
         // reflection (coverage in alpha) and reflected depth.
         const GammaMemory::Amount bytes{0,width*height*(8+4)+(width/2)*(height/2)*(8+8+4)+
-            512*512*4+capacity*32+grassBytes+rippleBytes+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)};
+            512*512*4+capacity*32+grassBytes+wetBytes+rippleBytes+sizeof(Data)+sizeof(Patch)*maxTiles+sizeof(float)};
         check(owner.ensure(bytes),"weather budget");
         auto colour=[&](DXGI_FORMAT fmt,UINT w,UINT h,ID3D11RenderTargetView** rt,ID3D11ShaderResourceView** srv){
             d.Width=w;d.Height=h;d.Format=fmt;
@@ -355,6 +386,16 @@ struct Weather:WeatherProfile {
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&advance));
         code=compile("adaptCS","cs_5_0");
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&adapt));
+        code=compile("wetCS","cs_5_0");
+        dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&wetStep));
+        D3D11_TEXTURE2D_DESC moisture{};
+        moisture.Width=moisture.Height=128;moisture.MipLevels=moisture.ArraySize=moisture.SampleDesc.Count=1;
+        moisture.Format=DXGI_FORMAT_R32_UINT;
+        moisture.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        ComPtr<ID3D11Texture2D> film;
+        dx(dev->CreateTexture2D(&moisture,nullptr,&film));
+        dx(dev->CreateShaderResourceView(film.Get(),nullptr,&wetRead));
+        dx(dev->CreateUnorderedAccessView(film.Get(),nullptr,&wetWrite));
         code=compile("grassCS","cs_5_0");
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&bend));
         if(measure){
@@ -471,6 +512,27 @@ struct Weather:WeatherProfile {
         }
         data.shaft.z=float(contactView);data.shaft.w=1;
     }
+    void waterHistory(ID3D11DeviceContext* ctx,const View& v){
+        ID3D11ShaderResourceView* empty=nullptr;
+        ctx->PSSetShaderResources(34,1,&empty);
+        const bool enabled=data.climate.w>=3;
+        const float elapsed=v.time-wetStamp;
+        bool reuse=wetStamp>=0&&elapsed>=0&&elapsed<=.5f;
+        data.wetWindow={wetOrigin.x,wetOrigin.z,std::clamp(elapsed,0.f,.5f),reuse?1.f:0.f};
+        bind(ctx);
+        if(!enabled){wetStamp=-1;return;}
+        if(!reuse||elapsed>0||wetOrigin.x!=2*data.cover.x||wetOrigin.z!=2*data.cover.z){
+            ctx->CSSetShader(wetStep.Get(),nullptr,0);
+            ctx->CSSetShaderResources(14,1,roof.GetAddressOf());
+            ctx->CSSetUnorderedAccessViews(0,1,wetWrite.GetAddressOf(),nullptr);
+            ctx->Dispatch(16,16,1);
+            ID3D11UnorderedAccessView* none=nullptr;
+            ctx->CSSetUnorderedAccessViews(0,1,&none,nullptr);
+            ctx->CSSetShaderResources(14,1,&empty);ctx->CSSetShader(nullptr,nullptr,0);
+            wetStamp=v.time;wetOrigin={data.cover.x*2,0,data.cover.z*2};
+        }
+        ctx->PSSetShaderResources(34,1,wetRead.GetAddressOf());
+    }
     void begin(ID3D11DeviceContext* ctx,const View& v,ID3D11Buffer* view,bool walk,Stream& stream,StaticScene& scene,
                ID3D11ShaderResourceView* heights,UINT indices,UINT version){
         const auto old=data.cover;
@@ -511,7 +573,7 @@ struct Weather:WeatherProfile {
             data.clock.z=0;
         }
         data.optics.w=clouds.prepare(ctx,owner,CloudLayer::enabled&&data.climate.w>=3&&v.alt<800)?1.f:0.f;
-        bind(ctx);
+        waterHistory(ctx,v);
         clouds.update(ctx,view,data.optics.w>0);
         ctx->PSSetSamplers(2,1,filter.GetAddressOf());
         ctx->PSSetShaderResources(14,1,roof.GetAddressOf());

@@ -62,7 +62,7 @@ struct Camera {
     double x=-74,z=-780;
     float y=0,yaw=.14f,pitch=-.115f,lens=.66f;
     bool fly=false,debug=false,forest=true;
-    static constexpr unsigned clayMode=11,probeMode=12,skyAccessMode=13;
+    static constexpr unsigned clayMode=11,probeMode=12,skyAccessMode=13,wetMode=14;
     unsigned materialMode=0;
     void move(float dt,float tourSpeed=0){
         auto down=[](int k){return (GetAsyncKeyState(k)&0x8000)?1.f:0.f;};
@@ -222,7 +222,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=CloudLayer::bytes+width*height*(8+8+4+8)+(width/2)*(height/2)*4+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    static constexpr UINT hdrExtra=Weather::wetBytes+28*sizeof(Weather::Row)+CloudLayer::bytes+width*height*(8+8+4+8)+(width/2)*(height/2)*4+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
@@ -445,6 +445,10 @@ struct Renderer {
         if(weather.measure)context->End(weather.mirrorEnd.Get());
         weather.viewport(context.Get(),width,height);
         context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
+        if(weather.data.climate.w>=3){
+            context->PSSetShaderResources(13,1,weather.mirror.GetAddressOf());
+            context->PSSetShaderResources(24,1,weather.mirrorZ.GetAddressOf());
+        }
         context->ClearDepthStencilView(zview.Get(),D3D11_CLEAR_DEPTH,0,0);
         context->VSSetShader(skyVS.Get(),nullptr,0);context->PSSetShader(skyPS.Get(),nullptr,0);
         context->Draw(3,0);
@@ -544,8 +548,11 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
             tour.fastFront=!tour.fastFront;tour.frontAge=0;tour.choice=0;
         }
         if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
-        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=true;}
+        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;airEvent=-1;airClear=true;airBurst=false;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=true;}
         if(key=='B')airBurst=true;
+        if(key=='U')airEvent=LocalAir::Smoke;
+        if(key=='Z')airEvent=LocalAir::Dust;
+        if(key=='X')airEvent=LocalAir::Sand;
         if(key=='G')showMist=!showMist;
         if(key=='C'){CloudLayer::enabled=!CloudLayer::enabled;++historyRevision;}
         if(key=='O'){contactView=(contactView+1)%4;++historyRevision;}
@@ -558,7 +565,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='R'||key=='G'||key=='P'||key=='V'||key=='L'||key=='J')++historyRevision;
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
         if(key=='H')autoExposure=!autoExposure;
-        if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::skyAccessMode+1);
+        if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::wetMode+1);
         if(key=='F'){
             if(tour.enabled)tour.lampFocus=!tour.lampFocus;
             else cam.fly=!cam.fly;
@@ -2157,7 +2164,7 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[256];
-            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8",L"Sky access"};
+            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8",L"Sky access",L"Wet / Film / Roughness"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
             const int minutes=int(r.weather.hour*60);
             swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   %02d:%02d %s   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",

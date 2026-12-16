@@ -93,8 +93,11 @@ cbuffer Weather : register(b3){
     float4 localShadow; // point-light visibility blend per active lamp
     float4 marsh;       // walk demo, sheet lightning, insect activity, drift time
     float4 optics;      // focal plane in metres, blur in pixels, sheltered wetness, volumetric clouds
+    float4 airMin,airMax,airShape[12],airMedium[12],wetWindow,simulation;
 };
 #define sun daylight.xyz
+Texture2D<float4> mirrorColour:register(t13);
+Texture2D<float> mirrorZ:register(t24);
 Texture2D<float> shelter:register(t14);
 SamplerState frameFilter:register(s2);
 // Approximate diffuse sky access from a footprint of the overhead depth map.
@@ -125,10 +128,52 @@ float skyAccess(float3 delta,float2 side){
     }
     return 1-.69*(blocked/total)*(1-smoothstep(21,29,edge));
 }
+// Two histories per 0.5 m cell. Addresses are world lattice coordinates,
+// not screen coordinates. A newly entered strip starts at the profile value.
+Texture2D<uint> wetField:register(t34);
+RWTexture2D<uint> wetWrite:register(u0);
+float2 unpackWater(uint v){return float2(v&65535,v>>16)/65535.;}
+[numthreads(8,8,1)]
+void wetCS(uint3 id:SV_DispatchThreadID){
+    int2 cell=int2(cover.xz*2)+int2(id.xy)-64;
+    int2 index=cell&127;
+    int2 prev=cell-int2(wetWindow.xy);
+    float2 target=float2(climate.y,optics.z);
+    float2 xz=(float2(cell)+.5)*.5;
+    // Shelter is sampled from this frame, after the cover pass.
+    int2 top=int2(id.x*4+2,511-id.y*4-2);
+    float roof=cover.y+(shelter.Load(int3(top,0))-.5)*512;
+    float wind=saturate(length(breeze.xy)*.14);
+    float rain=saturate(rates.x+.45*rates.y);
+    float variation=noise(xz*.63);
+    float drain=lerp(.72,1.34,variation);
+    float2 speeds=lerp(float2(.49,.14),float2(1.65,.35),rain);
+    float2 load=target;
+    if(wetWindow.w>0&&all(prev>=-64)&&all(prev<64)){
+        float2 before=unpackWater(wetWrite[index]);
+        float dry=.022+.09*cycle.x*(1-.65*climate.z)+.06*wind;
+        float2 rate=lerp(dry*float2(1,.48),speeds,step(before,target));
+        load=lerp(before,target,1-exp(-wetWindow.z*rate*drain));
+        // Open terrain with no overhang cannot keep a stale sheltered layer.
+        if(roof<.025)load.y=target.y;
+    }
+    uint2 packed=uint2(round(saturate(load)*65535));
+    wetWrite[index]=packed.x|(packed.y<<16);
+}
+float2 wetHistory(float2 xz){
+    float2 cell=xz*2-.5;
+    int2 p=int2(floor(cell));
+    float2 t=frac(cell);
+    float2 a=unpackWater(wetField.Load(int3(p&127,0)));
+    float2 b=unpackWater(wetField.Load(int3((p+int2(1,0))&127,0)));
+    float2 c=unpackWater(wetField.Load(int3((p+int2(0,1))&127,0)));
+    float2 d=unpackWater(wetField.Load(int3((p+1)&127,0)));
+    return lerp(lerp(a,b,t.x),lerp(c,d,t.x),t.y);
+}
 float localWetness(float3 delta){
     float3 p=delta+(camera.xzy-cover.xyz);
     float edge=max(abs(p.x),abs(p.z));
-    if(climate.w<2||edge>=29||climate.y==0)return climate.y;
+    if(climate.w<2||edge>=29)return climate.y;
     float2 uv=p.xz*float2(.5,-.5)/cover.w+.5;
     float4 rise=(shelter.GatherRed(frameFilter,uv)-.5)*512-p.y;
     float4 mask=smoothstep(.24,.86,rise);
@@ -137,7 +182,9 @@ float localWetness(float3 delta){
     // Thin overhanging branches still drip onto the surface below.
     float drip=saturate(dot(smoothstep(1.5,5,rise),float4(.25,.25,.25,.25)));
     float coverFactor=shut*(1-.48*drip)*(1-smoothstep(22,29,edge));
-    return lerp(climate.y,optics.z,coverFactor);
+    float2 layers=float2(climate.y,optics.z);
+    [branch]if(climate.w>=3)layers=lerp(wetHistory(camera.xy+delta.xz),layers,smoothstep(22,29,edge));
+    return lerp(layers.x,layers.y,coverFactor);
 }
 float skyAccess(float3 delta){return skyAccess(delta,float2(0,0));}
 // Approximate a broad opening in the canopy, not a point light. The existing
@@ -258,7 +305,7 @@ float3 lampDiffuse(float3 delta,float3 n,bool thin){
 }
 // Travelling gusts in world space. All passes use the simulation clock,
 // including shadow and reflection views and film sub-samples.
-float driftTime(){return marsh.x>0?marsh.w:camera.w;}
+float driftTime(){return simulation.x>=0?simulation.x:marsh.x>0?marsh.w:camera.w;}
 float windPhase(float2 xz,float time,float4 wind){
     float speed=length(wind.xy);
     float2 dir=wind.xy/max(.001,speed);
