@@ -49,9 +49,10 @@ float beamLight(float3 ray,float end){
             vis=beamOccluder.SampleCmpLevelZero(shadowFilter,uv,p.z+.00016);
         }
         float3 world=d+camera.xzy;
-        float billow=noise((world.xz+world.y*.47-camera.w*breeze.xy*.11)*2.5);
-        float gaps=noise(p.xy*12+camera.w*.035);
-        float density=(.32+.94*billow)*(.32+.58*smoothstep(.17,.86,gaps));
+        float2 flow=airDrift(world.xz);
+        float billow=noise((world.xz+world.y*.47-flow*.13)*2.5);
+        float gaps=noise(p.xy*12-flow*.078);
+        float density=(.24+1.10*billow)*(.26+.69*smoothstep(.17,.86,gaps));
         float width=exp(-r2*2.6)+.26*exp(-r2*.48);
         sum+=width*vis*density*smoothstep(0,.17,f)*(1-smoothstep(.43,.96,f));
     }
@@ -70,7 +71,7 @@ float4 airPS(Sky input):SV_Target{
         float f=(i+.2+.6*jitter)/steps;
         float3 d=ray*(end*f*f);
         float3 world=camera.xzy+d;
-        float2 p=(world.xz-breeze.xy*camera.w*.52)*.025;
+        float2 p=(world.xz-airDrift(world.xz)*.52)*.025;
         float wisps=noise(p+world.y*.031)*.74+.26*noise(p*2.81-world.y*.07);
         float density=clamp(exp((fogLayer.z-world.y)/fogLayer.w),.03,2.6);
         float billow=noise(p*4.7+world.y*.16);
@@ -108,16 +109,19 @@ float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
     float a=clamp((fogLayer.z-y0)/fogLayer.w,-8,1);
     float b=clamp((fogLayer.z-y1)/fogLayer.w,-8,1);
     float density=abs(a-b)<.001?exp(a):(exp(a)-exp(b))/(a-b);
-    float2 p=camera.xy+ray.xz*min(dist,850)-camera.w*breeze.xy*.31;
+    float2 worldXZ=camera.xy+ray.xz*min(dist,850);
+    float2 p=worldXZ-airDrift(worldXZ)*.42;
     float ribbons=.63+.68*noise(p*.004+float2(0,y1*.03));
     float optical=fogLayer.x*(sky?130:dist)+fogLayer.y*(sums.x+tail*density*ribbons);
     float low=fogLayer.z-1.1;
     // A cool, slowly advected layer between reeds and the water. Vary its
     // height so that banks at different distances do not form a flat stripe.
     float ripple=noise(p*.24+float2(.07*y1,.18*y1));
+    float tendril=noise(p*.61+float2(.17*y1,.67*y1));
     float drift=noise(p*.071+float2(0,camera.w*.04));
     float ribbon=exp(-abs(y1-low-1.45*(drift-.5)-.75*(ripple-.5))*.68)*smoothstep(3.75,15,dist);
     float pocket=exp(-abs(y1-low)*.17)*smoothstep(4,13,dist)*(1-smoothstep(22,65,dist));
+    pocket*=.28+1.44*smoothstep(.24,.77,.59*ripple+.41*tendril);
     if(!sky)optical+=water.z*(.14*ribbon*(.36+noise(p*.12))+.21*pocket*(.5+ripple));
     // Thin the veil at the camera and in the higher, clearer part of the air.
     float clearance=smoothstep(1,12,dist);
@@ -151,7 +155,7 @@ float2 ringWave(float2 pos){
 float3 reflectedWater(float3 ray,float dist){
     float3 origin=ray*dist;
     float2 xz=origin.xz+camera.xy;
-    float2 p=xz-breeze.xy*camera.w*.25;
+    float2 p=xz-airDrift(xz)*.25;
     float2 wave=(float2(noise(p*float2(2,16)),noise(p*float2(5,32)))-.5)*.64;
     wave+=2.12*ringWave(xz*.97)+.68*ringWave(xz*1.63+8);
     wave*=water.w*lerp(.023,.004,smoothstep(5,80,dist));

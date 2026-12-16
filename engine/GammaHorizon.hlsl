@@ -74,6 +74,7 @@ cbuffer Weather : register(b3){
     float4 band;     // horizon RGB and azimuth
     float4 water;    // horizon strength, storm cover, low fog, ripples
     float4 beam,beamAxis,beamTint; // position/radius, direction/length, tint/power
+    float4 crowns[8]; // nearby GRM3 crowns, world centre and influence radius
 };
 #define sun daylight.xyz
 Texture2D<float> shelter:register(t14);
@@ -105,11 +106,32 @@ float3 displayRGB(float3 x){
     return lerp(x*12.92,1.055*pow(x,1/2.4)-.055,step(.0031308,x));
 }
 float3 sunlight(){return solar.rgb*daylight.w*(1-.66*climate.z);}
-float2 windAt(float3 p){
-    float phase=dot(p.xz,float2(.072,.057))-camera.w*1.33;
-    float gust=sin(phase)+.4*sin(phase*2.13+p.y*.05);
-    return breeze.xy*(1+.43*gust*breeze.z)+
-        float2(sin(p.z*.61+camera.w),cos(p.x*.47-camera.w*1.7))*breeze.w*.38;
+// Travelling gusts in world space. All passes use the simulation clock,
+// including shadow and reflection views and film sub-samples.
+float windPhase(float2 xz,float time){
+    float speed=length(breeze.xy);
+    float2 dir=breeze.xy/max(.001,speed);
+    float crosswind=dot(xz,float2(-dir.y,dir.x));
+    return dot(xz,dir)*.28-time*(.89+min(1.8,speed*.21))+.47*sin(crosswind*.29-time*.46);
+}
+float gustAt(float2 xz,float time){
+    float phase=windPhase(xz,time);
+    return smoothstep(-.28,1.03,sin(phase)+.28*sin(phase*1.61+time*.21));
+}
+float2 movingWind(float3 p,float time){
+    float gust=gustAt(p.xz,time);
+    float2 swirl=float2(sin(dot(p.xz,float2(1.11,.82))-time*2.41),
+                        cos(dot(p.xz,float2(-.62,1.13))+time*1.85));
+    float2 side=float2(-breeze.y,breeze.x);
+    return breeze.xy*(max(.14,1-.86*breeze.z)+2.65*breeze.z*gust)+
+        (swirl*.68+side*.32*sin(windPhase(p.xz,time)*1.44))*breeze.w*(.35+gust*breeze.z)*saturate(length(breeze.xy));
+}
+float2 windAt(float3 p){return movingWind(p,camera.w);}
+// Bounded phase offset instead of multiplying instantaneous velocity by
+// elapsed time, which would make the fog jump on a change of wind speed.
+float2 airDrift(float2 xz){
+    float freq=.89+min(1.8,length(breeze.xy)*.21);
+    return breeze.xy*(camera.w+.83*min(1,breeze.z)*cos(windPhase(xz,camera.w))/freq);
 }
 float horizonArc(float3 ray){
     float facing=saturate(dot(ray.xz,float2(sin(band.w),cos(band.w))));

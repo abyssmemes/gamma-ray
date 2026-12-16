@@ -28,7 +28,8 @@ static int weatherChoice=0;
 static bool airBurst=false,autoExposure=false;
 struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
-    struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,axis,beamTint;} data{};
+    struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,axis,beamTint;
+        Row crowns[8];} data{};
     std::wstring path;
     FILETIME stamp{};
     int chosen=-1;
@@ -205,6 +206,34 @@ struct Weather:WeatherProfile {
         D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
         ctx->RSSetViewports(1,&vp);
     }
+    // Refresh with the shelter map, not per particle or per frame. The light
+    // list includes trees just outside the view that can shed leaves into it.
+    void collectCrowns(const StaticScene& scene){
+        for(auto& c:data.crowns)c={};
+        if(scene.regions.empty()||!(values[Leaves]+values[Pollen]))return;
+        float score[8]{};
+        for(auto* mesh:scene.selection){
+            const auto span=scene.sets[mesh->index.key].pass[StaticScene::Light];
+            if(!span.count)continue;
+            bool canopy=false;
+            for(UINT j=0;j<mesh->runCount&&!canopy;++j)
+                canopy=(scene.textures.all[mesh->runs[j].material].d.flags&256)!=0;
+            if(!canopy)continue;
+            for(UINT i=0;i<span.count;i++){
+                const auto& a=scene.records[span.first+i];
+                Vec delta=a.center+Vec{-data.cover.x,-data.cover.y,-data.cover.z};
+                const float dist2=delta.dot(delta);
+                if(dist2>32*32)continue;
+                const float radius=std::clamp(2.5f+std::max(a.radius.x,a.radius.z),3.f,8.f);
+                const float rank=radius/(4+dist2);
+                unsigned k=0;
+                for(unsigned j=1;j<8;j++)if(score[j]<score[k])k=j;
+                if(rank<=score[k])continue;
+                score[k]=rank;
+                data.crowns[k]={a.center.x,a.center.y,a.center.z,radius};
+            }
+        }
+    }
     void begin(ID3D11DeviceContext* ctx,const View& v,Stream& stream,StaticScene& scene,
                ID3D11ShaderResourceView* heights,UINT indices,UINT version){
         const auto old=data.cover;
@@ -215,6 +244,7 @@ struct Weather:WeatherProfile {
         }
         if((slots||data.climate.w>=2)&&(reset||revision!=version||old.x!=data.cover.x||old.y!=data.cover.y||old.z!=data.cover.z)){
             revision=version;
+            collectCrowns(scene);
             data.clock.z=1;bind(ctx);
             ctx->OMSetRenderTargets(0,nullptr,roofDepth.Get());
             ctx->ClearDepthStencilView(roofDepth.Get(),D3D11_CLEAR_DEPTH,0,0);

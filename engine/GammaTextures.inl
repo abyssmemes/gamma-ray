@@ -100,11 +100,11 @@ struct TextureBank {
                 return (bits&0x7f800000)!=0x7f800000&&v>=0&&v<=hi;
             };
             auto dim=[](UINT v){return v&&v<=2048&&!(v&(v-1));};
-            check(d.flags<256&&(!(d.flags&128)||(d.flags&1))&&(!(d.flags&64)||((d.flags&1)&&!(d.flags&16)))&&
+            check(d.flags<512&&(!(d.flags&(128|256))||(d.flags&1))&&(!(d.flags&64)||((d.flags&1)&&!(d.flags&16)))&&
                 (d.flags?dim(d.width)&&dim(d.height):!d.width&&!d.height)&&
                 valid(d.roughness,1)&&valid(d.metallic,1),"invalid GRM2 material");
             for(float v:d.emission)check(valid(v,64),"invalid GRM2 emission");
-            wind|=(d.flags&128)!=0;
+            wind|=(d.flags&(128|256))!=0;
             if(!d.flags)continue;
             mapped=true;
             for(UINT k=std::max(d.width,d.height);k;k>>=1)++m.levels;
@@ -294,7 +294,7 @@ struct TextureBank {
         const bool cutout=(m.d.flags&64)!=0;
         float param[16]={m.d.roughness,m.d.metallic,ready?(cutout?2.f:1.f):(cutout?-1.f:0.f),ready?float(m.live.top):-1.f,
             m.d.emission[0],m.d.emission[1],m.d.emission[2],ready&&m.planes()==3?1.f:0.f,
-            m.preview[0],m.preview[1],m.preview[2],m.preview[3],(m.d.flags&128)?1.f:0.f};
+            m.preview[0],m.preview[1],m.preview[2],m.preview[3],(m.d.flags&128)?1.f:0.f,(m.d.flags&256)?1.f:0.f};
         if(!ready){
             param[0]*=m.rough;param[1]*=m.metal;
             for(UINT j=0;j<3;++j)param[4+j]*=m.glow[j];

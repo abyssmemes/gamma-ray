@@ -842,13 +842,13 @@ static void inspectAir(Renderer& r){
 }
 // A camera take uses the regular Horizon renderer. Only this offscreen tool
 // streams readbacks to a parent process, never the interactive viewport.
-static void filmTake(Renderer& r){
+static void filmTake(Renderer& r,bool stationary){
     HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
     check(GetFileType(out)==FILE_TYPE_PIPE,"film requires a stdout pipe");
     const auto start=cam;
     constexpr int fps=24, count=8*fps;
     for(int i=-fps;i<count;++i){
-        float a=3.14159265f*std::max(i,0)/(count-1);
+        float a=stationary?0.f:3.14159265f*std::max(i,0)/(count-1);
         float t=.5f-.5f*std::cos(a);
         cam.x=start.x+.28*t;cam.z=start.z+.49*t;
         cam.y=start.y+.028f*std::sin(a);
@@ -899,9 +899,13 @@ static int run(bool probe,bool airTest,bool film){
     }
     Renderer r;
     int argc=0;
+    bool stationary=false;
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&argc>=2,"expected Horizon arguments");
+        if(film&&argc>2&&wcscmp(args[argc-1],L"--still")==0){
+            stationary=true;--argc;
+        }
         // Optional capture pose, in metres and degrees. Validate before streaming.
         if(film&&argc>=9&&wcscmp(args[argc-7],L"--view")==0){
             auto value=[&](int index,double lo,double hi){
@@ -936,7 +940,7 @@ static int run(bool probe,bool airTest,bool film){
     // Terrain is required for camera support. Only the probe waits for objects.
     r.update(cam,true,!probe);
     r.stream.support(cam);
-    if(film){filmTake(r);return 0;}
+    if(film){filmTake(r,stationary);return 0;}
     if(airTest){inspectAir(r);return 0;}
     if(probe){inspect(r);return 0;}
     ShowWindow(wnd,SW_SHOWNORMAL);

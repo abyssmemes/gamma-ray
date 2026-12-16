@@ -5,17 +5,25 @@ import {existsSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {once} from 'node:events';
 
-if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark]');
+if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--detail|--bark|--light] [--still]');
 const root=resolve(process.argv[2]);
 const exe=resolve('.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe');
-const detail=process.argv.includes('--detail');
-const bark=process.argv.includes('--bark');
-if(detail&&bark)throw Error('Choose one camera per take');
-const view=bark?['--view','-75.2','1.78','-778.25','-33','5','34']:
-  detail?['--view','-72.54','1.78','-779.1','39','-4','39']:[];
-const ffmpeg=resolve(process.argv.slice(3).find(a=>a!=='--detail'&&a!=='--bark')??'.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');
+const poses=new Map([
+  ['--bark',['Bark','-75.2','1.78','-778.25','-33','5','34']],
+  ['--detail',['Foliage','-72.54','1.78','-779.1','39','-4','39']],
+  ['--light',['Light','-74','1.78','-780','-21','2','39']]
+]);
+const args=process.argv.slice(3);
+const still=args.includes('--still');
+const selected=args.filter(a=>poses.has(a));
+if(selected.length>1)throw Error('Choose one camera per take');
+if(args.some(a=>a.startsWith('--')&&a!=='--still'&&!poses.has(a)))throw Error('Unknown camera option');
+const [name,...pose]=poses.get(selected[0])??['Marsh'];
+const view=pose.length?['--view',...pose]:[];
+if(still)view.push('--still');
+const ffmpeg=resolve(args.find(a=>!a.startsWith('--'))??'.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');
 const files=['terrain/basin.grh','scenes/marsh.grm','environment.grw'].map(name=>join(root,name));
-const dest=join(root,bark?'Bark.mp4':detail?'Foliage.mp4':'Marsh.mp4');
+const dest=join(root,name+(still?'-fixed':'')+'.mp4');
 for(const path of [exe,ffmpeg,...files])if(!existsSync(path))throw Error('Missing '+path);
 if(existsSync(dest))throw Error('Take already exists: '+dest);
 const enc=spawn(ffmpeg,['-v','error','-n','-f','rawvideo','-pixel_format','rgba','-video_size','1440x810',

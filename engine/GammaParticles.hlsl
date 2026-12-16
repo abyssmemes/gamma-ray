@@ -49,11 +49,12 @@ void moveAir(uint id:SV_DispatchThreadID){
         target*=kind==0?.74:.91;
         target.y=kind==0?-14-7*seed:-3-3*seed;
     }else if(kind==2){
-        target*=.61;
+        target*=.74;
+        target.y=.61*smoothstep(2,7,length(w));
         target+=float3(sin(flutter),-1.31+.59*cos(flutter*.63),cos(flutter))*(.7+seed*.56);
     }else{
-        target*=kind==3?.12:.44;
-        target.y=-.057;
+        target*=kind==3?.22:.52;
+        target.y=-.057+.32*smoothstep(2,7,length(w));
         target+=float3(cos(flutter*.46),sin(flutter*.53),cos(flutter*.75))*breeze.w*.23;
     }
     if(reset)s.v=target;
@@ -98,8 +99,17 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     if(kind<=2&&s.p.y<coverY)return o;
     if(kind==3)alpha*=s.p.y<coverY?1:.30*(1-rates.x);
     if(kind==2||kind==4){
-        float density=max(standDensity(s.p.xz),.74*standDensity(s.p.xz-breeze.xy*3));
-        alpha*=focus.w*smoothstep(.01,.33,density)*(1-smoothstep(10,26,s.p.y-coverY));
+        float density=focus.w*max(standDensity(s.p.xz),.74*standDensity(s.p.xz-breeze.xy*3));
+        // Also account for placed groves on otherwise bare terrain.
+        float2 upstream=s.p.xz-clamp(breeze.xy*1.6,-4,4);
+        float canopy=0;
+        [unroll]for(int j=0;j<8;j++){
+            float3 gap=float3(upstream.x,s.p.y,upstream.y)-crowns[j].xyz;
+            gap.y*=.45;
+            float radius2=crowns[j].w*crowns[j].w;
+            canopy=max(canopy,saturate((radius2-dot(gap,gap))/max(.01,radius2)));
+        }
+        alpha*=max(canopy,smoothstep(.015,.24,density))*(1-smoothstep(10,26,s.p.y-coverY));
         if(kind==4)alpha*=(1-rates.x)*(1-.85*rates.y)*step(coverY,s.p.y);
     }
     float2 axis=float2(0,1);
@@ -111,7 +121,7 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
         height=max(width,length(lineDir)*(kind==0?.009:.005));
         alpha*=kind==0?.48:.26;
     }else if(kind==2){
-        float angle=seed*77+camera.w*(1.8+seed*3);
+        float angle=seed*77+camera.w*(1.8+seed*3)+.28*dot(s.v,rightAxis.xyz);
         axis=float2(cos(angle),sin(angle));
         width=(.038+.036*seed)*(.29+.71*abs(cos(angle*1.7)));
         height=.057+.062*seed;
@@ -150,8 +160,10 @@ float4 speckPS(AirPixel p):SV_Target{
         colour*=(.5+.5*light+.3*back)*(.9+.18*step(vein,.054));
     }else{
         float g=saturate(1-dot(q,q));
-        a*=g*g*(.16+.82*light)*(.6+.8*back);
+        float shaft=localIrradiance(p.delta);
+        a*=g*g*((.09+.49*light)*(.55+.85*back)+.76*shaft);
         colour=kind==3?float3(1,.83,.55):float3(1,.66,.13);
+        colour*=.58+.32*light+1.32*shaft;
     }
     return float4(colour,saturate(a));
 }

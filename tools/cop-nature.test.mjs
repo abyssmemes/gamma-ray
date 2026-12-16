@@ -34,6 +34,18 @@ test('wind and cutout share albedo alpha, invalid flags or separate AO are rejec
   mat.maps.map_AO='leaf';
   assert.throws(()=>bank.write(()=>{}),/without separate AO/);
 });
+test('canopy motion is independent of thin-leaf shading and cutout',()=>{
+  const mat={maps:{map_Kd:'wood'}};
+  property(mat,'','gr_canopy',['1']);
+  assert.throws(()=>property(mat,'','gr_canopy',['2']),/0 or 1/);
+  const bank=new Materials(),frames=[];
+  bank.images=new Map([['wood',decodeBC1(block(0,65535))]]);
+  bank.id(mat);
+  bank.write(chunks=>frames.push(...chunks));
+  assert.equal(frames[1].readUInt32LE(8),257);
+  bank.id({canopy:true});
+  assert.throws(()=>bank.write(()=>{}),/diffuse map/);
+});
 test('a background foliage budget keeps the same filtered alpha and mip tails',()=>{
   function pack(maxDimension){
     const bank=new Materials(),frames=[];

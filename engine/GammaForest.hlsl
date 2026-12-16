@@ -256,8 +256,10 @@ TreePixel pine(uint v,uint instance,uint level){
             if(k==2)shade*=.51;
         }
     }
-    float2 w=windAt(tree.xyz+camera.xzy);
-    p.xz+=p.y*p.y*(.75+.25*sin(camera.w*1.55+seed*40))*clamp(w*.0027,-.022,.022);
+    if(climate.w>0){
+        float2 w=movingWind(tree.xyz+camera.xzy,camera.w-.48-.23*seed);
+        p.xz+=p.y*p.y*(.022/sqrt(10+dot(w,w)))*w;
+    }
     TreePixel o;
     o.delta=tree.xyz+p*h;
     o.clip=project(o.delta);

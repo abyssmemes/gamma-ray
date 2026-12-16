@@ -71,7 +71,7 @@ const growth=mossBark(join(src,scanned.length?'willowBark':'bark'),write);
 if(!scanned.length)materials[living]=materials.bark;
 write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(name===living)return 'newmtl '+name+'\nKd '+rgb.join(' ')+
-    '\nPr 1\nmap_Kd mossBark-base.png\nnorm mossBark-normal.png\nmap_Pr mossBark-rough.png\nmap_AO mossBark-ao.png';
+    '\nPr 1\nmap_Kd mossBark-base.png\nnorm mossBark-normal.png\nmap_Pr mossBark-rough.png\nmap_AO mossBark-ao.png\ngr_canopy 1';
   let text='newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr '+(['steel','pane','pad','timber','plank'].includes(name)?.49:.84);
   if(['silverBark','bark','birch','timber','slab',...scanned].includes(name))text+='\nmap_Kd '+name+'.png\nnorm '+name+'-n.png';
   if(name==='rust'||name==='steel'||name==='oxide')text+='\nPm .69';
@@ -79,6 +79,7 @@ write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(name==='catkin')text+='\nmap_Kd catkin.png\ngr_wind 1';
   if(name==='typha')text+='\ngr_wind 1';
   if(name==='birchScan')text+='\nmap_Kd birchScan.png\nnorm birchScan-n.png';
+  if(['betula','birchScan','silverBark'].includes(name))text+='\ngr_canopy 1';
   if(name==='autumn'||name==='litter')text+='\nmap_Kd autumn.png\nnorm autumn-n.png\ngr_cutout 1';
   if(name==='autumn')text+='\ngr_wind 1';
   if(name==='twig')text+='\nmap_Kd bark.png\ngr_wind 1';
