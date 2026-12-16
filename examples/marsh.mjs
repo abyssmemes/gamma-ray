@@ -8,6 +8,7 @@ import {packScene} from '../tools/pack-scene.mjs';
 import {reedMaps,shoreReeds} from './marsh-typha.mjs';
 import {foliageMaps,birchShell,dryLeaf} from './marsh-foliage.mjs';
 import {scans} from './marsh-scans.mjs';
+import {mossBark} from './marsh-moss.mjs';
 import {wetlandResources} from '../tools/cop-nature.mjs';
 
 const root=resolve('out');
@@ -65,7 +66,12 @@ if(height){
   reedMaps(write);
 }
 const iron=scanned.length?'oxide':'rust',wood=scanned.length?'plank':'timber';
+const living=scanned.length?'willowBark':'mossBark';
+const growth=mossBark(join(src,scanned.length?'willowBark':'bark'),write);
+if(!scanned.length)materials[living]=materials.bark;
 write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
+  if(name===living)return 'newmtl '+name+'\nKd '+rgb.join(' ')+
+    '\nPr 1\nmap_Kd mossBark-base.png\nnorm mossBark-normal.png\nmap_Pr mossBark-rough.png\nmap_AO mossBark-ao.png';
   let text='newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr '+(['steel','pane','pad','timber','plank'].includes(name)?.49:.84);
   if(['silverBark','bark','birch','timber','slab',...scanned].includes(name))text+='\nmap_Kd '+name+'.png\nnorm '+name+'-n.png';
   if(name==='rust'||name==='steel'||name==='oxide')text+='\nPm .69';
@@ -427,23 +433,51 @@ function trunk(name,mat,radius,lean){
       const r=radius*(1+groove+.69*Math.exp(-Math.max(y,0)*2)-.079*y)+offset;
       return [lean*y+.069*sin(y*1.84)+r*cos(a),y,.105*sin(y*1.43)+r*sin(a)];
     }
+    const uv=(j,k)=>[k/count+(lean>0?.043*sin(j*.32):0),j*.094];
+    function outward(j,k){
+      const up=add(point(j+.1,k),point(j-.1,k),-1);
+      const around=add(point(j,k+.1),point(j,k-.1),-1);
+      return unit(cross(up,around));
+    }
     for(let j=0;j<rows;j++)for(let k=0;k<count;k++){
       const a=point(j,k),b=point(j+1,k),c=point(j+1,k+1),d=point(j,k+1);
-      const uv=(j,k)=>[k/count,j*.094];
-      tri(mat,a,b,c,[uv(j,k),uv(j+1,k),uv(j+1,k+1)]);
-      tri(mat,a,c,d,[uv(j,k),uv(j+1,k+1),uv(j,k+1)]);
+      const na=outward(j,k),nb=outward(j+1,k),nc=outward(j+1,k+1),nd=outward(j,k+1);
+      tri(mat,a,b,c,[uv(j,k),uv(j+1,k),uv(j+1,k+1)],[na,nb,nc]);
+      tri(mat,a,c,d,[uv(j,k),uv(j+1,k+1),uv(j,k+1)],[na,nc,nd]);
     }
-    // Crusts and small moss tufts follow the bark relief towards the wet base.
+    // Interpolate on the rendered triangles so even the smallest clumps stay
+    // attached to the coarse trunk. Use the bark material and its original UVs.
     if(lean>0){
       const saved=seed;
-      for(let i=0;i<132;i++){
-        const y=range(2,21),a=range(13,25);
-        for(let k=0;k<22;k++){
-          const t=y+range(-.91,.91),b=a+range(-.33,.33);
-          const mat=choose(y<10?['moss','fern','olive','moss']:['moss','lichen','peat']);
-          const size=range(.019,.125);
-          tri(mat,point(t,b,.004),point(t+size,b+size*.42,.013),point(t+size*1.3,b-size*.6,.007));
+      function surface(j,k){
+        const a=Math.floor(j),b=Math.floor(k),s=j-a,t=k-b;
+        const blend=f=>{
+          const start=f(a,b),end=f(a+1,b+1),side=s>t?f(a+1,b):f(a,b+1);
+          return start.map((v,i)=>v*(1-Math.max(s,t))+end[i]*Math.min(s,t)+side[i]*Math.abs(s-t));
+        };
+        return {p:blend(point),uv:blend(uv),n:unit(blend(outward))};
+      }
+      let clusters=0;
+      for(let i=0;i<1800&&clusters<112;i++){
+        const j=range(2,22),k=range(0,count);
+        const center=surface(j,k);
+        if(growth(...center.uv)<.76)continue;
+        const size=range(.07,.21),height=range(.004,.015);
+        const ring=[];
+        for(let q=0;q<7;q++){
+          const angle=tau*q/7,r=size*range(.75,1.14);
+          const edge=surface(j+r*cos(angle),k+r*1.24*sin(angle));
+          const tangent=unit(add(edge.p,center.p,-1));
+          edge.p=add(edge.p,edge.n,-.0015);
+          edge.n=unit(add(edge.n,tangent,.46));
+          ring.push(edge);
         }
+        center.p=add(center.p,center.n,height);
+        for(let q=0;q<ring.length;q++){
+          const a=ring[q],b=ring[(q+1)%ring.length];
+          tri(mat,center.p,a.p,b.p,[center.uv,a.uv,b.uv],[center.n,a.n,b.n]);
+        }
+        clusters++;
       }
       seed=saved;
     }
@@ -474,7 +508,7 @@ function trunk(name,mat,radius,lean){
     }
   });
 }
-trunk('ancient',scanned.length?'willowBark':'bark',.406,.16);
+trunk('ancient',living,.406,.16);
 if(height)mesh('pale',()=>birchShell(tri,height));
 else trunk('pale','silverBark',.27,-.215);
 place('ancient',-3.88,0,3.81,.94,0);
