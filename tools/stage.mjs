@@ -267,6 +267,17 @@ patch(r4+'r2_R_sun.cpp',[
     return s.replace(re,'if (vol>largest_sector_vol && GammaAtlasR4::sunRegion(s))');
   }]
 ]);
+// The PS and GS fallback checks already opened the selected shader. Use
+// that same reader for compilation so the existing r_close balances it.
+patch('../Layers/xrRenderDX10/dx10ResourceManager_Resources.cpp',[
+  [/[\s\S]+/,source=>{
+    const open=/IReader\*\s+R\s*=\s*FS\.r_open\(cname\);[^{}]*if \(!R\)\s*\{[^{}]*R\s*=\s*FS\.r_open\(cname\);\s*\}\s*IReader\* file\s*=\s*FS\.r_open\(cname\);/g;
+    const sites=source.match(open);
+    if(sites?.length!==2||!sites[0].includes('stub_default.ps')||!sites[1].includes('stub_default.gs'))
+      throw Error('Expected both PS and GS source readers');
+    return source.replace(open,block=>block.slice(0,block.lastIndexOf('}')+1).replace(/\bR\b/g,'file'));
+  }]
+]);
 patch('../Layers/xrRenderDX10/dx10Texture.cpp',[
   [/if \(FS.exist\(fn,"\$level\$",\s*fname,\s*".dds"\)\)/,s=>
     'if(!strncmp(fname,"jupiter\\\\lmap#",13)&&FS.exist(fn,"$game_levels$",fname,".dds"))goto _DDS;\n    '+s]
