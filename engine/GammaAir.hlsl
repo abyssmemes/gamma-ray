@@ -179,6 +179,72 @@ float4 localMedia(float3 ray,float end,bool directOnly){
     }
     return float4(result.rgb*((1-exp(-result.w))/max(.0001,result.w)),result.w);
 }
+// 1.5 m cells snapped to the same grid at all view angles. Per cell:
+// transmission, collision albedo, outgoing order, integrated incoming flux.
+Texture3D<float4> scatterGrid:register(t45);
+RWTexture3D<float4> scatterWrite:register(u0);
+static const float3 scatterSize=float3(32,16,32);
+float3 scatterBase(){return floor(camera.xzy/1.5)-scatterSize*.5;}
+[numthreads(4,4,4)]
+void scatterDensityCS(uint3 id:SV_DispatchThreadID){
+    float3 world=(scatterBase()+float3(id)+.5)*1.5;
+    float3 d=world-camera.xzy;
+    float2 m=mistDensity(world);
+    float undergrowth=(1-canopyOpenness(d))*smoothstep(1,6,length(d));
+    float altitude=smoothstep(1.5,6.5,world.y-fogLayer.z);
+    float thin=m.x*(1+1.65*undergrowth+.72*altitude+4.5*mistPocket(world));
+    float sigma=fogLayer.x+fogLayer.y*(thin+3.45*m.y);
+    float transmit=exp(-1.5*max(0,sigma));
+    float collision=.90*(1-transmit);
+    float sunlightHere=exposureAt(d)*cloudTransmission(d);
+    scatterWrite[id]=float4(transmit,collision,collision*sunlightHere,1.5*max(0,sigma));
+}
+[numthreads(4,4,4)]
+void scatterSeedCS(uint3 id:SV_DispatchThreadID){
+    // Integrate from the lit boundary up to the incident face of this
+    // cell. Its own interception probability already includes its thickness.
+    float4 cell=scatterGrid.Load(int4(id,0));
+    float3 centre=float3(id)+.5;
+    float3 reach=lerp(centre,scatterSize-centre,step(0,sun))/max(abs(sun),.00001);
+    float entry=.5/max(.001,max(abs(sun.x),max(abs(sun.y),abs(sun.z))));
+    float span=max(0,min(reach.x,min(reach.y,reach.z))-entry);
+    float stride=span/12;
+    float tau=0;
+    [unroll]for(int j=0;j<12;j++){
+        float3 coord=centre+sun*(entry+stride*(j+.5));
+        tau+=scatterGrid.SampleLevel(frameFilter,coord/scatterSize,0).w;
+    }
+    scatterWrite[id]=float4(cell.xy,cell.z*exp(-tau*stride),0);
+}
+float incidentFlux(int3 cell,int3 axis){
+    // Outside the field Texture.Load returns zero. Lost flux escapes the
+    // local solve. Every segment between emitter and receiver attenuates once.
+    float4 a=scatterGrid.Load(int4(cell+axis,0));
+    float4 b=scatterGrid.Load(int4(cell+axis*2,0));
+    float c=scatterGrid.Load(int4(cell+axis*3,0)).z;
+    return a.z+a.x*(b.z+b.x*c);
+}
+[numthreads(4,4,4)]
+void scatterStepCS(uint3 id:SV_DispatchThreadID){
+    int3 p=int3(id);
+    float4 here=scatterGrid.Load(int4(p,0));
+    float incoming=(incidentFlux(p,int3(1,0,0))+incidentFlux(p,int3(-1,0,0))+
+                    incidentFlux(p,int3(0,1,0))+incidentFlux(p,int3(0,-1,0))+
+                    incidentFlux(p,int3(0,0,1))+incidentFlux(p,int3(0,0,-1)))/6;
+    scatterWrite[id]=float4(here.xy,here.y*incoming,here.w+incoming);
+}
+// x is the higher-order contribution along this ray. y replaces the
+// corresponding fraction of the homogeneous approximation near the eye.
+float2 localOrders(float3 delta,float weight){
+    float3 grid=(camera.xzy+delta)/1.5-scatterBase();
+    float3 edge=min(grid,scatterSize-grid);
+    float fade=smoothstep(2,5,min(edge.x,min(edge.y,edge.z)));
+    float flux=scatterGrid.SampleLevel(frameFilter,grid/scatterSize,0).w;
+    return float2(flux,1)*weight*fade;
+}
+float3 scatteredRadiance(float incoming){
+    return sunlight()*(.90*.07957747*incoming)*lerp(1,mistRGB.rgb,.35);
+}
 // Tabulated higher orders only. The ray march already includes direct
 // attenuation and first-order scattering. No second extinction term.
 Texture2D<float2> scatterFlux:register(t43);
@@ -216,6 +282,7 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
     float3 solarLight=directionalMist(ray);
     float3 forwardLight=canopyForward(ray);
     float column=0,litColumn=0;
+    float2 higher=0;
     float3 airTint=lerp(1,normalize(max(fogColour,.001))*1.72,.72);
     float cloudNear=cloudTransmission(ray*min(6,end));
     float cloudFar=cloudTransmission(ray*end);
@@ -264,6 +331,7 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
         float3 source=solarLight*exposed*(.66+.56*saturate(local)+airTint*mistResponse);
         float path=1-smoothstep(5,17,t);
         float medium=through*(1-trans)*path*(.85+.66*(1-openSky));
+        if(scattering.y>0&&!directOnly)higher+=localOrders(d,through*(1-trans));
         column+=medium;
         litColumn+=medium*visible;
         if(!directOnly)source+=ambient*(.32+.68*openSky)+gapLight*smoothstep(12,65,t)*(.35+.65*openSky);
@@ -301,7 +369,9 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
             prev=next;
         }
     }
-    light+=diffuseOrders(optical,ray,cloudNear*lerp(.18,1.,litFraction));
+    float localShare=saturate(higher.y/max(.00001,1-through));
+    light+=diffuseOrders(optical,ray,cloudNear*lerp(.18,1.,litFraction))*(1-localShare);
+    light+=scatteredRadiance(higher.x);
     // Small lights have their own bounded intervals. Sampling them on the
     // far terrain grid would miss the lamp when a ray ends at the horizon.
     [loop]for(int lamp=0;lamp<(directOnly?0:int(cycle.z));lamp++){
@@ -500,6 +570,7 @@ float2 ringWave(float2 pos){
 float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
     if(fogLayer.x+fogLayer.y<=0)return colour;
     float span=min(distance,60);
+    float2 higher=0;
     float3 tint=linearRGB(mistRGB.rgb)*skyScale.rgb;
     if(reflectionControl.z>0)tint+=sunsetTone()*reflectionControl.z*(.10+.55*pow(sunsetFacing(r),8));
     float3 direct=sunlight()*mistRGB.w*(.28+.82*pow(saturate(dot(r,sun)),8))*
@@ -515,12 +586,16 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
         float thick=fogLayer.y*medium.y*3.45;
         float trans=exp(-(thin+thick)*ds);
         float3 ambient=tint*lerp(.49+.14*solar.w,float3(.76,.98,.79),thick/max(.000001,thin+thick));
+        if(scattering.y>0)higher+=localOrders(d,through*(1-trans));
         light+=through*(1-trans)*(ambient*(.32+.68*open)+direct*exposureAt(d)*(.49+.65*saturate(medium.y)));
         through*=trans;
     }
     float tail=(distance-span)*fogLayer.x;
-    if(scattering.x>0)
-        light+=diffuseOrders(-log(max(through,.0001))+tail,r,cloudTransmission(origin+r*(span*.5)));
+    if(scattering.x>0){
+        float share=saturate(higher.y/max(.00001,1-through*exp(-tail)));
+        light+=scatteredRadiance(higher.x);
+        light+=diffuseOrders(-log(max(through,.0001))+tail,r,cloudTransmission(origin+r*(span*.5)))*(1-share);
+    }
     return light+through*lerp(tint*.55,colour,exp(-tail));
 }
 // Fade before the filter footprint runs off the cached image. A clamped
