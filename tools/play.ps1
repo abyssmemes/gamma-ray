@@ -426,6 +426,10 @@ if($Smoke){
                    (Select-String -Path $log.FullName -SimpleMatch '! Gamma heap:')){throw 'Incomplete memory ownership report'}
                 node "$PSScriptRoot/verify-owners.mjs" $owners.FullName $NavCycles "$work/gamma-owners.json"
                 if($LASTEXITCODE){throw 'Invalid memory ownership report'}
+                $callers=Get-Item -LiteralPath "$work/gamma-callers.csv"
+                if($callers.LastWriteTimeUtc -lt $started -or !$callers.Length){throw 'Missing current stack report'}
+                node "$PSScriptRoot/verify-callers.mjs" $work $NavCycles
+                if($LASTEXITCODE){throw 'Invalid allocation stack report'}
             }
         }
         if($ResumeJourney){

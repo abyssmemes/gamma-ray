@@ -5,11 +5,37 @@
 // Diagnostic table. Caller owns the lock and zeroed storage. No allocation
 // during insert/remove, including a collision or a user allocator failure.
 namespace GammaHeap {
+constexpr std::size_t pathThreshold=65536;
+struct Path {
+    static constexpr unsigned depth=6;
+    void* frames[depth];
+};
+// Index 0 means no stack. Keep the paths immutable for the duration of the
+// census, including a temporarily removed record during realloc.
+template<unsigned N> struct Paths {
+    static_assert(N>=4&&!(N&(N-1)),"power of two capacity");
+    Path* slots=nullptr;
+    unsigned intern(const Path& p){
+        if(!slots||!p.frames[0])return 0;
+        std::uintptr_t hash=0;
+        for(auto* frame:p.frames)hash=hash*16777619u^reinterpret_cast<std::uintptr_t>(frame);
+        unsigned i=unsigned(hash^(hash>>16))&(N-1);
+        for(unsigned probes=0;probes<N;++probes,i=(i+1)&(N-1)){
+            auto& old=slots[i];
+            if(!old.frames[0]){old=p;return i+1;}
+            unsigned j=0;
+            while(j<Path::depth&&old.frames[j]==p.frames[j])++j;
+            if(j==Path::depth)return i+1;
+        }
+        return 0;
+    }
+};
 struct Entry {
     void* ptr;
     void* site;
     std::size_t bytes;
     unsigned world;
+    unsigned path;
 };
 template<std::size_t N> struct Census {
     static_assert(N>=4&&!(N&(N-1)),"power of two capacity");
