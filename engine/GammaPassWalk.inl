@@ -133,6 +133,15 @@ struct Walk {
                 }
             }
             if(smoke){
+                if(gate.resume&&strstr(Core.Params,"-gamma_replay_world")){
+                    gate.replay=true;
+                    gate.revision=GammaJourney::revision(navigation);
+                    Msg("* Gamma replay: revision %u",gate.revision);
+                    trace=_fsopen("gamma-replay-route.csv","w",_SH_DENYWR);
+                    if(!trace){stop("no replay trace");return;}
+                    fputs("frame,attempt,tick,waited,closed,changes,travel,near,task,crossed,delivered,far,returned,x,y,z,checksum\n",trace);
+                    return;
+                }
                 trace=_fsopen("gamma-pass.csv","w",_SH_DENYWR);
                 if(!trace){stop("no trace");return;}
                 fprintf(trace,"frame,ms,actor,x,y,z,camX,camY,camZ,dirX,dirZ,owner,face,ground,material,sector,box,contacts,cached,draws\n");

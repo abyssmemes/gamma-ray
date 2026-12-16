@@ -1,4 +1,7 @@
 #include "GammaRegistry.h"
+#include "xrServer_Objects_ALife_Monsters.h"
+#include "alife_simulator.h"
+#include "../xrEngine/GammaAccess.h"
 #include <map>
 #include <set>
 #include <vector>
@@ -57,6 +60,7 @@ static u32 type(const char* section){
     if(section)while(*section)h=(h^u8(*section++))*16777619u;
     return h;
 }
+#include "GammaReplay.inl"
 static void begin(){
     rows.clear();
     rows.reserve(live.bySlot.size());
@@ -148,6 +152,7 @@ static bool read(IReader& stream,const CALifeObjectRegistry::OBJECT_REGISTRY& ob
         Msg("* Gamma registry: slot reuse 70000");
     }
     live=std::move(restored);
+    if(Replay::enabled()&&!Replay::trace().write(objects,nullptr))Msg("! Gamma replay: invalid restore");
     audit.report("loaded",clock);
     return true;
 }

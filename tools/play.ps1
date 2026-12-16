@@ -24,6 +24,7 @@ param(
     [switch]$WorldReject,
     [switch]$GateSave,
     [switch]$GateResume,
+    [switch]$GateReplay,
     [switch]$ThreadProbe,
     [ValidateRange(1,1000)][int]$LuaGcStep=40,
     [switch]$ResidentsCheck,
@@ -42,6 +43,10 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
+if($GateReplay){
+    if($PrepareOnly -or $CreateShortcut -or $ThreadProbe){throw 'Run -GateReplay separately'}
+    $GateResume=$true
+}
 if($LowScratch){
     if($ResumeJourney -or $NavCycles -or $ThreadProbe -or $PrepareOnly){throw 'Run -LowScratch separately'}
     $NavCheck=$true
@@ -208,6 +213,7 @@ if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
 if($GateSave){$arguments+=' -gamma_gate_save'}
 if($GateResume){$arguments+=' -gamma_gate_resume'}
+if($GateReplay){$arguments+=' -gamma_replay_world'}
 if($WorldResume){$arguments+=' -gamma_world_resume'}
 if($WorldReturn){$arguments+=' -gamma_world_return'}
 if($WorldReject){$arguments+=' -gamma_stale_save'}
@@ -306,6 +312,13 @@ if($Smoke){
                 node "$PSScriptRoot/verify-gates.mjs" $gateLog $log.FullName
             }
             if($LASTEXITCODE){throw 'Route access verification failed'}
+            if($GateReplay){
+                foreach($leaf in 'gamma-replay-route.csv','gamma-replay-world.csv'){
+                    $data=Get-Item -LiteralPath "$work/$leaf"
+                    if(!$data.Length -or $data.LastWriteTimeUtc -lt $started){throw "Missing fresh trace $leaf"}
+                }
+                if(Select-String -Path $log.FullName -SimpleMatch '! Gamma replay:'){throw 'Invalid A-Life trace'}
+            }
             return
         }
         if($ResidentsCheck -or $ContactCheck){

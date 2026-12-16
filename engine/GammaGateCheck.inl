@@ -1,5 +1,7 @@
 struct GateCheck {
     bool enabled=false,resume=false;
+    bool replay=false;
+    unsigned revision=0,attempt=0;
     unsigned held=0,requested=0;
     bool announced=false;
     template<class Walk>
@@ -36,6 +38,16 @@ struct GateCheck {
             const unsigned before=s.tick,count=e.crossed,deliveries=e.delivered;
             if(!w.presence.advance(base,r,s,e,p)){
                 w.stop("access movement blocked");return true;
+            }
+            if(replay){
+                auto xyz=GammaJourney::position(r,s);
+                const auto mm=[](float v){return int(std::round(v*1000.f));};
+                if(fprintf(w.trace,"%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d,%u\n",
+                    unsigned(w.ticks),++attempt,s.tick,s.waited,s.closed,s.changes,s.travelMm,s.nearby,
+                    s.task.completedAt,e.crossed,e.delivered,e.departures,e.nearby,
+                    mm(xyz.x),mm(xyz.y),mm(xyz.z),GammaJourney::checksum(s,revision))<0){
+                    w.stop("replay write failed");return true;
+                }
             }
             if(gate&s.closed){
                 if(s.tick!=before||e.crossed!=count||e.delivered!=deliveries){

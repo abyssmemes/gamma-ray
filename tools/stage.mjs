@@ -100,7 +100,7 @@ put('GammaResidents.h',readFileSync('engine/GammaResidents.h'));
 put('GammaResidents.inl',readFileSync('engine/GammaResidents.inl'));
 put('GammaSave.h',readFileSync('engine/GammaSave.h'));
 put('GammaSave.inl',readFileSync('engine/GammaSave.inl'));
-for(const name of ['GammaRegistry.h','GammaRegistry.inl','GammaRegistryLua.inl'])put('../xrGame/'+name,readFileSync('engine/'+name));
+for(const name of ['GammaRegistry.h','GammaRegistry.inl','GammaRegistryLua.inl','GammaReplay.inl'])put('../xrGame/'+name,readFileSync('engine/'+name));
 patch('../xrGame/level_script.cpp',[
   [/void CLevel::script_register\(lua_State \*L\)/,s=>'#include "GammaRegistryLua.inl"\n'+s],
   [/def\("get_saves_lock_status",\s*get_saves_lock_status\)\s*\];/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::exportScripts(L);']
@@ -136,6 +136,13 @@ patch('../xrGame/console_commands.cpp',[
   [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"'],
   [/if \(g_saves_locked\)/,s=>'if(strstr(Core.Params,"-gamma_yanov")&&!GammaSave::canSave())return;\n        '+s]
 ]);
+// Fixed streams for checkpoint replay only. Live play keeps the AXR seeds.
+for(const [file,seed] of [['alife_simulator_base.cpp',45402],['alife_spawn_registry.cpp',45403]]){
+  patch('../xrGame/'+file,[
+    [/u32\(CPU::QPC\(\) & 0xffffffff\)/,s=>
+      '(strstr(Core.Params,"-gamma_replay_world")&&strstr(Core.Params,"-gamma_smoke")&&strstr(Core.Params,"-gamma_gate_resume")?'+seed+'u:'+s+')']
+  ]);
+}
 patch('../xrGame/alife_simulator_base2.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaRegistry.h"'],
   [/\bobjects\(\)\.add\s*\(object\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::bind(object->ID);'],
@@ -148,7 +155,10 @@ patch('../xrGame/alife_object_registry.cpp',[
 patch('../xrGame/alife_storage_manager.cpp',[
   [/#include "script_vars_storage.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.inl"'],
   [/objects\(\)\.save\s*\(stream\);/,s=>'if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::begin();\n        '+s],
-  [/objects\(\)\.load\s*\(source\);/,s=>s+'\n    const bool gammaValid=!strstr(Core.Params,"-gamma_yanov")||GammaRegistry::read(source,objects().objects(),time_manager().game_time());'],
+  [/objects\(\)\.load\s*\(source\);/,s=>
+    'if(strstr(Core.Params,"-gamma_replay_world")&&strstr(Core.Params,"-gamma_smoke")&&strstr(Core.Params,"-gamma_gate_resume")){\n'+
+    '        ::Random.seed(45401); Msg("* Gamma replay: xr seed 45401");\n    }\n    '+s+
+    '\n    const bool gammaValid=!strstr(Core.Params,"-gamma_yanov")||GammaRegistry::read(source,objects().objects(),time_manager().game_time());'],
   [/xr_strcpy\s*\(g_last_saved_game,\s*save_name\);\s*string_path\s+save;/,()=> 'string_path save;'],
   [/g_ScriptVars\.save\s*\(stream\);/,s=>s+'\n        if(strstr(Core.Params,"-gamma_yanov")&&(!GammaRegistry::write(stream,time_manager().game_time())||!GammaSave::write(stream))){\n'+
     '            xr_strcpy(m_save_name,save);\n            return;\n        }\n        xr_strcpy(g_last_saved_game,save_name);'],

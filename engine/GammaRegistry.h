@@ -8,6 +8,7 @@ namespace GammaRegistry {
     u16 resolve(u64 id);
     bool use();
     void gateScript();
+    void replayFrame();
     void testScripts(u16 zaton,u16 jupiter,u16 child);
     void capture(u16 slot,u16 parent,const char* section);
 }
