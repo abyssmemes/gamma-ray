@@ -12,6 +12,9 @@
 #include "GammaPause.inl"
 int main(int argc,char** argv){
  using namespace GammaVideo;
+ assert(fitWindow(720,2500,1350)==80);
+ assert(fitWindow(1440,1904,1000)==111);
+ assert(fitWindow(1080,1366,740)==82);
  Menu m;
  m.open({});
  assert(m.hit(99,320)==0&&m.hit(99,394)==1&&m.hit(99,477)==2);

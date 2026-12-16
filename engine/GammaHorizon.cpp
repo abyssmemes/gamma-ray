@@ -680,6 +680,21 @@ static void toggleDisplay(HWND window){
         SWP_FRAMECHANGED|SWP_NOZORDER|SWP_NOACTIVATE);
 }
 #ifdef GAMMA_MARSH_DEMO
+static RECT previousWindow{},previousBounds{};
+static void fitVideoWindow(HWND window,UINT height){
+    if(borderless)return;
+    MONITORINFO info{sizeof(MONITORINFO)};
+    RECT frame{},old{};
+    if(!GetWindowRect(window,&old)||!AdjustWindowRect(&frame,windowStyle,FALSE)||
+       !GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info))return;
+    const RECT& work=info.rcWork;
+    int dx=frame.right-frame.left,dy=frame.bottom-frame.top;
+    int units=GammaVideo::fitWindow(height,work.right-work.left-dx,work.bottom-work.top-dy);
+    LONG w=16*units+dx,h=9*units+dy;
+    LONG x=std::clamp((old.left+old.right-w)/2,work.left,std::max(work.left,work.right-w));
+    LONG y=std::clamp((old.top+old.bottom-h)/2,work.top,std::max(work.top,work.bottom-h));
+    SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
+}
 static void openPause(){
     using namespace GammaVideo;
     Settings live=menu.current;
@@ -738,6 +753,11 @@ static void pauseFrame(Renderer& r,HWND window){
         menu.notice=!changeDisplay(r,menu.current.height());
         if(menu.notice)menu.current.rows(r.outputHeight);
         if(borderless!=bool(menu.current.v[Fullscreen]))toggleDisplay(window);
+        windowBounds=previousBounds;
+        if(!borderless&&!IsRectEmpty(&previousWindow))
+            SetWindowPos(window,nullptr,previousWindow.left,previousWindow.top,
+                previousWindow.right-previousWindow.left,previousWindow.bottom-previousWindow.top,
+                SWP_NOZORDER|SWP_NOACTIVATE);
         menu.draft=menu.current;
         menu.page=Menu::Options;menu.selected=Resolution;menu.dirty=true;
     }
@@ -747,7 +767,10 @@ static void pauseFrame(Renderer& r,HWND window){
             (menu.draft.height()!=r.outputHeight||bool(menu.draft.v[Fullscreen])!=borderless);
         if(!changeDisplay(r,menu.draft.height()))menu.notice=true;
         else if(preview){
+            previousWindow={};GetWindowRect(window,&previousWindow);
+            previousBounds=windowBounds;
             if(borderless!=bool(menu.draft.v[Fullscreen]))toggleDisplay(window);
+            fitVideoWindow(window,menu.draft.height());
             menu.draft.v[Fullscreen]=borderless;
             menu.preview(GetTickCount64());
         }else{
@@ -2594,7 +2617,7 @@ static int run(bool probe,bool airTest,bool film){
     if(tour.enabled){
         walkAutoFocus=true;
 #ifdef GAMMA_MARSH_DEMO
-        if(interactive)applyVideo(r,wnd,menu.current);
+        if(interactive){applyVideo(r,wnd,menu.current);fitVideoWindow(wnd,r.outputHeight);}
 #endif
         r.render(cam,0);
 #ifdef GAMMA_MARSH_DEMO

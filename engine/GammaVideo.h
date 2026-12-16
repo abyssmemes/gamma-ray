@@ -11,6 +11,10 @@ inline constexpr unsigned caps[]={30,60,75,90,100,120,144};
 inline constexpr int maxima[]={4,1,6,1,1,3,2,1,1,1,1,1,10,1};
 inline constexpr const wchar_t* keys[]={L"Resolution",L"Fullscreen",L"Limit",L"Vsync",L"Dynamic",
     L"Effects",L"Reflections",L"Clouds",L"Shadows",L"Contacts",L"TAA",L"Autofocus",L"Volume",L"MultipleScatter"};
+// Client size in 16:9 units. Reserve the caption, frame and taskbar.
+inline int fitWindow(int wantedHeight,int freeWidth,int freeHeight){
+    return std::max(1,std::min({wantedHeight/9,freeWidth/16,freeHeight/9}));
+}
 struct Settings {
     int v[Count]={3,0,6,1,0,1,2,1,1,1,1,1,7,1};
     void set(int key,int value){
