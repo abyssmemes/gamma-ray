@@ -76,7 +76,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     // flipped microfacet cannot light the underside of a rough surface.
     if(thinSurface){
         if(dot(n,eyeRay)>0)n=-n;
-    }else if(dot(geometric,p.delta)>0){
+    }else if(dot(geometric,eyeRay)>0){
         geometric=-geometric;
         n=-n;
     }
@@ -116,8 +116,8 @@ float4 mappedPS(SurfacePixel p):SV_Target{
         n=dot(geometric,eyeRay)>0?-geometric:geometric;
     }
 
-    float dist=length(p.delta);
-    float3 v=-p.delta/dist,l=normalize(sun);
+    float dist=max(.001,length(eyeRay));
+    float3 v=-eyeRay/dist,l=normalize(sun);
     bool tree=response.y>0;
     float access=skyAccess(p.delta,tree?geometric.xz:float2(0,0));
     float3 side=thinSurface?n:normalize(geometric*.52+n*.48);
@@ -127,7 +127,6 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float3 bounce=probeBounce(p.delta,side);
     if(mode==12)return float4(displayRGB(8*bounce),1);
     if(thinSurface){
-        v=-normalize(eyeRay);
         float sunlit=visibleSun*cloudTransmission(p.delta);
         float wrap=.26+.74*abs(dot(n,l));
         float back=pow(saturate(dot(-v,l)),4);

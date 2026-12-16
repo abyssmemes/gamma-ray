@@ -46,7 +46,7 @@ try {
             if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
             throw "Marsh probe failed with code $($proc.ExitCode)"
         }
-        foreach($view in @('start','no-mist','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
+        foreach($view in @('start','no-mist','no-mirror','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
             Move-Item -LiteralPath "$out/walk-$view.bmp" -Destination "$build/walk-$view.bmp" -Force
         }
         Move-Item -LiteralPath "$out/local-light.json" -Destination "$build/local-light.json" -Force

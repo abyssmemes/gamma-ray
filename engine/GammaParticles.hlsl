@@ -118,6 +118,7 @@ struct AirPixel {
     float2 coord:TEXCOORD0;
     nointerpolation float4 data:TEXCOORD1;
     nointerpolation float3 delta:TEXCOORD2;
+    nointerpolation float4 spray:TEXCOORD3;
 };
 AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     Speck s=visibleSpecks[id];
@@ -170,11 +171,19 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     }else if(kind==5){
         // Short ballistic spray. Solid impacts spread more laterally.
         float t=s.age,energy=s.v.x;
-        float rise=max(0,t*((.61+.32*s.v.y)*sqrt(energy)-4.905*t));
-        d.y+=rise;
-        width=max(z*.0015,(.009+t*(.59-.23*s.v.y))*energy);
-        height=max(z*.0012,.006*energy+rise*.53);
-        alpha*=.87*energy*(1-smoothstep(.034,.14,t));
+        float speed=(.55+.27*s.v.y)*sqrt(energy);
+        float fall=4.905*t*t;
+        float reach=(.52-.24*s.v.y)*energy*t;
+        float rise=t*speed;
+        float centre=rise*.84-fall;
+        d.y+=centre;
+        width=max(z*.0015,.006+reach);
+        height=max(z*.0012,.005+rise*.35);
+        // Three droplets with different launch angles share one quad.
+        // Store offsets relative to the ballistic centre in quad units.
+        o.spray=float4(reach/width,rise*upAxis.y/height,
+            max(.0017,z*.00074)/float2(width,height));
+        alpha*=.48*energy*(1-smoothstep(.021,.121,t));
     }else{
         width=height=max(.002+seed*.006,z*.0025);
         alpha*=kind==3?.78:.87;
@@ -197,11 +206,16 @@ float4 speckPS(AirPixel p):SV_Target{
     float back=pow(saturate(dot(normalize(p.delta),sun)),5);
     float3 colour;
     if(kind==5){
-        float rim=abs(q.x);
-        float jet=1-smoothstep(.18,.68,abs(q.y-(rim*1.23-.52)));
-        float spray=.37+.63*pow(abs(sin(q.x*8+seed*48)),3);
-        a*=jet*spray*(1-smoothstep(.62,1,rim));
-        colour=float3(.42,.54,.66)*(.35+solar.w)+.58*sunlight()*light;
+        float drops=0;
+        [unroll]for(int j=0;j<3;j++){
+            float u=frac(seed*17+j*.39);
+            float2 centre=float2((j-1)*(.44+.44*u)+.18*(u-.5),.51*(frac(u*7.1)-.5));
+            float2 offset=(q-centre*p.spray.xy)/p.spray.zw;
+            offset.y*=.72;
+            drops+=exp2(-dot(offset,offset)*1.35)*(.63+.37*u);
+        }
+        a*=saturate(drops);
+        colour=linearRGB(mistRGB.rgb)*skyScale.rgb*.82+.38*sunlight()*light;
     }else if(kind<2){
         a*=saturate(1-abs(q.x))*saturate(1-q.y*q.y);
         colour=linearRGB(mistRGB.rgb)+.18+sunlight()*.3*light;

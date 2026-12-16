@@ -59,9 +59,14 @@ void allocateGroups(ID3D11Device* dev,ID3D11Texture2D* depth,UINT n,UINT runs){
 void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
     if(plannedView==revision&&plannedVersion==sceneVersion)return;
     plannedView=revision;plannedVersion=sceneVersion;needsDispatch=true;
-    for(auto& set:sets)for(auto& span:set.pass)span={};
+    for(auto& set:sets){
+        for(auto& span:set.pass)span={};
+        set.mirrorCount=0;
+    }
     for(auto* c:selection)c->distance=1e9f;
     const Vec eye{view.camX,view.alt,view.camZ};
+    const Vec mirrorEye{view.camX,-view.alt,view.camZ};
+    const bool trimMirror=view.culling>0&&view.alt>0&&view.alt<=32;
     visible=triangles=proxies=commandCount=drawCount=0;expanded=0;
     // First count by mesh and pass. Prefix ranges avoid sorting placements.
     auto collect=[&](bool write){
@@ -76,7 +81,19 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                     auto& span=ranges.pass[pass];
                     if(write){
                         a.start=span.first;a.runs=c.runCount;a.arg=span.arg;
-                        records[span.first+span.count]=a;
+                        auto& record=records[span.first+span.count];
+                        record=a;
+                        if(pass==Light){
+                            // Stable prefix for the mirrored view. Keep every caster
+                            // in the full range, without a second instance upload.
+                            Vec delta=a.center+mirrorEye*(-1.f);
+                            delta.y=-delta.y;
+                            if(!trimMirror||(a.center.y+a.radius.y>=0&&view.sees(delta,a.radius))){
+                                if(ranges.mirrorCount!=span.count)
+                                    std::swap(record,records[span.first+ranges.mirrorCount]);
+                                ++ranges.mirrorCount;
+                            }
+                        }
                     }
                     ++span.count;
                 };
@@ -147,7 +164,9 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
     ctx->PSSetConstantBuffers(1,1,textures.constants.GetAddressOf());
     UINT strides[]={sizeof(Mapped),indirect?32u:64u},offsets[2]{},last=UINT_MAX;
     for(auto* c:selection){
-        const auto& span=sets[c->index.key].pass[pass];
+        const auto& set=sets[c->index.key];
+        auto span=set.pass[pass];
+        if(mirrored)span.count=set.mirrorCount;
         if(!span.count)continue;
         auto draw=[&](UINT count,UINT first){
             if(!volume){ctx->DrawInstanced(count,span.count,first,span.first);return;}

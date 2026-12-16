@@ -2,6 +2,7 @@
 Texture2D<float4> sceneColour:register(t11);
 Texture2D<float4> integrated:register(t12);
 Texture2D<float4> mirrorColour:register(t13);
+Texture2D<float> mirrorZ:register(t24);
 float4 roofVS(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{
     return shadowClip(landVS(v,i).delta);
 }
@@ -243,35 +244,77 @@ float2 ringWave(float2 pos){
     float phase=r-t*.34;
     return delta/max(.001,r)*sin(phase*149)*exp(-abs(phase)*26)*(1-t)*saturate(12*(strength-seed));
 }
+// The main volume already contains the eye-to-water segment. Only integrate
+// above the surface, along the outgoing ray. Use a short, deterministic
+// quadrature so the fog does not sparkle when a ripple moves across a trunk.
+float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
+    if(fogLayer.x+fogLayer.y<=0)return colour;
+    float span=min(distance,60);
+    float3 tint=linearRGB(mistRGB.rgb)*skyScale.rgb;
+    float3 direct=sunlight()*mistRGB.w*(.28+.82*pow(saturate(dot(r,sun)),8))*
+        lerp(1,mistRGB.rgb,.55)*cloudTransmission(origin+r*(span*.5));
+    float3 light=0;
+    float through=1;
+    [loop]for(int i=0;i<4;i++){
+        float ds=span*((2*i+1)/16.);
+        float3 d=origin+r*(span*(i*i/16.)+.5*ds);
+        float2 medium=mistDensity(camera.xzy+d);
+        float open=canopyOpenness(d);
+        float thin=fogLayer.x+fogLayer.y*medium.x*(1+1.65*(1-open));
+        float thick=fogLayer.y*medium.y*3.45;
+        float trans=exp(-(thin+thick)*ds);
+        float3 ambient=tint*lerp(.49+.14*solar.w,float3(.76,.98,.79),thick/max(.000001,thin+thick));
+        light+=through*(1-trans)*(ambient*(.32+.68*open)+direct*exposureAt(d)*(.49+.65*saturate(medium.y)));
+        through*=trans;
+    }
+    float tail=(distance-span)*fogLayer.x;
+    return light+through*lerp(tint*.55,colour,exp(-tail));
+}
+float3 waterMirror(float3 sky,float3 origin,float3 r,float dist){
+    float4 base=project(origin);
+    float2 uv=base.xy/base.w*float2(.5,-.5)+.5;
+    // Reversed depth gives the fraction of the ray beyond the water.
+    // A post touching the water stays attached while its crown can move.
+    float fraction=saturate(1-base.w*mirrorZ.SampleLevel(frameFilter,uv,0)/.15);
+    float3 mirrored=r*float3(1,-1,1);
+    float4 image=project(origin*(1-fraction)+mirrored*(dist*fraction));
+    float2 offset=image.xy/max(.001,image.w)*float2(.5,-.5)+.5-uv;
+    float2 edge=min(uv,1-uv);
+    float2 sampleUV=uv+clamp(offset,-.035,.035)*smoothstep(0,.045,edge);
+    float4 scene=mirrorColour.SampleLevel(frameFilter,sampleUV,0);
+    // Inverse depth is zero on sky texels. Divide by coverage before
+    // recovering the path length, otherwise fine twigs get a bright halo.
+    float z=mirrorZ.SampleLevel(frameFilter,sampleUV,0);
+    float3 skyFill=lerp(sky,linearRGB(mistRGB.rgb)*skyScale.rgb,.19);
+    float3 colour=skyFill*(1-scene.a)+scene.rgb;
+    float forward=max(.01,dot(mirrored,forwardAxis.xyz));
+    float travel=max(0,(.15*scene.a/max(z,1e-7)-base.w)/forward);
+    float path=lerp(14,min(travel,150),scene.a);
+    return mirrorAir(colour,origin,r,path);
+}
 float3 reflectedWater(float3 ray,float dist){
     float3 origin=ray*dist;
     float2 xz=origin.xz+camera.xy;
-    float2 p=xz-airDrift(xz)*.25;
-    float2 wave=(float2(noise(p*float2(2,16)),noise(p*float2(5,32)))-.5)*.64;
+    float speed=length(breeze.xy);
+    float2 along=speed>.001?breeze.xy/speed:float2(0,1);
+    float2 lateral=float2(-along.y,along.x);
+    float2 p=xz-airDrift(xz)*.19;
+    float2 windUV=float2(dot(p,lateral),dot(p,along));
+    float crest=noise(windUV*float2(1.7,11))-.5;
+    float crossWave=noise(windUV*float2(5,19)+crest*.37)-.5;
+    float2 wave=(along*(crest+.45*crossWave)+lateral*crossWave*.45)*(.17+.45*saturate(speed*.32));
     float nearWeight=climate.w>=2?1-smoothstep(5.6,7.85,length(xz-camera.xy)):0;
     float2 rings=0;
-    [branch]if(nearWeight>0)rings=impactSlopes(xz)*nearWeight*1.57;
+    [branch]if(nearWeight>0)rings=impactSlopes(xz)*nearWeight*1.93;
     [branch]if(nearWeight<1&&rates.x+rates.y>0)
         rings+=(1-nearWeight)*(1.35*ringWave(xz*.97)+.58*ringWave(xz*1.63+8));
     wave+=rings;
     wave*=water.w*lerp(.023,.004,smoothstep(5,80,dist));
     float3 n=normalize(float3(wave.x,1,wave.y));
     float3 r=reflect(ray,n);
-    float3 colour=lerp(skyRadiance(r,0),linearRGB(mistRGB.rgb)*skyScale.rgb,.30)*.83;
-    if(climate.w>=3){
-        float4 p=project(origin);
-        float2 uv=p.xy/p.w*float2(.5,-.5)+.5;
-        float2 sampleUV=uv+wave*float2(.54,-.85);
-        // Rough, wind-ruffled reflections spread horizontally. Filter
-        // premultiplied colour and coverage together across the bank.
-        float2 tap=float2(2.6,1.1)*water.w/viewport.xy;
-        float4 scene=mirrorColour.SampleLevel(frameFilter,sampleUV,0)*.36;
-        [unroll]for(int i=0;i<4;++i){
-            float2 signUV=float2((i&1)?1:-1,(i&2)?1:-1);
-            scene+=mirrorColour.SampleLevel(frameFilter,sampleUV+signUV*tap,0)*.16;
-        }
-        colour=colour*(1-scene.a)+scene.rgb*.83;
-    }
+    float3 colour=skyRadiance(r,0);
+    [branch]if(climate.w>=3)colour=waterMirror(colour,origin,r,dist);
+    else colour=lerp(colour,linearRGB(mistRGB.rgb)*skyScale.rgb,.30)*.83;
     float travel=dist*.038;
     int steps=(climate.w==0||climate.w>=3)?0:climate.w<2?9:18;
     [loop]for(int i=0;i<steps;++i){
@@ -291,7 +334,11 @@ float3 reflectedWater(float3 ray,float dist){
     }
     float f=pow(1-saturate(dot(-ray,n)),4);
     float glint=abs(wave.y)*1.09+abs(wave.x)*.42;
-    glint+=dot(rings,float2(.082,.051))*water.w*(1-smoothstep(7,20,dist));
+    // The sky-facing side of each crest catches more light. Let the
+    // opposite side fall into shade without subtracting the entire reflection.
+    float slope=dot(rings,-ray.xz)*water.w*(1-smoothstep(7,20,dist));
+    glint+=.068*max(0,slope);
+    colour*=1+.58*clamp(slope,-.72,.5);
     float sunVis=cloudTransmission(origin)*(focus.w>0?surfaceSun(origin,float3(0,1,0)):1);
     float3 local=0;
     [loop]for(int k=0;k<int(cycle.z);k++){
@@ -299,7 +346,8 @@ float3 reflectedWater(float3 ray,float dist){
         float3 lamp=lampAt(k,origin,lampDir);
         local+=lamp*pow(saturate(dot(r,lampDir)),74)*.78;
     }
-    return local+lerp(skyScale.rgb*float3(.013,.022,.012),colour,.34+.56*f)+skyScale.rgb*glint*.22*(.7+.3*sunVis)+
+    float fresnel=climate.w>=3?.245+.66*f:.34+.56*f;
+    return local+lerp(skyScale.rgb*float3(.009,.015,.011),colour,fresnel)+skyScale.rgb*glint*.22*(.7+.3*sunVis)+
         sunlight()*pow(saturate(dot(r,sun)),190)*.49*sunVis*(1-.82*climate.z);
 }
 // Opposite depth samples cancel the slope of a flat surface. Reject distant

@@ -37,13 +37,13 @@ struct WeatherProfile {
     }
 };
 static int weatherChoice=0;
-static bool airBurst=false,autoExposure=false,showMist=true;
+static bool airBurst=false,autoExposure=false,showMist=true,showMirror=true;
 struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
         Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh;} data{};
-    bool dayDemo=false,lanternDemo=false,mistDemo=false;
+    bool dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
     bool contactDemo=false;
@@ -56,7 +56,7 @@ struct Weather:WeatherProfile {
     float lastTime=-1,lastPoll=-1;
     UINT width=0,height=0,slots=0,scale=3,revision=0;
     static constexpr UINT capacity=32768;
-    static constexpr UINT rippleSide=512,hitCount=capacity/16*11;
+    static constexpr UINT rippleSide=1024,hitCount=capacity/16*11;
     static constexpr UINT rippleBytes=rippleSide*rippleSide*4+hitCount*16;
     Forest::Storage hits;
     ComPtr<ID3D11ShaderResourceView> rippleField;
@@ -71,7 +71,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11ShaderResourceView> grassRead;
     ComPtr<ID3D11UnorderedAccessView> grassWrite;
     ComPtr<ID3D11RenderTargetView> raw,air,finalView,reflection,lit;
-    ComPtr<ID3D11ShaderResourceView> source,volume,depth,roof,points,patches,mirror,radiance;
+    ComPtr<ID3D11ShaderResourceView> source,volume,depth,roof,points,patches,mirror,mirrorZ,radiance;
     ComPtr<ID3D11UnorderedAccessView> edit,eyeWrite;
     ComPtr<ID3D11ShaderResourceView> eyeRead;
     ComPtr<ID3D11Buffer> eye;
@@ -81,12 +81,12 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11PixelShader> integrate,compose,speck,develop;
     ComPtr<ID3D11VertexShader> cast,render;
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
-    ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,volumeEnd,disjoint;
+    ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,mirrorStart,mirrorEnd,volumeEnd,disjoint;
     ~Weather(){
         hits={};rippleField.Reset();rippleTarget.Reset();
         particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
         volume.Reset();roof.Reset();roofDepth.Reset();points.Reset();patches.Reset();edit.Reset();
-        reflection.Reset();mirror.Reset();mirrorDepth.Reset();lit.Reset();radiance.Reset();
+        reflection.Reset();mirror.Reset();mirrorZ.Reset();mirrorDepth.Reset();lit.Reset();radiance.Reset();
         eyeWrite.Reset();eyeRead.Reset();eye.Reset();
         grassRead.Reset();grassWrite.Reset();grass.Reset();
         owner.cancel();auto used=owner.snapshot();if(!used.empty())owner.release(used.live);
@@ -239,11 +239,10 @@ struct Weather:WeatherProfile {
         colour(DXGI_FORMAT_R11G11B10_FLOAT,width,height,&lit,&radiance);
         colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width/2,height/2,&air,&volume);
         colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width/2,height/2,&reflection,&mirror);
-        d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        d.Format=DXGI_FORMAT_R32_TYPELESS;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL;
         ComPtr<ID3D11Texture2D> reflectedZ;
         dx(dev->CreateTexture2D(&d,nullptr,&reflectedZ));
-        dx(dev->CreateDepthStencilView(reflectedZ.Get(),nullptr,&mirrorDepth));
-        d.Width=d.Height=512;d.Format=DXGI_FORMAT_R32_TYPELESS;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL;
+        d.Width=d.Height=512;
         ComPtr<ID3D11Texture2D> cover;
         dx(dev->CreateTexture2D(&d,nullptr,&cover));
         D3D11_SHADER_RESOURCE_VIEW_DESC s{};
@@ -252,6 +251,8 @@ struct Weather:WeatherProfile {
         dx(dev->CreateShaderResourceView(cover.Get(),&s,&roof));
         D3D11_DEPTH_STENCIL_VIEW_DESC t{};t.Format=DXGI_FORMAT_D32_FLOAT;t.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
         dx(dev->CreateDepthStencilView(cover.Get(),&t,&roofDepth));
+        dx(dev->CreateDepthStencilView(reflectedZ.Get(),&t,&mirrorDepth));
+        dx(dev->CreateShaderResourceView(reflectedZ.Get(),&s,&mirrorZ));
         D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(Data);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         dx(dev->CreateBuffer(&b,nullptr,&constants));
         b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
@@ -313,6 +314,8 @@ struct Weather:WeatherProfile {
             dx(dev->CreateQuery(&query,&grassEnd));
             dx(dev->CreateQuery(&query,&lampStart));
             dx(dev->CreateQuery(&query,&lampEnd));
+            dx(dev->CreateQuery(&query,&mirrorStart));
+            dx(dev->CreateQuery(&query,&mirrorEnd));
             dx(dev->CreateQuery(&query,&movementEnd));
             dx(dev->CreateQuery(&query,&rippleEnd));
             dx(dev->CreateQuery(&query,&volumeEnd));
@@ -437,7 +440,7 @@ struct Weather:WeatherProfile {
         const float transparent[4]{};
         ctx->ClearRenderTargetView(reflection.Get(),transparent);
         ctx->ClearDepthStencilView(mirrorDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
-        if(v.alt<=0||v.alt>32||v.debug||v.viewport[2]>0||scene.regions.empty())return;
+        if(!showMirror||v.alt<=0||v.alt>32||v.debug||v.viewport[2]>0||scene.regions.empty())return;
         // Reuse the conservative caster list. Mirror vertices around y=0 in VS
         // so the original sun shadow coordinates remain valid.
         v.viewport[3]=1;
@@ -534,9 +537,11 @@ struct Weather:WeatherProfile {
         ctx->OMSetRenderTargets(1,show?lit.GetAddressOf():finalView.GetAddressOf(),nullptr);
         ID3D11ShaderResourceView* layers[]={source.Get(),volume.Get(),mirror.Get()};
         ctx->PSSetShaderResources(11,3,layers);
+        ctx->PSSetShaderResources(24,1,mirrorZ.GetAddressOf());
         ctx->PSSetShader(compose.Get(),nullptr,0);ctx->Draw(3,0);
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(11,3,none);
+        ctx->PSSetShaderResources(24,1,none);
         ctx->PSSetShaderResources(22,1,none);
         if(measure)ctx->End(timing[3].Get());
         if(slots&&show){

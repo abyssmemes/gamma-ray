@@ -20,7 +20,7 @@ struct Instance {
     Vec radius;UINT unused;
 };
 struct RangeDraw {UINT first=0,count=0,arg=0;};
-struct DrawSet {RangeDraw pass[3];UINT mark=0;bool keep=false;};
+struct DrawSet {RangeDraw pass[3];UINT mark=0,mirrorCount=0;bool keep=false;};
 struct Command {UINT vertices,count,first,base;};
 static_assert(sizeof(Instance)==64&&sizeof(Command)==16,"indirect layout");
 enum {Early=0,Late=1,Light=2};

@@ -4,9 +4,9 @@ RWStructuredBuffer<float4> recordHit:register(u5);
 StructuredBuffer<float4> recentHits:register(t21);
 Texture2D<float2> rippleField:register(t22);
 
-// 16 metres, 512 texels. Snap to a texel, so the phase stays fixed as
+// 16 metres, 1024 texels. Snap to a texel, so the phase stays fixed as
 // the viewer moves. XZ grow with texture UV, including on the negative bank.
-float2 rippleCentre(){return round(camera.xy*32)/32;}
+float2 rippleCentre(){return round(camera.xy*64)/64;}
 struct RingPixel {
     float4 clip:SV_Position;
     float2 radial:TEXCOORD0;
@@ -29,10 +29,12 @@ float2 ringPS(RingPixel i):SV_Target{
     float t=i.ageStrength.x;
     float r=length(i.radial);
     float front=r-t*.46;
-    // The trailing crest is weaker and wider. Sum signed slopes, not colours.
-    float envelope=exp2(-front*front*245)*(1-smoothstep(.07,.115,abs(front)));
-    float decay=(1-smoothstep(.12,.84,t))/(1+4*t);
-    float slope=sin(front*57)*envelope*decay*i.ageStrength.y;
+    // A slower trailing crest separates from the front as the ring spreads.
+    float envelope=exp2(-front*front*520)*(1-smoothstep(.07,.115,abs(front)));
+    float wake=r-t*.29;
+    float trailing=sin(wake*78)*exp2(-wake*wake*475)*smoothstep(.14,.54,t)*(1-smoothstep(.075,.115,abs(wake)));
+    float decay=(1-smoothstep(.23,.84,t))/(1+2*t);
+    float slope=(sin(front*90)*envelope+.62*trailing)*decay*i.ageStrength.y;
     return i.radial*(slope/max(.019,r));
 }
 float2 impactSlopes(float2 xz){

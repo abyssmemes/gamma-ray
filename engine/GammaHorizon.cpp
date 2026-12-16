@@ -430,7 +430,9 @@ struct Renderer {
         lamps.update(device.Get(),context.Get(),weather,scene,stream,heights.Get(),view,indices);
         if(weather.measure)context->End(weather.lampEnd.Get());
         probes.update(context.Get(),view,constants.Get(),*forest,weather,!swap);
+        if(weather.measure)context->End(weather.mirrorStart.Get());
         weather.reflectScene(context.Get(),scene,view,constants.Get());
+        if(weather.measure)context->End(weather.mirrorEnd.Get());
         weather.viewport(context.Get(),width,height);
         context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
         context->ClearDepthStencilView(zview.Get(),D3D11_CLEAR_DEPTH,0,0);
@@ -517,9 +519,10 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
             else weatherChoice=int(key-'0');
         }
         if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
-        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;LampShadows::enabled=true;showMist=true;}
+        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=true;}
         if(key=='B')airBurst=true;
         if(key=='G')showMist=!showMist;
+        if(key=='P')showMirror=!showMirror;
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::probeMode+1);
@@ -896,6 +899,9 @@ static void inspectAir(Renderer& r){
         for(int i=0;i<6;++i)read(w.timing[i].Get(),&stamps[i],sizeof(UINT64));
         UINT64 grassEnd=0,movementEnd=0,rippleEnd=0,volumeEnd=0;
         read(w.volumeEnd.Get(),&volumeEnd,sizeof volumeEnd);
+        UINT64 mirrorStart=0,mirrorEnd=0;
+        read(w.mirrorStart.Get(),&mirrorStart,sizeof mirrorStart);
+        read(w.mirrorEnd.Get(),&mirrorEnd,sizeof mirrorEnd);
         read(w.movementEnd.Get(),&movementEnd,sizeof movementEnd);
         read(w.rippleEnd.Get(),&rippleEnd,sizeof rippleEnd);
         read(w.grassEnd.Get(),&grassEnd,sizeof grassEnd);
@@ -903,6 +909,7 @@ static void inspectAir(Renderer& r){
         stamps[0]=grassEnd;
         auto ms=[&](int i){return result.Disjoint||!result.Frequency?-1.:1000.*(stamps[i+1]-stamps[i])/result.Frequency;};
         const bool valid=!result.Disjoint&&result.Frequency;
+        const double reflectionMs=valid?1000.*(mirrorEnd-mirrorStart)/result.Frequency:-1.;
         const double rippleMs=valid?1000.*(rippleEnd-movementEnd)/result.Frequency:-1.;
         const double particleMs=valid?ms(3)+1000.*(movementEnd-stamps[2])/result.Frequency:-1.;
         const double volumeMs=valid?1000.*(volumeEnd-rippleEnd)/result.Frequency:-1.;
@@ -932,10 +939,17 @@ static void inspectAir(Renderer& r){
             }
             check(moved,"air impulse");
         }
+        UINT reflected=0,casters=0;
+        if(w.data.climate.w>=3)for(const auto& set:r.scene.sets){
+            reflected+=set.mirrorCount;
+            casters+=set.pass[StaticScene::Light].count;
+        }
         char row[600];
         sprintf_s(row,"%s{\"name\":\"%s\",\"grassMs\":%.4f,\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
+            "\"reflectionMs\":%.4f,\"mirrorCandidates\":%u,\"mirrorVisible\":%u,"
             "\"rippleMs\":%.4f,\"volumeMs\":%.4f,\"particleMs\":%.4f,\"outputMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
-            json.back()=='['?"":",",names[k],grassMs,ms(0),ms(1),fogMs,rippleMs,volumeMs,particleMs,ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
+            json.back()=='['?"":",",names[k],grassMs,ms(0),ms(1),fogMs,reflectionMs,casters,reflected,
+            rippleMs,volumeMs,particleMs,ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
         json+=row;
         if(k==0){
             // Keep the initial measurement. Report subsequent GPU frame times
@@ -1063,7 +1077,15 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             cam.y=start.y+.63f*t;
             cam.pitch=start.pitch+1.07f*rise;
         }
-        if(r.weather.mistDemo&&!stationary){
+        if(r.weather.waterDemo){
+            // Drizzle builds into rain when the lens reaches the foreground.
+            tour.choice=i<68?2:3;
+            if(!stationary){
+                cam.x=start.x-.54*t;cam.z=start.z+.23*t;
+                cam.yaw=start.yaw+.09f*t;
+                cam.pitch=start.pitch-.31f*t;
+            }
+        }else if(r.weather.mistDemo&&!stationary){
             // Approach the reference position from the shaded bank.
             cam.x=start.x-.62*(1-t);cam.z=start.z-1.82*(1-t);
             cam.yaw=start.yaw-.23f*(1-t);
@@ -1165,7 +1187,8 @@ static void inspectRipples(Renderer& r){
         for(UINT y=0;y<desc.Height;y++){
             auto row=reinterpret_cast<const UINT*>(static_cast<const char*>(data.pData)+y*data.RowPitch);
             for(UINT x=0;x<desc.Width;x++)if(row[x]&0x7fff7fffu){
-                float dx=(x+.5f)/32-8+v.camX-x0,dz=(y+.5f)/32-8+v.camZ-z0;
+                constexpr float step=16.f/Weather::rippleSide;
+                float dx=(x+.5f)*step-8+v.camX-x0,dz=(y+.5f)*step-8+v.camZ-z0;
                 reach=std::max(reach,std::sqrt(dx*dx+dz*dz));
             }
         }
@@ -1306,6 +1329,59 @@ static void inspectMist(Renderer& r,float time){
     showMist=true;
     check(capture()==full,"fog changed without a clock step");
 }
+// Compare the final image at a fixed clock and verify that turning off
+// the mirror clears the depth used for the reflected ray.
+static void inspectMirror(Renderer& r,float time){
+    auto ctx=r.context.Get();
+    ComPtr<ID3D11Resource> source;
+    r.weather.mirrorZ->GetResource(&source);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=r.width/2;desc.Height=r.height/2;
+    desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+    desc.Usage=D3D11_USAGE_STAGING;desc.Format=DXGI_FORMAT_R32_TYPELESS;
+    desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> copy;
+    dx(r.device->CreateTexture2D(&desc,nullptr,&copy));
+    auto coverage=[&](){
+        ctx->CopyResource(copy.Get(),source.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        dx(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&data));
+        UINT close=0,farther=0;
+        for(UINT y=0;y<desc.Height;y++){
+            auto z=reinterpret_cast<const float*>(static_cast<const char*>(data.pData)+y*data.RowPitch);
+            for(UINT x=0;x<desc.Width;x++){
+                close+=z[x]>.15f/12;
+                farther+=z[x]>0&&z[x]<=.15f/12;
+            }
+        }
+        ctx->Unmap(copy.Get(),0);
+        return std::make_pair(close,farther);
+    };
+    const auto layers=coverage();
+    check(layers.first>100&&layers.second>100,"missing reflected depth layers");
+    const auto full=r.pixels(true);
+    showMirror=false;
+    r.render(cam,time,false);
+    const auto empty=coverage();
+    check(!empty.first&&!empty.second,"stale reflected depth");
+    r.snapshot("walk-no-mirror.bmp",false);
+    const auto sky=r.pixels(true);
+    UINT changed=0;
+    for(size_t i=0;i<full.size();i++)changed+=full[i]!=sky[i];
+    check(changed>1000,"mirror absent from final image");
+    showMirror=true;
+    r.render(cam,time,false);
+    check(full==r.pixels(true),"unstable reflection without clock step");
+    r.render(cam,time,true);
+    UINT drawn=0,total=0;
+    for(const auto& set:r.scene.sets){
+        drawn+=set.mirrorCount;
+        total+=set.pass[StaticScene::Light].count;
+    }
+    check(drawn&&drawn<total,"no reflection frustum rejection");
+    check(full==r.pixels(true),"mirror culling changed the marsh");
+    r.render(cam,time,false);
+}
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
     float t=0;
@@ -1340,6 +1416,7 @@ static void inspectMarsh(Renderer& r){
         !MarshTour::inside(0,2)&&!MarshTour::inside(-1.4,2.6),"shoreline");
     frame(0,0,"walk-start.bmp");
     inspectMist(r,t);
+    inspectMirror(r,t);
     frame(1,2,"walk-day.bmp");
     const auto dry=particles();
     check(dry[6]&&dry[2]&&!dry[0],"marsh swarm and falling leaves");
@@ -1404,6 +1481,9 @@ static int run(bool probe,bool airTest,bool film){
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&(argc>=2||(tour.enabled&&argc==1)),"expected Horizon arguments");
+        if(film&&argc>2&&wcscmp(args[argc-1],L"--water")==0){
+            r.weather.waterDemo=tour.enabled=true;tour.choice=2;--argc;
+        }
         if(film&&argc>2&&wcscmp(args[argc-1],L"--mist")==0){
             r.weather.mistDemo=tour.enabled=true;--argc;
         }
