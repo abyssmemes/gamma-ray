@@ -67,6 +67,7 @@ float3 canopyForward(float3 ray){
     float3 tint=lerp(1,normalize(max(.01,mistRGB.rgb))*1.732,.68);
     float horizon=1-smoothstep(.09,.62,sun.y);
     float3 low=lerp(float3(.95,1.05,.91),float3(2.37,.87,.46),horizon);
+    low=lerp(low,float3(1.04,.96,1.58),saturate(reflectionControl.z)*(1-skyScale.w));
     float strength=smoothstep(.53,.92,mu)*(.92+.33*climate.z);
     return sunlight()*mistRGB.w*tint*lerp(low,float3(3.95,3.04,2.55),skyScale.w)*
         dot(phase,float2(.88,1.35))*strength;
@@ -194,6 +195,15 @@ float4 airPS(Sky input):SV_Target{
     // Warm light from the gap in the cloud deck scatters above the
     // treeline. Keep the cooler foreground and the near reeds separate.
     float3 gapLight=skyScale.rgb*band.rgb*horizonArc(ray)*(.19*water.y);
+    [branch]if(reflectionControl.z>0){
+        float side=sunsetFacing(ray);
+        float facing=pow(side,7);
+        float3 dusk=lerp(float3(.29,.16,.30),sunsetTone(),.28*side+.72*facing);
+        float weight=reflectionControl.z*(1-.49*climate.z*climate.z);
+        float3 fill=dusk*weight*(.18+.86*facing);
+        diffuse+=fill;overcast+=fill*.7;bankColour+=fill*.73;
+        gapLight=lerp(gapLight,sunsetTone()*facing*.55,saturate(weight));
+    }
     float3 solarLight=directionalMist(ray);
     float3 forwardLight=canopyForward(ray);
     float column=0,litColumn=0;
@@ -457,6 +467,7 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
     if(fogLayer.x+fogLayer.y<=0)return colour;
     float span=min(distance,60);
     float3 tint=linearRGB(mistRGB.rgb)*skyScale.rgb;
+    if(reflectionControl.z>0)tint+=sunsetTone()*reflectionControl.z*(.10+.55*pow(sunsetFacing(r),8));
     float3 direct=sunlight()*mistRGB.w*(.28+.82*pow(saturate(dot(r,sun)),8))*
         lerp(1,mistRGB.rgb,.55)*cloudTransmission(origin+r*(span*.5));
     float3 light=0;
@@ -493,6 +504,16 @@ float3 waterMirror(float3 sky,float3 origin,float3 r,float dist){
     // Inverse depth is zero on sky texels. Divide by coverage before
     // recovering the path length, otherwise fine twigs get a bright halo.
     float z=mirrorZ.SampleLevel(frameFilter,sampleUV,0);
+    // A rough patch spans more than one mirror texel. Filter coverage
+    // and inverse depth together, keeping the contact point in place.
+    float radius=fraction*saturate(water.w*length(breeze.xy)*.58);
+    [branch]if(radius>.04){
+        float2 stepUV=float2(.68,1.65)*radius/viewport.xy;
+        scene=.50*scene+.25*(mirrorColour.SampleLevel(frameFilter,sampleUV-stepUV,0)+
+                             mirrorColour.SampleLevel(frameFilter,sampleUV+stepUV,0));
+        z=.50*z+.25*(mirrorZ.SampleLevel(frameFilter,sampleUV-stepUV,0)+
+                     mirrorZ.SampleLevel(frameFilter,sampleUV+stepUV,0));
+    }
     float3 skyFill=lerp(sky,linearRGB(mistRGB.rgb)*skyScale.rgb,.105);
     // Fade distant silhouettes with their reflected depth, not the
     // distance of the patch of water. Retain the sky underneath.
@@ -547,6 +568,31 @@ float3 localEnvironment(float3 origin,float3 dir,float3 fallback){
     float3 low=probeBounce(origin,dir,skyAccess);
     return fallback*skyAccess+low*(1-skyAccess);
 }
+// The low sun lights a distribution of small wave facets. Integrate the
+// unresolved slopes as the projected footprint grows towards the horizon.
+float3 sunsetGlitter(float3 reflected,float2 windUV,float dist,float2 slopes,float visibility){
+    float facing=dot(reflected,sun);
+    [branch]if(reflectionControl.w<=0||facing<.73||visibility<=0||reflectionControl.y==3)return 0;
+    float2 side=float2(sun.z,-sun.x);
+    float spread=saturate(water.w*length(breeze.xy)*.42);
+    float footprint=2*upAxis.w*dist*dist/(viewport.y*max(.3,camera.z));
+    float detail=1-smoothstep(.03,.30,footprint);
+    // Crossing capillary ripples split the long highlight into short
+    // fragments. Filter the finer train before it aliases at grazing angles.
+    float secondary=sin(dot(windUV,float2(3.5,29.))+1.9*slopes.x)+.55*sin(dot(windUV,float2(-6,44.))+slopes.y);
+    float fine=1-smoothstep(.018,.105,footprint);
+    float crossSlope=noise(float2(dot(windUV,float2(24.,6.5)),windUV.y*3.3)+slopes*.75)-.5;
+    float chop=spread*(detail*(secondary*.068+slopes.x*.46+slopes.y*.18)+fine*crossSlope*.49);
+    float u=dot(reflected.xz,side)+chop*.25;
+    float v=reflected.y-sun.y+chop;
+    float width=.022+spread*(.029+.031*(1-detail));
+    float height=.03+spread*(.049+.057*(1-detail));
+    float lobe=exp2(-u*u/(width*width)-v*v/(height*height));
+    float skirt=exp2(-u*u/.020-v*v/.063);
+    float3 hue=lerp(sunsetTone(),float3(1,.83,.62),lobe*.74);
+    return hue*(lobe*(3.2+6*detail)+.21*skirt)*reflectionControl.w*visibility*
+        (1-.76*climate.z*climate.z);
+}
 float3 reflectedWater(float3 ray,float dist){
     float3 origin=ray*dist;
     float2 xz=origin.xz+camera.xy;
@@ -576,6 +622,7 @@ float3 reflectedWater(float3 ray,float dist){
         // The unresolved bank reflects its low haze. A direct copy of
         // bright horizon radiance would produce a luminous waterline.
         float3 farWater=linearRGB(mistRGB.rgb)*skyScale.rgb*.46+.018*colour;
+        farWater+=reflectionControl.z*sunsetTone()*(.04+.23*pow(sunsetFacing(r),8));
         [branch]if(dist>21){
             // One undistorted lookup keeps the shoreline attached even
             // when the detailed reflection ray has faded out.
@@ -626,7 +673,8 @@ float3 reflectedWater(float3 ray,float dist){
         local+=lamp*pow(saturate(dot(r,lampDir)),74)*.78;
     }
     float fresnel=climate.w>=3?.35+.59*f:.34+.56*f;
-    return local+lerp(skyScale.rgb*float3(.009,.015,.011),colour,fresnel)+skyScale.rgb*glint*.22*(.7+.3*sunVis)+
+    float3 sunset=sunsetGlitter(r,windUV,dist,float2(crest,crossWave),sunVis);
+    return sunset+local+lerp(skyScale.rgb*float3(.009,.015,.011),colour,fresnel)+skyScale.rgb*glint*.22*(.7+.3*sunVis)+
         sunlight()*pow(saturate(dot(r,sun)),190)*.49*sunVis*(1-.82*climate.z);
 }
 // Opposite depth samples cancel the slope of a flat surface. Reject distant

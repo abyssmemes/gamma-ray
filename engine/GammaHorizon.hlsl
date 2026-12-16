@@ -108,7 +108,8 @@ cbuffer Weather : register(b3){
     float4 optics;      // focal plane in metres, blur in pixels, sheltered wetness, volumetric clouds
     float4 airMin,airMax,airShape[12],airMedium[12],wetWindow,simulation;
     float4 broadLight,broadEye;
-    float4 roomMin[8],roomMax[8],reflectionControl;
+    float4 roomMin[8],roomMax[8];
+    float4 reflectionControl; // hybrid, probe mask, twilight, sun above horizon
 };
 #define sun daylight.xyz
 Texture2D<float4> mirrorColour:register(t13);
@@ -435,6 +436,14 @@ float cloudTransmission(float3 delta){
     float cover=cloudCoverage(cloudBands(cloudPoint(world,sun))+.11,sun.y);
     return 1-.55*climate.z*cover;
 }
+// The sky, atmospheric perspective and reflected sky share solar colour.
+float3 sunsetTone(){
+    float gold=smoothstep(.115,.205,sun.y)*(1-skyScale.w);
+    return lerp(float3(1,.32,.53),float3(1,.62,.22),gold);
+}
+float sunsetFacing(float3 ray){
+    return saturate(dot(ray,sun)*(1-2*skyScale.w));
+}
 float3 skyRadiance(float3 ray,float discVisibility){
     float cosA=saturate(dot(ray,sun));
     float3 sky=linearRGB(lerp(float3(.118,.289,.483),float3(.28,.37,.48),climate.z));
@@ -471,11 +480,25 @@ float3 skyRadiance(float3 ray,float discVisibility){
     color*=lerp(1,normalize(max(.01,band.rgb))*1.56,.68*saturate(arc)*water.y);
     float horizonGlow=cycle.y*pow(saturate(1-abs(ray.y)),6);
     color=marsh.y*float3(.36,.46,.67)*(.54+clouds)+skyScale.rgb*color+float3(.51,.18,.065)*horizonGlow*(1-.74*clouds);
+    [branch]if(reflectionControl.z>0){
+        float toward=sunsetFacing(ray);
+        float low=exp2(-4*abs(ray.y));
+        float gap=pow(toward,9);
+        float3 hue=sunsetTone();
+        float3 violet=float3(.33,.18,.38);
+        float3 scattering=lerp(violet,hue,saturate(.34*toward+.75*gap));
+        float tr=1-.64*clouds;
+        float veil=reflectionControl.z*(1-.52*climate.z*climate.z);
+        color=lerp(color,color*float3(.87,.45,.64),saturate(veil*low));
+        color+=veil*scattering*(.12+.45*low+gap*(.45+.9*low))*tr;
+        color+=hue*reflectionControl.w*pow(toward,110)*1.58*tr;
+    }
     float disc=skyScale.w>.5?.15*pow(cosA,90)+2.8*smoothstep(.99991,.99995,cosA):
         .24*pow(cosA,26)+.85*pow(cosA,370)+5.8*smoothstep(.99978,.99993,cosA);
     // Low sun colours the cloud opening and the reflected sky together.
     float dusk=(1-skyScale.w)*(1-smoothstep(.06,.58,sun.y));
     color+=float3(1,.29,.14)*daylight.w*dusk*pow(cosA,6)*(.27-.16*clouds);
+    color+=discVisibility*reflectionControl.w*float3(10.,7.3,5.6)*smoothstep(.99971,.99992,cosA)*(1-.94*clouds);
     return color+solar.rgb*daylight.w*discVisibility*disc*(1-(optics.w>0?1:.84)*clouds)*(1-climate.z*climate.z);
 }
 float3 skyLight(float3 ray){return skyRadiance(ray,1);}

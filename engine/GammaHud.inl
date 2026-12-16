@@ -96,7 +96,8 @@ struct MarshHud {
     unsigned frames=0;
     double fps=0,cpu=-1;
     int lastChoice=-1,lastMinute=-1,lastClock=-1;
-    bool lastFront=false,lastSun=false,lastShafts=false;
+    bool lastFront=false,lastSun=false,lastShafts=false,lastRain=false;
+    int lastSunset=0;
     static UINT64 ticks(){
         FILETIME creation,exit,kernel,user;
         if(!GetProcessTimes(GetCurrentProcess(),&creation,&exit,&kernel,&user))return 0;
@@ -123,7 +124,7 @@ struct MarshHud {
         ++frames;
         int minute=int(hour*60)%1440;
         const bool changed=lastChoice!=tour.choice||lastFront!=tour.fastFront||lastClock!=tour.clock||
-            lastSun!=tour.holdSun||lastShafts!=shafts;
+            lastSun!=tour.holdSun||lastShafts!=shafts||lastRain!=tour.rainView||lastSunset!=tour.sunset;
         if(changed){
             keys.begin();
             for(int i=0;i<6;i++){
@@ -133,7 +134,10 @@ struct MarshHud {
             keys.divider();
             keys.key(L"Y",L"Фронт",tour.fastFront);
             keys.key(L"T",L"Время",tour.clock!=0);
-            keys.key(L"F8",L"Солнце",tour.holdSun);
+            keys.key(L"F4",L"Фонарь",tour.rainView);
+            keys.key(L"F5",L"Закат",tour.sunset!=0);
+            keys.key(L"F8",L"Солнце",tour.holdSun&&!tour.rainView&&!tour.sunset);
+            lastRain=tour.rainView;lastSunset=tour.sunset;
             keys.key(L"F9",L"Лучи",shafts);
             keys.key(L"F1",L"HUD");
             lastSun=tour.holdSun;lastShafts=shafts;

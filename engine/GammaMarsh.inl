@@ -9,6 +9,25 @@ struct MarshTour {
     float focusMix=0;
     static constexpr int frontPeriod=36;
     bool fastFront=false,holdSun=false;
+    int sunset=0;
+    bool rainView=false;
+    // Presets position an ordinary walk camera. Movement, zoom and crouch
+    // remain available, and T returns control to the running clock.
+    void bookmark(Camera& eye,int evening,bool rain){
+        *this=MarshTour{};
+        enabled=holdSun=true;sunset=evening;rainView=rain;
+        eye=Camera{};eye.y=1.78f;
+        if(evening){
+            constexpr float hours[]={0,17.26f,17.49f,17.9f};
+            eye.x=-75.03;eye.z=-777.91;eye.y=1.83f;eye.yaw=.665f;eye.pitch=-.06f;
+            hour=hours[evening];choice=evening==3?0:1;
+        }else if(rain){
+            eye.yaw=-.41f;eye.pitch=-.09f;hour=0;choice=3;
+        }else{
+            eye.x=-73.06;eye.yaw=-.69f;eye.pitch=.83f;hour=11.5f;
+        }
+        mix[0]=0;mix[choice]=1;
+    }
     float frontAge=0,leadingCloud=0;
     float focusDistance=0,blurRadius=0,showTime=0;
     float windScale()const{

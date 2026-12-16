@@ -55,8 +55,10 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11ComputeShader> wetStep;
 #ifdef GAMMA_MARSH_DEMO
     bool isolateAir=false;
+    UINT compareDusk=0;
 #else
     static constexpr bool isolateAir=false;
+    static constexpr UINT compareDusk=0;
 #endif
     bool temporalRequested=false,temporalActive=false,historyValid=false,reedsDemo=false,deckDemo=false;
     UINT sampleIndex=0,historyStamp=0;
@@ -288,7 +290,13 @@ struct Weather:WeatherProfile {
             const bool moon=elevation<0;
             // One shadow caster. Fade it fully out at the handoff so the
             // opposite direction cannot produce a one-frame shadow flip.
-            const float az=values[Azimuth]*rad+orbit+(moon?180*rad:0);
+            // Align the late afternoon sun with the Marsh horizon opening at 17:12.
+            // Ease into it after noon, retaining the morning and midnight poses.
+            float az=values[Azimuth]*rad+orbit+(moon?180*rad:0);
+            if(tour.enabled){
+                const float turn=std::remainder(float(values[BandYaw]-values[Azimuth]-168),360.f);
+                az+=std::clamp(turn,-36.f,36.f)*rad*ramp((hour-12)/5.2f)*ramp((23-hour)/5);
+            }
             const float alt=std::abs(elevation)*values[Elevation]*rad;
             day=ramp((elevation+.18f)/.41f);
             dusk=1-ramp(std::abs(elevation-.04f)/.40f);
@@ -633,7 +641,14 @@ struct Weather:WeatherProfile {
         const auto old=data.cover;
         prepare(v);
         refreshLut(ctx,v.time);
-        data.reflectionControl={showMirror&&hybridReflection&&data.climate.w>=3?1.f:0.f,0,0,0};
+        // Keep the warm afterglow on the solar side when the shadow
+        // caster switches to the moon. The water glint itself sets at dusk.
+        const float altitude=data.sunDir.y*(data.skyScale.w>0?-1.f:1.f);
+        auto smooth=[](float t){t=std::clamp(t,0.f,1.f);return t*t*(3-2*t);};
+        float twilight=tour.enabled?smooth((.42f-altitude)/.30f)*smooth((altitude+.18f)/.16f):0;
+        twilight*=std::clamp(values[Intensity]/84.f,0.f,1.5f);
+        data.reflectionControl={showMirror&&hybridReflection&&data.climate.w>=3?1.f:0.f,
+            float(compareDusk),twilight,twilight*smooth(altitude/.065f)};
         data.simulation.z=float(lutSize);data.simulation.w=lutStrength;
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}

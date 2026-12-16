@@ -143,6 +143,7 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     float seed=pick(id,12);
     float2 q=float2(v==1||v==4||v==5?1:-1,v==2||v==3||v==5?1:-1);
     int kind=int(s.kind);
+    if(kind<2&&reflectionControl.y==1)return o;
     float coverY=roofAt(s.p.xz);
     float alpha=smoothstep(.3,1,z);
     if(kind<=2&&s.p.y<coverY)return o;
@@ -255,7 +256,10 @@ float4 speckPS(AirPixel p):SV_Target{
         colour=linearRGB(mistRGB.rgb)*skyScale.rgb*.82+.38*sunlight()*light;
     }else if(kind<2){
         a*=saturate(1-abs(q.x))*saturate(1-q.y*q.y);
-        colour=linearRGB(mistRGB.rgb)+.18+sunlight()*.3*light;
+        // No emissive floor. Overcast night rain receives very little
+        // skylight, with a stronger highlight only towards a lit opening.
+        float3 ambient=linearRGB(mistRGB.rgb)*skyScale.rgb*(.48+.35*cycle.x);
+        colour=ambient+skyScale.rgb*(.15*cycle.x)+sunlight()*light*(.17+.53*back);
     }else if(kind==6){
         float body=saturate(1-dot(q*float2(1.6,2.4),q*float2(1.6,2.4)));
         float2 wing=float2(q.x-.18,abs(q.y)-.46);
@@ -288,9 +292,22 @@ float4 speckPS(AirPixel p):SV_Target{
     }
     float3 lampDirection;
     colour*=lerp(float3(.35,.47,.70),float3(1,1,1),cycle.x);
+    float lampEnergy=0;
     [loop]for(int i=0;i<int(cycle.z);i++){
         float scatter=kind==6?lerp(.055,.23,smoothstep(.07,.49,abs(q.y))):.23;
-        colour+=lampAt(i,p.delta,lampDirection)*scatter;
+        float3 flux=lampAt(i,p.delta,lampDirection);
+        if(kind<2){
+            if(reflectionControl.y==2)continue;
+            float alignment=saturate(dot(normalize(p.delta),lampDirection));
+            lampEnergy+=dot(flux,float3(.28,.58,.14));
+            scatter=(.37+.62*alignment*alignment)/(1+.24*lampEnergy);
+        }
+        colour+=flux*scatter;
+    }
+    if(kind<2){
+        float local=smoothstep(.003,.17,lampEnergy);
+        float natural=saturate(cycle.x+marsh.y+.22*light*(1-climate.z));
+        a*=lerp(.12+.86*natural,1,local);
     }
     // Scene fog was resolved before drawing transparent particles. Apply
     // only the fraction in front of this particle, not the whole column.

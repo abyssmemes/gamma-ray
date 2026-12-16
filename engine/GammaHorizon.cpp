@@ -665,14 +665,13 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
             tour.fastFront=!tour.fastFront;tour.frontAge=0;tour.choice=0;
         }
         if(tour.enabled&&key=='T'){
-            if(tour.holdSun)tour.holdSun=false;
+            if(tour.holdSun){tour.holdSun=false;tour.sunset=0;tour.rainView=false;}
             else tour.clock=(tour.clock+1)%5;
         }
-        if(tour.enabled&&key==VK_F8){
+        if(tour.enabled&&(key==VK_F4||key==VK_F5||key==VK_F8)){
             const float sensitivity=walker.sensitivity;
             walker=WalkController{};walker.sensitivity=sensitivity;
-            cam=Camera{};cam.x=-73.06;cam.y=1.78f;cam.yaw=-.69f;cam.pitch=.83f;
-            tour=MarshTour{};tour.enabled=tour.holdSun=true;tour.hour=11.5f;
+            tour.bookmark(cam,key==VK_F5?tour.sunset%3+1:0,key==VK_F4);
             contactView=0;showMist=true;showPlantMotion=false;airClear=true;
             ++historyRevision;
         }
@@ -2392,6 +2391,14 @@ static int run(bool probe,bool airTest,bool film){
 #ifdef GAMMA_MARSH_DEMO
         if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
             verifyWalk();verifyPolicy();
+            for(int index=1;index<=3;++index){
+                SendMessageW(wnd,WM_KEYDOWN,VK_F5,0);
+                auto pose=walker.step(cam,tour,{},.01f);
+                check(tour.holdSun&&tour.sunset==index&&tour.hour>17&&tour.hour<18&&
+                    pose.y>1.8f&&pose.z> -778,"sunset bookmark");
+            }
+            SendMessageW(wnd,WM_KEYDOWN,VK_F4,0);
+            check(tour.rainView&&tour.hour==0&&tour.choice==3&&tour.mix[3]==1,"night rain bookmark");
             SendMessageW(wnd,WM_KEYDOWN,VK_F8,0);
             check(tour.holdSun&&tour.hour==11.5f&&cam.pitch==.83f,"backlight bookmark");
             SendMessageW(wnd,WM_KEYDOWN,VK_F9,0);

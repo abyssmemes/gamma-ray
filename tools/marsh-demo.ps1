@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -58,6 +58,30 @@ try {
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
         }
+    }
+    if($SunsetCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_DUSK']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(120000)){$proc.Kill();throw 'Sunset check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Sunset check failed with code $($proc.ExitCode)"
+        }
+        $shots=@{}
+        $report=Import-Csv "$out/dusk.csv"
+        foreach($shot in $report){$shots[$shot.name]=$shot}
+        foreach($name in 'landing','channel','gold','low','honey','rose','after','night','lantern','day'){
+            if(!$shots.ContainsKey($name)){throw "Missing dusk view $name"}
+            Move-Item -LiteralPath "$out/dusk-$name.bmp" -Destination "$build/dusk-$name.bmp" -Force
+        }
+        Move-Item -LiteralPath "$out/dusk.csv" -Destination "$build/dusk.csv" -Force
+        $report |Format-Table
+        if([int]$shots.gold.bright -lt 10000 -or [int]$shots.low.bright -lt 5000 -or [int]$shots.after.energy -ne 0){throw 'Sunset glint regression'}
+        if([int]$shots.lantern.bright -lt 250 -or [int]$shots.night.unlitBright -gt 50 -or
+           [int]$shots.lantern.unlitBright -gt 50 -or [int]$shots.day.bright -lt 3000){throw 'Rain light regression'}
     }
     if($TreeCheck){
         $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --810p")

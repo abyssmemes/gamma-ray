@@ -1,3 +1,63 @@
+// Compare identical clock samples. Mask 1 hides airborne precipitation,
+// 2 removes lamp flux only from the drops, 3 suppresses the sunset glint.
+// Wet surfaces, splashes, fog and the rest of the lighting stay live.
+static void inspectSunset(Renderer& r){
+    auto& w=r.weather;
+    w.effectLevel=2;
+    struct Shot {const char* name;float hour,yaw,pitch,lens;int weather;};
+    const Shot shots[]={
+        {"landing",17.60f,.14f,-.115f,.66f,0},
+        {"channel",17.60f,.77f,-.135f,.56f,0},
+        {"gold",17.26f,.69f,-.07f,.42f,1},
+        {"honey",17.41f,.665f,-.06f,.41f,0},
+        {"low",17.49f,.665f,-.06f,.41f,1},
+        {"rose",17.9f,.64f,-.115f,.55f,0},
+        {"after",18.1f,.64f,-.115f,.55f,0},
+        {"night",0,.46f,-.085f,.6f,3},
+        {"lantern",0,-.41f,-.09f,.55f,3},
+        {"day",11,.46f,-.085f,.6f,3}
+    };
+    FILE* log=nullptr;
+    check(!fopen_s(&log,"dusk.csv","wb"),"dusk output");
+    fprintf(log,"name,bright,peak,energy,unlitBright\n");
+    for(const auto& s:shots){
+        Camera eye;eye.y=1.78f;eye.yaw=s.yaw;eye.pitch=s.pitch;eye.lens=s.lens;
+        if(s.hour>17&&s.yaw>.5f){eye.x=-75.03;eye.z=-777.91;eye.y=1.83f;}
+        if(s.hour==17.49f)eye.y=1.27f;
+        tour=MarshTour{};tour.enabled=tour.showcase=true;tour.hour=s.hour;tour.choice=s.weather;
+        for(int j=0;j<6;++j)tour.mix[j]=j==s.weather?1.f:0.f;
+        w.temporalRequested=s.weather!=3;w.historyValid=w.mirrorValid=false;
+        w.reset=true;w.wetStamp=-1;
+        r.update(eye,true);
+        for(int k=0;k<20;++k)r.render(eye,12+k/60.f);
+        r.render(eye,12.34f);
+        r.snapshot(("dusk-"+std::string(s.name)+".bmp").c_str());
+        w.temporalRequested=false;
+        r.render(eye,12.34f);
+        const auto wet=r.pixels(true);
+        w.compareDusk=s.weather==3?1:3;
+        r.render(eye,12.34f);
+        const auto dry=r.pixels(true);
+        std::vector<UINT> unlit;
+        if(s.weather==3){
+            w.compareDusk=2;
+            r.render(eye,12.34f);
+            unlit=r.pixels(true);
+        }
+        w.compareDusk=0;
+        unsigned bright=0,peak=0,noLamp=0;
+        double energy=0;
+        for(size_t i=0;i<wet.size();++i){
+            auto luma=[](UINT v){return int((54*(v&255)+183*((v>>8)&255)+19*((v>>16)&255)+128)>>8);};
+            unsigned delta=unsigned(std::max(0,luma(wet[i])-luma(dry[i])));
+            if(!unlit.empty())noLamp+=luma(unlit[i])-luma(dry[i])>=10;
+            bright+=delta>=10;peak=std::max(peak,delta);energy+=delta;
+        }
+        fprintf(log,"%s,%u,%u,%.0f,%u\n",s.name,bright,peak,energy,noLamp);
+    }
+    fclose(log);
+}
+
 // Sample the same motion vectors that TAA consumes. The upward view
 // excludes reeds; the shoreline view measures only rooted grass (tag 1).
 static void inspectTreeMotion(Renderer& r){
@@ -120,7 +180,6 @@ static void inspectBacklight(Renderer& r){
         eye.x+=offsets[i];
         if(i==5)eye.z-=1.6f;
         if(i==2){eye.yaw=-1.55f;eye.pitch=.17f;}
-        if(i==4){eye.yaw=-.69f;eye.pitch=.83f;}
         tour=MarshTour{};tour.enabled=tour.showcase=true;tour.hour=i==2?7.55f:i==4?23.5f:11.5f;
         w.historyValid=w.mirrorValid=false;w.reset=true;w.wetStamp=-1;
         r.update(eye,true);
@@ -330,6 +389,7 @@ static void inspectMarshStability(Renderer& r){
 // Fixed-time DX11 comparison. Submit the whole sequence before reading
 // timestamps. No Present, frame cap, encoding or per-frame readback.
 static void inspectMarshPerformance(Renderer& r){
+    if(GetEnvironmentVariableW(L"GAMMA_DUSK",nullptr,0)){inspectSunset(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_TREE_MOTION",nullptr,0)){inspectTreeMotion(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_BACKLIGHT",nullptr,0)){inspectBacklight(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_WIND_LIGHT",nullptr,0)){inspectWindLight(r);return;}
