@@ -629,6 +629,7 @@ float4 temporalPS(Sky input):SV_Target{
     // Motion is the material point's displacement back to last frame.
     // Keep the water plane independent of any submerged geometry.
     uint code=eyeStep.w>0&&!pond?plantMotion.Load(int3(pixel,0)):0;
+    [branch]if(code==0xc0000000u)return float4(centre,depth); // changed mesh or teleport
     float3 deformation=unpackPlantMotion(code);
     float3 stepToOld=eyeStep.xyz+deformation;
     float3 prior=dir+stepToOld*(z/.15);
@@ -773,7 +774,7 @@ float4 developPS(Sky input):SV_Target{
         float intensity=amount/(amount+.005);
         float luma=dot(c,float3(.2126,.7152,.0722));
         float3 base=(.026+.34*sqrt(saturate(luma))).xxx;
-        float3 colour=(packed>>30)==1?float3(.28,1,.79):float3(1,.64,.17);
+        float3 colour=(packed>>30)==3?float3(.48,.62,1):(packed>>30)==1?float3(.28,1,.79):float3(1,.64,.17);
         return float4(lerp(base,colour,sqrt(intensity)),1);
     }
     // After the depth-aware resolve, isolate single-pixel outliers on

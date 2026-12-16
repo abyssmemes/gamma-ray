@@ -39,6 +39,20 @@ test('one source mesh, two cells, auto group and artist override',t=>{
   assert.equal(data.readFloatLE(start+15*32),54);
   assert.equal(u(start+18*32),1);
 });
+test('resident detail families keep stable mesh and material indices',t=>{
+  const {pack,out}=fixture(t);
+  const one={mesh:'house.obj',position:[0,0,0],proxy:false,lod:{family:1,level:0}};
+  const two={...one,mesh:'artist.obj',lod:{family:1,level:2}};
+  assert.throws(()=>pack([one,{...two,lod:one.lod}]),/Duplicate detail/);
+  assert.throws(()=>pack([one,{...one,lod:two.lod}]),/Inconsistent detail/);
+  assert.throws(()=>pack([{...one,lod:{family:1,level:3}}]),/Invalid detail/);
+  pack([one,two]);
+  const b=readFileSync(out);
+  assert.equal(b.readUInt16LE(26),4);
+  assert.equal(b.readUInt16LE(62),6);
+  assert.ok(b.readUInt16LE(24)>0);
+});
+
 test('repeated placements share a local mesh with no unnecessary far duplicate',t=>{
   const {pack,out}=fixture(t);
   const items=Array.from({length:100},(_,x)=>({mesh:'artist.obj',position:[x,0,0]}));

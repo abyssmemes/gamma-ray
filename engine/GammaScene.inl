@@ -97,6 +97,7 @@ struct StaticScene {
         gpu={};
         std::vector<Instance>().swap(records);std::vector<Command>().swap(commands);
         std::vector<Region>().swap(regions);std::vector<Region*>().swap(nearby);
+        std::vector<unsigned short>().swap(poseSlot);std::vector<unsigned short>().swap(chosenMesh);
         std::vector<Placement>().swap(placements);std::vector<DrawSet>().swap(sets);
         groupOwner.cancel();
         const auto extra=groupOwner.snapshot();
@@ -214,6 +215,7 @@ struct StaticScene {
             ComPtr<ID3D11Buffer> buffer;
             dx(device->CreateBuffer(&d,&data,&buffer));
             check(owner.commit({sizeof(Run)*transfer.runCount,d.ByteWidth}),"scene upload");
+            if(c.current>=0&&c.current!=level)++lodRevision;
             release(c);
             c.runs=std::move(transfer.runs);c.runCount=transfer.runCount;
             c.mesh=buffer;c.current=level;++uploads;

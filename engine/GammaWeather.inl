@@ -46,7 +46,8 @@ struct Weather:WeatherProfile {
     CloudLayer clouds;
     bool temporalRequested=false,temporalActive=false,historyValid=false,reedsDemo=false,deckDemo=false;
     UINT sampleIndex=0,historyStamp=0;
-    float lastFlash=0;
+    float lastFlash=0,lastExposure=0;
+    UINT lastLod=0;
     View historyView{};
     bool trackPlants=true,previousGrassEnabled=false;
     ComPtr<ID3D11RenderTargetView> surfaceTarget,contactTarget;
@@ -555,7 +556,7 @@ struct Weather:WeatherProfile {
         check(owner.commit(cost),"plant motion allocation");
         previousGrassEnabled=false;
     }
-    void temporalView(View& v,ID3D11DeviceContext* ctx,ID3D11Buffer* view,bool vegetation){
+    void temporalView(View& v,ID3D11DeviceContext* ctx,ID3D11Buffer* view,bool vegetation,UINT lod){
         const GammaMemory::Amount cost{0,width*height*8};
         const bool requested=temporalRequested&&useTAA&&data.climate.w>=3;
         if(history&&!requested){
@@ -578,7 +579,8 @@ struct Weather:WeatherProfile {
         if(trackPlants&&vegetation)motionResources(ctx,true);
         const View& prev=historyView;
         v.eyeStep={v.camX-prev.camX,v.alt-prev.alt,v.camZ-prev.camZ};
-        const bool continuous=historyValid&&historyStamp==historyRevision&&
+        const bool continuous=historyValid&&historyStamp==historyRevision&&lod==lastLod&&
+            data.grade.x>=lastExposure*.5f&&data.grade.x<=lastExposure*2.f&&
             v.time>=prev.time&&v.time-prev.time<.18f&&std::abs(v.tx-prev.tx)<.035f*v.tx&&std::abs(v.ty-prev.ty)<.035f*v.ty&&
             v.forward.dot(prev.forward)>.96f&&v.eyeStep.dot(v.eyeStep)<4.f&&
             std::abs(data.marsh.y-lastFlash)<.08f;
@@ -597,6 +599,7 @@ struct Weather:WeatherProfile {
         }
         previousWind=data.wind;
         v.jitter[2]=1;
+        lastExposure=data.grade.x;lastLod=lod;
         historyStamp=historyRevision;historyValid=true;lastFlash=data.marsh.y;historyView=v;
         ctx->UpdateSubresource(view,0,nullptr,&v,0,0);
     }

@@ -62,7 +62,7 @@ export function simplify(full,scale){
 }
 
 export function instancePlan(file,cells,load){
-  const meshes=[],groups=[],ids=new Map();
+  const meshes=[],groups=[],ids=new Map(),levels=new Set();
   let placements=0;
   for(const [key,items] of [...cells].sort(([a],[b])=>a-b)){
     const group={key,items,far:0xffffffff,...empty()};
@@ -73,11 +73,18 @@ export function instancePlan(file,cells,load){
       check(Number.isFinite(yaw)&&Math.abs(yaw)<=360000&&scale>=.0001&&scale<=1000&&Number.isFinite(scale),'Invalid transform');
       const full=load(item.mesh);
       const path=resolve(dirname(file),item.mesh);
+      const {family,level}=item.lod??{};
+      check(item.lod===undefined||(Number.isInteger(family)&&family>0&&family<=255&&
+        Number.isInteger(level)&&level>=0&&level<=2),'Invalid detail family or level');
+      const detail=item.lod===undefined?0:family*4+level;
       if(!ids.has(path)){
+        check(!detail||!levels.has(detail),'Duplicate detail level');
+        levels.add(detail);
         ids.set(path,meshes.length);
-        meshes.push({name:item.mesh,vertices:full.length});
+        meshes.push({name:item.mesh,vertices:full.length,detail});
       }
       item.id=ids.get(path);
+      check(meshes[item.id].detail===detail,'Inconsistent detail level');
       const a=yaw*Math.PI/180;
       item.rotation=[Math.fround(Math.cos(a)*scale),Math.fround(Math.sin(a)*scale)];
       item.position=p.map(Math.fround);
@@ -150,7 +157,7 @@ export function emitInstances(plan,index,load,bake,append){
     check(vertices===mesh.vertices,'Input changed during compilation');
     runs+=ids.size;
     check(runs<=65536,'Too many material batches');
-    entry(id,mesh.vertices,ids.size,bounds);
+    entry(id,mesh.vertices,ids.size+(mesh.detail??0)*65536,bounds);
     append(blocks,true);
   }
   for(const group of groups){

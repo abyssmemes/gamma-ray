@@ -116,6 +116,41 @@ static void inspectGallery(Renderer& r){
         float value=centre();
         stairMin=std::min(stairMin,value);stairMax=std::max(stairMax,value);
     }
+    // Move a rigid panel in front of the doorway. The old pose must
+    // survive intermediate transform updates and expire after one draw.
+    w.temporalRequested=true;
+    auto panel=[&](){frame(0,1.65f,-5.5f,0,-.06f,0);};
+    check(!r.scene.movePlacement(1,{-74,.2f,-999},0),"escaped local region");
+    check(r.scene.movePlacement(1,{-74.5f,.2f,-783},0),"initial panel");
+    panel();panel();
+    check(r.scene.movePlacement(1,{-74.35f,.2f,-783},0)&&
+          r.scene.movePlacement(1,{-74.25f,.2f,-783},0),"panel movement");
+    panel();
+    auto motionAtCentre=[&](){
+        check(w.motionTarget!=nullptr,"object motion missing");
+        ComPtr<ID3D11Resource> resource;
+        w.motionTarget->GetResource(&resource);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=desc.Height=desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+        desc.Usage=D3D11_USAGE_STAGING;desc.Format=DXGI_FORMAT_R32_UINT;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> pixel;dx(r.device->CreateTexture2D(&desc,nullptr,&pixel));
+        D3D11_BOX region{720,405,0,721,406,1};
+        ctx->CopySubresourceRegion(pixel.Get(),0,0,0,0,resource.Get(),0,&region);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        dx(ctx->Map(pixel.Get(),0,D3D11_MAP_READ,0,&map));
+        UINT value=*static_cast<UINT*>(map.pData);ctx->Unmap(pixel.Get(),0);
+        return value;
+    };
+    UINT code=motionAtCentre();
+    const int q=int(code&1023)-1024;
+    check((code>>30)==3&&std::abs(q+181)<=1,"incorrect previous pose");
+    panel();check(!motionAtCentre(),"expired pose reused");
+    check(w.historyView.jitter[3]>0,"missing temporal accumulation");
+    w.values[Weather::Exposure]=-190;
+    panel();check(w.historyView.jitter[3]==0,"exposure history");
+    panel();check(w.historyView.jitter[3]>0,"missing exposure recovery");
+    ++r.scene.lodRevision;
+    panel();check(w.historyView.jitter[3]==0,"LOD history");
     FILE* f=nullptr;check(!fopen_s(&f,"gallery.json","wb"),"gallery report");
     fprintf(f,"{\"windowDeltaEV\":%.5f,",opening-neutral);
     fprintf(f,"\"contactPixels\":%.2f,\"raisedPixels\":%.2f,\"cascadeStep\":%.2f,",contact,raised,maxJump);

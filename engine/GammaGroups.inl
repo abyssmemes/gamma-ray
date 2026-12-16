@@ -20,7 +20,7 @@ struct Instance {
     Vec radius;UINT unused;
 };
 struct RangeDraw {UINT first=0,count=0,arg=0;};
-struct DrawSet {RangeDraw pass[3];UINT mark=0,mirrorCount=0;bool keep=false;};
+struct DrawSet {RangeDraw pass[3];UINT mark=0,mirrorCount=0,detail=0;bool keep=false;};
 struct Command {UINT vertices,count,first,base;};
 static_assert(sizeof(Instance)==64&&sizeof(Command)==16,"indirect layout");
 enum {Early=0,Late=1,Light=2};
@@ -34,7 +34,7 @@ GammaMemory::Owner groupOwner;
 UINT stamp=0,sceneVersion=0,plannedView=0,plannedVersion=0,lateCount=0,commandCount=0,drawCount=0;
 unsigned long long expanded=0;
 struct Resources {
-    ComPtr<ID3D11Buffer> source,output,commands,minima,params;
+    ComPtr<ID3D11Buffer> source,output,commands,minima,params,poses;
     ComPtr<ID3D11ShaderResourceView> sourceView,depth,minView;
     ComPtr<ID3D11UnorderedAccessView> outWrite,commandWrite,minWrite;
     ComPtr<ID3D11VertexShader> vs,shadow;
@@ -59,6 +59,47 @@ static Instance makeInstance(const Entry& e,const Placement& t){
     const Vec radius{a*h.x+b*h.z+.80f,scale*h.y+.26f,b*h.x+a*h.z+.80f};
     return {t.origin,scale,t.c,t.s,0,0,center,0,radius,0};
 }
+// Previous object matrices for local moving GRM3 placements. Keep a bounded
+// table of changed poses, indexed through the same compacted instance row
+// as the current pose. The first change in a frame owns the history.
+struct PriorTransform {Vec origin;float scale;float c,s;UINT index,pad;};
+static constexpr UINT maxMoving=256;
+PriorTransform previousPose[maxMoving]{};
+std::vector<unsigned short> poseSlot,chosenMesh;
+UINT detailMesh[1024]{}; // One-based mesh ID, indexed by family*4+level.
+UINT detailChanges=0;
+bool detailDirty=false;
+UINT poseCount=0,lodRevision=0;
+bool movePlacement(UINT id,Vec origin,float yaw){
+    if(id>=placements.size()||!finite(origin)||!std::isfinite(yaw))return false;
+    auto& p=placements[id];
+    if(!poseSlot[id]&&poseCount==maxMoving)return false;
+    const float scale=std::sqrt(p.c*p.c+p.s*p.s);
+    Placement next{p.mesh,origin,std::cos(yaw)*scale,std::sin(yaw)*scale};
+    auto group=std::upper_bound(regions.begin(),regions.end(),id,
+        [](UINT i,const Region& g){return i<g.first;});
+    if(group==regions.begin())return false;
+    --group;
+    // Movement is limited to the authored resident group. A merged
+    // far proxy or a region change needs a different simulation owner.
+    if(group->current!=0||group->hasFar())return false;
+    auto box=makeInstance(cells[p.mesh].index,next);
+    auto lo=box.center+box.radius*(-1),hi=box.center+box.radius;
+    const auto& e=group->index;
+    if(lo.x<e.lo.x||lo.y<e.lo.y||lo.z<e.lo.z||hi.x>e.hi.x||hi.y>e.hi.y||hi.z>e.hi.z)return false;
+    if(!poseSlot[id]){
+        previousPose[poseCount]={p.origin,scale,p.c,p.s,id,0};
+        poseSlot[id]=static_cast<unsigned short>(++poseCount);
+    }
+    p=next;++sceneVersion;
+    return true;
+}
+void finishMovement(){
+    if(!poseCount&&!detailDirty)return;
+    detailDirty=false;
+    for(UINT i=0;i<poseCount;i++)poseSlot[previousPose[i].index]=0;
+    poseCount=0;plannedVersion=sceneVersion-1;
+}
 template<class Fn> void visit(const Region& group,int level,Fn fn){
     if(level==1){fn(Placement{group.index.count[1],{},1,0});return;}
     if(level==0)for(UINT i=0;i<group.index.count[0];++i)fn(placements[group.first+i]);
@@ -71,7 +112,13 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
     UINT totalRuns=0;
     for(UINT i=0;i<meshCount;++i){
         auto& c=cells[i];auto& e=c.index;
-        check(fread(&e,sizeof e,1,file)==1&&e.key==i&&e.count[0]&&e.count[0]<=maxVertices&&!(e.count[0]%3)&&
+        check(fread(&e,sizeof e,1,file)==1,"mesh header");
+        UINT detail=e.count[1]>>16;e.count[1]&=65535;
+        if(detail){
+            check(detail>=4&&detail<1024&&(detail&3)!=3&&!detailMesh[detail],"invalid detail family");
+            detailMesh[detail]=i+1;
+        }
+        check(e.key==i&&e.count[0]&&e.count[0]<=maxVertices&&!(e.count[0]%3)&&
             e.count[1]&&e.count[1]<=4096&&e.count[1]<=e.count[0]/3&&ordered(e),"GRM3 mesh directory");
         for(Vec v:{e.lo,e.hi})check(std::abs(v.x)<=10000&&std::abs(v.y)<=10000&&std::abs(v.z)<=10000,"GRM3 mesh bounds");
         totalRuns+=e.count[1];
@@ -79,11 +126,13 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
     }
     check(totalRuns<=65536&&offset<length,"GRM3 directory size");
     const GammaMemory::Amount data{
-        groups*(sizeof(Region)+sizeof(Region*))+items*(sizeof(Placement)+2*sizeof(Instance))+
+        groups*(sizeof(Region)+sizeof(Region*))+items*(sizeof(Placement)+2*sizeof(unsigned short)+2*sizeof(Instance))+
         meshCount*sizeof(DrawSet)+totalRuns*sizeof(Command),0};
     check(groupOwner.ensure(data),"GRM3 directory budget");
-    regions.resize(groups);nearby.reserve(groups);placements.resize(items);
-    sets.resize(meshCount);records.resize(2*items);commands.resize(totalRuns);
+    regions.resize(groups);nearby.reserve(groups);placements.resize(items);poseSlot.resize(items);
+    chosenMesh.resize(items);sets.resize(meshCount);
+    for(UINT i=4;i<1024;i++)if(detailMesh[i])sets[detailMesh[i]-1].detail=i;
+    records.resize(2*items);commands.resize(totalRuns);
     check(groupOwner.commit(data),"GRM3 directory accounting");
     UINT used=0;
     int previous=-1;
@@ -136,7 +185,7 @@ void resolveGroups(){
         if(g->wanted<0||g->current==g->wanted)continue;
         bool ready=true;
         visit(*g,g->wanted,[&](const Placement& p){if(cells[p.mesh].current<0)ready=false;});
-        if(ready){g->current=g->wanted;++sceneVersion;}
+        if(ready){if(g->current>=0)++lodRevision;g->current=g->wanted;++sceneVersion;}
     }
 }
 void planGroups(int x,int z){

@@ -43,7 +43,13 @@ box(-5,.2,4,-4.9,2.25,4.1,'rail');
 box(-5,2.14,4,-1.25,2.25,4.1,'rail');
 box(-1.35,.2,4,-1.25,2.25,4.1,'rail');
 write('gallery.obj',obj.join('\n'));
-write('scene.json',JSON.stringify({version:3,objects:[{mesh:'gallery.obj',position:[-74,0,-780],proxy:false}]}));
+obj.length=1;
+box(-.36,0,-.08,.36,1.95,.08,'rail');
+write('panel.obj',obj.join('\n'));
+write('scene.json',JSON.stringify({version:3,objects:[
+  {mesh:'gallery.obj',position:[-74,0,-780],proxy:false},
+  {mesh:'panel.obj',position:[-70.65,.2,-784],proxy:false}
+]}));
 const file=join(dir,'scenes/marsh.grm');
 packScene(join(dir,'scene.json'),file);
 bakeProbes(file,[-11,-1,-99],[4,3,4]);

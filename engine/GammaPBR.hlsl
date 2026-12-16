@@ -54,7 +54,7 @@ float filteredHighlight(float cosine,float power,float variance){
 }
 float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
     surface=0;
-    motion=packPlantMotion(p.motion,response.w>0?1u:2u);
+    motion=any(abs(p.motion)>2)?0xc0000000u:packPlantMotion(p.motion,response.w>0?1u:(response.x>0||response.y>0)?2u:3u);
     if(viewport.w>0)clip(camera.z+p.delta.y-.025);
     float2 uv=float2(p.uv.x,1-p.uv.y);
     float4 base=averageColour,packed=float4(.5,.5,1,1);

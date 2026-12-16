@@ -944,6 +944,7 @@ if(forest){
     const variant=Math.floor(Math.abs(o.yaw))%2;
     if(kind==='alder'){
       o.mesh=(variant?'small':'island')+'-'+tier+'.obj';
+      o.lod={family:variant?1:2,level:tier};
       continue;
     }
     const name=['grove',kind,tier,variant].join('-');

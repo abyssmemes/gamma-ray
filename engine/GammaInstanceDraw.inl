@@ -3,11 +3,12 @@
 template<class Compile>void initGroups(ID3D11Device* dev,Compile compile,const D3D11_INPUT_ELEMENT_DESC* base){
     auto code=compile("instanceVS","vs_5_0");
     dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.vs));
-    D3D11_INPUT_ELEMENT_DESC elems[6]{};
+    D3D11_INPUT_ELEMENT_DESC elems[7]{};
     std::copy_n(base,4,elems);
     elems[4]={"INSTANCE",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,0,D3D11_INPUT_PER_INSTANCE_DATA,1};
     elems[5]={"INSTANCE",1,DXGI_FORMAT_R32G32_FLOAT,1,16,D3D11_INPUT_PER_INSTANCE_DATA,1};
-    dx(dev->CreateInputLayout(elems,6,code->GetBufferPointer(),code->GetBufferSize(),&gpu.layout));
+    elems[6]={"INSTANCE",2,DXGI_FORMAT_R32_UINT,1,28,D3D11_INPUT_PER_INSTANCE_DATA,1};
+    dx(dev->CreateInputLayout(elems,7,code->GetBufferPointer(),code->GetBufferSize(),&gpu.layout));
     code=compile("instanceShadowVS","vs_5_0");
     dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.shadow));
     code=compile("cutoutShadowPS","ps_5_0");
@@ -23,7 +24,7 @@ void allocateGroups(ID3D11Device* dev,ID3D11Texture2D* depth,UINT n,UINT runs){
     D3D11_TEXTURE2D_DESC image{};depth->GetDesc(&image);
     imageWidth=image.Width;imageHeight=image.Height;
     const UINT bins=((imageWidth+7)/8)*((imageHeight+7)/8);
-    const GammaMemory::Amount amount{0,n*(2*sizeof(Instance)+32)+runs*sizeof(Command)+bins*4+16};
+    const GammaMemory::Amount amount{0,n*(2*sizeof(Instance)+32)+runs*sizeof(Command)+bins*4+16+sizeof(previousPose)};
     check(groupOwner.ensure(amount),"instance buffer budget");
     auto buffer=[&](ID3D11Buffer** out,UINT size,UINT flags,UINT misc,UINT stride=0){
         D3D11_BUFFER_DESC d{};
@@ -36,6 +37,7 @@ void allocateGroups(ID3D11Device* dev,ID3D11Texture2D* depth,UINT n,UINT runs){
     buffer(&gpu.output,n*32,vb|rw,raw);
     buffer(&gpu.commands,runs*16,rw,raw|D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
     buffer(&gpu.minima,bins*4,rw|srv,D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,4);
+    buffer(&gpu.poses,sizeof(previousPose),D3D11_BIND_CONSTANT_BUFFER,0);
     buffer(&gpu.params,16,D3D11_BIND_CONSTANT_BUFFER,0);
     D3D11_SHADER_RESOURCE_VIEW_DESC s{};
     s.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;s.Format=DXGI_FORMAT_R32_TYPELESS;
@@ -73,14 +75,41 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
         for(auto* group:nearby){
             bool inView=false;
             visit(*group,group->current,[&](const Placement& p){
-                auto& c=cells[p.mesh];
+                UINT mesh=p.mesh;
+                UINT pose=0;
+                if(group->current==0){
+                    const auto id=&p-placements.data();
+                    pose=poseSlot[id];
+                    const UINT detail=sets[mesh].detail;
+                    if(detail){
+                        // Reuse resident sibling meshes only. Streaming always
+                        // keeps the authored placement as a safe fallback.
+                        auto& prior=chosenMesh[id];
+                        UINT level=prior?sets[prior-1].detail&3:detail&3;
+                        Vec offset=p.origin+eye*(-1);
+                        float projected=offset.dot(offset)*view.ty*view.ty/
+                            (.66f*.66f*(p.c*p.c+p.s*p.s));
+                        if(projected<(level==0?441:324))level=0;
+                        else if(projected>(level==2?1681:2116))level=2;
+                        else level=1;
+                        UINT other=detailMesh[(detail&~3u)+level];
+                        if(other&&sets[other-1].keep&&cells[other-1].current>=0)mesh=other-1;
+                        if(write){
+                            if(prior&&prior!=mesh+1){
+                                pose=65535;++detailChanges;detailDirty=true;
+                            }
+                            prior=static_cast<unsigned short>(mesh+1);
+                        }
+                    }
+                }
+                auto& c=cells[mesh];
                 auto a=makeInstance(c.index,p);
-                auto& ranges=sets[p.mesh];
+                auto& ranges=sets[mesh];
                 const float distance=distanceTo({0,{},a.center+a.radius*(-1),a.center+a.radius},eye);
                 auto add=[&](unsigned pass){
                     auto& span=ranges.pass[pass];
                     if(write){
-                        a.start=span.first;a.runs=c.runCount;a.arg=span.arg;
+                        a.start=span.first;a.runs=c.runCount|(pose<<16);a.arg=span.arg;
                         auto& record=records[span.first+span.count];
                         record=a;
                         if(pass==Light){
@@ -110,6 +139,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
             if(!write&&inView){++visible;proxies+=group->current==1;}
         }
     };
+    if(poseCount)ctx->UpdateSubresource(gpu.poses.Get(),0,nullptr,previousPose,0,0);
     collect(false);
     UINT cursor=0;
     for(int pass:{Late,Early,Light}){
@@ -156,6 +186,7 @@ struct ShadowVolume {
 void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirrored=false,
                 const ShadowVolume* volume=nullptr){
     const bool light=pass==Light&&!mirrored;
+    ctx->VSSetConstantBuffers(5,1,gpu.poses.GetAddressOf());
     ctx->IASetInputLayout(gpu.layout.Get());
     ctx->VSSetShader(light?gpu.shadow.Get():gpu.vs.Get(),nullptr,0);
     ctx->PSSetShader(light?nullptr:mappedPS.Get(),nullptr,0);

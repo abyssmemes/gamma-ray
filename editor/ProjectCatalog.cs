@@ -84,8 +84,13 @@ sealed class GammaProject {
         long bytes=16+36L*(groups+meshes)+24L*placements;
         int runs=0,remaining=placements,previous=-1,proxies=0;
         var sources=new HashSet<int>();
+        var detailLevels=new HashSet<int>();
         for(int i=0;i<meshes;i++){
             int key=r.ReadInt32(),vertices=r.ReadInt32(),batches=r.ReadInt32();
+            int detail=batches>>16;
+            batches&=65535;
+            if(detail!=0&&(detail<4||detail>1022||detail%4==3||!detailLevels.Add(detail)))
+                throw new InvalidDataException("Проверьте семейство и уровень детализации GRM3.");
             runs+=batches;
             if(key!=i||vertices<3||vertices>196608||vertices%3!=0||batches<1||batches>4096||
                 batches>vertices/3||runs>65536)throw new InvalidDataException("Повреждён каталог моделей GRM3.");

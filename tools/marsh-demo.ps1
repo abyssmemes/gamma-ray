@@ -62,6 +62,11 @@ try {
             if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
             throw "Marsh probe failed with code $($proc.ExitCode)"
         }
+        if(Test-Path -LiteralPath "$out/detail.json"){
+            Move-Item -LiteralPath "$out/walk-crown.bmp" -Destination "$build/walk-crown.bmp" -Force
+            Move-Item -LiteralPath "$out/detail.json" -Destination "$build/detail.json" -Force
+            Get-Content -LiteralPath "$build/detail.json"
+        }
         $header=[IO.File]::OpenRead("$out/scenes/marsh.grm.gri")
         try{$header.Position=3;$gri2=$header.ReadByte() -eq 50}finally{$header.Dispose()}
         if($gri2){

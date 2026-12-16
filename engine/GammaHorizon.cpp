@@ -439,7 +439,7 @@ struct Renderer {
         if(weather.measure)context->End(weather.lampEnd.Get());
         probes.update(context.Get(),view,constants.Get(),*forest,weather,!swap);
         // Keep shadow cameras, simulation and streamed visibility stable.
-        weather.temporalView(view,context.Get(),constants.Get(),forestReady||scene.textures.wind);
+        weather.temporalView(view,context.Get(),constants.Get(),forestReady||scene.textures.wind||scene.poseCount>0,scene.lodRevision);
         if(weather.measure)context->End(weather.mirrorStart.Get());
         weather.reflectScene(context.Get(),scene,view,constants.Get());
         if(weather.measure)context->End(weather.mirrorEnd.Get());
@@ -475,6 +475,7 @@ struct Renderer {
             forest->draw(context.Get());
         }
         weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0&&!weather.contactDebug(),cam.materialMode==9);
+        scene.finishMovement();
         if(swap)dx(swap->Present(1,0));
     }
 
@@ -1636,6 +1637,44 @@ static void inspectPlantMotion(Renderer& r){
         blades,wood,changed,oldError/(3*blades),newError/(3*blades),w.motionBytes(),gpuMs[0],gpuMs[1]);
     check(!fclose(report),"motion report flush");
     check(newError<oldError,"motion reprojected in wrong direction");
+    if(r.scene.detailMesh[4]){
+        // Force a change in projected size without changing the simulation.
+        // Main, shadow and mirror ranges all originate in the same selection.
+        auto& scene=r.scene;
+        Camera test=cam;test.yaw=-.42f;test.pitch=.24f;
+        auto snap=[&](float lens){
+            test.lens=lens;r.render(test,9.f,false);
+            UINT result=0;
+            for(size_t i=0;i<scene.placements.size();i++){
+                const UINT selected=scene.chosenMesh[i];
+                if(!selected)continue;
+                const UINT source=scene.sets[scene.placements[i].mesh].detail;
+                const auto& choice=scene.sets[selected-1];
+                check((choice.detail>>2)==(source>>2)&&choice.keep,"LOD family");
+                check(choice.mirrorCount<=choice.pass[StaticScene::Light].count,"LOD mirror range");
+                result+=(choice.detail&3)==0;
+            }
+            return result;
+        };
+        UINT wide=snap(.94f),zoom=wide,rejected=0;
+        float lens=.94f;
+        for(int i=0;i<32;i++){
+            const UINT before=scene.detailChanges;
+            lens*=.97f;zoom=snap(lens);
+            if(!rejected&&scene.detailChanges!=before&&w.historyView.jitter[3]>0)
+                for(UINT code:motion())rejected+=code==0xc0000000u;
+        }
+        const UINT changes=scene.detailChanges;
+        check(zoom>wide,"LOD failed to follow lens");
+        check(rejected>0,"no LOD history reset on visible pixels");
+        check(snap(lens)==zoom&&scene.detailChanges==changes,"LOD churn");
+        for(UINT code:motion())check(code!=0xc0000000u,"stale LOD mask");
+        snap(.66f);
+        r.snapshot("walk-crown.bmp",false);
+        FILE* lod=nullptr;check(!fopen_s(&lod,"detail.json","wb"),"detail report");
+        fprintf(lod,"{\"wideNear\":%u,\"zoomNear\":%u,\"rejectedPixels\":%u}\n",wide,zoom,rejected);
+        check(!fclose(lod),"detail report flush");
+    }
     tour=saved;w.contactDemo=false;w.temporalRequested=false;
     w.grassTime=w.lastTime=-1;w.reset=true;
     r.render(cam,saved.last);

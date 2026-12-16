@@ -3,7 +3,9 @@
 struct PlacementInput {
     float4 originScale:INSTANCE0;
     float2 rotation:INSTANCE1;
+    uint params:INSTANCE2;
 };
+cbuffer InstanceHistory:register(b5){float4 previousPose[512];}
 float3 rotatePlacement(float3 p,PlacementInput t){
     float2 r=t.rotation;
     return float3(r.x*p.x+r.y*p.z,t.originScale.w*p.y,r.x*p.z-r.y*p.x);
@@ -141,9 +143,15 @@ SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
     float2 tilt;
     o.delta=swayingPosition(v,t,false,tilt);
     o.motion=0;
-    [branch]if(eyeStep.w>0&&viewport.w==0&&(response.x>0||response.y>0)){
+    uint slot=t.params>>16;
+    [branch]if(eyeStep.w>0&&viewport.w==0&&(slot!=0||response.x>0||response.y>0)){
         float2 ignored;
-        o.motion=swayingPosition(v,t,true,ignored)-o.delta;
+        PlacementInput old=t;
+        [branch]if(slot!=0&&slot!=65535){
+            old.originScale=previousPose[2*slot-2];
+            old.rotation=previousPose[2*slot-1].xy;
+        }
+        o.motion=slot==65535?float3(4,0,0):swayingPosition(v,old,true,ignored)-o.delta;
     }
     float3 projection=o.delta;
     if(viewport.w>0)projection.y=-projection.y-2*camera.z;
@@ -185,5 +193,5 @@ void instanceCS(uint id:SV_DispatchThreadID){
     uint dest=(rot.z+offset)*32;
     survivors.Store4(dest,inputRows.Load4(src));
     survivors.Store4(dest+16,rot);
-    [loop]for(uint j=1;j<rot.w;++j)meshCommands.InterlockedAdd((mid.w+j)*16+4,1);
+    [loop]for(uint j=1;j<(rot.w&65535);++j)meshCommands.InterlockedAdd((mid.w+j)*16+4,1);
 }
