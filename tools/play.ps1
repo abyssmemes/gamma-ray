@@ -30,6 +30,7 @@ param(
     [switch]$ThreadProbe,
     [switch]$LegacyRelease,
     [switch]$SpawnStacks,
+    [switch]$BindCalls,
     [switch]$IndexedSounds,
     [switch]$CheckSounds,
     [ValidateRange(1,1000)][int]$LuaGcStep=40,
@@ -70,6 +71,7 @@ if($NavCycles){
 if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
 if($LegacyRelease -and !$ThreadProbe){throw '-LegacyRelease requires -ThreadProbe'}
 if($SpawnStacks -and !$ThreadProbe){throw '-SpawnStacks requires -ThreadProbe'}
+if($BindCalls -and (!$ThreadProbe -or $SpawnStacks)){throw 'Run -BindCalls with -ThreadProbe separately from -SpawnStacks'}
 if(($IndexedSounds -or $CheckSounds) -and (!$ThreadProbe -or ($IndexedSounds -and $CheckSounds))){throw 'Choose one sound lookup diagnostic with -ThreadProbe'}
 if($ThreadProbe){
     if($Capture){throw 'Run -ThreadProbe without screenshots'}
@@ -215,6 +217,7 @@ if($Yanov){$arguments+=' -gamma_yanov'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($LegacyRelease){$arguments+=' -gamma_legacy_release'}
 if($SpawnStacks){$arguments+=' -gamma_spawn_stacks'}
+if($BindCalls){$arguments+=' -gamma_bind_calls'}
 if($IndexedSounds){$arguments+=' -gamma_index_sounds'}
 if($CheckSounds){$arguments+=' -gamma_check_sounds'}
 if($PSBoundParameters.ContainsKey('LuaGcStep')){$arguments+=" -gamma_gcstep $LuaGcStep"}
@@ -513,6 +516,10 @@ if($Smoke){
             if($SpawnStacks){
                 node "$PSScriptRoot/spawn-stacks.mjs" "$work/thread-report.json" $log.FullName "$work/spawn-stacks.json"
                 if($LASTEXITCODE){throw 'Incomplete peak spawn stack profile'}
+            }
+            if($BindCalls){
+                node "$PSScriptRoot/bind-calls.mjs" "$work/thread-report.json" $log.FullName "$work/bind-calls.json"
+                if($LASTEXITCODE){throw 'Incomplete Lua dispatch profile'}
             }
         }
         if($Reverse){

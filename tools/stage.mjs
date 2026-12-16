@@ -61,7 +61,8 @@ function patch(name,edits) {
       [/CLevel::~CLevel\(\)\s*\{/,s=>s+'\n    extern void GammaReportRelease();GammaReportRelease();'+
         '\n    extern void GammaReportSounds();GammaReportSounds();'],
       [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
-      [/void CLevel::ProcessGameEvents\s*\(\s*\)\s*\{/,s=>'#include "GammaSpawnStacks.inl"\n'+s+'\n    GammaSpawnStacks::Batch gammaStacks;'],
+      [/void CLevel::ProcessGameEvents\s*\(\s*\)\s*\{/,s=>'#include "GammaSpawnStacks.inl"\n#include "../xrScripts/GammaBindTrace.h"\n'+s+
+        '\n    GammaSpawnStacks::Batch gammaStacks;\n    GammaBindTrace::Batch gammaCalls(Device.dwFrame);'],
       [/cl_Process_Spawn\(P\);/,s=>'gammaStacks.packet();\n                    '+partScope('Spawn')+'\n                    '+s],
       [/cl_Process_Event\(dest, type, P\);/,s=>partScope('Event')+'\n                    '+s],
       frameSection('network',/ClientReceive\s*\(\s*\);/),
@@ -92,6 +93,21 @@ put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
 put('GammaFrameProfile.h',readFileSync('engine/GammaFrameProfile.h'));
 put('../xrGame/GammaSpawnStacks.inl',readFileSync('engine/GammaSpawnStacks.inl'));
+put('../xrScripts/GammaBindTrace.h',readFileSync('engine/GammaBindTrace.h'));
+put('../xrScripts/GammaBindTrace.inl',readFileSync('engine/GammaBindTrace.inl'));
+patch('../xrScripts/luabind/src/class_rep.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "../../GammaBindTrace.inl"'],
+  [/int luabind::detail::class_rep::gettable\(lua_State\* L\)\s*\{/,s=>s+
+    '\n    static char property;\n    GammaBindTrace::Call gammaCall(&property,"luabind","gettable");'],
+  [/int force_static_call = lua_toboolean\(L, lua_upvalueindex\(2\)\);/,s=>s+
+    '\n    GammaBindTrace::Call gammaCall(rep,GammaBindTrace::active&&rep->crep?rep->crep->name():"method",rep->name);'],
+  [/return o\.call\(L, force_static_call != 0\);/,s=>'gammaCall.invoke();\n            '+s]
+]);
+patch('../xrScripts/luabind/src/function.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "../../GammaBindTrace.h"'],
+  [/bool ambiguous = false;/,s=>'GammaBindTrace::Call gammaCall(rep,"global",rep->name());\n        '+s],
+  [/return ov_rep\.call\(L, ov_rep\.fun\);/,s=>'gammaCall.invoke();\n            '+s]
+]);
 put('../xrGame/GammaSoundIndex.inl',readFileSync('engine/GammaSoundIndex.inl'));
 put('../xrGame/GammaSoundLookup.inl',readFileSync('engine/GammaSoundLookup.inl'));
 patch('../xrGame/sound_player.cpp',[
@@ -201,10 +217,10 @@ patch('IGame_ObjectPool.cpp',[
   measureBlock('Load',/O->cNameSect_set\s*\(name\);\s*O->Load\s*\(name\);/)
 ]);
 patch('../xrGame/GameObject.cpp',[
-  [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+  [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"\n#include "../xrScripts/GammaBindTrace.h"'],
   measureBlock('Reload',/reload\s*\(\*cNameSect\(\)\);\s*CScriptBinder::reload\s*\(\*cNameSect\(\)\);\s*reinit\s*\(\);\s*CScriptBinder::reinit\s*\(\);/),
   measureBlock('Restore',/net_Load\s*\(ireader\);/),
-  measureBlock('Binder',/return\s*\(CScriptBinder::net_Spawn\(DC\)\);/)
+  [/return\s*\(CScriptBinder::net_Spawn\(DC\)\);/,s=>'{ '+partScope('Binder')+' GammaBindTrace::Binder gammaBinder;\n        '+s+'\n    }']
 ]);
 const spawnEdits=[
   [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
