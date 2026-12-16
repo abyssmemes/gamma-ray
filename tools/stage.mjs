@@ -137,6 +137,17 @@ patch('../xrGame/alife_update_manager.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
   [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
 ]);
+// xrMemory is shared across DLLs. Preserve its exported layout and make
+// updates from both navigation workers and the legacy queues atomic.
+patch('../xrCore/xrMemory_subst_msvc.cpp',[
+  /stat_calls\+\+;(?=\s*return malloc\(size\);)/,
+  /stat_calls\+\+;(?=\s*free\(P\);)/,
+  /stat_calls\+\+;(?=\s*return realloc\(P, size\);)/
+].map(anchor=>[anchor,()=> 'InterlockedIncrement(reinterpret_cast<volatile LONG*>(&stat_calls));']));
+patch('Stats.cpp',[
+  [/float\s*\(Memory.stat_calls\)/,()=> 'float(u32(InterlockedExchange(reinterpret_cast<volatile LONG*>(&Memory.stat_calls),0)))'],
+  [/\s*Memory\.stat_calls\s*=\s*0\s*;/,()=> '']
+]);
 patch('xr_object_list.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaFrameProfile.h"'],
   [/for \(CObject\*\* i = b; i != e; \+\+i\)\s*SingleUpdate\s*\(\*i\);/,s=>'{'+partScope('Update')+'\n            '+s+'}'],
