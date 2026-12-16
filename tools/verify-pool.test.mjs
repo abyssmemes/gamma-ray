@@ -14,6 +14,23 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+test('Separate unused templates from pooled and checked out instances at every menu',()=>{
+  const marker='* Gamma models: bases 15 idle 13 refs 4 registered 4 pooled 4 queued 0 invalid 0\r\n'+
+    '* Gamma meshes: buffers 26 bytes 12000 idle 9000 rigs 530 idle_rigs 410 linked 0\r\n';
+  const sample=log.replaceAll('workers 0\r\n','workers 0\r\n'+marker).replace('bytes 12000','bytes 11600');
+  const read=text=>verifyPool(text,2,['--models']);
+  assert.equal(read(sample).sessions[0].models.instances,0);
+  const live=sample.replace('pooled 4','pooled 3');
+  assert.equal(verifyPool(live,2).sessions[0].models.instances,1);
+  assert.throws(()=>read(live),/checked out/);
+  assert.throws(()=>read(sample.replace('refs 4','refs 5')),/Unaccounted/);
+  assert.deepEqual(read(sample).modelRanges.meshBytes,{min:11600,max:12000,delta:400});
+  for(const [from,to] of [['queued 0','queued 2'],['invalid 0','invalid 1'],['pooled 4','pooled 5'],['refs 4','refs 1'],
+    ['idle 13','idle 16'],['buffers 26','buffers 0'],['idle 9000','idle 12001'],['idle_rigs 410','idle_rigs 531']])
+    assert.throws(()=>read(sample.replace(from,to)));
+  assert.throws(()=>read(log));
+  assert.throws(()=>read(sample.replace(marker,'')));
+});
 test('Rain buffers and both splash lists are reset even across a dry level',()=>{
   const line='* Gamma R4: rain slots 64 drops 0 before 7168 after 0 active 0\r\n';
   const sample=log.replaceAll('workers 0\r\n','workers 0\r\n'+line)

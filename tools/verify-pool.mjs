@@ -3,11 +3,12 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
 export function verifyPool(log,count,flags=[]){
-  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices','--scheduler','--history','--rain'];
+  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices','--scheduler','--history','--rain','--models'];
   assert(Array.isArray(flags)&&flags.every(f=>supported.includes(f)),'Unknown pool check');
   assert(Number.isInteger(count)&&count>0&&count<=30,'Invalid world count');
   assert(!/! Gamma (?:nav|pool|scheduler|history):/.test(log),'World lifecycle error');
-  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|scheduler:|history:|spatial: (?:scene|physics) cached|R4: (?:pass storage|rain slots|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|scheduler:|history:|models:|meshes:|spatial: (?:scene|physics) cached|R4: (?:pass storage|rain slots|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const modelAudit=flags.includes('--models')||events.some(e=>/Gamma (?:models|meshes):/.test(e));
   const rainAudit=flags.includes('--rain')||events.some(e=>/Gamma R4: rain slots/.test(e));
   let rainSlots;
   const historyAudit=flags.includes('--history')||events.some(e=>/Gamma history:/.test(e));
@@ -116,6 +117,23 @@ export function verifyPool(log,count,flags=[]){
       archived=retired;
       history={rows,kept,retired,before,after,disk,hash};
     }
+    let models;
+    if(modelAudit){
+      const [bases,idle,refs,registered,pooled]=expect(/Gamma models: bases (\d+) idle (\d+) refs (\d+) registered (\d+) pooled (\d+) queued 0 invalid 0$/);
+      const [buffers,meshBytes,idleMeshBytes,rigEstimate,idleRigEstimate,linked]=expect(/Gamma meshes: buffers (\d+) bytes (\d+) idle (\d+) rigs (\d+) idle_rigs (\d+) linked (\d+)$/);
+      assert(idle<=bases&&refs>=bases-idle&&pooled<=registered&&registered<=refs,'Invalid model references');
+      if(flags.includes('--models')){
+        assert.equal(registered,pooled,'Model instances still checked out at the Yanov menu');
+        assert.equal(refs,registered,'Unaccounted model references at the Yanov menu');
+      }
+      assert((bases===idle)===(refs===0),'Inconsistent idle bases');
+      assert((buffers===0)===(meshBytes===0)&&idleMeshBytes<=meshBytes&&idleRigEstimate<=rigEstimate,'Invalid model bytes');
+      if(!idle)assert(!idleMeshBytes&&!idleRigEstimate,'Storage without idle bases');
+      if(!refs)assert(idleMeshBytes===meshBytes&&idleRigEstimate===rigEstimate,'Missing idle storage');
+      if(!bases)assert(!buffers&&!rigEstimate&&!linked,'Storage without model templates');
+      models={bases,idle,refs,registered,pooled,instances:registered-pooled,untracked:refs-registered,
+        buffers,meshBytes,idleMeshBytes,rigEstimate,idleRigEstimate,linked};
+    }
     let trim;
     if(trimming){
       const before=memory('before',n);
@@ -133,10 +151,17 @@ export function verifyPool(log,count,flags=[]){
     const signature={workers,zaton,jupiter,north,south,revision,ticks};
     reference??=signature;
     assert.deepEqual(signature,reference,'World result diverged');
-    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,rain,shaderVm,spatial,indices,scheduler,history});
+    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,rain,shaderVm,spatial,indices,scheduler,history,models});
   }
   assert.equal(events.length,0,'Unexpected lifecycle event');
   const report={count,...reference,sessions};
+  if(modelAudit){
+    report.modelRanges={};
+    for(const key of Object.keys(sessions[0].models)){
+      const values=sessions.map(s=>s.models[key]);
+      report.modelRanges[key]={min:Math.min(...values),max:Math.max(...values),delta:values.at(-1)-values[0]};
+    }
+  }
   if(trimming){
     const measure=key=>{
       const values=sessions.map(row=>row.trim[key]).filter(x=>x!==null).sort((a,b)=>a-b);

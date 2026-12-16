@@ -327,6 +327,13 @@ put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
 put(r4+'GammaAtlasR4.inl',readFileSync('engine/GammaAtlasR4.inl'));
 put(r4+'GammaR4Release.inl',readFileSync('engine/GammaR4Release.inl'));
 put('../Layers/xrRender/GammaRainRelease.inl',readFileSync('engine/GammaRainRelease.inl'));
+put('../Layers/xrRender/GammaModelAudit.inl',readFileSync('engine/GammaModelAudit.inl'));
+patch('../Layers/xrRender/ModelPool.h',[
+  [/void\s+dump\s*\(\);/,s=>s+'\n#if RENDER==R_R4\n    void auditMenu() const;\n#endif']
+]);
+patch('../Layers/xrRender/ModelPool.cpp',[
+  [/void CModelPool::dump\(\)/,s=>'#include "GammaModelAudit.inl"\n\n'+s]
+]);
 patch('../Layers/xrRender/dxRainRender.h',[
   [/virtual ~dxRainRender\(\);/,s=>s+'\n#if RENDER==R_R4\n    static void startLevel();\n    static void finishLevel(bool audit);\n#endif']
 ]);
@@ -355,7 +362,13 @@ patch(r4+'r4.cpp',[
   [/#include "r4.h"/,s=>s+'\nnamespace GammaAtlasR4 {void mountDetails(CRender&);void selectDetails(CRender&);void unloadDetails(CRender&);}'],
   [/Details->Unload\(\);/,s=>'GammaAtlasR4::unloadDetails(*this);\n        '+s],
   [/Details->Load\(\);/,s=>s+'\n        GammaAtlasR4::mountDetails(*this);'],
-  [/if \(ps_r2_ls_flags.test\(R2FLAG_EXP_MT_CALC\) && g_pGameLevel\)/,s=>'GammaAtlasR4::selectDetails(*this);\n    '+s]
+  [/if \(ps_r2_ls_flags.test\(R2FLAG_EXP_MT_CALC\) && g_pGameLevel\)/,s=>
+    'static const bool gammaAudit=strstr(Core.Params,"-gamma_smoke")&&strstr(Core.Params,"-gamma_cycles ");\n'+
+    '    if(gammaAudit){\n'+
+    '        static bool hadLevel=false;\n'+
+    '        if(g_pGameLevel&&b_loaded)hadLevel=true;\n'+
+    '        if(!g_pGameLevel&&hadLevel){hadLevel=false;Models->auditMenu();}\n'+
+    '    }\n    GammaAtlasR4::selectDetails(*this);\n    '+s]
 ]);
 patch(r4+'r2_R_sun.cpp',[
   [/#include "stdafx.h"/,s=>s+'\nnamespace GammaAtlasR4 {bool sunRegion(unsigned);}'],
