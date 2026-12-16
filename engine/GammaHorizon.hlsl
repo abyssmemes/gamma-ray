@@ -79,7 +79,7 @@ cbuffer Weather : register(b3){
     float4 cover;    // centre xyz, scale
     float4 band;     // horizon RGB and azimuth
     float4 water;    // horizon strength, storm cover, low fog, ripples
-    float4 beam,shaft; // scattering region XYZ/radius, length, strength, reserved ZW
+    float4 beam,shaft; // scattering region XYZ/radius, length, strength, contact view, contact buffer enabled
     float4 crowns[8]; // nearby GRM3 crowns, world centre and influence radius
     float4 grassGrid; // previous centre (integer cell XZ), reset, enabled
     float4 grassBody; // feet XYZ, influence radius (zero in free flight)
@@ -313,7 +313,25 @@ float4 skyPS(Sky i):SV_Target{
 float standDensity(float2 p);
 float canopyLight(float3 delta);
 float surfaceSun(float3 delta,float3 normal);
-float4 landPS(Pixel p):SV_Target{
+// Contact lighting uses one auxiliary R32 pixel. The main HDR alpha is
+// spare until composition, except in the mirror where it is coverage.
+// Encode 14 bits of sqrt diffuse reflectance as a normal finite half.
+float4 surfaceData(float3 rgb,float3 n,float3 delta,float3 ambient,float3 albedo,bool thin,out uint packed){
+    packed=0;
+    if(shaft.w==0||viewport.w>0)return float4(rgb,1);
+    if(dot(n,delta)>0)n=-n;
+    float2 oct=n.xy/max(1e-6,dot(abs(n),float3(1,1,1)));
+    if(n.z<0)oct=(1-abs(oct.yx))*float2(oct.x>=0?1:-1,oct.y>=0?1:-1);
+    uint2 normal=uint2(round(saturate(.5+.5*oct)*255));
+    // Occlude only the diffuse environment and the local probe term.
+    uint3 share=uint3(round(saturate(ambient/max(.00001,rgb))*31));
+    packed=normal.x|(normal.y<<8)|(share.r<<16)|(share.g<<21)|(share.b<<26)|(thin?0x80000000u:0u);
+    uint3 reflectance=uint3(round(sqrt(saturate(albedo))*float3(31,31,15)));
+    uint bits=reflectance.r|(reflectance.g<<5)|(reflectance.b<<10);
+    return float4(rgb,f16tof32(0x400u+bits));
+}
+float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
+    surface=0;
     float3 n=normalize(p.normal);
     float distanceM=length(p.delta);
     float3 dir=p.delta/distanceM;
@@ -351,8 +369,9 @@ float4 landPS(Pixel p):SV_Target{
     if(viewport.z<0)albedo=.46136;
     float wet=climate.y*(.4+.6*rough);
     if(viewport.z<0)wet=0;
-    float3 color=linearRGB(albedo)*(1-.25*wet)*(lampDiffuse(p.delta,n,false)+window+bounce+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow)+
-        1.35*sunlight()*lit*cloudShade*shadow);
+    float3 reflectance=linearRGB(albedo)*(1-.25*wet);
+    float3 ambient=window+bounce+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow);
+    float3 color=reflectance*(lampDiffuse(p.delta,n,false)+ambient+1.35*sunlight()*lit*cloudShade*shadow);
     float3 reflected=reflect(dir,n);
     color+=wet*(.18*pow(1-saturate(dot(-dir,n)),4)*haze(reflected)*skyScale.rgb+
         .68*pow(saturate(dot(reflected,sun)),48)*shadow*cloudShade*sunlight());
@@ -370,5 +389,5 @@ float4 landPS(Pixel p):SV_Target{
         color=lerp(color,.56+.38*cos(p.level*1.67+float3(0,2,4)),.45);
         color*=.22+.78*saturate(min(border.x,border.y));
     }
-    return float4(color,1);
+    return surfaceData(color,n,p.delta,ambient*reflectance,reflectance,false,surface);
 }

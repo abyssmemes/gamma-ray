@@ -23,7 +23,8 @@ BuildingPixel buildingVS(Building v){
 float4 buildingShadowVS(Building v):SV_Position{
     return shadowClip(v.position-camera.xzy);
 }
-float4 buildingPS(BuildingPixel p):SV_Target{
+float4 buildingPS(BuildingPixel p,out uint surface:SV_Target2):SV_Target0{
+    surface=0;
     float3 n=normalize(p.normal);
     float diffuse=saturate(dot(n,sun));
     float shade=focus.w>0?surfaceSun(p.delta,n):1;
@@ -34,7 +35,9 @@ float4 buildingPS(BuildingPixel p):SV_Target{
     float3 window=windowLight(p.delta,n,access,false)*.36;
     if(viewport.z==10)return float4(displayRGB(window),1);
     if(viewport.z<0){p.albedo=.18;p.spec=0;}
-    float3 color=p.albedo*(ambient*solar.w*access+window+1.34*sunlight()*diffuse*cloud*shade)*(viewport.z<0?1:1-.18*climate.y);
+    float3 reflectance=p.albedo*(viewport.z<0?1:1-.18*climate.y);
+    float3 indirect=ambient*solar.w*access+window;
+    float3 color=reflectance*(indirect+1.34*sunlight()*diffuse*cloud*shade);
     color+=p.albedo*lampDiffuse(p.delta,n,false);
     float distanceM=length(p.delta);
     float3 ray=p.delta/distanceM;
@@ -45,9 +48,11 @@ float4 buildingPS(BuildingPixel p):SV_Target{
     if(p.spec.x>.1){
         float fresnel=pow(1-saturate(abs(dot(n,ray))),5);
         float3 env=lerp(float3(.015,.03,.02),skyRadiance(refl,shade),smoothstep(-.22,.06,refl.y));
-        color=lerp(color,env,saturate(p.spec.x*(.22+gloss+fresnel)));
+        float amount=saturate(p.spec.x*(.22+gloss+fresnel));
+        color=lerp(color,env,amount);
+        reflectance*=1-amount;
     }
     if(forwardAxis.w>0||viewport.z>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
-    return float4(color,1);
+    return surfaceData(color,n,p.delta,indirect*reflectance,reflectance,false,surface);
 }

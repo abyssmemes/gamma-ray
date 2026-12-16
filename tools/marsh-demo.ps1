@@ -46,12 +46,14 @@ try {
             if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
             throw "Marsh probe failed with code $($proc.ExitCode)"
         }
-        foreach($view in @('start','spatial','taa','motion','no-mist','no-mirror','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
+        foreach($view in @('start','visibility','transfer','deck-base','deck','deck-ao','deck-transfer','spatial','taa','motion','no-mist','no-mirror','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
             Move-Item -LiteralPath "$out/walk-$view.bmp" -Destination "$build/walk-$view.bmp" -Force
         }
         Move-Item -LiteralPath "$out/local-light.json" -Destination "$build/local-light.json" -Force
         Move-Item -LiteralPath "$out/temporal.json" -Destination "$build/temporal.json" -Force
         Move-Item -LiteralPath "$out/motion.json" -Destination "$build/motion.json" -Force
+        Move-Item -LiteralPath "$out/contact.json" -Destination "$build/contact.json" -Force
+        Get-Content -LiteralPath "$build/contact.json"
         Get-Content -LiteralPath "$build/motion.json"
         Get-Content -LiteralPath "$build/temporal.json"
         Get-Content -LiteralPath "$build/local-light.json"

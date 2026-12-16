@@ -397,11 +397,161 @@ float3 bounceLight(int2 pixel,float3 pos,float3 normal,float3 receiver){
     }
     return sum*(cycle.w*.085*(1-smoothstep(9,16,range)))*saturate(sqrt(max(0,receiver))*3+.12);
 }
+// Integrate cosine-weighted visibility along a set of view-space slices.
+// Each side retains the highest nearby horizon and the surface responsible
+// for it. The same visibility query bounds the single diffuse colour transfer.
+Texture2D<uint> contactSurface:register(t28);
+float3 contactNormal(uint packed){
+    float2 p=float2(packed&255u,(packed>>8)&255u)*(2./255.)-1;
+    float3 n=float3(p,1-abs(p.x)-abs(p.y));
+    n.xy-=clamp(-n.z,0,1)*float2(n.x>=0?1:-1,n.y>=0?1:-1);
+    return normalize(n);
+}
+float3 ambientShare(uint packed){
+    return float3((packed>>16)&31u,(packed>>21)&31u,(packed>>26)&31u)/31;
+}
+float3 diffuseTint(float alpha){
+    uint v=f32tof16(alpha)-0x400u;
+    float3 r=float3(v&31u,(v>>5)&31u,(v>>10)&15u)/float3(31,31,15);
+    return r*r;
+}
+struct ContactLight {float visibility;float3 transfer;};
+float sideIntegral(float nv,float nt,float c){
+    // Integral of (nv*cos(a) + nt*sin(a))*sin(a) from 0 to acos(c).
+    float s=sqrt(saturate(1-c*c));
+    return .5*(nv*s*s+nt*(acos(clamp(c,-1,1))-s*c));
+}
+ContactLight groundTruthAO(int2 pixel,float3 dir,float z,float3 view,uint surface,float3 tint){
+    ContactLight result;
+    result.visibility=1;result.transfer=0;
+    float depth=.15/z;
+    float range=depth*length(dir);
+    if(range>=32)return result;
+    bool thin=(surface&0x80000000u)!=0;
+    float3 n=contactNormal(surface);
+    float nv=max(.002,dot(n,view));
+    float pixelSize=2*upAxis.w/viewport.y;
+    float radius=thin?.30:.62;
+    float maxPixels=clamp(radius/(depth*pixelSize),3,64);
+    float fade=1-smoothstep(16,32,range);
+    float occluded=0,full=0;
+    float3 bounce=0;
+    // Adjacent pixels cover complementary sectors, then a bilateral
+    // resolve combines samples only across a continuous receiver.
+    float seed=frac(dot(float2(pixel),float2(.75487767,.56984029)));
+    float phase=frac(seed+.5*jitter.x*viewport.x);
+    float stratum=frac(3.17*seed+.5*jitter.y*viewport.y);
+    [loop]for(int i=0;i<4;i++){
+        float angle=(i+phase)*.7853981634;
+        float2 axis=float2(cos(angle),sin(angle));
+        float3 along=rightAxis.xyz*axis.x-upAxis.xyz*axis.y;
+        float3 tangent=normalize(along-view*dot(view,along));
+        float nt=dot(n,tangent);
+        float projected=sqrt(nv*nv+nt*nt);
+        full+=projected;
+        [unroll]for(int side=0;side<2;side++){
+            float signSide=side?1:-1;
+            float slope=nt*signSide;
+            float openCos=clamp(-slope/projected,-1,1);
+            float horizon=openCos;
+            int2 hit=pixel;
+            float3 toHit=0;
+            [unroll]for(int j=0;j<4;j++){
+                float f=j==0?0:(j-.52+.92*frac(stratum+i*.37+side*.51))/3.;
+                int2 off=int2(round(axis*(signSide*(1.5+(maxPixels-1.5)*f*f))));
+                int2 q=pixel+off;
+                float otherZ=sceneZ.Load(int3(q,0));
+                // DX11 returns zero outside the image, just like reversed-Z sky.
+                if(otherZ<=0)continue;
+                float other=.15/otherZ;
+                float3 delta=dir*(other-depth)+
+                    (rightAxis.xyz*off.x-upAxis.xyz*off.y)*(pixelSize*other);
+                float r2=dot(delta,delta);
+                if(r2>=radius*radius||camera.z+dir.y*depth+delta.y<=.002)continue;
+                float3 toward=delta*rsqrt(max(1e-9,r2));
+                // Test the real receiver plane after rounding the pixel offset.
+                // This suppresses self-shadow on grazing boards and sloped banks.
+                float front=smoothstep(.025,.16,dot(n,toward));
+                float weight=front*(1-smoothstep(.04,1,r2/(radius*radius)));
+                float candidate=lerp(openCos,dot(view,toward),weight);
+                if(candidate>horizon){
+                    horizon=candidate;hit=q;toHit=toward;
+                }
+            }
+            [branch]if(horizon>openCos){
+                uint blocker=contactSurface.Load(int3(hit,0));
+                bool sheet=(blocker&0x80000000u)!=0;
+                float loss=max(0,sideIntegral(nv,slope,openCos)-sideIntegral(nv,slope,horizon));
+                loss*=sheet?.44:1;
+                occluded+=loss;
+                if(cycle.w>0&&range<16){
+                    float facing=dot(contactNormal(blocker),-toHit);
+                    float emit=sheet?abs(facing):saturate(facing);
+                    float3 radiance=sceneColour.Load(int3(hit,0)).rgb;
+                    // Bound wet highlights and avoid treating a mirror as a lamp.
+                    float3 diffuse=min(radiance,.48)*(.42+.58*ambientShare(blocker));
+                    bounce+=diffuse*(loss*emit);
+                }
+            }
+        }
+    }
+    float norm=rcp(max(.001,full));
+    result.visibility=1-saturate(occluded*norm)*fade*(thin?.55:.94);
+    result.transfer=bounce*tint*(cycle.w*norm*(1-smoothstep(9,16,range)));
+    return result;
+}
+// Store fourth-root radiance so the small colour transfer in deep shade
+// survives the 8-bit intermediate without quantising final scene lighting.
+float4 contactPS(Sky input):SV_Target{
+    int2 p=int2(input.clip.xy);
+    float z=sceneZ.Load(int3(p,0));
+    float depth=.15/max(z,1e-7);
+    if(z<=0||depth>=32||camera.z+input.ray.y*depth<=.002)return float4(0,0,0,1);
+    uint surface=contactSurface.Load(int3(p,0));
+    float3 tint=diffuseTint(sceneColour.Load(int3(p,0)).a);
+    ContactLight contact=groundTruthAO(p,input.ray,z,-normalize(input.ray),surface,tint);
+    return float4(sqrt(sqrt(max(contact.transfer,0))),contact.visibility);
+}
+Texture2D<float4> contactField:register(t29);
+float4 readContact(int2 p){
+    float4 s=contactField.Load(int3(p,0));
+    s.rgb*=s.rgb;
+    s.rgb*=s.rgb;
+    return s;
+}
+float4 filterContacts(int2 p,float z,float3 dir,uint surface){
+    float3 normal=contactNormal(surface);
+    float4 result=readContact(p)*4;
+    float total=4;
+    float depth=.15/z;
+    float scale=2*upAxis.w/viewport.y;
+    // Plane distance works at grazing angles where a plain Z threshold
+    // would reject other samples belonging to the very same floorboard.
+    [unroll]for(int j=-1;j<=1;j++)[unroll]for(int i=-1;i<=1;i++){
+        if(!i&&!j)continue;
+        int2 q=p+int2(i,j);
+        float neighbor=sceneZ.Load(int3(q,0));
+        if(neighbor<=0)continue;
+        float d=.15/neighbor;
+        float3 delta=(d-depth)*dir+(i*rightAxis.xyz-j*upAxis.xyz)*(scale*d);
+        if(camera.z+dir.y*depth+delta.y<=.002)continue;
+        uint other=contactSurface.Load(int3(q,0));
+        float align=saturate(dot(normal,contactNormal(other)));
+        float plane=dot(delta,normal)/(.0015+depth*scale*.7);
+        float w=(i&&j?1:2)*align*align*align*align*saturate(1-plane*plane);
+        w*=1-smoothstep(.015,.043,abs(d-depth)/depth);
+        if((surface^other)&0x80000000u)w=0;
+        result+=w*readContact(q);
+        total+=w;
+    }
+    return result/total;
+}
 float4 composePS(Sky input):SV_Target{
     int2 p=int2(input.clip.xy);
     float2 texel=1/viewport.xy;
     float2 uv=input.clip.xy*texel;
-    float3 c=sceneColour.Load(int3(p,0)).rgb;
+    float4 rawSurface=sceneColour.Load(int3(p,0));
+    float3 c=rawSurface.rgb;
     if(viewport.z==9){
         if(climate.w<=0)return float4(0,0,0,1);
         return float4(displayRGB(resolveAir(uv,airEnd(input.clip.xy)).rgb),1);
@@ -424,11 +574,21 @@ float4 composePS(Sky input):SV_Target{
         float contrast=length(sqrt(max(c,0))-sqrt(max(avg,0)));
         c=lerp(c,avg,.48*smoothstep(.045,.22,contrast));
     }
+    bool solid=z>0&&camera.z+pos.y>.002;
+    if(shaft.w>0){
+        float4 contact=float4(0,0,0,1);
+        [branch]if(solid&&d<32){
+            uint surface=contactSurface.Load(int3(p,0));
+            contact=filterContacts(p,z,input.ray,surface);
+            c=max(0,c-rawSurface.rgb*ambientShare(surface)*(1-contact.a))+contact.rgb;
+        }
+        if(shaft.z==2)return float4(contact.aaa,1);
+        if(shaft.z==3)return float4(displayRGB(96*contact.rgb),1);
+    }else if(solid)c=c*contactVisibility(p,z)+bounceLight(p,pos,normal,c);
     if(z>0&&camera.z>0&&camera.z+ray.y*d<-.002){
         d=camera.z/-ray.y;
         c=reflectedWater(ray,d);
     }
-    if(z>0&&camera.z+ray.y*d>.002)c=c*contactVisibility(p,z)+bounceLight(p,pos,normal,c);
     return float4(max(airComposite(c,ray,d,z==0,uv),0),1);
 }
 // History is linear HDR on the stable pixel grid. Alpha stores reverse

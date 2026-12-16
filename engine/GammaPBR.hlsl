@@ -52,7 +52,8 @@ float filteredHighlight(float cosine,float power,float variance){
     float filtered=power/(1+power*variance);
     return pow(saturate(cosine),filtered)*((filtered+1)/(power+1));
 }
-float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1):SV_Target0{
+float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
+    surface=0;
     motion=packPlantMotion(p.motion,response.w>0?1u:2u);
     if(viewport.w>0)clip(camera.z+p.delta.y-.025);
     float2 uv=float2(p.uv.x,1-p.uv.y);
@@ -133,13 +134,13 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1):SV_Target0{
         float sunlit=visibleSun*cloudTransmission(p.delta);
         float wrap=.26+.74*abs(dot(n,l));
         float back=pow(saturate(dot(-v,l)),4);
-        float3 irradiance=float3(.47,.57,.73)*solar.w*lerp(.62,1,access)*(.85+.15*n.y)+
-            sunlight()*(wrap+.53*back)*sunlit;
+        float3 diffuseEnv=float3(.47,.57,.73)*solar.w*lerp(.62,1,access)*(.85+.15*n.y);
+        float3 irradiance=diffuseEnv+sunlight()*(wrap+.53*back)*sunlit;
         if(tree){
             // Keep the crown interior dark, with transmission at the edges.
             float through=saturate(dot(-n,l));
-            irradiance=solar.w*float3(.47,.57,.73)*access*(.72+.28*n.y)+
-                sunlight()*sunlit*(.14+.86*saturate(dot(n,l))+.42*through+.68*back);
+            diffuseEnv=solar.w*float3(.47,.57,.73)*access*(.72+.28*n.y);
+            irradiance=diffuseEnv+sunlight()*sunlit*(.14+.86*saturate(dot(n,l))+.42*through+.68*back);
         }
         if(response.w>0&&response.z==0){
             // Sun through a blade favours the thinner edges. Average the
@@ -151,12 +152,14 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1):SV_Target0{
             float through=saturate(-dot(n,l));
             float3 trans=exp(-float3(.53,.42,.88)*thickness);
             irradiance+=sunlight()*sunlit*trans*through*(.46+1.34*back);
-            irradiance*=lerp(1,.79+.23*saturate(p.rest.y),.84);
+            float ground=lerp(1,.79+.23*saturate(p.rest.y),.84);
+            irradiance*=ground;diffuseEnv*=ground;
         }
         float3 reflectedLight=0;
         if(!cutout){
             float height=saturate(p.rest.y);
-            irradiance*=float3(1.07,1,.83)*(.36+.86*height);
+            float3 tint=float3(1.07,1,.83)*(.36+.86*height);
+            irradiance*=tint;diffuseEnv*=tint;
             // Keep transmission tinted by the plant. The wet lobe responds
             // only to visible light, with a narrower response on smooth films.
             float3 r=reflect(-v,n);
@@ -183,7 +186,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1):SV_Target0{
         float3 thin=(irradiance+bounce+window+lampDiffuse(p.delta,n,true))*albedo+reflectedLight+glow;
         if(forwardAxis.w>0)thin=displayRGB(thin);
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
-        return float4(thin,1);
+        return surfaceData(thin,geometric,p.delta,(diffuseEnv+bounce+window)*albedo,albedo,true,surface);
     }
     float3 h=(v+l)*rsqrt(max(1e-8,dot(v+l,v+l)));
     float nl=saturate(dot(n,l)),nv=max(.001,saturate(dot(n,v))),nh=saturate(dot(n,h));
@@ -255,5 +258,6 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1):SV_Target0{
     float3 color=direct+occlusion*(bounce*albedo*(1-metal)+diffuseSky*sqrt(access)+(clay?0:indirect*access))+glow;
     if(forwardAxis.w>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
-    return float4(color,1);
+    float3 environment=occlusion*(bounce*albedo+diffuseSky*sqrt(access));
+    return surfaceData(color,geometric,p.delta,environment,albedo*occlusion*(1-metal),false,surface);
 }

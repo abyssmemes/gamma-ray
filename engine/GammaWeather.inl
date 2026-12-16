@@ -40,12 +40,17 @@ static int weatherChoice=0;
 static bool airBurst=false,autoExposure=false,showMist=true,showMirror=true;
 static bool useTAA=true,showPlantMotion=false;
 static UINT historyRevision=0;
+static int contactView=0; // lit, previous filter, visibility, bounced light
 struct Weather:WeatherProfile {
-    bool temporalRequested=false,temporalActive=false,historyValid=false,reedsDemo=false;
+    bool temporalRequested=false,temporalActive=false,historyValid=false,reedsDemo=false,deckDemo=false;
     UINT sampleIndex=0,historyStamp=0;
     float lastFlash=0;
     View historyView{};
     bool trackPlants=true,previousGrassEnabled=false;
+    ComPtr<ID3D11RenderTargetView> surfaceTarget,contactTarget;
+    ComPtr<ID3D11ShaderResourceView> surfaceRead,contactRead;
+    ComPtr<ID3D11PixelShader> contacts;
+    UINT contactBytes()const{return width*height*8;}
     ComPtr<ID3D11RenderTargetView> motionTarget;
     ComPtr<ID3D11ShaderResourceView> motionRead,oldGrassRead;
     ComPtr<ID3D11Buffer> oldGrass;
@@ -99,6 +104,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,mirrorStart,mirrorEnd,volumeEnd,temporalStart,disjoint;
     ~Weather(){
         resolved.Reset();historyRead.Reset();history.Reset();
+        surfaceTarget.Reset();surfaceRead.Reset();contactTarget.Reset();contactRead.Reset();
         motionTarget.Reset();motionRead.Reset();oldGrassRead.Reset();oldGrass.Reset();
         hits={};rippleField.Reset();rippleTarget.Reset();
         particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
@@ -310,6 +316,7 @@ struct Weather:WeatherProfile {
             dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,result));
         };
         ps("airPS",&integrate);ps("composePS",&compose);ps("speckPS",&speck);
+        ps("contactPS",&contacts);
         ps("developPS",&develop);ps("temporalPS",&temporal);
         auto code=compile("roofVS","vs_5_0");
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cast));
@@ -409,10 +416,40 @@ struct Weather:WeatherProfile {
         ctx->CSSetShader(nullptr,nullptr,0);
         previousGrass=centre;grassTime=v.time;
     }
+    bool contactDebug()const{return data.shaft.z>=2;}
+    void contactResources(ID3D11DeviceContext* ctx,const View& v){
+        const GammaMemory::Amount cost{0,contactBytes()};
+        const bool available=data.climate.w>=3&&v.viewport[2]<=0&&v.debug==0;
+        if(surfaceTarget&&(!available||contactView==1)){
+            surfaceRead.Reset();surfaceTarget.Reset();contactRead.Reset();contactTarget.Reset();
+            check(owner.release(cost),"contact memory release");
+        }
+        if(!available||contactView==1)return;
+        if(!surfaceTarget){
+            if(!owner.ensure(cost))return;
+            ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_R32_UINT;
+            d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> tex;
+            dx(device->CreateTexture2D(&d,nullptr,&tex));
+            dx(device->CreateRenderTargetView(tex.Get(),nullptr,&surfaceTarget));
+            dx(device->CreateShaderResourceView(tex.Get(),nullptr,&surfaceRead));
+            d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            tex.Reset();
+            dx(device->CreateTexture2D(&d,nullptr,&tex));
+            dx(device->CreateRenderTargetView(tex.Get(),nullptr,&contactTarget));
+            dx(device->CreateShaderResourceView(tex.Get(),nullptr,&contactRead));
+            check(owner.commit(cost),"contact allocation");
+        }
+        data.shaft.z=float(contactView);data.shaft.w=1;
+    }
     void begin(ID3D11DeviceContext* ctx,const View& v,ID3D11Buffer* view,bool walk,Stream& stream,StaticScene& scene,
                ID3D11ShaderResourceView* heights,UINT indices,UINT version){
         const auto old=data.cover;
         prepare(v);
+        contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}
         updateGrass(ctx,v,view,scene.textures.grass,walk);
         if(data.grassGrid.w)ctx->VSSetShaderResources(18,1,grassRead.GetAddressOf());
@@ -499,7 +536,7 @@ struct Weather:WeatherProfile {
             check(owner.release(cost),"temporal memory release");
         }
         if(!requested||!trackPlants||!vegetation)motionResources(ctx,false);
-        temporalActive=requested&&v.debug==0&&v.viewport[2]==0;
+        temporalActive=requested&&v.debug==0&&v.viewport[2]==0&&!contactDebug();
         if(!temporalActive){historyValid=false;return;}
         if(!history){
             if(!owner.ensure(cost)){temporalActive=historyValid=false;return;}
@@ -643,14 +680,23 @@ struct Weather:WeatherProfile {
         viewport(ctx,width,height);
         if(measure)ctx->End(volumeEnd.Get());
         // Diagnostic channels are display values already.
-        ctx->OMSetRenderTargets(1,show?lit.GetAddressOf():finalView.GetAddressOf(),nullptr);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ID3D11ShaderResourceView* layers[]={source.Get(),volume.Get(),mirror.Get()};
         ctx->PSSetShaderResources(11,3,layers);
         ctx->PSSetShaderResources(24,1,mirrorZ.GetAddressOf());
+        ctx->PSSetShaderResources(28,1,surfaceRead.GetAddressOf());
+        if(contactTarget){
+            ctx->OMSetRenderTargets(1,contactTarget.GetAddressOf(),nullptr);
+            ctx->PSSetShader(contacts.Get(),nullptr,0);ctx->Draw(3,0);
+        }
+        ctx->OMSetRenderTargets(1,show?lit.GetAddressOf():finalView.GetAddressOf(),nullptr);
+        ctx->PSSetShaderResources(29,1,contactRead.GetAddressOf());
         ctx->PSSetShader(compose.Get(),nullptr,0);ctx->Draw(3,0);
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(11,3,none);
         ctx->PSSetShaderResources(24,1,none);
+        ctx->PSSetShaderResources(28,1,none);
+        ctx->PSSetShaderResources(29,1,none);
         ctx->PSSetShaderResources(22,1,none);
         if(measure)ctx->End(temporalStart.Get());
         if(temporalActive)resolveTemporal(ctx);

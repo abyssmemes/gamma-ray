@@ -276,7 +276,8 @@ TreePixel canopyVS(uint v:SV_VertexID,uint instance:SV_InstanceID){
     p.clip=float4(lightSpace(p.delta),1);
     return p;
 }
-float4 pinePS(TreePixel p,out uint motion:SV_Target1):SV_Target0{
+float4 pinePS(TreePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
+    surface=0;
     motion=packPlantMotion(p.motion,3u);
     if(p.level==2){
         float y=p.uv.y;
@@ -299,9 +300,13 @@ float4 pinePS(TreePixel p,out uint motion:SV_Target1):SV_Target0{
     if(viewport.z==10)return float4(displayRGB(window),1);
     float3 bounce=probeBounce(p.delta,float3(0,1,0));
     if(viewport.z==12)return float4(displayRGB(8*bounce),1);
-    float3 rgb=p.rgb*(bounce+float3(.56,.68,.79)*solar.w*access+window+lampDiffuse(p.delta,float3(0,1,0),true)+.47*sunlight()*sunVisible)*(1-.19*climate.y);
+    float3 ambient=bounce+float3(.56,.68,.79)*solar.w*access+window;
+    float3 reflectance=p.rgb*(1-.19*climate.y);
+    float3 rgb=reflectance*(ambient+lampDiffuse(p.delta,float3(0,1,0),true)+.47*sunlight()*sunVisible);
     rgb+=p.rgb*sunlight()*sunVisible*.72*pow(saturate(dot(p.delta/distanceM,sun)),9);
     if(forwardAxis.w>0||viewport.z>0)rgb=displayRGB(rgb);
     if(forwardAxis.w>0)rgb=lerp(rgb,p.level==0?float3(1,.52,.18):p.level==1?float3(.17,.88,.77):float3(.71,.73,1),.65);
-    return float4(rgb,1);
+    float3 plane=cross(ddx(p.delta),ddy(p.delta));
+    plane*=rsqrt(max(1e-18,dot(plane,plane)));
+    return surfaceData(rgb,plane,p.delta,ambient*reflectance,reflectance,p.uv.y>=0,surface);
 }
