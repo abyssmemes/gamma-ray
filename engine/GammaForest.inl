@@ -5,8 +5,9 @@ struct Forest {
     static constexpr UINT capacity[3]={52*52,150*150,352*352};
     static constexpr UINT vertices[3]={20*6+11*20*3,5*6+6*5*3,6};
     static constexpr UINT shadowSize=1280,nearSize=1024;
+    static constexpr UINT cacheBytes=nearSize*nearSize*2;
     static constexpr UINT bytes(UINT w,UINT h){
-        return (capacity[0]+capacity[1]+capacity[2]+88*88)*16+64+(shadowSize*shadowSize+nearSize*nearSize)*2+
+        return cacheBytes+(capacity[0]+capacity[1]+capacity[2]+88*88)*16+64+(shadowSize*shadowSize+nearSize*nearSize)*2+
             sideCount*sideCount*4+((w+7)/8)*((h+7)/8)*4;
     }
     struct Storage {
@@ -50,12 +51,25 @@ struct Forest {
     float broadStamp=-1;
     UINT broadVersion=0,broadDetail=0,broadBuilds=0;
     UINT64 broadMaterials=0;
+    ComPtr<ID3D11Resource> nearImage;
+    ComPtr<ID3D11Texture2D> fixedDepth;
+    struct ShadowKey {
+        Vec eye,axis;
+        UINT version,detail,materials;
+        bool matches(const ShadowKey& k)const{
+            auto same=[](Vec a,Vec b){return a.x==b.x&&a.y==b.y&&a.z==b.z;};
+            return same(eye,k.eye)&&same(axis,k.axis)&&version==k.version&&detail==k.detail&&materials==k.materials;
+        }
+    } previousKey{};
+    bool cacheEnabled=true,haveKey=false,haveDepth=false;
+    UINT cacheHits=0,cacheWrites=0;
     std::vector<UINT> owners;
     void release(){
         map={};blocks={};casters={};
         for(auto& group:instances)group={};
         depth.Reset();args.Reset();lightDepth.Reset();lightTarget.Reset();lightFilter.Reset();
-        nearDepth.Reset();nearTarget.Reset();
+        nearDepth.Reset();nearTarget.Reset();nearImage.Reset();fixedDepth.Reset();
+        haveKey=haveDepth=false;
         published=prepared=shadowRevision=0;broadStamp=-1;
         std::vector<UINT>().swap(owners);
     }
@@ -89,6 +103,9 @@ struct Forest {
             dx(dev->CreateDepthStencilView(mapZ.Get(),&target,write));
         };
         extra(nearSize,&nearDepth,&nearTarget);
+        nearTarget->GetResource(&nearImage);
+        tex.BindFlags=0;
+        dx(dev->CreateTexture2D(&tex,nullptr,&fixedDepth));
         D3D11_SAMPLER_DESC filter{};
         filter.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
         filter.AddressU=filter.AddressV=filter.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -157,25 +174,28 @@ struct Forest {
             D3D11_BOX box{0,0,0,count*UINT(sizeof(Patch)),1,1};
             ctx->UpdateSubresource(weather.tiles.Get(),0,&box,list,0,0);
         }
-        auto draw=[&](float mode,UINT size,ID3D11DepthStencilView* target,const StaticScene::ShadowVolume* clip){
+        auto draw=[&](float mode,UINT size,ID3D11DepthStencilView* target,const StaticScene::ShadowVolume* clip,
+                      StaticScene::ShadowLayer layer=StaticScene::AllCasters){
             data.clock.z=mode;
             weather.bind(ctx);
             ctx->OMSetRenderTargets(0,nullptr,target);
-            ctx->ClearDepthStencilView(target,D3D11_CLEAR_DEPTH,0,0);
+            if(layer!=StaticScene::MovingCasters)ctx->ClearDepthStencilView(target,D3D11_CLEAR_DEPTH,0,0);
             weather.viewport(ctx,size,size);
-            ctx->VSSetShaderResources(5,1,casters.view.GetAddressOf());
-            ctx->VSSetShader(lightVS.Get(),nullptr,0);
             ctx->PSSetShader(nullptr,nullptr,0);
-            ctx->DrawInstancedIndirect(args.Get(),48);
-            ctx->VSSetShaderResources(5,1,empty);
-            if(count){
+            if(layer!=StaticScene::FixedCasters){
+                ctx->VSSetShaderResources(5,1,casters.view.GetAddressOf());
+                ctx->VSSetShader(lightVS.Get(),nullptr,0);
+                ctx->DrawInstancedIndirect(args.Get(),48);
+                ctx->VSSetShaderResources(5,1,empty);
+            }
+            if(count&&layer!=StaticScene::MovingCasters){
                 ID3D11ShaderResourceView* input[]={pages,weather.patches.Get()};
                 ctx->VSSetShaderResources(0,2,input);
                 ctx->VSSetShader(weather.cast.Get(),nullptr,0);
                 ctx->DrawIndexedInstanced(indices,count,0,0,0);
                 ctx->VSSetShaderResources(0,2,empty);
             }
-            if(clip&&!scene.regions.empty())scene.drawGroups(ctx,StaticScene::Light,false,false,clip);
+            if(clip&&!scene.regions.empty())scene.drawGroups(ctx,StaticScene::Light,false,false,clip,false,0,layer);
             else scene.draw(ctx,view,true);
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
         };
@@ -197,8 +217,27 @@ struct Forest {
         if(redraw)draw(0,shadowSize,lightTarget.Get(),nullptr);
         if(detail){
             StaticScene::ShadowVolume close{eye,{data.sunDir.x,data.sunDir.y,data.sunDir.z},17.1f,-192,192};
-            draw(2,nearSize,nearTarget.Get(),&close);
-        }
+            // Keep the normal single pass while travelling or advancing
+            // solar time. Split only after two identical projections.
+            const auto& tex=scene.textures;
+            ShadowKey key{eye,axis,weather.revision,scene.detailChanges,tex.loads+tex.shrinks+tex.evictions};
+            const bool eligible=cacheEnabled&&!scene.regions.empty();
+            if(eligible&&haveKey&&key.matches(previousKey)){
+                if(haveDepth){
+                    ctx->CopyResource(nearImage.Get(),fixedDepth.Get());
+                    ++cacheHits;
+                }else{
+                    draw(2,nearSize,nearTarget.Get(),&close,StaticScene::FixedCasters);
+                    ctx->CopyResource(fixedDepth.Get(),nearImage.Get());
+                    ++cacheWrites;haveDepth=true;
+                }
+                draw(2,nearSize,nearTarget.Get(),&close,StaticScene::MovingCasters);
+            }else{
+                haveDepth=false;
+                draw(2,nearSize,nearTarget.Get(),&close);
+            }
+            previousKey=key;haveKey=eligible;
+        }else haveKey=haveDepth=false;
         data.clock.z=0;
         weather.bind(ctx);
         ID3D11ShaderResourceView* fine=detail?nearDepth.Get():nullptr;

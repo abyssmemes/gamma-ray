@@ -198,8 +198,10 @@ struct ShadowVolume {
         return delta.dot(delta)-z*z<=(radius+r)*(radius+r);
     }
 };
+enum ShadowLayer { AllCasters, FixedCasters, MovingCasters };
 void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirrored=false,
-                const ShadowVolume* volume=nullptr,bool depthOnly=false,int materialFilter=0){
+                const ShadowVolume* volume=nullptr,bool depthOnly=false,int materialFilter=0,
+                ShadowLayer layer=AllCasters){
     const bool light=pass==Light&&!mirrored;
     ctx->VSSetConstantBuffers(5,1,gpu.poses.GetAddressOf());
     if(skin.count){
@@ -248,12 +250,16 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
         ctx->IASetVertexBuffers(0,2,vb,strides,offsets);
         bool masked=false;
         if(light)for(UINT j=0;j<c->runCount;++j)masked|=(textures.all[c->runs[j].material].d.flags&192)!=0;
-        if(light&&!masked&&!textures.wind){
+        if(light&&!masked&&!textures.wind&&layer==AllCasters){
             ctx->PSSetShader(nullptr,nullptr,0);
             draw(c->index.count[0],0);
         }else for(UINT j=0;j<c->runCount;++j){
             const auto& r=c->runs[j];
             const auto flags=textures.all[r.material].d.flags;
+            if(layer!=AllCasters){
+                const bool moving=(flags&(128|256))||(skin.count&&placements[skin.placement].mesh==c->index.key);
+                if(moving!=(layer==MovingCasters))continue;
+            }
             // GRM3 grass takes precedence over cutout for exclusive counts.
             if(materialFilter&&materialFilter!=((flags&1024)?1:(flags&64)?2:3))continue;
             const bool alpha=(flags&64)!=0;

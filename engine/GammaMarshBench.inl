@@ -170,8 +170,65 @@ static void inspectMarshPerformance(Renderer& r){
                 std::to_string(dc)+" depth "+std::to_string(dz));
         }
         check(!r.earlyCull||rejected>0,"wind occlusion inactive");
+        // Read back only in -MaterialCheck, outside all timed frames.
+        auto& forest=*r.forest;
+        auto shadow=[&](){
+            constexpr UINT n=Forest::nearSize;
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width=td.Height=n;td.ArraySize=td.MipLevels=td.SampleDesc.Count=1;
+            td.Format=DXGI_FORMAT_R16_TYPELESS;td.Usage=D3D11_USAGE_STAGING;
+            td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Texture2D> temp;
+            dx(r.device->CreateTexture2D(&td,nullptr,&temp));
+            ctx->CopyResource(temp.Get(),forest.nearImage.Get());
+            D3D11_MAPPED_SUBRESOURCE m{};
+            dx(ctx->Map(temp.Get(),0,D3D11_MAP_READ,0,&m));
+            std::vector<unsigned short> out(n*n);
+            for(UINT y=0;y<n;++y)memcpy(out.data()+y*n,static_cast<unsigned char*>(m.pData)+y*m.RowPitch,n*2);
+            ctx->Unmap(temp.Get(),0);
+            return out;
+        };
+        tour.clock=2;tour.hour=12;
+        const UINT hits=forest.cacheHits;
+        // Let the previous views' mip tails age out (30 streaming frames).
+        for(int i=0;i<36;++i)r.render(cam,170.f+.01f*i);
+        const auto first=shadow();
+        const auto prev=forest.previousKey;
+        const UINT before=forest.cacheHits;
+        r.render(cam,170.5f);
+        const auto cached=shadow();
+        if(forest.cacheHits!=before+1){
+            auto key=forest.previousKey;
+            throw std::runtime_error("stationary shadows: writes "+std::to_string(forest.cacheWrites)+
+                " hits "+std::to_string(before)+" material changes "+std::to_string(key.materials-prev.materials)+
+                " scene "+std::to_string(key.version-prev.version)+" LOD "+std::to_string(key.detail-prev.detail)+
+                " axis "+std::to_string(key.axis.x-prev.axis.x));
+        }
+        unsigned motion=0;
+        for(size_t j=0;j<first.size();++j)motion+=first[j]!=cached[j];
+        check(motion>0,"wind shadows frozen");
+        const UINT stationary=forest.cacheHits;
+        tour.clock=3;
+        r.render(cam,170.6f);
+        check(stationary==forest.cacheHits,"stale sun shadow");
+        tour.clock=2;tour.hour=12;
+        for(int i=0;i<3;++i)r.render(cam,170.6f);
+        const UINT afterSun=forest.cacheHits;
+        check(afterSun>stationary,"sun cache did not recover");
+        cam.x+=.5f;r.update(cam,true);r.render(cam,170.6f);
+        check(forest.cacheHits==afterSun,"stale camera shadow");
+        cam.x-=.5f;r.update(cam,true);
+        for(int i=0;i<3;++i)r.render(cam,170.6f);
+        check(forest.cacheHits>afterSun,"camera cache did not recover");
+        const auto restored=shadow();
+        forest.cacheEnabled=false;
+        r.render(cam,170.6f);
+        check(restored==shadow(),"cached D16 differs from full redraw");
+        forest.cacheEnabled=true;
         report+="],\"windViews\":4,\"windCandidates\":"+std::to_string(candidates)+
-            ",\"windRejected\":"+std::to_string(rejected);
+            ",\"windRejected\":"+std::to_string(rejected)+
+            ",\"shadowCacheHits\":"+std::to_string(forest.cacheHits-hits)+
+            ",\"shadowWindTexels\":"+std::to_string(motion)+",\"shadowDepthEqual\":true";
     }else report+="]";
     auto stats=r.budget.snapshot();
     report+=",\"trackedPeakBytes\":"+std::to_string(stats.total.peak.video)+

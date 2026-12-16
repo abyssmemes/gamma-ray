@@ -75,6 +75,8 @@ try {
         }
         $result=Get-Content "$build/material-1440.json" -Raw|ConvertFrom-Json
         if($result.denied -or $result.windViews -ne 4 -or !$result.shots[0].materialReplay.grass.visible.pixels){throw 'Missing visibility samples'}
+        if(!$result.shadowDepthEqual -or !$result.shadowCacheHits -or !$result.shadowWindTexels){throw 'Missing shadow comparison'}
+        Write-Host "D16 matches full redraw. Cache hits $($result.shadowCacheHits), wind changed $($result.shadowWindTexels) texels"
         $result.shots|Format-Table name,earlyCandidates,earlyRejected,@{n='GrassMs';e={$_.materialReplay.grass.visible.gpuMs}},@{n='CutoutMs';e={$_.materialReplay.cutout.visible.gpuMs}}
         Write-Host "Pixel-exact colour and depth in $($result.windViews) wind views. Additional rejections $($result.windRejected) / $($result.windCandidates)"
     }
