@@ -8,6 +8,7 @@ cbuffer View : register(b0) {
     float4 jitter;
     float4 oldRight,oldUp,oldForward,eyeStep; // oldForward.w = previous time, eyeStep.w = plant velocity
     float4 oldBreeze;
+    float4 mirrorRight,mirrorUp,mirrorForward,mirrorStep;
 };
 struct SampleData { float3 fine; float3 coarse; };
 struct PatchData { float2 origin; float size; uint address; };
@@ -24,6 +25,18 @@ float4 project(float3 d) {
     float z=dot(d,forwardAxis.xyz);
     float2 p=float2(dot(d,rightAxis.xyz)/rightAxis.w,dot(d,upAxis.xyz)/upAxis.w);
     return float4(p-jitter.xy*z,.15,z);
+}
+// Mirrored world positions are camera relative. A cached reflection
+// needs the original eye, lens, rotation and subpixel offset.
+float4 mirrorProject(float3 d) {
+    if(mirrorRight.w<=0)return project(d);
+    d+=mirrorStep.xyz;
+    float z=dot(d,mirrorForward.xyz);
+    float2 p=float2(dot(d,mirrorRight.xyz)/mirrorRight.w,dot(d,mirrorUp.xyz)/mirrorUp.w);
+    return float4(p-float2(mirrorForward.w,mirrorStep.w)*z,.15,z);
+}
+float mirrorSlope(float3 d){
+    return dot(d,mirrorRight.w>0?mirrorForward.xyz:forwardAxis.xyz);
 }
 Pixel landVS(uint v:SV_VertexID,uint instance:SV_InstanceID){
     PatchData tile=patches[instance];

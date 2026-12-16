@@ -61,7 +61,7 @@ static void inspectMarshPerformance(Renderer& r){
         check(w.data.climate.w==3&&w.temporalActive&&w.motionTarget&&w.surfaceTarget&&w.data.optics.w>0&&
               r.forestReady&&r.probes.ready,"benchmark quality downgrade");
         using Clock=std::chrono::steady_clock;
-        const auto broad=r.forest->broadBuilds;
+        const auto broad=r.forest->broadBuilds,mirrors=w.mirrorBuilds;
         const auto begin=Clock::now();
         for(unsigned i=0;i<frames;i++){
             auto& s=batch[i];
@@ -96,7 +96,8 @@ static void inspectMarshPerformance(Renderer& r){
             if(j)report+=",";
             report+="\""+std::string(labels[j])+"\":"+std::to_string(totals[j]/times.size());
         }
-        report+="},\"distantShadowUpdates\":"+std::to_string(r.forest->broadBuilds-broad)+"}";
+        report+="},\"distantShadowUpdates\":"+std::to_string(r.forest->broadBuilds-broad)+
+            ",\"mirrorUpdates\":"+std::to_string(w.mirrorBuilds-mirrors)+"}";
         if(&shot==shots)r.snapshot((path+".bmp").c_str());
     }
     auto stats=r.budget.snapshot();

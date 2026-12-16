@@ -362,13 +362,15 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
     return light+through*lerp(tint*.55,colour,exp(-tail));
 }
 float3 waterMirror(float3 sky,float3 origin,float3 r,float dist){
-    float4 base=project(origin);
+    float4 base=mirrorProject(origin);
     float2 uv=base.xy/base.w*float2(.5,-.5)+.5;
     // Reversed depth gives the fraction of the ray beyond the water.
     // A post touching the water stays attached while its crown can move.
     float fraction=saturate(1-base.w*mirrorZ.SampleLevel(frameFilter,uv,0)/.15);
     float3 mirrored=r*float3(1,-1,1);
-    float4 image=project(origin*(1-fraction)+mirrored*(dist*fraction));
+    // The direction term has no translation. Correct the point on
+    // the ray before projecting, using the cached depth estimate.
+    float4 image=mirrorProject(origin*(1-fraction)+(mirrored*dist-mirrorStep.xyz)*fraction);
     float2 offset=image.xy/max(.001,image.w)*float2(.5,-.5)+.5-uv;
     float2 edge=min(uv,1-uv);
     float2 sampleUV=uv+clamp(offset,-.035,.035)*smoothstep(0,.045,edge);
@@ -382,7 +384,7 @@ float3 waterMirror(float3 sky,float3 origin,float3 r,float dist){
     float fade=1-smoothstep(50,92,.15*scene.a/max(z,1e-7));
     float3 bank=linearRGB(mistRGB.rgb)*skyScale.rgb*.56;
     float3 colour=skyFill*(1-scene.a)+scene.rgb*fade+bank*scene.a*(1-fade);
-    float forward=max(.01,dot(mirrored,forwardAxis.xyz));
+    float forward=max(.01,mirrorSlope(mirrored));
     float travel=max(0,(.15*scene.a/max(z,1e-7)-base.w)/forward);
     float path=lerp(14,min(travel,150),scene.a);
     return mirrorAir(colour,origin,r,path);
@@ -419,7 +421,7 @@ float3 reflectedWater(float3 ray,float dist){
         [branch]if(dist>21){
             // One undistorted lookup keeps the shoreline attached even
             // when the detailed reflection ray has faded out.
-            float4 clipPos=project(origin);
+            float4 clipPos=mirrorProject(origin);
             float4 bank=mirrorColour.SampleLevel(frameFilter,clipPos.xy/clipPos.w*float2(.5,-.5)+.5,0);
             float reach=1-smoothstep(38,76,dist);
             farWater=lerp(farWater,bank.rgb+farWater*(1-bank.a),.82*reach);
@@ -615,15 +617,46 @@ ContactLight groundTruthAO(int2 pixel,float3 dir,float z,float3 view,uint surfac
 }
 // Store fourth-root radiance so the small colour transfer in deep shade
 // survives the 8-bit intermediate without quantising final scene lighting.
+Texture2D<float4> previousHDR:register(t25);
+Texture2D<uint> oldSurface:register(t36);
+Texture2D<uint> plantMotion:register(t27);
+Texture2D<float4> oldContact:register(t37);
+// The half grid is anchored to the top-left receiver in each 2x2 block.
+// Use that receiver's motion, normal and depth, never the block average.
+float4 integrateContacts(int2 p,float3 ray,float z,uint surface,float4 current){
+    if(jitter.w==0)return current;
+    uint code=eyeStep.w>0?plantMotion.Load(int3(p,0)):0;
+    if(code==0xc0000000u)return current;
+    float3 prior=ray+(eyeStep.xyz+unpackPlantMotion(code))*(z/.15);
+    float f=dot(prior,oldForward.xyz);
+    float2 back=float2(dot(prior,oldRight.xyz)/oldRight.w,dot(prior,oldUp.xyz)/oldUp.w);
+    float2 uv=.5+back*float2(.5,-.5)/max(.001,f);
+    if(f<=0||any(uv<=0)||any(uv>=1))return current;
+    int2 q=int2(uv*viewport.xy*.5);
+    float prevZ=previousHDR.Load(int3(q*2,0)).a;
+    if(abs(prevZ*f-z)>.022*z)return current;
+    uint old=oldSurface.Load(int3(q*2,0));
+    if(((surface^old)&0x80000000u)||dot(contactNormal(surface),contactNormal(old))<.86)return current;
+    float4 saved=oldContact.Load(int3(q,0));
+    float4 limit=float4(.045,.045,.045,.12);
+    float keep=min(.76,jitter.w)*(1-smoothstep(.07,.28,abs(current.a-saved.a)));
+    return lerp(current,clamp(saved,current-limit,current+limit),keep);
+}
 float4 contactPS(Sky input):SV_Target{
     int2 p=int2(input.clip.xy);
+    if(shaft.w>1){
+        p*=2;
+        input.ray+=(upAxis.xyz*upAxis.w/viewport.y-rightAxis.xyz*rightAxis.w/viewport.x);
+    }
     float z=sceneZ.Load(int3(p,0));
     float depth=.15/max(z,1e-7);
     if(z<=0||depth>=32||camera.z+input.ray.y*depth<=.002)return float4(0,0,0,1);
     uint surface=contactSurface.Load(int3(p,0));
     float3 tint=diffuseTint(sceneColour.Load(int3(p,0)).a);
     ContactLight contact=groundTruthAO(p,input.ray,z,-normalize(input.ray),surface,tint);
-    return float4(sqrt(sqrt(max(contact.transfer,0))),contact.visibility);
+    float4 current=float4(sqrt(sqrt(max(contact.transfer,0))),contact.visibility);
+    if(shaft.w>1)return integrateContacts(p,input.ray,z,surface,current);
+    return current;
 }
 Texture2D<float4> contactField:register(t29);
 float4 readContact(int2 p){
@@ -632,7 +665,32 @@ float4 readContact(int2 p){
     s.rgb*=s.rgb;
     return s;
 }
+float4 upsampleContact(int2 p,float z,float3 dir,uint surface){
+    float3 n=contactNormal(surface);
+    float4 sum=0;
+    float weight=0;
+    float scale=2*upAxis.w/viewport.y;
+    int2 start=(p-1)>>1;
+    [unroll]for(int j=0;j<2;j++)[unroll]for(int i=0;i<2;i++){
+        int2 cell=clamp(start+int2(i,j),0,int2(viewport.xy)/2-1);
+        int2 q=cell*2;
+        float neighbor=sceneZ.Load(int3(q,0));
+        float dz=z/max(neighbor,1e-7);
+        uint other=contactSurface.Load(int3(q,0));
+        float2 offset=q-p;
+        float3 delta=(dz-1)*dir+(offset.x*rightAxis.xyz-offset.y*upAxis.xyz)*(scale*dz);
+        float align=saturate(dot(n,contactNormal(other)));
+        float plane=dot(delta,n)/(.01*z+1.15*scale);
+        float w=rcp(1+dot(offset,offset))*align*align*saturate(1-plane*plane);
+        w*=1-smoothstep(.016,.048,abs(dz-1));
+        if(((surface^other)&0x80000000u)||neighbor<=0||camera.z*z+.15*(dir.y+delta.y)<=.002*z)w=0;
+        sum+=w*readContact(cell);
+        weight+=w;
+    }
+    return weight>.001?sum/max(.001,weight):float4(0,0,0,1);
+}
 float4 filterContacts(int2 p,float z,float3 dir,uint surface){
+    [branch]if(shaft.w>1)return upsampleContact(p,z,dir,surface);
     float3 normal=contactNormal(surface);
     float4 result=readContact(p)*4;
     float total=4;
@@ -706,9 +764,7 @@ float4 composePS(Sky input):SV_Target{
 }
 // History is linear HDR on the stable pixel grid. Alpha stores reverse
 // depth, negative for the water surface. Particles never enter this buffer.
-Texture2D<float4> previousHDR:register(t25);
-Texture2D<uint> oldSurface:register(t36);
-Texture2D<uint> plantMotion:register(t27);
+
 // Five bilinear reads approximate a separable Catmull-Rom reconstruction.
 // Merge the two positive taps on each axis and drop only the tiny corner
 // terms. Renormalise to preserve uniform fog and clamp against current RGB.

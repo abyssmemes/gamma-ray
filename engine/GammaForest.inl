@@ -232,7 +232,7 @@ struct Forest {
             ctx->Dispatch((width+7)/8,(height+7)/8,1);
             ctx->CSSetUnorderedAccessViews(0,1,cleared,nullptr);
         }
-        ID3D11ShaderResourceView* inputs[]={pages,nullptr,nullptr,blocks.view.Get(),map.view.Get()};
+        ID3D11ShaderResourceView* inputs[]={pages,nullptr,cull?depth.Get():nullptr,blocks.view.Get(),map.view.Get()};
         ID3D11UnorderedAccessView* outputs[]={instances[0].output.Get(),instances[1].output.Get(),instances[2].output.Get()};
         UINT reset[3]{};
         ctx->CSSetShader(select.Get(),nullptr,0);

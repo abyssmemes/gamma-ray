@@ -42,9 +42,25 @@ bool visibleVolume(float3 center,float3 halfBox,int maxSpan){
     int2 lastBin=clamp(int2(floor(((hi*.5+.5)*size+1)/8)),0,last);
     if(any(lastBin-firstBin>maxSpan))return true;
     float nearest=.15/(z-dz)+.0000001;
+    // A hole outside the projected box should not keep the tree alive.
+    // Inspect only ambiguous border tiles with a small per-instance cap.
+    // On exhaustion keep the instance, even for a single uncovered pixel.
+    int2 firstPx=clamp(int2(floor((lo*.5+.5)*size-1)),0,size-1);
+    int2 lastPx=clamp(int2(floor((hi*.5+.5)*size+1)),0,size-1);
+    int budget=64;
     [loop]for(int j=firstBin.y;j<=lastBin.y;++j)
-        [loop]for(int i=firstBin.x;i<=lastBin.x;++i)
-            if(minZ[j*(last.x+1)+i]<=nearest)return true;
+        [loop]for(int i=firstBin.x;i<=lastBin.x;++i){
+            if(minZ[j*(last.x+1)+i]>nearest)continue;
+            int2 origin=int2(i,j)*8;
+            int2 aPx=max(origin,firstPx),bPx=min(origin+7,lastPx);
+            int2 span=bPx-aPx+1;
+            int samples=span.x*span.y;
+            if(samples>=64||samples>budget)return true;
+            budget-=samples;
+            [loop]for(int y=aPx.y;y<=bPx.y;++y)
+                [loop]for(int x=aPx.x;x<=bPx.x;++x)
+                    if(sceneZ.Load(int3(x,y,0))<=nearest)return true;
+        }
     return false;
 }
 

@@ -50,6 +50,11 @@ struct View {
     Vec oldForward{};float oldTime=0;
     Vec eyeStep{};float plantMotion=0;
     float oldWind[4]{};
+    // Projection of the image actually stored in the planar target.
+    Vec mirrorRight{};float mirrorTx=0;
+    Vec mirrorUp{};float mirrorTy=0;
+    Vec mirrorForward{};float mirrorJx=0;
+    Vec mirrorStep{};float mirrorJy=0;
     bool sees(Vec mid,Vec half)const{
         auto inside=[&](Vec plane){
             return plane.dot(mid)+std::abs(plane.x)*half.x+

@@ -56,14 +56,21 @@ struct Weather:WeatherProfile {
     UINT sampleIndex=0,historyStamp=0;
     float lastFlash=0,lastExposure=0;
     UINT lastLod=0;
-    View historyView{};
+    View historyView{},mirrorView{};
+    UINT mirrorBuilds=0,mirrorAge=0,mirrorVersion=0,mirrorLod=0;
+    UINT64 mirrorTextures=0;
+    bool mirrorValid=false;
+    bool cacheMirror=GetEnvironmentVariableW(L"GAMMA_FRESH_MIRROR",nullptr,0)==0;
     bool trackPlants=true,previousGrassEnabled=false;
     ComPtr<ID3D11RenderTargetView> surfaceTarget,contactTarget,priorSurface;
     ComPtr<ID3D11ShaderResourceView> priorSurfaceRead;
     bool hadSurface=false;
     ComPtr<ID3D11ShaderResourceView> surfaceRead,contactRead;
     ComPtr<ID3D11PixelShader> contacts;
-    UINT contactBytes()const{return width*height*8;}
+    const bool halfContacts=GetEnvironmentVariableW(L"GAMMA_FULL_GTAO",nullptr,0)==0;
+    ComPtr<ID3D11RenderTargetView> previousContact;
+    ComPtr<ID3D11ShaderResourceView> previousContactRead;
+    UINT contactBytes()const{return width*height*(halfContacts?6:8);}
     ComPtr<ID3D11RenderTargetView> motionTarget;
     ComPtr<ID3D11ShaderResourceView> motionRead,oldGrassRead;
     ComPtr<ID3D11Buffer> oldGrass;
@@ -113,7 +120,8 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11Buffer> constants,particles,tiles,grass;
     ComPtr<ID3D11ShaderResourceView> grassRead;
     ComPtr<ID3D11UnorderedAccessView> grassWrite;
-    ComPtr<ID3D11RenderTargetView> raw,air,finalView,reflection,lit;
+    ComPtr<ID3D11RenderTargetView> raw,air,finalView,reflection,lit,lensScratch;
+    ComPtr<ID3D11ShaderResourceView> lensRead;
     ComPtr<ID3D11ShaderResourceView> source,volume,depth,roof,points,patches,mirror,mirrorZ,radiance;
     ComPtr<ID3D11UnorderedAccessView> edit,eyeWrite;
     ComPtr<ID3D11ShaderResourceView> eyeRead;
@@ -129,12 +137,13 @@ struct Weather:WeatherProfile {
     ~Weather(){
         clouds={};wetRead.Reset();wetWrite.Reset();
         resolved.Reset();historyRead.Reset();history.Reset();priorSurface.Reset();priorSurfaceRead.Reset();
+        previousContact.Reset();previousContactRead.Reset();
         surfaceTarget.Reset();surfaceRead.Reset();contactTarget.Reset();contactRead.Reset();
         motionTarget.Reset();motionRead.Reset();oldGrassRead.Reset();oldGrass.Reset();
         hits={};rippleField.Reset();rippleTarget.Reset();
         particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
         volume.Reset();roof.Reset();roofDepth.Reset();points.Reset();patches.Reset();edit.Reset();
-        reflection.Reset();mirror.Reset();mirrorZ.Reset();mirrorDepth.Reset();lit.Reset();radiance.Reset();
+        lensScratch.Reset();lensRead.Reset();reflection.Reset();mirror.Reset();mirrorZ.Reset();mirrorDepth.Reset();lit.Reset();radiance.Reset();
         eyeWrite.Reset();eyeRead.Reset();eye.Reset();
         grassRead.Reset();grassWrite.Reset();grass.Reset();
         owner.cancel();auto used=owner.snapshot();if(!used.empty())owner.release(used.live);
@@ -491,6 +500,7 @@ struct Weather:WeatherProfile {
         const bool available=data.climate.w>=3&&v.viewport[2]<=0&&v.debug==0;
         if(surfaceTarget&&(!available||contactView==1)){
             surfaceRead.Reset();surfaceTarget.Reset();contactRead.Reset();contactTarget.Reset();
+            previousContact.Reset();previousContactRead.Reset();
             check(owner.release(cost),"contact memory release");
         }
         if(!available||contactView==1)return;
@@ -506,13 +516,19 @@ struct Weather:WeatherProfile {
             dx(device->CreateRenderTargetView(tex.Get(),nullptr,&surfaceTarget));
             dx(device->CreateShaderResourceView(tex.Get(),nullptr,&surfaceRead));
             d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            if(halfContacts){d.Width/=2;d.Height/=2;}
             tex.Reset();
             dx(device->CreateTexture2D(&d,nullptr,&tex));
             dx(device->CreateRenderTargetView(tex.Get(),nullptr,&contactTarget));
             dx(device->CreateShaderResourceView(tex.Get(),nullptr,&contactRead));
+            if(halfContacts){
+                tex.Reset();dx(device->CreateTexture2D(&d,nullptr,&tex));
+                dx(device->CreateRenderTargetView(tex.Get(),nullptr,&previousContact));
+                dx(device->CreateShaderResourceView(tex.Get(),nullptr,&previousContactRead));
+            }
             check(owner.commit(cost),"contact allocation");
         }
-        data.shaft.z=float(contactView);data.shaft.w=1;
+        data.shaft.z=float(contactView);data.shaft.w=halfContacts?2.f:1.f;
     }
     void waterHistory(ID3D11DeviceContext* ctx,const View& v){
         ID3D11ShaderResourceView* empty=nullptr;
@@ -582,13 +598,34 @@ struct Weather:WeatherProfile {
         if(measure)ctx->End(timing[1].Get());
     }
     void reflectScene(ID3D11DeviceContext* ctx,StaticScene& scene,View v,ID3D11Buffer* constantsView,ID3D11DepthStencilState* readonlyZ,ID3D11DepthStencilState* normalZ){
-        if(data.climate.w<3)return;
+        if(data.climate.w<3){mirrorValid=false;return;}
+        const bool enabled=showMirror&&v.alt>0&&v.alt<=32&&!v.debug&&v.viewport[2]<=0&&!scene.regions.empty();
+        const Vec step{v.camX-mirrorView.camX,v.alt-mirrorView.alt,v.camZ-mirrorView.camZ};
+        // Bound reprojection holes during turns, disocclusions and cuts.
+        // Rendering diagnostics and untimed comparisons always draw afresh.
+        if(enabled&&cacheMirror&&mirrorValid&&temporalActive&&v.jitter[3]>0&&
+            mirrorAge<2&&v.time>=mirrorView.time&&v.time-mirrorView.time<=.035f&&
+            v.forward.dot(mirrorView.forward)>.99992f&&step.dot(step)<.05f*.05f&&
+            std::abs(v.tx-mirrorView.tx)<.005f*v.tx&&std::abs(v.ty-mirrorView.ty)<.005f*v.ty&&
+            data.clock.y==0&&data.pulse.w==0&&
+            revision==mirrorVersion&&scene.detailChanges==mirrorLod&&scene.textures.bytesRead==mirrorTextures){
+            ++mirrorAge;
+            v.mirrorRight=mirrorView.right;v.mirrorTx=mirrorView.tx;
+            v.mirrorUp=mirrorView.up;v.mirrorTy=mirrorView.ty;
+            v.mirrorForward=mirrorView.forward;v.mirrorJx=mirrorView.jitter[0];
+            v.mirrorStep=step;v.mirrorJy=mirrorView.jitter[1];
+            ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
+            return;
+        }
+        mirrorValid=false;
         viewport(ctx,width/2,height/2);
         ctx->OMSetRenderTargets(1,reflection.GetAddressOf(),mirrorDepth.Get());
         const float transparent[4]{};
         ctx->ClearRenderTargetView(reflection.Get(),transparent);
         ctx->ClearDepthStencilView(mirrorDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
-        if(!showMirror||v.alt<=0||v.alt>32||v.debug||v.viewport[2]>0||scene.regions.empty())return;
+        if(!enabled)return;
+        mirrorValid=true;mirrorAge=0;mirrorView=v;++mirrorBuilds;
+        mirrorVersion=revision;mirrorLod=scene.detailChanges;mirrorTextures=scene.textures.bytesRead;
         // Reuse the conservative caster list. Mirror vertices around y=0 in VS
         // so the original sun shadow coordinates remain valid.
         v.viewport[3]=1;
@@ -703,15 +740,31 @@ struct Weather:WeatherProfile {
         ctx->OMSetRenderTargets(1,raw.GetAddressOf(),nullptr);
     }
     void focusScene(ID3D11DeviceContext* ctx){
-        // Run after the history copy, before transparent particles. Ping-pong
-        // the existing full-resolution buffers without allocating a new target.
+        // Half-grid contacts free exactly enough memory for a separate
+        // lens target. With a tight budget, retain the old aliasing path.
+        if(!lensScratch&&cacheMirror&&halfContacts){
+            GammaMemory::Amount cost{0,width*height*2};
+            if(owner.ensure(cost)){
+                ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
+                D3D11_TEXTURE2D_DESC d{};
+                d.Width=width/2;d.Height=height/2;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+                d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+                d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+                ComPtr<ID3D11Texture2D> scratch;
+                dx(device->CreateTexture2D(&d,nullptr,&scratch));
+                dx(device->CreateRenderTargetView(scratch.Get(),nullptr,&lensScratch));
+                dx(device->CreateShaderResourceView(scratch.Get(),nullptr,&lensRead));
+                check(owner.commit(cost),"lens scratch memory");
+            }
+        }
+        if(!lensScratch)mirrorValid=false;
         viewport(ctx,width/2,height/2);
-        ctx->OMSetRenderTargets(1,reflection.GetAddressOf(),nullptr);
+        ctx->OMSetRenderTargets(1,(lensScratch?lensScratch:reflection).GetAddressOf(),nullptr);
         ctx->PSSetShaderResources(11,1,(temporalActive?source:radiance).GetAddressOf());
         ctx->PSSetShader(lensPrefilter.Get(),nullptr,0);ctx->Draw(3,0);
         viewport(ctx,width,height);
         ctx->OMSetRenderTargets(1,(temporalActive?lit:raw).GetAddressOf(),nullptr);
-        ctx->PSSetShaderResources(13,1,mirror.GetAddressOf());
+        ctx->PSSetShaderResources(13,1,(lensRead?lensRead:mirror).GetAddressOf());
         ctx->PSSetShader(lens.Get(),nullptr,0);ctx->Draw(3,0);
         ID3D11ShaderResourceView* clear=nullptr;
         ctx->PSSetShaderResources(13,1,&clear);
@@ -814,8 +867,24 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(24,1,mirrorZ.GetAddressOf());
         ctx->PSSetShaderResources(28,1,surfaceRead.GetAddressOf());
         if(contactTarget){
+            if(halfContacts){
+                viewport(ctx,width/2,height/2);
+                if(temporalActive){
+                    ctx->PSSetShaderResources(25,1,historyRead.GetAddressOf());
+                    ctx->PSSetShaderResources(27,1,motionRead.GetAddressOf());
+                    ctx->PSSetShaderResources(36,1,priorSurfaceRead.GetAddressOf());
+                    ctx->PSSetShaderResources(37,1,previousContactRead.GetAddressOf());
+                }
+            }
             ctx->OMSetRenderTargets(1,contactTarget.GetAddressOf(),nullptr);
             ctx->PSSetShader(contacts.Get(),nullptr,0);ctx->Draw(3,0);
+            if(halfContacts){
+                viewport(ctx,width,height);
+                ID3D11ShaderResourceView* clear[2]{};
+                ctx->PSSetShaderResources(25,1,clear);
+                ctx->PSSetShaderResources(27,1,clear);
+                ctx->PSSetShaderResources(36,2,clear);
+            }
         }
         ctx->OMSetRenderTargets(1,show?lit.GetAddressOf():finalView.GetAddressOf(),nullptr);
         ctx->PSSetShaderResources(29,1,contactRead.GetAddressOf());
@@ -825,6 +894,10 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(24,1,none);
         ctx->PSSetShaderResources(28,1,none);
         ctx->PSSetShaderResources(29,1,none);
+        if(halfContacts&&contactTarget){
+            contactTarget.Swap(previousContact);
+            contactRead.Swap(previousContactRead);
+        }
         ctx->PSSetShaderResources(22,1,none);
         if(measure)ctx->End(temporalStart.Get());
         if(temporalActive)resolveTemporal(ctx);

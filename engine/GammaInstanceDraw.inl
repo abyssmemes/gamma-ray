@@ -284,7 +284,6 @@ void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTarget
         ID3D11UnorderedAccessView* empty[2]{};
         ID3D11ShaderResourceView* none[2]{};
         ctx->CSSetUnorderedAccessViews(0,1,empty,nullptr);
-        ctx->CSSetShaderResources(2,1,none);
         D3D11_BOX box{0,0,0,16*commandCount,1,1};
         ctx->UpdateSubresource(gpu.commands.Get(),0,&box,commands.data(),0,0);
         UINT params[4]={lateCount};
@@ -297,7 +296,7 @@ void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTarget
         ctx->CSSetUnorderedAccessViews(4,2,out,nullptr);
         ctx->Dispatch((lateCount+63)/64,1,1);
         ctx->CSSetUnorderedAccessViews(4,2,empty,nullptr);
-        ctx->CSSetShaderResources(3,1,none);ctx->CSSetShaderResources(10,1,none);
+        ctx->CSSetShaderResources(2,2,none);ctx->CSSetShaderResources(10,1,none);
         ctx->CSSetShader(nullptr,nullptr,0);
         ctx->OMSetRenderTargets(targetCount,targets,depth);
         needsDispatch=false;

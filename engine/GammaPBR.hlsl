@@ -60,15 +60,15 @@ float3 wetEnvironment(float3 env,float3 bounce,float3 p,float3 ray,float film,fl
     if(viewport.w>0||viewport.z!=0||climate.w<3||film<.02||h<0||h>.9||up<.65||ray.y<=0)return env;
     float3 mirrored=p-float3(0,2*h,0);
     float3 dir=ray*float3(1,-1,1);
-    float4 start=project(mirrored);
+    float4 start=mirrorProject(mirrored);
     if(start.w<.16)return env;
     float2 uv=start.xy/start.w*float2(.5,-.5)+.5;
-    float slope=dot(dir,forwardAxis.xyz);
+    float slope=mirrorSlope(dir);
     float travel=0;
     [unroll]for(int stepIndex=0;stepIndex<2;stepIndex++){
         float depth=mirrorZ.SampleLevel(frameFilter,uv,0);
         travel=(.15/max(depth,1e-6)-start.w)/max(.08,slope);
-        float4 hit=project(mirrored+dir*clamp(travel,0,32));
+        float4 hit=mirrorProject(mirrored+dir*clamp(travel,0,32));
         uv=hit.xy/max(.15,hit.w)*float2(.5,-.5)+.5;
     }
     float2 edge=min(uv,1-uv);
