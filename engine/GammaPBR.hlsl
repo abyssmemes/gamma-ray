@@ -61,10 +61,26 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     if(factors.z<0)discard;
     if(cutout)clip(base.a-.38);
     float occlusion=cutout?1:base.a;
-    float rough=clamp(factors.x*packed.b,.055,1);
+    float dryRough=clamp(factors.x*packed.b,.055,1);
     float metal=saturate(factors.y*packed.a);
-    float3 n=mappedNormal(normalize(p.normal),p.delta,p.uv,packed.rg*2-1);
-    if((cutout||response.x>0)&&dot(n,p.delta)>0)n=-n;
+    float3 geometric=normalize(p.normal);
+    float3 n=mappedNormal(geometric,p.delta,p.uv,packed.rg*2-1);
+    bool thinSurface=cutout||response.x>0;
+    // Horizon submits both sides. Orient opaque back faces as a unit, so a
+    // flipped microfacet cannot light the underside of a rough surface.
+    if(thinSurface){
+        if(dot(n,p.delta)>0)n=-n;
+    }else if(dot(geometric,p.delta)>0){
+        geometric=-geometric;
+        n=-n;
+    }
+    // A normal map describes microrelief, not a surface that holds a puddle.
+    // Water darkens a draining surface without polishing away its roughness.
+    float catchment=smoothstep(.24,.9,geometric.y);
+    float moisture=climate.y*lerp(.28,1,catchment);
+    float film=thinSurface?0:moisture*catchment;
+    if(thinSurface)moisture=climate.y*saturate(n.y*.73+.28)*(cutout?.3:1);
+    float rough=lerp(dryRough,min(dryRough,.24),film);
     int mode=int(viewport.z);
     if(mode==1)return float4(displayRGB(albedo),1);
     if(mode==2)return float4(n*.5+.5,1);
@@ -74,11 +90,8 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     if(mode==6)return float4(displayRGB(glow),1);
     if(mode==7)return float4(factors.w<0?float3(.25,.25,.25):
         lerp(float3(.16,.93,.58),float3(.96,.21,.08),saturate(factors.w/5)),1);
-    float3 geometric=normalize(p.normal);
     float visibleSun=focus.w>0?surfaceSun(p.delta,geometric):1;
     if(mode==8)return float4(visibleSun.xxx,1);
-    float moisture=climate.y*saturate(n.y*.73+.28)*(cutout?.3:1);
-    rough=lerp(rough,min(rough,.24),moisture);
     albedo*=1-.26*moisture*(1-metal);
 
     float dist=length(p.delta);
@@ -86,7 +99,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float shaftLight=localIrradiance(p.delta);
     float access=skyAccess(p.delta);
     if(mode==9)return float4(saturate(shaftLight).xxx,1);
-    if(cutout||response.x>0){
+    if(thinSurface){
         float sunlit=visibleSun;
         float wrap=.26+.74*abs(dot(n,l));
         float rim=pow(saturate(dot(-v,l)),4);
@@ -136,28 +149,38 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float3 diffuse=(1-metal)*(1-f)*albedo/3.14159265;
     float shade=visibleSun;
     float cloud=.62+.38*smoothstep(.13,.65,noise((p.delta.xz+camera.xy)*.00092));
-    float3 direct=(diffuse+distribution*visibility*f)*nl*4.1*sunlight()*shade*cloud;
+    float facing=smoothstep(0,.16,dot(n,v));
+    float3 direct=(diffuse+distribution*visibility*f*facing)*nl*4.1*sunlight()*shade*cloud;
     float3 ambient=solar.w*float3(.46,.56,.69)*(.59+.41*n.y);
+    // The wide horizon opening also illuminates diffuse relief in shade.
+    // Evaluate it with the normal, independent of the camera direction.
+    float3 opening=normalize(float3(sin(band.w),.52,cos(band.w)));
+    float skyWrap=saturate(.28+.72*dot(n,opening));
+    float3 fill=solar.w*band.rgb*water.x*(.34*skyWrap*skyWrap);
     float3 reflected=reflect(-v,n);
     float3 env=lerp(float3(.007,.009,.006),skyRadiance(reflected,0),smoothstep(-.22,.06,reflected.y));
-    float3 indirect=ambient*albedo*(1-metal)+lerp(env,ambient*.45,rough)*
-        fresnelSchlick(f0,nv)*(1-.55*rough);
+    // One sky reflection lobe. Limit grazing Fresnel on rough surfaces and
+    // mask normal-map facets that face away from the eye or below the horizon.
+    float3 grazing=max(f0,1-rough);
+    float3 skyF=f0+(grazing-f0)*pow(1-nv,5);
+    float horizon=saturate(1+dot(reflected,geometric));
+    float specVisibility=facing*horizon*horizon;
+    float3 diffuseSky=(ambient+fill)*albedo*(1-metal);
+    float3 indirect=lerp(env,ambient*.45,rough)*skyF*(1-.55*rough)*specVisibility;
     // A thin wet coat picks up the broad sky opening even on dark timber.
-    float sheen=pow(1-saturate(dot(normalize(p.normal),v)),3);
+    float sheen=pow(1-saturate(dot(geometric,v)),3);
     float2 wetUV=(p.delta.xz+camera.xy)*float2(1,2.2);
     float pool=smoothstep(.54,.78,.38*noise(wetUV*4)+.32*noise(wetUV*32)+.30*noise(wetUV*116));
     float relief=saturate(length(packed.rg-.5)*19);
     float reflection=pow(saturate(dot(reflected,normalize(float3(-.24,.49,.84)))),34);
-    indirect+=moisture*moisture*float3(.93,.87,.98)*(.005+.995*pool)*(.52+.48*visibleSun)*
-        (.013*sheen+2.72*reflection*relief)*saturate(n.y);
+    indirect+=film*film*float3(.93,.87,.98)*(.005+.995*pool)*(.52+.48*visibleSun)*
+        (.013*sheen+2.72*reflection*relief)*saturate(n.y)*specVisibility;
     float sheenLight=pow(saturate(dot(reflected,-beamAxis.xyz)),22);
-    direct+=shaftLight*beamTint.rgb*(albedo*.33+.23*sheenLight*moisture);
-    // Reflected light from the open sky forms a narrow wet rim on rough edges.
-    float rimSky=pow(1-saturate(abs(dot(n,v))),4)*smoothstep(-.22,.38,reflected.y);
-    indirect+=float3(.16,.22,.32)*rimSky*climate.y*solar.w;
+    direct+=shaftLight*beamTint.rgb*(albedo*.33+.23*sheenLight*film*specVisibility);
     // Weathered metal reflects a broad sky lobe in shadow.
     indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
-    float3 color=direct+occlusion*indirect*access+glow;
+    // Broad diffuse light is less sensitive to a narrow hole in the canopy.
+    float3 color=direct+occlusion*(diffuseSky*sqrt(access)+indirect*access)+glow;
     if(forwardAxis.w>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
     return float4(color,1);
