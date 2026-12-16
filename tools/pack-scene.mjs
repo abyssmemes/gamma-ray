@@ -1,5 +1,5 @@
 // GRM1 / GRM2 cells and GRM3 shared meshes with independent distance groups.
-import {instancePlan,emitInstances} from './horizon-instances.mjs';
+import {instancePlan,emitInstances,clusterPages} from './horizon-instances.mjs';
 import {Materials,property} from './materials.mjs';
 import {openSync,closeSync,readFileSync,writeSync,unlinkSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
@@ -144,8 +144,11 @@ export function packScene(file,output,resources){
   requireValue([1,2,3].includes(scene.version)&&Array.isArray(scene.objects)&&scene.objects.length,'Expected v1, v2 or v3 scene with objects');
   const materials=scene.version>=2?new Materials():null;
   if(materials)materials.images=resources?.images;
-  const cells=new Map(),models=new Map();
+  const cells=new Map(),models=new Map(),pages=new Map();
+  const paged=scene.virtualGeometry===true;
+  requireValue(!paged||scene.version===3,'Virtual geometry requires GRM3');
   function load(name){
+    if(pages.has(name))return pages.get(name);
     requireValue(typeof name==='string'&&/\.obj$/i.test(name),'Expected OBJ file');
     const path=resolve(dirname(file),name);
     if(!models.has(path)){
@@ -159,11 +162,31 @@ export function packScene(file,output,resources){
     requireValue(Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)&&Math.abs(p[1])<=10000&&
       [p[0],p[2]].every(x=>x>=-8192&&x<8192),'Invalid world position');
     const key=Math.floor((p[2]+8192)/256)*64+Math.floor((p[0]+8192)/256);
+    if(paged){
+      requireValue(item.lod===undefined&&item.proxy===undefined,'Virtual geometry computes its own static hierarchy');
+      requireValue(!/^#(?:page|parent)-/i.test(item.mesh),'Reserved cluster resource name');
+      const original=load(item.mesh);
+      requireValue(!original.some(v=>v.material.wind||v.material.grass||v.material.canopy||v.material.cutout),
+        'Only opaque static surfaces support virtual geometry');
+      for(const part of clusterPages(original,item.scale)){
+        const serial=cells.size;
+        requireValue(serial<4096,'Too many geometry clusters');
+        const mesh='#page-'+serial+'.obj',proxy=part.parent?'#parent-'+serial+'.obj':false;
+        pages.set(mesh,part.vertices);
+        if(proxy)pages.set(proxy,part.parent);
+        cells.set(0x80000000+key*4096+serial,[{...item,mesh,proxy}]);
+      }
+      continue;
+    }
     if(!cells.has(key))cells.set(key,[]);
     cells.get(key).push(item);
   }
   // Bake just one group at a time. The directory is published last.
   const plan=scene.version===3?instancePlan(file,cells,load):null;
+  if(paged){
+    const roots=plan.groups.reduce((sum,g)=>sum+plan.meshes[g.far===0xffffffff?g.items[0].id:g.far].vertices*32,0);
+    requireValue(roots<=44*1024*1024,'Geometry parents exceed 44 MiB residency');
+  }
   const index=Buffer.alloc(plan?16+(plan.meshes.length+cells.size)*36+plan.placements*24:8+cells.size*36);
   index.write(materials?'GRM2':'GRM1');index.writeUInt32LE(cells.size,4);
   let offset=8,triangles=0,proxies=0,cursor=index.length,complete=false;

@@ -26,7 +26,7 @@ function cross(a,b,c){
 }
 // Cluster coincident positions together across UV and normal seams. Retain
 // all per-corner shading attributes. Never manufacture a bounding-box mesh.
-export function simplify(full,scale){
+export function simplify(full,scale,locked=null){
   const box=empty();
   for(const v of full)include(box,v.p);
   const span=Math.max(...box.max.map((v,i)=>v-box.min[i]));
@@ -37,6 +37,7 @@ export function simplify(full,scale){
     const buckets=new Map(),pos=new Map();
     for(const {p} of full){
       if(pos.has(p))continue;
+      if(locked?.has(p.join(','))){pos.set(p,{mean:p});continue;}
       const key=p.map((x,i)=>Math.round((x-box.min[i])/pitch)).join(',');
       if(!buckets.has(key))buckets.set(key,{sum:[0,0,0],points:new Set()});
       const b=buckets.get(key),label=p.join(',');
@@ -48,19 +49,75 @@ export function simplify(full,scale){
     }
     for(const b of buckets.values())b.mean=b.sum.map(v=>v/b.points.size);
     const reduced=[];
+    let inverted=false;
     for(let i=0;i<full.length;i+=3){
       const face=full.slice(i,i+3),old=face.map(v=>v.p),now=old.map(p=>pos.get(p).mean);
       if(new Set(now).size!==3)continue;
       const a=cross(...old),b=cross(...now);
-      if(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]<=1e-12)continue;
+      if(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]<=1e-12){
+        if(locked){inverted=true;break;}
+        continue;
+      }
       for(let j=0;j<3;j++)reduced.push({...face[j],p:now[j]});
     }
-    if(reduced.length&&reduced.length<best.length)best=reduced;
+    if(!inverted&&reduced.length&&reduced.length<best.length)best=reduced;
     if(best.length<full.length*.42)break;
   }
   return best;
 }
 
+// Split only static triangle sets. Keep all open boundary positions fixed:
+// adjacent pages can then be simplified or evicted independently.
+export function clusterPages(full,scale=1){
+  check(Number.isFinite(scale)&&scale>=.0001&&scale<=1000,'Invalid cluster scale');
+  const pages=[];
+  const centroid=(t,k)=>(t[0].p[k]+t[1].p[k]+t[2].p[k])/3;
+  function split(tris){
+    if(tris.length>512){
+      const box=empty();
+      for(const t of tris)include(box,[0,1,2].map(i=>centroid(t,i)));
+      const span=box.max.map((x,i)=>x-box.min[i]),k=span.indexOf(Math.max(...span));
+      tris.sort((a,b)=>centroid(a,k)-centroid(b,k));
+      const mid=tris.length>>1;
+      split(tris.slice(0,mid));split(tris.slice(mid));
+      return;
+    }
+    const edges=new Map(),locked=new Set();
+    for(const tri of tris){
+      const names=tri.map(v=>v.p.join(','));
+      for(let i=0;i<3;i++){
+        let a=names[i],b=names[(i+1)%3];
+        const sign=a<b?1:-1;
+        if(a>b)[a,b]=[b,a];
+        const key=a+'|'+b;
+        const edge=edges.get(key)??{a,b,count:0,winding:0,material:tri[0].material};
+        if(edge.material!==tri[0].material){locked.add(a);locked.add(b);}
+        edge.winding+=sign;++edge.count;edges.set(key,edge);
+      }
+    }
+    for(const {a,b,count} of edges.values())if(count!==2){locked.add(a);locked.add(b);}
+    const vertices=tris.flat(),coarse=simplify(vertices,scale,locked);
+    // Reject collapses that invert a face or remove an open boundary.
+    const present=new Set(coarse.map(v=>v.p.join(',')));
+    const parentEdges=new Map();
+    for(let i=0;i<coarse.length;i+=3){
+      const names=coarse.slice(i,i+3).map(v=>v.p.join(','));
+      for(let j=0;j<3;j++){
+        const a=names[j],b=names[(j+1)%3],key=[a,b].sort().join('|');
+        const edge=parentEdges.get(key)??{count:0,winding:0};
+        edge.winding+=a<b?1:-1;++edge.count;parentEdges.set(key,edge);
+      }
+    }
+    // Vertex retention alone cannot detect a new crack between vertices.
+    const safe=coarse.length>=3&&[...locked].every(key=>present.has(key))&&
+      [...edges].every(([key,e])=>(e.count===2&&!e.winding)||(e.count===1&&parentEdges.get(key)?.count===1))&&
+      [...parentEdges].every(([key,e])=>(e.count===2&&!e.winding)||(e.count===1&&edges.get(key)?.winding===e.winding));
+    pages.push({vertices,parent:safe&&coarse.length<vertices.length?coarse:null});
+  }
+  check(full.length&&full.length%3===0,'Invalid triangle list');
+  split(Array.from({length:full.length/3},(_,i)=>full.slice(3*i,3*i+3)));
+  return pages;
+}
 export function instancePlan(file,cells,load){
   const meshes=[],groups=[],ids=new Map(),levels=new Set();
   let placements=0;
@@ -142,7 +199,10 @@ export function emitInstances(plan,index,load,bake,append){
     const bounds=empty();
     let blocks;
     if(mesh.group){
-      blocks=mesh.group.items.map(item=>bake(distanceMesh(item,load(item.mesh),load),bounds,item));
+      // Virtual parents and children share the same local coordinate system.
+      // Both receive the exact same placement matrix at draw time.
+      blocks=mesh.group.items.map(item=>bake(distanceMesh(item,load(item.mesh),load),bounds,
+        mesh.group.key>=0x80000000?{position:[0,0,0]}:item));
       proxies+=mesh.vertices/3;
     }else{
       blocks=[bake(load(mesh.name),bounds,{position:[0,0,0]})];

@@ -127,7 +127,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                 else if(farReady&&(!nearReady||w==64))active=1;
                 else if(nearReady&&farReady){
                     --available;groupWeight=w;
-                    mark(group->index.key+65536,w);
+                    mark(group->first+65536,w);
                     if(write)++blendedRegions;
                 }
             }

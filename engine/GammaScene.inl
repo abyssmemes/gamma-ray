@@ -114,7 +114,7 @@ struct StaticScene {
         std::vector<Cell*>().swap(selection);
         auto usage=owner.snapshot();
         if(!usage.empty())owner.release(usage.live);
-        skin={};gpu={};
+        feedback.reset();skin={};gpu={};
         std::vector<Instance>().swap(records);std::vector<Command>().swap(commands);
         std::vector<Region>().swap(regions);std::vector<Region*>().swap(nearby);
         std::vector<unsigned short>().swap(poseSlot);std::vector<unsigned short>().swap(chosenMesh);
@@ -251,7 +251,11 @@ struct StaticScene {
                 check(groupOwner.commit({0,c.reuseBytes}),"index cache allocation");
             }
             // A sibling can arrive without a region switching ownership.
-            if(!regions.empty()){++sceneVersion;resolveGroups();}
+            if(!regions.empty()){
+                ++sceneVersion;
+                if(feedback)resolveGroup(&regions[sets[c.index.key].page]);
+                else resolveGroups();
+            }
         }else ++discarded;
         transfer.vertices.reset();transfer.runs.reset();owner.cancel();
     }
@@ -259,6 +263,7 @@ struct StaticScene {
         if(cells.empty())return;
         plan(camera);
         if(settled)return;
+        if(feedback&&!rootsReady)sync=true;
         do{
             if(batch){
                 if(!sync&&!reader.completed())return;
@@ -266,18 +271,25 @@ struct StaticScene {
             }
             // Shrink distant groups first, leaving headroom for the next replacement.
             Cell* candidate=nullptr;
-            for(auto* c:selection)if(c->wanted>=0&&c->wanted!=c->current){
+            if(feedback){
+                while(pageCursor<selection.size()){
+                    auto* page=selection[pageCursor];
+                    if(page->wanted!=page->current){candidate=page;break;}
+                    ++pageCursor;
+                }
+            }else for(auto* c:selection)if(c->wanted>=0&&c->wanted!=c->current){
                 if(c->current==0){candidate=c;break;}
                 if(!candidate)candidate=c;
             }
             if(!candidate){
                 if(!regions.empty())trimGroups();
+                if(feedback)rootsReady=true;
                 settled=true;return;
             }
             auto& c=*candidate;
             UINT size=c.bytes(c.wanted);
             const UINT n=c.index.count[0];
-            transfer.reuseBytes=!regions.empty()&&n>=768?n*(n<=65535?2u:4u):0;
+            transfer.reuseBytes=!feedback&&!regions.empty()&&n>=768?n*(n<=65535?2u:4u):0;
             const auto reserve=size+sizeof(Run)*transfer.materials;
             if(transfer.reuseBytes&&!owner.ensure({reserve+transfer.reuseBytes,size}))transfer.reuseBytes=0;
             check(owner.ensure({reserve,size}),"scene staging budget");

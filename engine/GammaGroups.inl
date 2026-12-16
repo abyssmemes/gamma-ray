@@ -8,7 +8,8 @@ struct Region {
     UINT first=0;
     int current=-1,wanted=-1;
     float distance=0;
-    bool paired=false;
+    bool paired=false,paged=false;
+    UINT priority=0;
     bool hasFar()const{return index.count[1]!=UINT_MAX;}
 };
 static Vec transform(Vec v,const Placement& t,float scale){
@@ -21,12 +22,15 @@ struct Instance {
     Vec radius;UINT unused;
 };
 struct RangeDraw {UINT first=0,count=0,arg=0;bool fading=false;};
-struct DrawSet {RangeDraw pass[3];UINT mark=0,mirrorCount=0,detail=0;bool keep=false,missingCutout=false;};
+struct DrawSet {RangeDraw pass[3];UINT page=UINT_MAX;UINT mark=0,mirrorCount=0,detail=0;bool keep=false,missingCutout=false;};
 // Indexed and linear indirect commands share a 20-byte stride. For a
 // linear draw, word 3 is StartInstance. For indexed draws it is BaseVertex.
 struct Command {UINT vertices,count,first,base,instance;};
 static_assert(sizeof(Instance)==64&&sizeof(Command)==20,"indirect layout");
 enum {Early=0,Late=1,Light=2};
+std::unique_ptr<GammaGeometry::Feedback> feedback;
+UINT pageMisses=0,pageBytes=0,pageCursor=0;
+bool rootsReady=false;
 std::vector<Placement> placements;
 std::vector<Region> regions;
 std::vector<Region*> nearby;
@@ -91,7 +95,7 @@ static_assert(sizeof(Joint)==48&&sizeof(SkinWeight)==8,"skin layout");
 bool bindSkin(ID3D11Device* dev,UINT id,const SkinWeight* data,UINT size,UINT count){
     if(skin.count||!data||id>=placements.size()||!count||count>jointLimit)return false;
     const UINT mesh=placements[id].mesh;
-    if(sets[mesh].detail||cells[mesh].index.count[0]!=size)return false;
+    if(feedback||sets[mesh].detail||cells[mesh].index.count[0]!=size)return false;
     for(const auto& g:regions)if(id>=g.first&&id-g.first<g.index.count[0]&&(g.current!=0||g.hasFar()))return false;
     for(UINT i=0;i<size;i++){
         UINT sum=0;
@@ -145,7 +149,7 @@ bool movePlacement(UINT id,Vec origin,float yaw){
     --group;
     // Movement is limited to the authored resident group. A merged
     // far proxy or a region change needs a different simulation owner.
-    if(group->current!=0||group->hasFar())return false;
+    if(feedback||group->current!=0||group->hasFar())return false;
     auto box=makeInstance(cells[p.mesh].index,next);
     auto lo=box.center+box.radius*(-1),hi=box.center+box.radius;
     const auto& e=group->index;
@@ -168,7 +172,10 @@ void finishMovement(){
     poseCount=0;plannedVersion=sceneVersion-1;
 }
 template<class Fn> void visit(const Region& group,int level,Fn fn){
-    if(level==1){fn(Placement{group.index.count[1],{},1,0});return;}
+    if(level==1){
+        auto p=group.paged?placements[group.first]:Placement{0,{},1,0};
+        p.mesh=group.index.count[1];fn(p);return;
+    }
     if(level==0)for(UINT i=0;i<group.index.count[0];++i)fn(placements[group.first+i]);
 }
 void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,ID3D11Device* device,ID3D11Texture2D* depth){
@@ -203,12 +210,18 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
     records.resize(2*capacity);commands.resize(2*totalRuns);
     check(groupOwner.commit(data),"GRM3 directory accounting");
     UINT used=0;
-    int previous=-1;
+    UINT previous=0;
+    bool paged=false;
     for(auto& g:regions){
         auto& e=g.index;
-        check(fread(&e,sizeof e,1,file)==1&&e.key<4096&&int(e.key)>previous&&e.count[0]&&
+        check(fread(&e,sizeof e,1,file)==1&&(!used||e.key>previous)&&e.count[0]&&
             e.count[0]<=items-used&&(!g.hasFar()||e.count[1]<meshCount)&&ordered(e),"GRM3 group");
-        previous=int(e.key);g.first=used;
+        if(!used)paged=(e.key&0x80000000u)!=0;
+        previous=e.key;g.first=used;g.paged=paged;
+        if(paged){
+            check((e.key&0xff000000u)==0x80000000u&&e.count[0]==1,"GRM3 cluster");
+            e.key=(e.key>>12)&4095;
+        }else check(e.key<4096,"GRM3 group key");
         check(fread(&placements[used],sizeof(Placement),e.count[0],file)==e.count[0],"GRM3 placements");
         used+=e.count[0];
         const float x=float(e.key%64)*256-8192,z=float(e.key/64)*256-8192;
@@ -216,6 +229,11 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
         e.lo={1e6f,1e6f,1e6f};e.hi=e.lo*(-1);
         auto expand=[&](const Placement& p){
             check(p.mesh<meshCount&&finite(p.origin)&&finite({p.c,p.s,0}),"GRM3 transform");
+            if(paged){
+                auto& set=sets[p.mesh];
+                check(cells[p.mesh].index.count[0]<=3*512&&!set.detail&&set.page==UINT_MAX,"GRM3 page limit");
+                set.page=UINT(&g-regions.data());
+            }
             const auto a=makeInstance(cells[p.mesh].index,p);
             check(a.scale>=.00009f&&a.scale<=1000.01f&&finite(a.center)&&finite(a.radius),"GRM3 scale");
             auto l=a.center+a.radius*(-1),h=a.center+a.radius;
@@ -227,6 +245,22 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
         if(g.hasFar())visit(g,1,expand);
     }
     check(used==items,"GRM3 placement count");
+    if(paged){
+        for(const auto& set:sets)check(set.page!=UINT_MAX,"unreferenced cluster page");
+        using Feedback=GammaGeometry::Feedback;
+        const GammaMemory::Amount memory{Feedback::cpuBytes(groups),Feedback::videoBytes(groups)};
+        check(groupOwner.ensure(memory),"cluster feedback budget");
+        std::vector<Feedback::Bounds> boxes;
+        boxes.reserve(groups);
+        for(auto& g:regions){
+            auto center=(g.index.lo+g.index.hi)*.5f;
+            const auto radius=g.index.hi+center*(-1);
+            boxes.push_back({center.x,center.y,center.z,std::sqrt(radius.dot(radius))});
+        }
+        feedback=std::make_unique<Feedback>();
+        feedback->open(device,boxes);
+        check(groupOwner.commit(memory),"cluster feedback allocation");
+    }
     textures.open(path,offset,length,device);
     transfer.materials=UINT(textures.all.size());
     allocateGroups(device,depth,capacity,2*totalRuns);
@@ -248,13 +282,43 @@ bool pin(Region& g,int level,UINT& available){
     });
     return true;
 }
-void resolveGroups(){
-    for(auto* g:nearby){
-        if(g->wanted<0||g->current==g->wanted)continue;
-        bool ready=true;
-        visit(*g,g->wanted,[&](const Placement& p){if(cells[p.mesh].current<0)ready=false;});
-        if(ready){if(g->current>=0)++lodRevision;g->current=g->wanted;++sceneVersion;}
+void resolveGroup(Region* g){
+    if(g->wanted<0||g->current==g->wanted)return;
+    bool ready=true;
+    visit(*g,g->wanted,[&](const Placement& p){if(cells[p.mesh].current<0)ready=false;});
+    if(ready){if(g->current>=0)++lodRevision;g->current=g->wanted;++sceneVersion;}
+    else if(feedback&&g->current<0&&g->hasFar()&&cells[g->index.count[1]].current>=0){
+        g->current=1;++sceneVersion;
     }
+}
+void resolveGroups(){for(auto* g:nearby)resolveGroup(g);}
+// In a paged GRM3 the root tier is guaranteed for the lifetime of the
+// package. Demand affects refinement only, never the base coverage.
+void planPages(int x,int z,UINT budget){
+    UINT remaining=budget;
+    pageMisses=0;pageCursor=0;
+    for(auto& g:regions){
+        g.paired=false;
+        const int root=g.hasFar()?1:0;
+        check(pin(g,root,remaining),"GRM3 root pages exceed cache");
+        g.wanted=root;
+        g.distance=distanceTo(g.index,{float(x),g.index.lo.y,float(z)});
+        if(g.distance>2048){g.current=rootsReady?root:-1;continue;}
+        g.priority=feedback->demand[&g-regions.data()];
+        nearby.push_back(&g);
+    }
+    std::sort(nearby.begin(),nearby.end(),[](const Region* a,const Region* b){
+        if(a->priority!=b->priority)return a->priority>b->priority;
+        if(a->distance!=b->distance)return a->distance<b->distance;
+        return a->first<b->first;
+    });
+    for(auto* g:nearby)if(g->priority&&g->hasFar()){
+        if(pin(*g,0,remaining))g->wanted=0;
+        else ++pageMisses;
+    }
+    pageBytes=budget-remaining;
+    resolveGroups();
+    for(auto& c:cells)if(c.wanted<0)release(c);
 }
 void planGroups(int x,int z){
     ++sceneVersion;
@@ -262,6 +326,7 @@ void planGroups(int x,int z){
     for(auto& set:sets){set.keep=false;set.mark=0;}
     stamp=0;
     for(auto& c:cells)c.wanted=-1;
+    if(feedback){planPages(x,z,limit);return;}
     for(auto& g:regions){
         g.paired=false;
         g.distance=distanceTo(g.index,{float(x),g.index.lo.y,float(z)});
@@ -305,6 +370,7 @@ void planGroups(int x,int z){
 }
 void trimGroups(){
     resolveGroups();
+    if(feedback)return;
     for(auto& set:sets)set.keep=false;
     for(auto* g:nearby){
         auto retain=[&](const Placement& p){

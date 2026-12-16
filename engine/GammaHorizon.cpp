@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include "GammaVideo.h"
 #include "GammaDetail.h"
+#include "GammaPageFeedback.h"
 #include "GammaBackend12.h"
 #include "GammaDevelop12.h"
 #include "GammaWaterTrail.h"
@@ -458,6 +459,7 @@ struct Renderer {
         context->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
     }
     void update(const Camera& cam,bool sync,bool start=false){
+        if(scene.feedback&&scene.feedback->poll(context.Get()))scene.centerX=INT_MAX;
         const auto revision=scene.uploads+scene.drops+scene.sceneVersion;
         scene.update(device.Get(),cam,sync&&!start);
         if(revision!=scene.uploads+scene.drops+scene.sceneVersion)forest->prepared=0;
@@ -538,6 +540,12 @@ struct Renderer {
         view.viewport[2]=cam.materialMode==Camera::clayMode?-1.f:float(cam.materialMode);
         view.culling=cull?1.f:0.f;view.foliage=forestReady?1.f:0.f;
         prepare(cam,view,cull);
+        if(scene.feedback){
+            scene.feedback->issue(context.Get(),{{view.camX,view.alt,view.camZ},view.viewport[1],
+                {view.right.x,view.right.y,view.right.z},view.tx,{view.up.x,view.up.y,view.up.z},view.ty,
+                {view.forward.x,view.forward.y,view.forward.z},0});
+            context->CSSetConstantBuffers(0,1,constants.GetAddressOf());
+        }
         scene.streamTextures(device.Get(),context.Get(),view,!swap,lists);
         context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
         weather.begin(context.Get(),view,constants.Get(),!cam.fly,stream,scene,heights.Get(),indices,
