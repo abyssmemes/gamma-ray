@@ -157,6 +157,7 @@ struct Session {
 };
 static Session& session() { static Session s; return s; }
 static void onFrame(bool smoke) {
+    if(smoke)GammaNavSession::world().onMenu();
     if((!enabled() && !GammaSeam::enabled() && !GammaTerrain::enabled() && !GammaAtlasWalk::enabled()) || !g_pGameLevel || !g_pGameLevel->bReady || Device.dwPrecacheFrame || Device.Paused()) return;
     if(!pApp || pApp->Level_Current>=pApp->Levels.size()) return;
     const char* world=pApp->Levels[pApp->Level_Current].folder;

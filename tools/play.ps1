@@ -12,6 +12,7 @@ param(
     [switch]$Atlas,
     [switch]$Yanov,
     [switch]$NavCheck,
+    [ValidateRange(1,30)][int]$NavCycles,
     [ValidateSet('0','1','2','3','4','5','6','7','8','auto')][string]$NavWorkers='0',
     [switch]$CourierCheck,
     [switch]$WorldSave,
@@ -38,6 +39,12 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
+if($NavCycles){
+    if($ResumeJourney -or $ThreadProbe -or $PrepareOnly){throw 'Run -NavCycles separately from other checks'}
+    $NavCheck=$true
+    if(!$PSBoundParameters.ContainsKey('NavWorkers')){$NavWorkers='4'}
+    if($NavWorkers -in '0','auto'){throw '-NavCycles needs an explicit nonzero worker count'}
+}
 if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
 if($ThreadProbe){
     if($Capture){throw 'Run -ThreadProbe without screenshots'}
@@ -183,7 +190,8 @@ if($Yanov){$arguments+=' -gamma_yanov'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($PSBoundParameters.ContainsKey('LuaGcStep')){$arguments+=" -gamma_gcstep $LuaGcStep"}
 if($NavCheck){$arguments+=' -gamma_nav'}
-if($PSBoundParameters.ContainsKey('NavWorkers')){$arguments+=" -gamma_workers $($NavWorkers.ToLowerInvariant())"}
+if($PSBoundParameters.ContainsKey('NavWorkers') -or $NavCycles){$arguments+=" -gamma_workers $($NavWorkers.ToLowerInvariant())"}
+if($NavCycles){$arguments+=" -gamma_cycles $NavCycles"}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
 if($GateSave){$arguments+=' -gamma_gate_save'}
@@ -253,7 +261,7 @@ Write-Host "Frame trace $work\gamma-frames.csv"
 if($Smoke){
     while(!$process.WaitForExit(1500)){
         $process.Refresh()
-        if($process.MainWindowTitle -match 'Fatal error|BugTrap' -or ([datetime]::UtcNow-$started).TotalSeconds -gt 300){
+        if($process.MainWindowTitle -match 'Fatal error|BugTrap' -or ([datetime]::UtcNow-$started).TotalSeconds -gt [Math]::Max(300,30*$NavCycles)){
             $reason=if($process.MainWindowTitle -match 'Fatal error|BugTrap'){'engine error'}else{'timeout'}
             if(!$process.HasExited){$process.Kill()}
             throw "Zaton smoke test failed ($reason). Check $work\mfs_userdata\logs"
@@ -363,10 +371,18 @@ if($Smoke){
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if(!$log){throw 'Missing fresh navigation log'}
         $search=Select-String -Path $log.FullName -Pattern 'Gamma nav: workers ([0-8]) terminals (\d+) (\d+) search_us (\d+) verified 1$'
-        if(@($search).Count -ne 1 -or ($NavWorkers -ne 'auto' -and $search.Matches[0].Groups[1].Value -ne $NavWorkers)){
+        $expectedSearches=[Math]::Max(1,$NavCycles)
+        if(@($search).Count -ne $expectedSearches){
             throw 'Navigation search missing, duplicated or run in the wrong mode'
         }
-        Write-Host $search.Line
+        foreach($entry in $search){
+            if($NavWorkers -ne 'auto' -and $entry.Matches[0].Groups[1].Value -ne $NavWorkers){throw 'Wrong navigation worker count'}
+            Write-Host $entry.Line
+        }
+        if($NavCycles){
+            node "$PSScriptRoot/verify-pool.mjs" $log.FullName $NavCycles "$work/gamma-pool.json"
+            if($LASTEXITCODE){throw 'World worker lifetime verification failed'}
+        }
         if($ResumeJourney){
             $status=Select-String -Path $log.FullName -Pattern 'Gamma nav: resumed revision (\d+) initial (\d+) end (\d+) repeated 0$'
             if(!$status -or !(Select-String -Path $log.FullName -SimpleMatch 'Gamma pass: navigation ready')){

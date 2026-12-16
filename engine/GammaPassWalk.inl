@@ -53,6 +53,7 @@ struct Walk {
         hits=GammaContact::publish(collision,frame);
     }
     void reset(){
+        GammaNavSession::world().close();
         if(collision)GammaContact::clear(collision);
         presence.hide();
         if(trace)fclose(trace);
@@ -139,7 +140,18 @@ struct Walk {
         }
         if(level!=g_pGameLevel||actor!=player){stop("world changed");return;}
         ++ticks;
-        if(navCheck){if(ticks>=150)stop("navigation ready");return;}
+        if(navCheck){
+            if(GammaNavSession::World::cycles()){
+                auto& pool=GammaNavSession::world();
+                if(ticks==140&&!pool.arm()){stop("pool probe failed");return;}
+                if(ticks>=150&&!pool.entered()){
+                    if(ticks>=300)stop("pool probe timed out");
+                    return;
+                }
+            }
+            if(ticks>=150)stop("navigation ready");
+            return;
+        }
         Fvector p=player->Position();
         if(gate.enabled&&gate.update(*this,base,p))return;
         if(check.enabled){

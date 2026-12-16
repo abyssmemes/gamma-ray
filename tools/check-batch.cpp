@@ -17,7 +17,10 @@ static void combine(void* data,Stop){
 }
 
 int main(){
+    GammaTasks::Pool pool;
+    assert(!pool.open(Batch::limit+1));
     for(unsigned workers:{0u,1u,2u,4u,8u}){
+        assert(pool.open(workers)&&pool.size()==workers&&!pool.open(workers));
         for(unsigned round=0;round<30;++round){
             Batch b;
             Item items[32]{};
@@ -29,21 +32,24 @@ int main(){
             }
             assert(b.add(combine,items,deps,10)==(Batch::Mask(1)<<31));
             assert(!b.add(combine,items));
-            assert(b.run(workers)&&items[31].output==496);
-            assert(!b.run(workers)&&!b.add(fill,items));
+            assert(pool.run(b)&&items[31].output==496);
+            assert(!pool.run(b)&&!b.add(fill,items));
         }
+        pool.close();
+        assert(!pool.size());
     }
     Batch ordered;
     unsigned order=0;
     assert(ordered.add([](void* n,Stop){assert(++*static_cast<unsigned*>(n)==2);},&order));
     assert(ordered.add([](void* n,Stop){assert(++*static_cast<unsigned*>(n)==1);},&order,0,3));
-    assert(ordered.run(0)&&order==2);
+    assert(pool.open(0)&&pool.run(ordered)&&order==2);
+    pool.close();
 
     std::atomic<unsigned> calls{0};
     Batch stopped;
     assert(stopped.add(count,&calls));
     stopped.cancel();
-    assert(!stopped.run(4)&&calls==0);
+    assert(pool.open(4)&&!pool.run(stopped)&&calls==0);
 
     Batch interrupted;
     auto token=interrupted.add([](void* seen,Stop stop){
@@ -55,13 +61,31 @@ int main(){
         while(!calls.load())std::this_thread::yield();
         interrupted.cancel();
     });
-    assert(!interrupted.run(4));
+    assert(!pool.run(interrupted));
     closer.join();
     assert(calls==1);
 
     Batch failed;
     auto error=failed.add([](void*,Stop){throw 42;},nullptr);
     assert(failed.add(count,&calls,error));
-    assert(!failed.run(2)&&calls==1);
-    std::puts("150 batches, dependency order, capacity, cancellation and worker failures passed");
+    assert(!pool.run(failed)&&calls==1);
+    pool.close();
+
+    for(unsigned i=0;i<30;++i){
+        Batch work,another;
+        std::atomic<unsigned> marker{0};
+        const auto started=work.add([](void* state,Stop stop){
+            auto& flag=*static_cast<std::atomic<unsigned>*>(state);
+            flag.store(1);
+            while(!stop.load())std::this_thread::yield();
+            flag.store(2);
+        },&marker);
+        assert(work.add(count,&marker,started));
+        assert(pool.open(1+i%8)&&pool.submit(work)&&!pool.submit(another));
+        while(!marker.load())std::this_thread::yield();
+        pool.close();
+        assert(marker==2&&!pool.size()&&!pool.wait()&&!pool.submit(another));
+        pool.close();
+    }
+    std::puts("150 batches, 30 interrupted worlds, dependency order, capacity, cancellation and worker failures passed");
 }

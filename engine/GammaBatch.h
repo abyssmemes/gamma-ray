@@ -5,10 +5,11 @@
 #include <mutex>
 #include <thread>
 
-// A single fork/join batch. The submitting thread owns the jobs and their
-// inputs until run() returns. Only cancel() is safe during run().
+// One owner controls a pool. A submitted batch and all its inputs must live
+// until wait() or close() returns. Only cancel() may be called concurrently.
 namespace GammaTasks {
 class Batch {
+    friend class Pool;
 public:
     using Mask=std::uint32_t;
     using Action=void (*)(void*,const std::atomic<bool>&);
@@ -28,19 +29,6 @@ public:
         std::lock_guard<std::mutex> lock(guard);
         cancelled.store(true);
         changed.notify_all();
-    }
-    bool run(unsigned workers){
-        if(started||workers>limit)return false;
-        started=true;
-        if(!workers)consume();
-        else{
-            std::thread pool[limit];
-            try{
-                for(unsigned i=0;i<workers&&i<size;++i)pool[i]=std::thread([this]{consume();});
-            }catch(...){cancel();}
-            for(auto& t:pool)if(t.joinable())t.join();
-        }
-        return !cancelled.load()&&done==submitted;
     }
 private:
     struct Job {Action action;void* data;Mask needs;unsigned priority;};
@@ -70,6 +58,79 @@ private:
             done|=bit;
             changed.notify_all();
         }
+    }
+};
+
+class Pool {
+    std::thread threads[Batch::limit];
+    std::mutex guard;
+    std::condition_variable ready,finished;
+    Batch* current=nullptr;
+    unsigned workers=0,remaining=0;
+    std::uint64_t generation=0;
+    bool openWorld=false,stopping=false;
+
+    void worker(){
+        std::uint64_t seen=0;
+        std::unique_lock<std::mutex> lock(guard);
+        for(;;){
+            ready.wait(lock,[&]{return stopping||seen!=generation;});
+            if(stopping)return;
+            seen=generation;
+            auto& batch=*current;
+            lock.unlock();
+            batch.consume();
+            lock.lock();
+            if(!--remaining)finished.notify_one();
+        }
+    }
+public:
+    ~Pool(){close();}
+    bool open(unsigned count){
+        if(openWorld||count>Batch::limit)return false;
+        openWorld=true;
+        stopping=false;
+        generation=0;
+        try{
+            for(;workers<count;++workers)threads[workers]=std::thread([this]{worker();});
+        }catch(...){close();return false;}
+        return true;
+    }
+    unsigned size()const{return workers;}
+    bool submit(Batch& batch){
+        std::unique_lock<std::mutex> lock(guard);
+        if(!openWorld||current||batch.started)return false;
+        batch.started=true;
+        current=&batch;
+        remaining=workers;
+        ++generation;
+        lock.unlock();
+        if(workers)ready.notify_all();
+        else batch.consume();
+        return true;
+    }
+    bool wait(){
+        std::unique_lock<std::mutex> lock(guard);
+        if(!current)return false;
+        finished.wait(lock,[&]{return !remaining;});
+        auto& batch=*current;
+        current=nullptr;
+        return !batch.cancelled.load()&&batch.done==batch.submitted;
+    }
+    bool run(Batch& batch){return submit(batch)&&wait();}
+    void close(){
+        if(!openWorld)return;
+        if(current){
+            current->cancel();
+            wait();
+        }
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            stopping=true;
+        }
+        ready.notify_all();
+        while(workers)threads[--workers].join();
+        openWorld=false;
     }
 };
 }

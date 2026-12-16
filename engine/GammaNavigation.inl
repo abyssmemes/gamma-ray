@@ -1,5 +1,6 @@
 #include "xrLevel.h"
 #include "GammaBatch.h"
+#include "GammaNavSession.inl"
 namespace GammaNavigation {
 // Native indices are local to level.ai. The connecting chain is sampled in
 // world space, independently of either level's grid origin or cell size.
@@ -138,32 +139,56 @@ struct Route {
 // Search outwards from the destination within the untouched part of its map.
 // A gate must be reachable both ways. No adjacency is inferred from close
 // coordinates alone, even if there are multiple floors in the same cell.
-static bool approach(const Graph& g,unsigned root,const std::vector<Fvector>& road,CDB::MODEL* base,
-                     std::vector<Node>& local,int& attach){
+struct Approach {
+    const Graph& graph;
+    unsigned root;
+    const std::vector<Fvector>& road;
+    std::vector<unsigned> prev,queue;
+    struct Candidate {unsigned id;int sample;float gap;};
+    std::vector<Candidate> candidates;
+
+    static void visit(void* data,const std::atomic<bool>& cancelled){
+        static_cast<Approach*>(data)->search(cancelled);
+    }
+    void search(const std::atomic<bool>& cancelled){
+        const auto& g=graph;
+        const bool south=g.region==Jupiter;
+        if(root==g.h.count)return;
+        prev.assign(g.h.count,g.h.count);
+        prev[root]=root;
+        queue.push_back(root);
+        for(size_t k=0;k<queue.size();++k){
+            if(!(k&255)&&cancelled.load())return;
+            unsigned id=queue[k];
+            const auto p=g.position(id);
+            int j=int(floorf((-p.z-348)*2+.5f));
+            if(j<0||j>=int(road.size()))continue;
+            if(_abs(p.x-road[j].x)>18)continue;
+            if(south?p.z>-890:p.z<-442)continue;
+            const float d=p.distance_to_sqr(road[j]);
+            if(d<1.44f)candidates.push_back({id,j,d});
+            for(u8 dir=0;dir<4;dir++){
+                unsigned next=g.nodes[id].link(dir);
+                if(next>=g.h.count||prev[next]!=g.h.count||!g.linked(next,id))continue;
+                prev[next]=id;queue.push_back(next);
+            }
+        }
+    }
+    bool commit(CDB::MODEL* base,std::vector<Node>& local,int& attach)const;
+};
+// Collision queries require the main thread. Replay candidates in BFS order.
+bool Approach::commit(CDB::MODEL* base,std::vector<Node>& local,int& attach)const{
+    const auto& g=graph;
     bool south=g.region==Jupiter;
-    auto goal=south?road.back():road.front();
-    if(root==g.h.count){Msg("! Gamma nav: no terminal near %.2f",goal.z);return false;}
-    std::vector<unsigned> prev(g.h.count,g.h.count),queue{root};
-    prev[root]=root;
+    if(root==g.h.count){Msg("! Gamma nav: no terminal near %.2f",(south?road.back():road.front()).z);return false;}
     int best=-1;
     unsigned gate=root;
     float gap=FLT_MAX;
-    for(size_t k=0;k<queue.size();k++){
-        unsigned id=queue[k];
-        auto p=g.position(id);
-        int j=int(floorf((-p.z-348)*2+.5f));
-        if(j<0||j>=int(road.size()))continue;
-        if(_abs(p.x-road[j].x)>18)continue;
-        if(south?p.z>-890:p.z<-442)continue;
+    for(const auto& c:candidates){
+        int j=c.sample;
         int score=south?int(road.size()-1)-j:j;
-        float d=p.distance_to_sqr(road[j]);
-        if(d<1.44f&&(score>best||(score==best&&d<gap))&&clear(base,p,road[j])){
-            attach=j;gate=id;best=score;gap=d;
-        }
-        for(u8 dir=0;dir<4;dir++){
-            unsigned next=g.nodes[id].link(dir);
-            if(next>=g.h.count||prev[next]!=g.h.count||!g.linked(next,id))continue;
-            prev[next]=id;queue.push_back(next);
+        if((score>best||(score==best&&c.gap<gap))&&clear(base,g.position(c.id),road[j])){
+            attach=j;gate=c.id;best=score;gap=c.gap;
         }
     }
     Msg("* Gamma nav: region %u visited %u terminal %u gate %u sample %d",unsigned(g.region),unsigned(queue.size()),root,gate,attach);
@@ -195,7 +220,8 @@ static bool build(CDB::MODEL* base,const GammaPass::Road& guide,Route& result){
     LARGE_INTEGER hz,start,end;
     QueryPerformanceFrequency(&hz);
     QueryPerformanceCounter(&start);
-    if(!northEnd.submit(jobs,north,road.front())||!southEnd.submit(jobs,south,road.back())||!jobs.run(workers))return false;
+    auto& pool=GammaNavSession::world().pool;
+    if(!pool.open(workers)||!northEnd.submit(jobs,north,road.front())||!southEnd.submit(jobs,south,road.back())||!pool.run(jobs))return false;
     QueryPerformanceCounter(&end);
     const bool verify=strstr(Core.Params,"-gamma_nav")&&strstr(Core.Params,"-gamma_smoke");
     if(verify&&(northEnd.id!=north.nearest(road.front(),12.f)||southEnd.id!=south.nearest(road.back(),12.f))){
@@ -204,7 +230,14 @@ static bool build(CDB::MODEL* base,const GammaPass::Road& guide,Route& result){
     }
     Msg("* Gamma nav: workers %u terminals %u %u search_us %lld verified %u",workers,northEnd.id,southEnd.id,
         (end.QuadPart-start.QuadPart)*1000000LL/hz.QuadPart,unsigned(verify));
-    if(!approach(north,northEnd.id,road,base,path.nodes,a)||!approach(south,southEnd.id,road,base,exit,b)||a>=b)return false;
+    Approach arrival{north,northEnd.id,road},departure{south,southEnd.id,road};
+    GammaTasks::Batch walks;
+    QueryPerformanceCounter(&start);
+    if(!walks.add(Approach::visit,&arrival)||!walks.add(Approach::visit,&departure)||!pool.run(walks))return false;
+    QueryPerformanceCounter(&end);
+    Msg("* Gamma nav: approach_us %lld candidates %u %u",(end.QuadPart-start.QuadPart)*1000000LL/hz.QuadPart,
+        unsigned(arrival.candidates.size()),unsigned(departure.candidates.size()));
+    if(!arrival.commit(base,path.nodes,a)||!departure.commit(base,exit,b)||a>=b)return false;
     path.gates[0]=unsigned(path.nodes.size());
     for(int i=a;i<=b;i++)path.nodes.push_back({Pass,unsigned(i),road[i]});
     path.gates[1]=unsigned(path.nodes.size());

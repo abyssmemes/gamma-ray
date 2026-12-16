@@ -1,6 +1,7 @@
 #include "../../xrCDB/GammaAtlas.h"
 #include "../xrRender/ftreevisual.h"
 #include "../xrRender/FLOD.h"
+extern "C" __declspec(dllimport) void GammaIdentifyGpu(ID3D11Device*);
 
 namespace GammaAtlasR4 {
 // Level-local indices are used throughout AXR's native visual loader. Give
@@ -121,6 +122,7 @@ template<class Loader> void mount(CRender& r,Loader load){
     const auto* w=GammaAtlas::current(g_pGameLevel->ObjectSpace.GetStaticModel());
     if(!w)return;
     R_ASSERT(!resident&&r.Sectors.size()==w->sectorBase);
+    if(strstr(Core.Params,"-gamma_cycles "))GammaIdentifyGpu(HW.pDevice);
     IReader* file=FS.r_open("$game_levels$","jupiter\\level");
     auto* geom=FS.rs_open("$game_levels$","jupiter\\level.geom");
     auto* fast=FS.rs_open("$game_levels$","jupiter\\level.geomx");
