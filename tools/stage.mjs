@@ -310,7 +310,12 @@ patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../../xrEngine/IGame_Level.h"\n#include "GammaDraw.inl"'],
   [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
 ]);
+put('../Layers/xrRenderDX10/GammaShaderVm.inl',readFileSync('engine/GammaShaderVm.inl'));
+patch('../Layers/xrRenderDX10/dx10ResourceManager_Scripting.cpp',[
+  [/void\s+CResourceManager::LS_Unload\s*\(\)/,s=>'#include "GammaShaderVm.inl"\n'+s]
+]);
 patch(r4+'r4_loader.cpp',[
+  [/Shaders\.clear_and_free\s*\(\);/,s=>s+'\n    extern void GammaCollectShaderTemps(); GammaCollectShaderTemps();'],
   [/void CRender::level_Unload\(\)/,s=>'#include "GammaR4Release.inl"\n'+s],
   [/Puddles->Load\(\);/,()=> 'if(Puddles){Puddles->Unload();xr_delete(Puddles);}\n    GammaR4Release::release(*this);'],
   [/Details->Unload\s*\(\);/,s=>'GammaAtlasR4::unloadDetails(*this);\n    '+s],

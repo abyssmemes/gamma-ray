@@ -8,7 +8,8 @@ const tsv='module\toffset\tsymbol\tfile\tline\nxrCore.dll\t22\tOther\tA.cpp\t1\n
 test('Only flag targeted sites from an earlier session',()=>{
   checkReleases(releaseReport(csv,tsv,3));
   for(const name of ['CFileReader::CFileReader','COMotion::Load','CEnvelope::Load_2',
-    'CUIInventoryItem::InitFromXml','CObjectAnimator::LoadMotions','xr_fixed_map<dx10State *,R_dsgraph::mapNormalTextures>']){
+    'CUIInventoryItem::InitFromXml','CObjectAnimator::LoadMotions','xr_fixed_map<dx10State *,R_dsgraph::mapNormalTextures>',
+    'luabind::detail::returns<adopt_dx10sampler>::call','proxy_functor_void_caller<adopt_compiler const *>']){
     const report=releaseReport(csv,tsv.replace('Other',name),3);
     assert.throws(()=>checkReleases(report),/Older Yanov/);
   }

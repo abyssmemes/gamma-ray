@@ -2,10 +2,11 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
-export function verifyPool(log,count,requireHeap=false,requireTrim=false,requireDraws=false){
+export function verifyPool(log,count,requireHeap=false,requireTrim=false,requireDraws=false,requireCompiler=false){
   assert(Number.isInteger(count)&&count>0&&count<=30,'Invalid world count');
   assert(!/! Gamma (?:nav|pool):/.test(log),'Navigation error');
-  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|R4: pass storage|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|R4: (?:pass storage|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const compiler=requireCompiler||events.some(e=>/Gamma R4: compiler/.test(e));
   const draws=requireDraws||events.some(e=>/Gamma R4: pass storage/.test(e));
   const detailed=requireHeap||events.some(e=>/Gamma (?:heap|pages):/.test(e));
   const trimming=requireTrim||events.some(e=>/Gamma pool: trim /.test(e));
@@ -53,6 +54,12 @@ export function verifyPool(log,count,requireHeap=false,requireTrim=false,require
       [drawBytes]=expect(/Gamma R4: pass storage before (\d+) after 0$/);
       assert(drawBytes>0,'No draw storage measured');
     }
+    let shaderVm;
+    if(compiler){
+      const [beforeKiB,firstKiB,afterKiB,us]=expect(/Gamma R4: compiler before (\d+) first (\d+) after (\d+) stack 0 us (\d+)$/);
+      assert(beforeKiB&&firstKiB&&afterKiB,'Missing Lua compiler measurements');
+      shaderVm={beforeKiB,firstKiB,afterKiB,us};
+    }
     let trim;
     if(trimming){
       const before=memory('before',n);
@@ -70,7 +77,7 @@ export function verifyPool(log,count,requireHeap=false,requireTrim=false,require
     const signature={workers,zaton,jupiter,north,south,revision,ticks};
     reference??=signature;
     assert.deepEqual(signature,reference,'World result diverged');
-    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes});
+    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,shaderVm});
   }
   assert.equal(events.length,0,'Unexpected lifecycle event');
   const report={count,...reference,sessions};
@@ -90,7 +97,7 @@ export function verifyPool(log,count,requireHeap=false,requireTrim=false,require
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const mode=process.argv[5];
-  const report=verifyPool(readFileSync(process.argv[2],'latin1'),Number(process.argv[3]),mode==='--heap'||mode==='--trim',mode==='--trim',process.argv.includes('--draws'));
+  const report=verifyPool(readFileSync(process.argv[2],'latin1'),Number(process.argv[3]),mode==='--heap'||mode==='--trim',mode==='--trim',process.argv.includes('--draws'),process.argv.includes('--compiler'));
   writeFileSync(process.argv[4],JSON.stringify(report,null,2)+'\n');
   const {sessions,...summary}=report;
   console.log(JSON.stringify({...summary,first:sessions[0],last:sessions.at(-1)}));

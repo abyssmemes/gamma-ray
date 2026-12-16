@@ -14,6 +14,12 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+test('Shader compiler collection stays balanced at each unload',()=>{
+  const text=log.replaceAll('workers 0\r\n','workers 0\r\n* Gamma R4: compiler before 500 first 400 after 300 stack 0 us 170\r\n');
+  assert.equal(verifyPool(text,2).sessions[1].shaderVm.afterKiB,300);
+  for(const invalid of [log,text.replace('stack 0','stack 1'),text.replace('first 400','first 0')])
+    assert.throws(()=>verifyPool(invalid,2,false,false,false,true));
+});
 test('R4 releases populated draw tables once per world after the worker barrier',()=>{
   const rows=log.replaceAll('workers 0\r\n','workers 0\r\n* Gamma R4: pass storage before 1024 after 0\r\n');
   assert.equal(verifyPool(rows,2,false,false,true).sessions[1].drawBytes,1024);
