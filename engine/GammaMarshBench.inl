@@ -1,3 +1,64 @@
+// Rain at midnight, viewed through the canopy. Count isolated dark lines
+// against fog, separating nearby silhouettes from the more distant layers.
+static void inspectNightCanopy(Renderer& r){
+    auto& w=r.weather;
+    FILE* log=nullptr;
+    check(!fopen_s(&log,"canopy.csv","wb"),"canopy report");
+    fprintf(log,"view,pass,isolated,nearby,mid,farther,sky,mean,pinholes,combineMs\n");
+    for(int shot=0;shot<3;shot++){
+        Camera eye;eye.y=1.78f;eye.yaw=shot==0?-.69f:shot==1?2.92f:1.45f;
+        eye.pitch=shot==0?.47f:shot==1?.38f:.62f;
+        if(shot==0)eye.x=-73.06;
+        if(shot==2)eye.lens=.39f;
+        tour=MarshTour{};tour.enabled=true;tour.hour=0;tour.choice=3;tour.mix[0]=0;tour.mix[3]=1;
+        w.effectLevel=shot==1?2:0;
+        r.update(eye,true);
+        for(int mode=0;mode<3;++mode){
+            w.reset=true;w.isolateAir=mode==2;walkAutoFocus=mode==0;
+            w.historyValid=w.mirrorValid=false;w.wetStamp=-1;
+            double combine=0;
+            UINT samples=0;
+            for(int k=0;k<24;++k){
+                r.render(eye,16+k/90.f);
+                if(mode||k<18)continue;
+                auto read=[&](ID3D11Query* query,void* out,UINT bytes){
+                    HRESULT hr;
+                    do{hr=r.context->GetData(query,out,bytes,0);if(hr==S_FALSE)Sleep(1);}while(hr==S_FALSE);
+                    dx(hr);
+                };
+                D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+                read(w.disjoint.Get(),&clock,sizeof clock);
+                if(clock.Disjoint||!clock.Frequency)continue;
+                UINT64 a,b;
+                read(w.volumeEnd.Get(),&a,sizeof a);
+                read(w.temporalStart.Get(),&b,sizeof b);
+                combine+=1000.*(b-a)/clock.Frequency;++samples;
+            }
+            auto image=r.pixels(true),depth=r.pixels();
+            if(!mode)r.snapshot(("canopy-"+std::to_string(shot)+".bmp").c_str(),false);
+            auto green=[&](UINT id){return int((image[id]>>8)&255);};
+            UINT bins[4]{},count=0,pinholes=0;
+            double total=0;
+            for(UINT y=4;y<r.height-4;y++)for(UINT x=4;x<r.width-4;x++){
+                UINT p=y*r.width+x;
+                int g=green(p);total+=g;
+                int line=std::max(std::min(green(p-3),green(p+3)),std::min(green(p-3*r.width),green(p+3*r.width)));
+                if(g+16>=line||g>27)continue;
+                int clear=0;
+                for(int dy=-2;dy<=2;dy++)for(int dx=-2;dx<=2;dx++)
+                    clear+=green(p+dy*r.width+dx)>g+12;
+                pinholes+=clear>=20;
+                float z;memcpy(&z,&depth[p],4);
+                ++bins[z<=0?3:z>.15f/4?0:z>.15f/16?1:2];++count;
+            }
+            fprintf(log,"%d,%d,%u,%u,%u,%u,%u,%.4f,%u,%.4f\n",shot,mode,count,bins[0],bins[1],bins[2],bins[3],total/image.size(),pinholes,
+                samples?combine/samples:-1.);
+            fflush(log);
+        }
+    }
+    fclose(log);
+}
+
 // Read back the lens only on this diagnostic route. Compare matching
 // clock samples without airborne particles crossing the measurement area.
 static void inspectAutofocus(Renderer& r){
@@ -535,6 +596,7 @@ static void inspectMarshStability(Renderer& r){
 // Fixed-time DX11 comparison. Submit the whole sequence before reading
 // timestamps. No Present, frame cap, encoding or per-frame readback.
 static void inspectMarshPerformance(Renderer& r){
+    if(GetEnvironmentVariableW(L"GAMMA_CANOPY_CHECK",nullptr,0)){inspectNightCanopy(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_AUTOFOCUS",nullptr,0)){inspectAutofocus(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_MOTION_CHECK",nullptr,0)){inspectMarshMotion(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_DUSK",nullptr,0)){inspectSunset(r);return;}

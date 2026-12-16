@@ -216,11 +216,11 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     }
     // A particle has its own depth. Spread its footprint with the lens
     // and conserve the integrated opacity of small points of light.
-    if(optics.y!=0&&(kind==3||kind==4||kind==6)){
+    if(optics.y!=0&&(kind==2||kind==3||kind==4||kind==6)){
         float radius=abs(signedBlur(z))*z*(2*upAxis.w/viewport.y);
         float2 size=float2(width,height);
         float2 enlarged=sqrt(size*size+radius*radius);
-        o.defocus=smoothstep(.08,1.25,radius/width);
+        o.defocus=max(o.defocus,smoothstep(.08,1.25,radius/width));
         alpha*=width*height/(enlarged.x*enlarged.y);
         width=enlarged.x;height=enlarged.y;
     }
@@ -311,7 +311,10 @@ float4 speckPS(AirPixel p):SV_Target{
     }
     // Scene fog was resolved before drawing transparent particles. Apply
     // only the fraction in front of this particle, not the whole column.
-    if(climate.w>0){
+    if(climate.w>0&&kind==2){
+        float4 air=resolveAir(p.clip.xy/viewport.xy,min(150,length(p.delta)),false);
+        colour=colour*exp(-air.w)+air.rgb;
+    }else if(climate.w>0){
         float2 dims=floor(viewport.xy/clockAir.w);
         int2 cell=min(int2(dims)-1,int2(p.clip.xy*dims/viewport.xy));
         float4 air=integrated.Load(int3(cell,0));

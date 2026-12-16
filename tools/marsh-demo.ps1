@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck,[switch]$CanopyCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -57,6 +57,28 @@ try {
             if($result.denied -or $result.height -ne $size -or $result.limiterFps -gt 144){throw 'Benchmark configuration'}
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
+        }
+    }
+    if($CanopyCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_CANOPY_CHECK']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(150000)){$proc.Kill();throw 'Canopy check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Canopy check failed with code $($proc.ExitCode)"
+        }
+        foreach($name in 'canopy.csv','canopy-0.bmp','canopy-1.bmp','canopy-2.bmp'){
+            Move-Item -LiteralPath "$out/$name" -Destination "$build/$name" -Force
+        }
+        $report=Import-Csv "$build/canopy.csv"
+        $report | Format-Table
+        $main=$report | Where-Object { $_.view -eq 0 -and $_.pass -eq 0 }
+        if($report.Count -ne 9 -or !$main -or [double]$main.mean -lt 17 -or [double]$main.mean -gt 21 -or
+           [int]$main.mid -gt 6500 -or [int]$main.nearby -lt 7000){
+            throw 'Night canopy contrast or silhouette regression'
         }
     }
     if($FocusCheck){

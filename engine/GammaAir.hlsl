@@ -172,22 +172,12 @@ float4 localMedia(float3 ray,float end,bool directOnly){
     }
     return float4(result.rgb*((1-exp(-result.w))/max(.0001,result.w)),result.w);
 }
-float4 airPS(Sky input):SV_Target{
+float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
     if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
-    float2 pixel=input.clip.xy*(viewport.xy/floor(viewport.xy/clockAir.w));
-    // Keep the low-res light march on the stable view grid. Opaque
-    // coverage still uses the current jittered depth buffer.
-    float3 ray=normalize(input.ray-rightAxis.xyz*(rightAxis.w*jitter.x)-upAxis.xyz*(upAxis.w*jitter.y));
-    float end=max(.001,airEnd(pixel));
     bool directOnly=viewport.z==9;
-    // Fix the dense integration interval in metres. A remote wall moving
-    // behind the near trees must not move the samples between them.
+    // Fix the dense integration interval in metres. The short
+    // reconstruction ray never needs the distant intervals.
     float closeEnd=min(end,24.);
-    int steps=climate.w<1.5?5:climate.w<2.5?10:20-int(simulation.y)*3;
-    // Distribute neighbouring rays across each integration interval.
-    // TAA already moves the ray in XY. Re-randomising depth as well
-    // pumps entire 4x4 blocks of light even when the camera stands still.
-    float phaseOffset=frac(52.9829189*frac(dot(floor(input.clip.xy),float2(.06711056,.00583715))));
     float3 fogColour=linearRGB(mistRGB.rgb);
     float3 diffuse=skyScale.rgb*lerp(fogColour,haze(ray),.12)*(.49+.14*solar.w);
     float3 overcast=lerp(diffuse,diffuse.bgr*float3(1.04,.84,1.38),water.y);
@@ -237,8 +227,8 @@ float4 airPS(Sky input):SV_Target{
         float trans=exp(-tau);
         // Cover both sides of the stratum for narrow leaf shadows. The
         // two extra taps use hardware PCF and only the current cascade.
-        float visible=airVisibility(d,t);
-        [branch]if(t<12&&focus.w>0){
+        float visible=refine?exposureAt(d):airVisibility(d,t);
+        [branch]if(!refine&&t<12&&focus.w>0){
             // Keep the side taps inside this interval, even for rays
             // terminating on a foreground trunk. Cover complementary depths.
             float3 left=ray*(next-ds*(.99-.22*phase));
@@ -270,7 +260,7 @@ float4 airPS(Sky input):SV_Target{
     // Four coarse intervals after 24 m. No PCSS, shelter or fine noise
     // in this part. Carry through both transmittance and in-scattered
     // colour, so the distant horizon cannot overwrite the near bank.
-    [branch]if(end>24){
+    [branch]if(!refine&&end>24){
         float horizon=1-.48*smoothstep(.04,.38,ray.y);
         [unroll]for(int j=0;j<4;j++){
             float next=min(end,24.+126.*(j+1)*(j+1)/16.);
@@ -306,11 +296,12 @@ float4 airPS(Sky input):SV_Target{
             // dt/(.16+r^2) = dAngle/width, matching lampFlux's soft core.
             float width=sqrt(.16+dot(side,side));
             float angle=atan((a-along)/width);
-            float stepAngle=(atan(halfSpan/width)-angle)/8;
+            int samples=refine?4:8;
+            float stepAngle=(atan(halfSpan/width)-angle)/samples;
             float tau=a*(fogLayer.x+fogLayer.y);
             float flux=0;
-            [loop]for(int j=0;j<8;j++){
-                float limit=j==7?b:along+width*tan(angle+stepAngle);
+            [loop]for(int j=0;j<samples;j++){
+                float limit=j+1==samples?b:along+width*tan(angle+stepAngle);
                 if(end<=a)break;
                 float t=along+width*tan(angle+.5*stepAngle);
                 float3 q=ray*t;
@@ -332,6 +323,20 @@ float4 airPS(Sky input):SV_Target{
         optical+=local.w;
     }
     return float4(light,optical);
+}
+float4 airPS(Sky input):SV_Target{
+    if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
+    float2 pixel=input.clip.xy*(viewport.xy/floor(viewport.xy/clockAir.w));
+    // Keep the low-res light march on the stable view grid. Opaque
+    // coverage still uses the current jittered depth buffer.
+    float3 ray=normalize(input.ray-rightAxis.xyz*(rightAxis.w*jitter.x)-upAxis.xyz*(upAxis.w*jitter.y));
+    float end=max(.001,airEnd(pixel));
+    int steps=climate.w<1.5?5:climate.w<2.5?10:20-int(simulation.y)*3;
+    // Distribute neighbouring rays across each integration interval.
+    // TAA already moves the ray in XY. Re-randomising depth as well
+    // pumps entire 4x4 blocks of light even when the camera stands still.
+    float phaseOffset=frac(52.9829189*frac(dot(floor(input.clip.xy),float2(.06711056,.00583715))));
+    return marchAir(ray,end,phaseOffset,steps,false);
 }
 Texture2D<float4> previousHDR:register(t25);
 Texture2D<float4> previousAir:register(t40);
@@ -391,7 +396,7 @@ float4 smoothAirPS(Sky input):SV_Target{
     }
     return filterAirHistory(sum/total,input.ray,stop,dims,input.clip.xy);
 }
-float4 resolveAir(float2 uv,float end){
+float4 resolveAir(float2 uv,float end,bool refine=true){
     float2 dims=floor(viewport.xy/clockAir.w);
     float2 coord=uv*dims-.5;
     int2 cell=int2(floor(coord));
@@ -416,7 +421,16 @@ float4 resolveAir(float2 uv,float end){
         sums+=float4(v.rgb*lightScale,tau)*(nearScale*k);
         weights+=k;
     }
-    return sums/max(weights,1e-9);
+    float4 air=sums/max(weights,1e-9);
+    // Thin silhouettes may fall entirely between fog rays. If no tap
+    // reaches this layer, reconstruct just the missing column.
+    [branch]if(refine&&weights<.12&&end<24){
+        float2 ndc=uv*float2(2,-2)+float2(-1,1)+jitter.xy;
+        float3 ray=normalize(forwardAxis.xyz+rightAxis.xyz*(ndc.x*rightAxis.w)+upAxis.xyz*(ndc.y*upAxis.w));
+        float4 local=marchAir(ray,end,.5,4,true);
+        air=lerp(air,local,(1-smoothstep(.003,.12,weights))*(1-smoothstep(18,24,end)));
+    }
+    return air;
 }
 float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
     float end=clamp(dist,.001,150);
