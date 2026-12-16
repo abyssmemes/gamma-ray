@@ -28,6 +28,7 @@ param(
     [switch]$GateReplay,
     [switch]$StableTiming,
     [switch]$ThreadProbe,
+    [switch]$LegacyRelease,
     [ValidateRange(1,1000)][int]$LuaGcStep=40,
     [switch]$ResidentsCheck,
     [switch]$ContactCheck,
@@ -64,6 +65,7 @@ if($NavCycles){
     if($NavWorkers -in '0','auto'){throw '-NavCycles needs an explicit nonzero worker count'}
 }
 if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
+if($LegacyRelease -and !$ThreadProbe){throw '-LegacyRelease requires -ThreadProbe'}
 if($ThreadProbe){
     if($Capture){throw 'Run -ThreadProbe without screenshots'}
     $Yanov=$true
@@ -206,6 +208,7 @@ if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
+if($LegacyRelease){$arguments+=' -gamma_legacy_release'}
 if($PSBoundParameters.ContainsKey('LuaGcStep')){$arguments+=" -gamma_gcstep $LuaGcStep"}
 if($NavCheck){$arguments+=' -gamma_nav'}
 if($LowScratch){$arguments+=' -gamma_low_scratch'}

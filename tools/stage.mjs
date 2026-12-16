@@ -52,6 +52,7 @@ function patch(name,edits) {
   let src=git('show',revision+':'+source).toString('latin1');
   if(name==='../xrGame/Level.cpp'){
     edits=[...edits,
+      [/CLevel::~CLevel\(\)\s*\{/,s=>s+'\n    extern void GammaReportRelease();GammaReportRelease();'],
       [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
       [/cl_Process_Spawn\(P\);/,s=>partScope('Spawn')+'\n                    '+s],
       [/cl_Process_Event\(dest, type, P\);/,s=>partScope('Event')+'\n                    '+s],
@@ -205,6 +206,17 @@ patch('../xrGame/ai_space.cpp',[
 patch('../xrGame/InventoryOwner.cpp',[
   [/bolt->m_can_save\s*=\s*false;/,s=>s+'\n        F_entity_Destroy(abstract);']
 ]);
+put('../xrGame/GammaReleaseDispatch.inl',readFileSync('engine/GammaReleaseDispatch.inl'));
+patch('../xrGame/script_binder_object_script.cpp',[
+  [/\];\s*\}/,()=>'];\n    extern void GammaRememberRelease(lua_State*);\n    GammaRememberRelease(L);\n}']
+]);
+patch('../xrGame/script_binder_object_wrapper.cpp',[
+  [/void CScriptBinderObjectWrapper::net_Relcase\s*\(CScriptGameObject \*object\)\s*\{\s*luabind::call_member<void>\s*\(this,"net_Relcase",object\);\s*\}/,
+    ()=>'#include "GammaReleaseDispatch.inl"']
+]);
+patch('../xrGame/script_binder.cpp',[
+  [/void CScriptBinder::net_Relcase\s*\(CObject \*object\)\s*\{/,s=>s+'\n    if(!m_object)return;']
+]);
 patch('../xrGame/alife_update_manager.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
   [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
@@ -248,7 +260,10 @@ patch('Stats.cpp',[
 patch('xr_object_list.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaFrameProfile.h"'],
   [/for \(CObject\*\* i = b; i != e; \+\+i\)\s*SingleUpdate\s*\(\*i\);/,s=>'{'+partScope('Update')+'\n            '+s+'}'],
-  [/ZoneScopedN\("net_Relcase"\);/,s=>s+'\n            '+partScope('Release')],
+  [/ZoneScopedN\("net_Relcase"\);/,s=>s+
+    '\n            if(GammaThreadTrace::beginSection())Msg("* Gamma release batch: frame %u retiring %u active %u sleeping %u",'+
+    'Device.dwFrame,unsigned(destroy_queue.size()),unsigned(objects_active.size()),unsigned(objects_sleeping.size()));'+
+    '\n            '+partScope('Release')],
   [/ZoneScopedN\("net_Destroy\/Destroy"\);/,s=>s+'\n            '+partScope('Dispose')]
 ]);
 patch('IGame_Level.cpp',[
