@@ -31,6 +31,7 @@ sealed class GammaProject {
     public const string Marker="project.gamma.json";
     public int version;
     public string id,name,terrain;
+    public bool forest=true;
     public string[] tags;
     internal string folder;
     internal string FileName {get{return Path.Combine(folder,Marker);}}
@@ -65,7 +66,7 @@ sealed class GammaProject {
         p.folder=Path.GetDirectoryName(path);
         return p;
     }
-    internal void Save(string title,string labels,string height){
+    internal void Save(string title,string labels,string height,bool showForest){
         var disk=Open(FileName);
         if(id!=disk.id)throw new InvalidDataException("В папке другой проект. Откройте его заново.");
         title=title.Trim();
@@ -95,9 +96,9 @@ sealed class GammaProject {
             }
             height=Path.GetFileName(dest);
         }
-        disk.name=title;disk.tags=names;disk.terrain=height;
+        disk.name=title;disk.tags=names;disk.terrain=height;disk.forest=showForest;
         ProjectFiles.Write(FileName,disk,false);
-        name=title;tags=names;terrain=height;
+        name=title;tags=names;terrain=height;forest=disk.forest;
     }
 }
 

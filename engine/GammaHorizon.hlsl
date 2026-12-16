@@ -4,6 +4,7 @@ cbuffer View : register(b0) {
     float4 forwardAxis;  // w = debug tint
     float4 camera;       // x, z, altitude, time
     float4 focus;        // committed selection centre relative to camera
+    float4 viewport;
 };
 struct SampleData { float3 fine; float3 coarse; };
 struct PatchData { float2 origin; float size; uint address; };
@@ -73,6 +74,8 @@ float3 skyLight(float3 ray){
     return color+float3(1,.72,.37)*(.38*pow(cosA,40)+.62*pow(cosA,750)+smoothstep(.99977,.99988,cosA));
 }
 float4 skyPS(Sky i):SV_Target{return float4(skyLight(normalize(i.ray)),1);}
+float standDensity(float2 p);
+float canopyLight(float3 delta);
 float4 landPS(Pixel p):SV_Target{
     float3 n=normalize(p.normal);
     float distanceM=length(p.delta);
@@ -90,10 +93,16 @@ float4 landPS(Pixel p):SV_Target{
     float3 albedo=lerp(grass,rock,smoothstep(.10,.4,slope+.15*(rough-.5)));
     albedo=lerp(albedo,float3(.87,.902,.93),smoothstep(595,810,y+130*broad+75*rough-460*slope));
     albedo*=.7+.32*detail+.28*micro;
+    if(focus.w>0){
+        float forest=standDensity(xz)*smoothstep(3,12,y)*(1-smoothstep(490,655,y))*(1-smoothstep(.18,.34,slope));
+        albedo=lerp(albedo,float3(.085,.158,.107)*(.62+.65*rough),
+            forest*lerp(.43,.94,smoothstep(930,1320,distanceM)));
+    }
     albedo=lerp(float3(.45,.38,.28)*(.74+.45*rough),albedo,smoothstep(0,5,y-1.5*detail));
     float lit=saturate(dot(n,sun));
     float cloudShade=.62+.38*smoothstep(.13,.65,noise(xz*.00092));
     float3 color=albedo*(float3(.52,.65,.78)*(.56+.44*n.y)+float3(1.36,1.18,.86)*lit*cloudShade);
+    if(focus.w>0)color*=lerp(float3(.51,.60,.69),1,canopyLight(p.delta));
     if(y<0&&camera.z>0){
         float2 w=camera.xy+p.delta.xz*(camera.z/-p.delta.y);
         float ripple=(noise(w*float2(.55,2.4)+camera.w*.18)-.5)*.08;

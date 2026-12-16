@@ -79,6 +79,7 @@ sealed class Inspector : StudioWindow {
     readonly string root;
     readonly TextBox title,tags;
     readonly Label terrain,status;
+    readonly CheckBox forest;
     readonly Button save,run;
     string height;
     bool dirty,busy;
@@ -102,6 +103,10 @@ sealed class Inspector : StudioWindow {
             }
         });
         Studio.Action(this,"Встроенный рельеф",210,263,191,()=>{height=null;dirty=true;UpdateLabel();});
+        forest=new CheckBox{Text="Растительность и тени",Checked=data.forest,ForeColor=Studio.Mint};
+        forest.SetBounds(430,263,298,39);
+        forest.CheckedChanged+=(s,e)=>dirty=true;
+        Controls.Add(forest);
         Studio.Text(this,"Внешняя карта копируется в terrain при сохранении. Исходный файл сохраняется.",30,307,694,24,9,Studio.Faint);
         Studio.Action(this,"Расширения мода",30,360,192,()=>{
             using(var form=new Extensions(data.Bindings,data.id))form.ShowDialog(this);
@@ -127,7 +132,7 @@ sealed class Inspector : StudioWindow {
     internal static ProcessStartInfo Preview(string root,GammaProject item){
         string exe=Path.Combine(root,@".build\axr\OutputDirectory\Binaries\Release\AdvancedXRay.exe");
         if(!File.Exists(exe))throw new FileNotFoundException("Сначала соберите движок через tools/build.ps1.");
-        string args="-gamma_horizon";
+        string args=item.forest?"-gamma_horizon":"-gamma_horizon_bare";
         if(item.TerrainPath!=null){
             if(!File.Exists(item.TerrainPath))throw new FileNotFoundException("Файл рельефа отсутствует.",item.TerrainPath);
             args+=" \""+item.TerrainPath+"\"";
@@ -140,7 +145,8 @@ sealed class Inspector : StudioWindow {
             if(dirty){
                 busy=true;Enabled=false;status.Text="Сохранение проекта…";
                 string name=title.Text,labels=tags.Text,file=height;
-                await Task.Run(()=>data.Save(name,labels,file));
+                bool showForest=forest.Checked;
+                await Task.Run(()=>data.Save(name,labels,file,showForest));
                 height=data.TerrainPath;UpdateLabel();dirty=false;
             }
             status.Text="Проект сохранён.";
@@ -318,7 +324,11 @@ sealed class ProjectManager : StudioWindow {
         using(var writer=new BinaryWriter(File.Create(height))){
             writer.Write(0x31485247u);writer.Write(33u);writer.Write(.02f);writer.Write(-100f);writer.Write(new byte[37*37*2]);
         }
-        a.Save("Северная долина","mountains, demo, demo",height);
+        ProjectFiles.Write(b.FileName,new {b.version,b.id,b.name,b.terrain,b.tags},false);
+        b=GammaProject.Open(b.FileName);
+        Check(b.forest,"Forest default for older projects");
+        a.Save("Северная долина","mountains, demo, demo",height,false);
+        Check(!GammaProject.Open(a.FileName).forest,"Forest option missing");
         Check(a.tags.Length==2&&File.Exists(a.TerrainPath)&&File.Exists(height),"Terrain import");
         Check(GammaProject.Open(a.FileName).id==a.id,"Lost project ID");
         using(var form=new Extensions(a.Bindings,a.id))form.SaveProject(a.Bindings);
@@ -344,7 +354,7 @@ sealed class ProjectManager : StudioWindow {
             Snapshot(app,Path.Combine(output,"manager.png"));
             using(var inspector=new Inspector(root,a))Snapshot(inspector,Path.Combine(output,"inspector.png"));
             if(File.Exists(Path.Combine(root,@".build\axr\OutputDirectory\Binaries\Release\AdvancedXRay.exe"))){
-                Check(Inspector.Preview(root,a).Arguments=="-gamma_horizon \""+a.TerrainPath+"\"","Custom start");
+                Check(Inspector.Preview(root,a).Arguments=="-gamma_horizon_bare \""+a.TerrainPath+"\"","Custom start");
                 Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon","Default start");
             }
             app.Forget();

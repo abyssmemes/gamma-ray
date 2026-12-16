@@ -90,7 +90,8 @@ function patch(name,edits) {
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h'])put(file,readFileSync('engine/'+file));
-put('GammaHorizon.inc',Buffer.from('R"gr(\n'+readFileSync('engine/GammaHorizon.hlsl','utf8')+'\n)gr"\n'));
+put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
+put('GammaHorizon.inc',Buffer.from('R"gr(\n'+['GammaHorizon','GammaForest'].map(n=>readFileSync('engine/'+n+'.hlsl','utf8')).join('\n')+'\n)gr"\n'));
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
 put('GammaFrameProfile.h',readFileSync('engine/GammaFrameProfile.h'));
@@ -600,7 +601,8 @@ patch('x_ray.cpp',[
   [/ShowWindow\( Device.m_hWnd , SW_SHOWNORMAL \);/,s=>'if (!strstr(Core.Params, "-gamma_smoke")) '+s],
   [/g_discord\.Initialize\(\);/,s=>'if (!strstr(Core.Params, "-gamma_smoke")) '+s],
   [/int APIENTRY WinMain\([^)]*\)\s*\{/,s=>s+'\n    extern int GammaProbe();\n'+
-    '    extern int GammaHorizonRun(bool);\n'+
+    '    extern int GammaHorizonRun(bool,bool=true);\n'+
+    '    if (strcmp(lpCmdLine, "-gamma_horizon_bare") == 0 || strncmp(lpCmdLine,"-gamma_horizon_bare ",20)==0) return GammaHorizonRun(false,false);\n'+
     '    if (strcmp(lpCmdLine, "-gamma_horizon") == 0 || strncmp(lpCmdLine,"-gamma_horizon ",15)==0) return GammaHorizonRun(false);\n'+
     '    if (strcmp(lpCmdLine, "-gamma_horizon_probe") == 0 || strncmp(lpCmdLine,"-gamma_horizon_probe ",21)==0) return GammaHorizonRun(true);\n'+
     '    if (strcmp(lpCmdLine, "-gamma_splash_file") == 0) return GammaSplashProbe(hInstance, false);\n'+

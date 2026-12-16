@@ -38,7 +38,8 @@ struct View {
     Vec up; float ty;
     Vec forward; float debug;
     float camX,camZ,alt,time;
-    float fx,fz,pad[2];
+    float fx,fz,culling,foliage;
+    float viewport[4];
     bool sees(Vec mid,Vec half)const{
         auto inside=[&](Vec plane){
             return plane.dot(mid)+std::abs(plane.x)*half.x+
@@ -51,7 +52,7 @@ struct View {
 struct Camera {
     double x=-74,z=-780;
     float y=0,yaw=.14f,pitch=-.115f;
-    bool fly=false,debug=false;
+    bool fly=false,debug=false,forest=true;
     void move(float dt){
         auto down=[](int k){return (GetAsyncKeyState(k)&0x8000)?1.f:0.f;};
         yaw+=(down(VK_RIGHT)-down(VK_LEFT))*1.4f*dt;
@@ -194,13 +195,18 @@ struct Stream {
         ++changes;
     }
 };
+#include "GammaForest.inl"
 struct Renderer {
     static constexpr UINT width=1440,height=810;
     static constexpr UINT indices=cells*cells*6;
     static constexpr GammaMemory::Amount payload{sizeof(Job)*Stream::chunk+sizeof(Stream::Ground)*Stream::maxGround,
         sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
+    static constexpr GammaMemory::Amount foliage{Forest::sideCount*Forest::sideCount*sizeof(UINT),Forest::bytes(width,height)};
+    std::unique_ptr<Forest> forest;
     GammaMemory::Ledger budget{{2*1024*1024,32*1024*1024}};
     GammaMemory::Owner owner{budget,1};
+    GammaMemory::Owner forestOwner{budget,2};
+    bool forestReady=false;
     bool allocated=false;
     Stream stream;
     ComPtr<ID3D11Device> device;
@@ -223,6 +229,8 @@ struct Renderer {
         stream.workers.close();
         stream.source.retire(owner);
         if(context)context->ClearState();
+        forest.reset();
+        if(forestReady)forestOwner.release(foliage);
         heights.Reset();instances.Reset();
         pages.Reset();patches.Reset();ib.Reset();constants.Reset();stream.jobs.reset();stream.ground.reset();
         if(allocated)owner.release(payload);
@@ -261,9 +269,11 @@ struct Renderer {
         d.Format=chain.BufferDesc.Format;d.BindFlags=D3D11_BIND_RENDER_TARGET;
         if(!window)dx(device->CreateTexture2D(&d,nullptr,&color));
         dx(device->CreateRenderTargetView(color.Get(),nullptr,&target));
-        d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        d.Format=DXGI_FORMAT_R32_TYPELESS;d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
         dx(device->CreateTexture2D(&d,nullptr,&depth));
-        dx(device->CreateDepthStencilView(depth.Get(),nullptr,&zview));
+        D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+        dv.Format=DXGI_FORMAT_D32_FLOAT;dv.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        dx(device->CreateDepthStencilView(depth.Get(),&dv,&zview));
         D3D11_DEPTH_STENCIL_DESC ds{};
         ds.DepthEnable=TRUE;ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;ds.DepthFunc=D3D11_COMPARISON_GREATER_EQUAL;
         dx(device->CreateDepthStencilState(&ds,&zstate));
@@ -273,7 +283,7 @@ struct Renderer {
         auto compile=[](const char* name,const char* profile){
             ComPtr<ID3DBlob> code,errors;
             auto hr=D3DCompile(shader,sizeof(shader)-1,"GammaHorizon",nullptr,nullptr,name,profile,
-                D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+                D3DCOMPILE_OPTIMIZATION_LEVEL3|(profile[0]=='c'?D3DCOMPILE_IEEE_STRICTNESS:0),0,&code,&errors);
             if(FAILED(hr)&&errors)throw std::runtime_error((const char*)errors->GetBufferPointer());
             dx(hr);
             return code;
@@ -288,6 +298,8 @@ struct Renderer {
         };
         vs("skyVS",&skyVS);vs("landVS",&landVS);ps("skyPS",&skyPS);ps("landPS",&landPS);
         check(owner.ensure(payload),"terrain memory limit");
+        forest=std::make_unique<Forest>();
+        forest->init(device.Get(),compile);
         stream.init();
         structured(pages,heights,sizeof(Sample),slots*side*side);
         structured(patches,instances,sizeof(Patch),maxTiles);
@@ -343,10 +355,41 @@ struct Renderer {
             context->UpdateSubresource(patches.Get(),0,&box,list,0,0);
         }
     }
+    void vegetation(bool enable){
+        if(enable==forestReady)return;
+        if(enable){
+            if(!forestOwner.ensure(foliage))return;
+            try{
+                forest->allocate(device.Get(),depth.Get(),width,height);
+                check(forestOwner.commit(foliage),"forest reservation");
+            }catch(...){
+                forest->release();forestOwner.cancel();throw;
+            }
+        }else{
+            ID3D11ShaderResourceView* empty=nullptr;
+            ID3D11SamplerState* sampler=nullptr;
+            context->PSSetShaderResources(6,1,&empty);
+            context->PSSetSamplers(0,1,&sampler);
+            forest->release();
+            check(forestOwner.release(foliage),"forest release");
+        }
+        forestReady=enable;
+    }
     void render(const Camera& cam,float time,bool cull=true){
-        auto view=cam.view(time,float(width)/height,stream.centerX,stream.centerZ);
+        renderView(cam,cam.view(time,float(width)/height,stream.centerX,stream.centerZ),cull);
+    }
+    void renderView(const Camera& cam,View view,bool cull){
+        vegetation(cam.forest);
+        view.viewport[0]=float(width);view.viewport[1]=float(height);
+        view.culling=cull?1.f:0.f;view.foliage=forestReady?1.f:0.f;
         prepare(cam,view,cull);
         context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
+        if(forestReady){
+            forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists);
+            D3D11_VIEWPORT viewport{0,0,float(width),float(height),0,1};
+            context->RSSetViewports(1,&viewport);
+            context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
+        }
         context->ClearDepthStencilView(zview.Get(),D3D11_CLEAR_DEPTH,0,0);
         context->VSSetShader(skyVS.Get(),nullptr,0);context->PSSetShader(skyPS.Get(),nullptr,0);
         context->Draw(3,0);
@@ -357,6 +400,11 @@ struct Renderer {
             context->DrawIndexedInstanced(indices,visible,0,0,0);
             views[0]=views[1]=nullptr;
             context->VSSetShaderResources(0,2,views);
+        }
+        if(forestReady){
+            forest->prepare(context.Get(),stream,heights.Get(),constants.Get(),width,height,lists,cull);
+            context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
+            forest->draw(context.Get());
         }
         if(swap)dx(swap->Present(1,0));
     }
@@ -416,6 +464,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
     if(msg==WM_KEYDOWN&&!(lp&(1<<30))){
         if(key==VK_ESCAPE){DestroyWindow(wnd);return 0;}
         if(key==VK_TAB)cam.debug=!cam.debug;
+        if(key=='V')cam.forest=!cam.forest;
         if(key=='F')cam.fly=!cam.fly;
     }
     static POINT drag{};
@@ -439,10 +488,21 @@ static void inspect(Renderer& renderer){
     check(seen&&seen<count&&count<=maxTiles,"frustum rejection");
     renderer.update(cam,false);
     renderer.render(cam,.1f);
-    check(renderer.lists==1&&!s.batch&&s.uploads==initial,"idle terrain work");
+    check(renderer.lists==1&&!s.batch&&s.uploads==initial&&renderer.forest->dispatches==1,"idle terrain work");
+    unsigned drawn=0,available=0;
+    std::array<unsigned,3> first{};
     auto reference=[&](){
+        const auto view=cam.view(0,float(renderer.width)/renderer.height,s.centerX,s.centerZ);
+        renderer.renderView(cam,view,true);
         const auto culled=renderer.depths();
-        renderer.render(cam,0,false);
+        auto used=renderer.forest->counts(renderer.device.Get(),renderer.context.Get());
+        renderer.renderView(cam,view,false);
+        auto all=renderer.forest->counts(renderer.device.Get(),renderer.context.Get());
+        if(!available)first=used;
+        for(unsigned i=0;i<3;++i){
+            check(used[i]<=all[i],"culling gained trees");
+            drawn+=used[i];available+=all[i];
+        }
         check(culled==renderer.depths(),"culling changed GPU depth");
     };
     reference();
@@ -465,7 +525,17 @@ static void inspect(Renderer& renderer){
     renderer.snapshot("horizon-fly.bmp");
     reference();
     cam.debug=true;
+    if(!s.source.requests)check(drawn>0&&drawn<available,"forest selection");
+    cam.forest=false;
     renderer.render(cam,0);
+    check(renderer.forestOwner.snapshot().empty()&&!renderer.forest->args,"forest release");
+    cam.forest=true;
+    renderer.budget.resize({2*1024*1024,Renderer::payload.video});
+    renderer.render(cam,0);
+    check(!renderer.forestReady&&renderer.forestOwner.snapshot().empty(),"forest budget denial");
+    renderer.budget.resize({2*1024*1024,32*1024*1024});
+    renderer.render(cam,0);
+    check(renderer.forestReady&&renderer.forest->args,"forest reactivation");
     renderer.snapshot("horizon-lod.bmp");
     unsigned long long area=0;
     unsigned seamCount=0;
@@ -480,9 +550,11 @@ static void inspect(Renderer& renderer){
     check(report!=nullptr,"report output");
     fprintf(report,"{\"extent\":%d,\"initial\":%u,\"inView\":%u,\"visible\":%u,\"resident\":%u,\"seams\":%u,"
         "\"reused\":%u,\"evicted\":%u,\"newPages\":%u,\"workers\":%u,\"requests\":%u,\"diskPages\":%u,"
-        "\"cacheBytes\":%llu,\"payloadBytes\":%llu,\"bufferBytes\":%llu}\n",
+        "\"cacheBytes\":%llu,\"payloadBytes\":%llu,\"bufferBytes\":%llu,"
+        "\"firstTrees\":[%u,%u,%u],\"drawn3\":%u,\"candidates3\":%u}\n",
         extent,unsigned(count),inView,seen,unsigned(s.draw.size()),seamCount,s.reused,s.evicted,s.uploads-initial,
-        s.workers.size(),s.source.requests,s.source.reads,s.source.cacheBytes(),stats.total.live.ram,stats.total.live.video);
+        s.workers.size(),s.source.requests,s.source.reads,s.source.cacheBytes(),stats.total.live.ram,stats.total.live.video,
+        first[0],first[1],first[2],drawn,available);
     check(fclose(report)==0,"report flush");
 }
 static int run(bool probe){
@@ -532,14 +604,15 @@ static int run(bool probe){
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
-            swprintf_s(text,L"Gamma-Ray  /  Horizon     %s     %u / %u tiles     X %.0f   Z %.0f   Y %.0f     WASD   Shift   F   Q/E   Tab   Esc",
-                cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),cam.x,cam.z,cam.y);
+            swprintf_s(text,L"Gamma-Ray  /  Horizon     %s     %u / %u tiles     Forest %s     X %.0f   Z %.0f   Y %.0f     WASD   Shift   F   Q/E   V   Tab   Esc",
+                cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.forestReady?L"ON":L"OFF",cam.x,cam.z,cam.y);
             SetWindowTextW(wnd,text);title=now;
         }
     }
 }
 }
-int GammaHorizonRun(bool probe){
+int GammaHorizonRun(bool probe,bool forest){
+    GammaHorizon::cam.forest=forest;
     try{return GammaHorizon::run(probe);}
     catch(const std::exception& e){
         FILE* f=nullptr;

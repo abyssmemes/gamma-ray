@@ -1,0 +1,205 @@
+// Included in the Horizon translation unit. GPU appends into three
+// independent lists. Only the offscreen diagnostic maps their counts.
+struct Forest {
+    static constexpr UINT sideCount=extent/leaf;
+    static constexpr UINT capacity[3]={52*52,150*150,352*352};
+    static constexpr UINT vertices[3]={20*6+11*20*3,5*6+6*5*3,6};
+    static constexpr UINT shadowSize=1280;
+    static constexpr UINT bytes(UINT w,UINT h){
+        return (capacity[0]+capacity[1]+capacity[2]+88*88)*16+64+shadowSize*shadowSize*2+
+            sideCount*sideCount*4+((w+7)/8)*((h+7)/8)*4;
+    }
+    struct Storage {
+        ComPtr<ID3D11Buffer> buffer;
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11UnorderedAccessView> output;
+        void init(ID3D11Device* device,UINT stride,UINT count,bool append,bool writable){
+            D3D11_BUFFER_DESC d{};
+            d.ByteWidth=stride*count;
+            d.StructureByteStride=stride;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|(writable?D3D11_BIND_UNORDERED_ACCESS:0);
+            d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            dx(device->CreateBuffer(&d,nullptr,&buffer));
+            D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+            s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+            s.Buffer.NumElements=count;
+            dx(device->CreateShaderResourceView(buffer.Get(),&s,&view));
+            if(!writable)return;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
+            u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
+            u.Buffer.NumElements=count;
+            if(append)u.Buffer.Flags=D3D11_BUFFER_UAV_FLAG_APPEND;
+            dx(device->CreateUnorderedAccessView(buffer.Get(),&u,&output));
+        }
+    };
+    Storage map,blocks,instances[3],casters;
+    ComPtr<ID3D11ShaderResourceView> lightDepth;
+    ComPtr<ID3D11DepthStencilView> lightTarget;
+    ComPtr<ID3D11SamplerState> lightFilter;
+    ComPtr<ID3D11ComputeShader> lightSelect;
+    ComPtr<ID3D11VertexShader> lightVS;
+    ComPtr<ID3D11ShaderResourceView> depth;
+    ComPtr<ID3D11Buffer> args;
+    ComPtr<ID3D11ComputeShader> reduce,select;
+    ComPtr<ID3D11VertexShader> geometry[3];
+    ComPtr<ID3D11PixelShader> material;
+    UINT published=0,prepared=0,dispatches=0,shadowRevision=0;
+    std::vector<UINT> owners;
+    void release(){
+        map={};blocks={};casters={};
+        for(auto& group:instances)group={};
+        depth.Reset();args.Reset();lightDepth.Reset();lightTarget.Reset();lightFilter.Reset();
+        published=prepared=shadowRevision=0;
+        std::vector<UINT>().swap(owners);
+    }
+    void allocate(ID3D11Device* dev,ID3D11Texture2D* z,UINT w,UINT h){
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format=DXGI_FORMAT_R32_FLOAT;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+        srv.Texture2D.MipLevels=1;
+        dx(dev->CreateShaderResourceView(z,&srv,&depth));
+        owners.resize(sideCount*sideCount);
+        map.init(dev,4,UINT(owners.size()),false,false);
+        blocks.init(dev,4,((w+7)/8)*((h+7)/8),false,true);
+        UINT draws[16]{};
+        draws[12]=vertices[1];
+        casters.init(dev,16,88*88,true,true);
+        D3D11_TEXTURE2D_DESC tex{};
+        tex.Width=tex.Height=shadowSize;tex.MipLevels=tex.ArraySize=tex.SampleDesc.Count=1;
+        tex.Format=DXGI_FORMAT_R16_TYPELESS;
+        tex.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> shadow;
+        dx(dev->CreateTexture2D(&tex,nullptr,&shadow));
+        srv.Format=DXGI_FORMAT_R16_UNORM;
+        dx(dev->CreateShaderResourceView(shadow.Get(),&srv,&lightDepth));
+        D3D11_DEPTH_STENCIL_VIEW_DESC target{};
+        target.Format=DXGI_FORMAT_D16_UNORM;target.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        dx(dev->CreateDepthStencilView(shadow.Get(),&target,&lightTarget));
+        D3D11_SAMPLER_DESC filter{};
+        filter.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        filter.AddressU=filter.AddressV=filter.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        filter.ComparisonFunc=D3D11_COMPARISON_GREATER_EQUAL;
+        filter.MaxLOD=D3D11_FLOAT32_MAX;filter.MaxAnisotropy=1;
+        dx(dev->CreateSamplerState(&filter,&lightFilter));
+        for(unsigned i=0;i<3;++i){
+            instances[i].init(dev,16,capacity[i],true,true);
+            draws[4*i]=vertices[i];
+        }
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=sizeof draws;desc.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+        D3D11_SUBRESOURCE_DATA initial{draws,0,0};
+        dx(dev->CreateBuffer(&desc,&initial,&args));
+    }
+    template<class Compile> void init(ID3D11Device* dev,Compile compile){
+        const char* names[]={"pineVS","spruceVS","distantVS"};
+        for(unsigned i=0;i<3;++i){
+            auto code=compile(names[i],"vs_5_0");
+            dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&geometry[i]));
+        }
+        auto cs=[&](const char* name,ID3D11ComputeShader** output){
+            auto code=compile(name,"cs_5_0");
+            dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,output));
+        };
+        cs("depthCS",&reduce);cs("forestCS",&select);
+        cs("shadowCS",&lightSelect);
+        auto caster=compile("canopyVS","vs_5_0");
+        dx(dev->CreateVertexShader(caster->GetBufferPointer(),caster->GetBufferSize(),nullptr,&lightVS));
+        auto code=compile("pinePS","ps_5_0");
+        dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&material));
+    }
+    void shadowPass(ID3D11DeviceContext* ctx,const Stream& stream,ID3D11ShaderResourceView* pages,
+                    ID3D11Buffer* constants,UINT revision){
+        ID3D11ShaderResourceView* empty[5]{};
+        if(shadowRevision!=revision){
+            upload(ctx,stream);
+            ID3D11ShaderResourceView* input[]={pages,nullptr,nullptr,nullptr,map.view.Get()};
+            UINT reset=0;
+            ctx->CSSetConstantBuffers(0,1,&constants);
+            ctx->CSSetShader(lightSelect.Get(),nullptr,0);
+            ctx->CSSetShaderResources(0,5,input);
+            ctx->CSSetUnorderedAccessViews(1,1,casters.output.GetAddressOf(),&reset);
+            ctx->Dispatch(11,11,1);
+            ID3D11UnorderedAccessView* unbound=nullptr;
+            ctx->CSSetUnorderedAccessViews(1,1,&unbound,nullptr);
+            ctx->CSSetShaderResources(0,5,empty);
+            ctx->CSSetShader(nullptr,nullptr,0);
+            ctx->CopyStructureCount(args.Get(),52,casters.output.Get());
+            shadowRevision=revision;
+        }
+        ctx->PSSetShaderResources(6,1,empty);
+        ctx->OMSetRenderTargets(0,nullptr,lightTarget.Get());
+        ctx->ClearDepthStencilView(lightTarget.Get(),D3D11_CLEAR_DEPTH,0,0);
+        const D3D11_VIEWPORT viewport{0,0,float(shadowSize),float(shadowSize),0,1};
+        ctx->RSSetViewports(1,&viewport);
+        ctx->VSSetShaderResources(5,1,casters.view.GetAddressOf());
+        ctx->VSSetShader(lightVS.Get(),nullptr,0);
+        ctx->PSSetShader(nullptr,nullptr,0);
+        ctx->DrawInstancedIndirect(args.Get(),48);
+        ctx->VSSetShaderResources(5,1,empty);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->PSSetShaderResources(6,1,lightDepth.GetAddressOf());
+        ctx->PSSetSamplers(0,1,lightFilter.GetAddressOf());
+    }
+    void upload(ID3D11DeviceContext* ctx,const Stream& stream){
+        if(published==stream.changes)return;
+        for(auto& item:stream.draw){
+            const Tile t=item.tile;
+            const UINT x=(t.x+halfExtent)/leaf,z=(t.z+halfExtent)/leaf,n=t.size/leaf;
+            for(UINT j=0;j<n;++j)
+                std::fill_n(owners.data()+(z+j)*sideCount+x,n,(UINT(t.size)<<16)|item.slot);
+        }
+        ctx->UpdateSubresource(map.buffer.Get(),0,nullptr,owners.data(),0,0);
+        published=stream.changes;
+    }
+    void prepare(ID3D11DeviceContext* ctx,const Stream& stream,ID3D11ShaderResourceView* pages,
+                 ID3D11Buffer* constants,UINT width,UINT height,UINT revision,bool cull){
+        if(prepared==revision)return;
+        upload(ctx,stream);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ID3D11ShaderResourceView* empty[5]{};
+        ID3D11UnorderedAccessView* cleared[4]{};
+        ctx->CSSetConstantBuffers(0,1,&constants);
+        if(cull){
+            ctx->CSSetShader(reduce.Get(),nullptr,0);
+            ctx->CSSetShaderResources(2,1,depth.GetAddressOf());
+            ctx->CSSetUnorderedAccessViews(0,1,blocks.output.GetAddressOf(),nullptr);
+            ctx->Dispatch((width+7)/8,(height+7)/8,1);
+            ctx->CSSetUnorderedAccessViews(0,1,cleared,nullptr);
+        }
+        ID3D11ShaderResourceView* inputs[]={pages,nullptr,nullptr,blocks.view.Get(),map.view.Get()};
+        ID3D11UnorderedAccessView* outputs[]={instances[0].output.Get(),instances[1].output.Get(),instances[2].output.Get()};
+        UINT reset[3]{};
+        ctx->CSSetShader(select.Get(),nullptr,0);
+        ctx->CSSetShaderResources(0,5,inputs);
+        ctx->CSSetUnorderedAccessViews(1,3,outputs,reset);
+        ctx->Dispatch(44,44,1);
+        ctx->CSSetUnorderedAccessViews(0,4,cleared,nullptr);
+        ctx->CSSetShaderResources(0,5,empty);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        for(UINT i=0;i<3;++i)ctx->CopyStructureCount(args.Get(),16*i+4,outputs[i]);
+        ++dispatches;prepared=revision;
+    }
+    void draw(ID3D11DeviceContext* ctx){
+        ctx->PSSetShader(material.Get(),nullptr,0);
+        for(UINT i=0;i<3;++i){
+            ctx->VSSetShader(geometry[i].Get(),nullptr,0);
+            ctx->VSSetShaderResources(5,1,instances[i].view.GetAddressOf());
+            ctx->DrawInstancedIndirect(args.Get(),i*16);
+        }
+        ID3D11ShaderResourceView* empty=nullptr;
+        ctx->VSSetShaderResources(5,1,&empty);
+    }
+    std::array<unsigned,3> counts(ID3D11Device* device,ID3D11DeviceContext* ctx){
+        ComPtr<ID3D11Buffer> readback;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=64;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        dx(device->CreateBuffer(&desc,nullptr,&readback));
+        ctx->CopyResource(readback.Get(),args.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        dx(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&data));
+        const auto* vals=static_cast<const UINT*>(data.pData);
+        std::array<unsigned,3> result{vals[1],vals[5],vals[9]};
+        ctx->Unmap(readback.Get(),0);
+        for(unsigned i=0;i<3;++i)check(result[i]<=capacity[i],"forest buffer overflow");
+        return result;
+    }
+};

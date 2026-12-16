@@ -1,0 +1,227 @@
+// GPU visibility for an instanced forest. Defined after GammaHorizon.hlsl.
+// Reverse depth: every covered pixel must be closer than the nearest
+// possible point of a tree. A single sky pixel keeps the entire bin open.
+Texture2D<float> sceneZ : register(t2);
+RWStructuredBuffer<float> cellZ : register(u0);
+StructuredBuffer<float> minZ : register(t3);
+StructuredBuffer<uint> owners : register(t4);
+AppendStructuredBuffer<float4> closeSet : register(u1);
+AppendStructuredBuffer<float4> midSet : register(u2);
+AppendStructuredBuffer<float4> farSet : register(u3);
+StructuredBuffer<float4> trees : register(t5);
+Texture2D<float> canopyZ : register(t6);
+SamplerComparisonState shadowFilter : register(s0);
+groupshared float block[64];
+[numthreads(8,8,1)]
+void depthCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    uint w,h;
+    sceneZ.GetDimensions(w,h);
+    block[lane]=sceneZ.Load(int3(min(id.xy,uint2(w,h)-1),0));
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]for(uint offset=32;offset>0;offset>>=1){
+        if(lane<offset)block[lane]=min(block[lane],block[lane+offset]);
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0)cellZ[group.y*((w+7)/8)+group.x]=block[0];
+}
+
+bool visibleTree(float3 root,float height){
+    float3 center=root+float3(0,height*.5,0);
+    float3 halfBox=height*float3(.245,.54,.245);
+    float z=dot(center,forwardAxis.xyz);
+    float dz=dot(halfBox,abs(forwardAxis.xyz));
+    if(z+dz<.15)return false;
+    float2 uv=float2(dot(center,rightAxis.xyz),-dot(center,upAxis.xyz));
+    float2 spread=float2(dot(halfBox,abs(rightAxis.xyz)),dot(halfBox,abs(upAxis.xyz)));
+    float2 tangent=float2(rightAxis.w,upAxis.w);
+    if(any(abs(uv)-spread>(z+dz)*tangent))return false;
+    if(z-dz<=.15)return true;
+    float2 a=(uv-spread)/tangent,b=(uv+spread)/tangent;
+    float2 lo=min(a/(z-dz),a/(z+dz));
+    float2 hi=max(b/(z-dz),b/(z+dz));
+    int2 size=int2(viewport.xy),last=(size-1)/8;
+    int2 firstBin=clamp(int2(floor(((lo*.5+.5)*size-1)/8)),0,last);
+    int2 lastBin=clamp(int2(floor(((hi*.5+.5)*size+1)/8)),0,last);
+    if(any(lastBin-firstBin>7))return true;
+    float nearest=.15/(z-dz)+.0000001;
+    [loop]for(int j=firstBin.y;j<=lastBin.y;++j)
+        [loop]for(int i=firstBin.x;i<=lastBin.x;++i)
+            if(minZ[j*(last.x+1)+i]<=nearest)return true;
+    return false;
+}
+
+float3 groundSample(uint slot,uint2 ij,float2 origin,float stepM){
+    SampleData s=terrain[slot*1089+ij.y*33+ij.x];
+    float2 a=abs(origin+ij*stepM-camera.xy-focus.xy);
+    return lerp(s.fine,s.coarse,smoothstep(3.12,3.88,max(a.x,a.y)/(32*stepM)));
+}
+float3 groundAt(float2 world){
+    float2 pos=world+8192;
+    uint2 cell=uint2(pos/64);
+    uint owner=owners[cell.y*256+cell.x];
+    float extent=float(owner>>16);
+    uint slot=owner&65535;
+    float2 origin=floor(pos/extent)*extent-8192;
+    float stepM=extent/32;
+    float2 p=clamp((world-origin)/stepM,0,31.99999);
+    uint2 ij=uint2(p);
+    float2 f=p-ij;
+    float3 b=groundSample(slot,ij+uint2(1,0),origin,stepM);
+    float3 c=groundSample(slot,ij+uint2(0,1),origin,stepM);
+    if(f.x+f.y<=1)
+        return groundSample(slot,ij,origin,stepM)*(1-f.x-f.y)+b*f.x+c*f.y;
+    return groundSample(slot,ij+1,origin,stepM)*(f.x+f.y-1)+b*(1-f.y)+c*(1-f.x);
+}
+float standDensity(float2 p){
+    return smoothstep(.30,.72,noise(p*.0035+11)*.65+noise(p*.018)*.35);
+}
+bool placePine(int2 cell,out float4 tree){
+    tree=0;
+    // Stable, jittered eight-metre lattice. No per-object CPU work.
+    float2 pos=(cell+.12+.76*float2(random2(cell+19),random2(cell-91)))*8;
+    if(any(abs(pos)>=8192))return false;
+    float2 delta=pos-camera.xy;
+    float r2=dot(delta,delta);
+    if(r2>1376*1376)return false;
+    float seed=random2(cell+304);
+    float density=standDensity(pos);
+    if(random2(cell+108)>.88*density) return false;
+    float3 ground=groundAt(pos);
+    if(ground.x<2.5+seed*5||ground.x>505+seed*145||dot(ground.yz,ground.yz)>1.12)return false;
+    // The cached list and a freshly dispatched list must agree down to
+    // the last bit, even when the driver specializes uniform expressions.
+    precise float relativeHeight=ground.x-camera.z;
+    precise float rootY=relativeHeight-.42;
+    tree=float4(delta.x,rootY,delta.y,seed);
+    return true;
+}
+[numthreads(8,8,1)]
+void forestCS(uint3 id:SV_DispatchThreadID){
+    int2 cell=int2(floor(camera.xy/8))+int2(id.xy)-176;
+    float4 tree;
+    if(!placePine(cell,tree))return;
+    float seed=tree.w;
+    float distanceM=length(tree.xyz);
+    if(distanceM>1170+206*random2(cell+223))return;
+    float h=8+seed*14;
+    if(focus.z>0&&!visibleTree(tree.xyz,h))return;
+    if(distanceM<140+48*seed)closeSet.Append(tree);
+    else if(distanceM<455+105*seed)midSet.Append(tree);
+    else farSet.Append(tree);
+}
+
+// Light-space visibility is independent of camera-space visibility.
+[numthreads(8,8,1)]
+void shadowCS(uint3 id:SV_DispatchThreadID){
+    int2 cell=int2(floor(camera.xy/8))+int2(id.xy)-44;
+    float4 tree;
+    if(placePine(cell,tree)&&length(tree.xyz)<334)closeSet.Append(tree);
+}
+float3 lightSpace(float3 d){
+    float3 x=normalize(float3(sun.z,0,-sun.x)),y=cross(sun,x);
+    float3 eye=float3(camera.x,camera.z,camera.y);
+    float2 origin=float2(dot(eye,x),dot(eye,y));
+    float2 snapped=round(origin*4)*.25;
+    return float3((float2(dot(d,x),dot(d,y))+origin-snapped)/160,.5+dot(d,sun)/768);
+}
+float canopyLight(float3 delta){
+    float3 p=lightSpace(delta);
+    float fade=smoothstep(112,158,length(delta));
+    if(fade>=1)return 1;
+    float2 uv=p.xy*float2(.5,-.5)+.5;
+    float lit=0;
+    [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i){
+        lit+=canopyZ.SampleCmpLevelZero(shadowFilter,uv+float2(i,j)/1280,p.z+.00032);
+    }
+    return lerp(lit/9,1,fade);
+}
+
+struct TreePixel {
+    float4 clip : SV_Position;
+    float3 rgb : COLOR;
+    float2 uv : TEXCOORD0;
+    float3 delta : TEXCOORD1;
+    nointerpolation float seed : TEXCOORD2;
+    nointerpolation uint level : TEXCOORD3;
+};
+TreePixel pine(uint v,uint instance,uint level){
+    float4 tree=trees[instance];
+    float seed=tree.w,h=8+14*seed;
+    float3 p=0;
+    float2 uv=0;
+    float shade=1;
+    float3 green=lerp(float3(.068,.142,.116),float3(.244,.305,.158),seed);
+    float3 color=green;
+    float angle=seed*6.2831853;
+    if(level==2){
+        float2 corner=float2((v==1||v==4||v==5)?1:-1,(v==2||v==3||v==5)?1:0);
+        float2 side=normalize(float2(tree.z+.001,-tree.x));
+        p=float3(side.x*corner.x*.214,corner.y,side.y*corner.x*.214);
+        uv=corner;
+        shade=.61+.4*corner.y;
+    }else{
+        uint count=level==0?20:5;
+        uint rings=level==0?11:6;
+        if(v<count*6){
+            uint k=v%6;
+            uint segment=v/6+((k==1||k==4||k==5)?1:0);
+            float a=angle+segment*(6.2831853/count);
+            p=float3(cos(a)*.012,(k==2||k==3||k==5)?.52:0,sin(a)*.012);
+            uv.y=-1;
+            color=float3(.17,.118,.079);
+            shade=.54+.45*saturate(dot(float2(cos(a),sin(a)),sun.xz));
+        }else{
+            v-=count*6;
+            uint ring=v/(count*3);
+            uint sector=(v/3)%count;
+            float t=float(ring)/(rings-1);
+            uint k=v%3;
+            float a=angle+ring*2.39996+(sector+(k==1?1:0))*(6.2831853/count);
+            float radius=(.12+seed*.08)*(1-.84*t);
+            float y=lerp(.117+.08*seed,.902,t);
+            float r=random2(float2((sector+(k==1?1:0))%count,ring+seed));
+            if(level==0&&((sector+(k==1?1:0))%2)==0){radius*=.68;y+=.045;}
+            float2 axis=float2(cos(a),sin(a));
+            p=float3(axis.x*radius*(.79+.21*r),y+r*.04,axis.y*radius*(.79+.21*r));
+            if(k==2)p=float3(0,min(1,lerp(.117+.08*seed,.902,t)+.128+.15*(1-t)),0);
+            uv=float2(k==2?.5:k,k==2?1:0);
+            shade=(.66+.68*max(0,dot(axis,sun.xz))+.26*t)*(.78+.22*r);
+            if(k==2)shade*=.51;
+        }
+    }
+    float bend=.008*p.y*p.y*sin(camera.w*1.55+seed*40+tree.z*.016+camera.y*.016);
+    p.x+=bend;
+    TreePixel o;
+    o.delta=tree.xyz+p*h;
+    o.clip=project(o.delta);
+    o.uv=uv;o.rgb=color*shade;o.seed=seed;o.level=level;
+    return o;
+}
+TreePixel pineVS(uint v:SV_VertexID,uint instance:SV_InstanceID){return pine(v,instance,0);}
+TreePixel spruceVS(uint v:SV_VertexID,uint instance:SV_InstanceID){return pine(v,instance,1);}
+TreePixel distantVS(uint v:SV_VertexID,uint instance:SV_InstanceID){return pine(v,instance,2);}
+TreePixel canopyVS(uint v:SV_VertexID,uint instance:SV_InstanceID){
+    TreePixel p=pine(v,instance,1);
+    p.clip=float4(lightSpace(p.delta),1);
+    return p;
+}
+float4 pinePS(TreePixel p):SV_Target{
+    if(p.level==2){
+        float y=p.uv.y;
+        float r=(.53+.35*p.seed)*(1-y)*(.85+.24*frac(y*9+p.seed));
+        clip((y<.17?.064:r)-abs(p.uv.x));
+    }
+    float distanceM=length(p.delta);
+    if(p.level==0&&p.uv.y>=0){
+        float2 uv=p.uv*float2(14,19)+p.seed*74;
+        float branch=noise(uv)+.45*noise(uv*2.6);
+        clip(branch+.95*p.uv.y-.5);
+        p.rgb*=.67+.51*branch;
+    }
+    if(p.level==0)p.rgb*=.74+.26*canopyLight(p.delta);
+    float3 ray=p.delta/distanceM;
+    float fog=1-exp(-distanceM*(.000165+.00019*exp(-max(camera.z+p.delta.y,0)/210)));
+    float3 rgb=lerp(p.rgb,haze(ray),fog);
+    if(forwardAxis.w>0)rgb=lerp(rgb,p.level==0?float3(1,.52,.18):p.level==1?float3(.17,.88,.77):float3(.71,.73,1),.65);
+    return float4(rgb,1);
+}
