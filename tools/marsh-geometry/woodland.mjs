@@ -129,7 +129,7 @@ export function woodland(write,materials){
       textures(write,key+part,root+id+suffix,part==='Leaf');
       materials[key+part]=part==='Leaf'?[.92,.49,.16]:[.65,.60,.52];
     }
-    for(const [tier,trunk,branchCount,leafCount] of [[0,4400,8100,2800],[1,1550,2850,1200],[2,490,850,480]]){
+    for(const [tier,trunk,branchCount,leafCount] of [[0,4400,8100,2800],[1,1800,4300,2050],[2,820,2380,1240]]){
       const limbs=reduce(tree.Branch,branchCount);
       const {faces,offsets}=attach(groups,tree.Leaf,tree.Branch,limbs,leafCount);
       exportTree(write,key+'-'+tier,[

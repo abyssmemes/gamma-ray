@@ -1897,6 +1897,63 @@ static void inspectClouds(Renderer& r,float time){
     check(!fclose(report),"cloud report flush");
 }
 
+// Isolate one resident scan above the terrain. At the same focal length,
+// both sides of each hysteresis interval are legal choices. Compare actual
+// shaded pixels rather than vertex counts or the alpha texture alone.
+static void inspectCrowns(Renderer& r){
+    auto& scene=r.scene;
+    if(!scene.detailMesh[4])return;
+    const auto keep=scene.nearby;
+    const auto placement=scene.placements[0];
+    const auto old=scene.chosenMesh[0];
+    StaticScene::Region single{};
+    single.current=0;single.index.count[0]=1;
+    scene.nearby={&single};
+    Camera eye;eye.y=58;eye.yaw=0;
+    const bool mist=showMist;showMist=false;
+    FILE* f=nullptr;check(!fopen_s(&f,"crowns.json","wb"),"crown report");
+    fprintf(f,"[");
+    bool stable=true;
+    for(UINT base:{4u,8u})for(UINT level:{0u,1u}){
+        const float range=level?43.f:20.f;
+        eye.pitch=std::atan(5.f/range);
+        scene.placements[0]={scene.detailMesh[base]-1,{-74,58,-780+range},1,0};
+        struct Measure {unsigned count=0;double sum=0;std::vector<unsigned char> tiles;};
+        Measure sample[2];
+        const UINT stride=(r.width+7)/8;
+        for(UINT j:{0u,1u}){
+            const UINT id=scene.detailMesh[base+level+j];
+            check(id&&scene.sets[id-1].keep,"non-resident reference tree");
+            scene.chosenMesh[0]=static_cast<unsigned short>(id);++scene.sceneVersion;
+            r.render(eye,9.f,false);
+            check(scene.chosenMesh[0]==id,"reference LOD changed");
+            auto depth=r.pixels(),colour=r.pixels(true);
+            auto& m=sample[j];m.tiles.resize(stride*((r.height+7)/8));
+            for(UINT i=0;i<depth.size();i++){
+                float z;memcpy(&z,&depth[i],4);
+                if(z<.15f/(range+10)||z>.15f/(range-10))continue;
+                UINT c=colour[i];
+                m.sum+=.2126*(c&255)+.7152*((c>>8)&255)+.0722*((c>>16)&255);
+                ++m.count;m.tiles[(i/r.width/8)*stride+(i%r.width)/8]=1;
+            }
+            check(m.count>100,"empty crown");
+            m.sum/=m.count;
+        }
+        auto& a=sample[0];auto& b=sample[1];
+        UINT both=0,either=0;
+        for(size_t k=0;k<a.tiles.size();k++){
+            both+=a.tiles[k]&b.tiles[k];either+=a.tiles[k]|b.tiles[k];
+        }
+        const double overlap=double(both)/either;
+        fprintf(f,"%s{\"family\":%u,\"tier\":%u,\"area\":[%u,%u],\"luma\":[%.1f,%.1f],\"overlap\":%.3f}",
+            base==4&&!level?"":",",base/4,level,a.count,b.count,a.sum,b.sum,overlap);
+        stable&=overlap>.78&&std::abs(a.sum-b.sum)<8&&std::abs(double(b.count)/a.count-1)<.15;
+    }
+    fprintf(f,"]\n");check(!fclose(f),"crown flush");
+    scene.nearby=keep;scene.placements[0]=placement;scene.chosenMesh[0]=old;
+    ++scene.sceneVersion;showMist=mist;
+    check(stable,"crown differs across LOD");
+}
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
     float t=0;
@@ -2008,6 +2065,7 @@ static void inspectMarsh(Renderer& r){
     inspectPlantMotion(r);
     inspectProbes(r);
     inspectRipples(r);
+    inspectCrowns(r);
 }
 #ifdef GAMMA_MARSH_DEMO
 static bool lightLab=false;

@@ -66,6 +66,8 @@ try {
             Move-Item -LiteralPath "$out/walk-crown.bmp" -Destination "$build/walk-crown.bmp" -Force
             Move-Item -LiteralPath "$out/detail.json" -Destination "$build/detail.json" -Force
             Get-Content -LiteralPath "$build/detail.json"
+            Move-Item -LiteralPath "$out/crowns.json" -Destination "$build/crowns.json" -Force
+            Get-Content -LiteralPath "$build/crowns.json"
         }
         $header=[IO.File]::OpenRead("$out/scenes/marsh.grm.gri")
         try{$header.Position=3;$gri2=$header.ReadByte() -eq 50}finally{$header.Dispose()}
