@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -58,6 +58,25 @@ try {
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
         }
+    }
+    if($MaterialCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_MATERIAL_STATS']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(150000)){$proc.Kill();throw 'Material check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Material check failed with code $($proc.ExitCode)"
+        }
+        foreach($ext in 'bmp','json'){
+            Move-Item -LiteralPath "$out/bench-1440.$ext" -Destination "$build/material-1440.$ext" -Force
+        }
+        $result=Get-Content "$build/material-1440.json" -Raw|ConvertFrom-Json
+        if($result.denied -or $result.windViews -ne 4 -or !$result.shots[0].materialReplay.grass.visible.pixels){throw 'Missing visibility samples'}
+        $result.shots|Format-Table name,earlyCandidates,earlyRejected,@{n='GrassMs';e={$_.materialReplay.grass.visible.gpuMs}},@{n='CutoutMs';e={$_.materialReplay.cutout.visible.gpuMs}}
+        Write-Host "Pixel-exact colour and depth in $($result.windViews) wind views. Additional rejections $($result.windRejected) / $($result.windCandidates)"
     }
     if($MistCheck){
         $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")

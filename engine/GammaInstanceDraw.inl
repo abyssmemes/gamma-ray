@@ -39,7 +39,7 @@ void allocateGroups(ID3D11Device* dev,ID3D11Texture2D* depth,UINT n,UINT runs){
     constexpr UINT vb=D3D11_BIND_VERTEX_BUFFER,rw=D3D11_BIND_UNORDERED_ACCESS,srv=D3D11_BIND_SHADER_RESOURCE;
     buffer(&gpu.source,n*2*UINT(sizeof(Instance)),vb|srv,raw);
     buffer(&gpu.output,n*32,vb|rw,raw);
-    buffer(&gpu.commands,runs*16,rw,raw|D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
+    buffer(&gpu.commands,runs*UINT(sizeof(Command)),rw,raw|D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
     buffer(&gpu.minima,bins*4,rw|srv,D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,4);
     buffer(&gpu.poses,sizeof(previousPose),D3D11_BIND_CONSTANT_BUFFER,0);
     buffer(&gpu.params,16,D3D11_BIND_CONSTANT_BUFFER,0);
@@ -58,7 +58,7 @@ void allocateGroups(ID3D11Device* dev,ID3D11Texture2D* depth,UINT n,UINT runs){
     u.Format=DXGI_FORMAT_R32_TYPELESS;u.Buffer.Flags=D3D11_BUFFER_UAV_FLAG_RAW;
     u.Buffer.NumElements=n*8;
     dx(dev->CreateUnorderedAccessView(gpu.output.Get(),&u,&gpu.outWrite));
-    u.Buffer.NumElements=runs*4;
+    u.Buffer.NumElements=runs*5;
     dx(dev->CreateUnorderedAccessView(gpu.commands.Get(),&u,&gpu.commandWrite));
     check(groupOwner.commit(amount),"instance buffers");
 }
@@ -161,16 +161,18 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
             if(!span.count)continue;
             span.first=cursor;cursor+=span.count;
             if(pass!=Light)drawCount+=c->runCount;
-            if(pass==Late){
+            if(pass!=Light){
+                const bool indexed=c->reuseBytes&&(!skin.count||placements[skin.placement].mesh!=c->index.key);
                 span.arg=commandCount;
                 for(UINT j=0;j<c->runCount;++j){
                     auto& r=c->runs[j];
-                    commands[commandCount++]={r.count,0,r.first,span.first};
+                    commands[commandCount++]={r.count,0,r.first,indexed?0u:span.first,span.first};
                 }
             }
             span.count=0;
         }
         if(pass==Late)lateCount=cursor;
+        if(pass==Early)earlyCount=cursor-lateCount;
     }
     collect(true);
     if(cursor){
@@ -197,7 +199,7 @@ struct ShadowVolume {
     }
 };
 void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirrored=false,
-                const ShadowVolume* volume=nullptr,bool depthOnly=false){
+                const ShadowVolume* volume=nullptr,bool depthOnly=false,int materialFilter=0){
     const bool light=pass==Light&&!mirrored;
     ctx->VSSetConstantBuffers(5,1,gpu.poses.GetAddressOf());
     if(skin.count){
@@ -219,7 +221,7 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
         auto span=set.pass[pass];
         if(mirrored)span.count=set.mirrorCount;
         if(!span.count)continue;
-        const bool indexed=!indirect&&c->reuseBytes&&
+        const bool indexed=c->reuseBytes&&
             (!skin.count||placements[skin.placement].mesh!=c->index.key);
         if(indexed){
             if(!changedIB)ctx->IAGetIndexBuffer(&savedIB,&savedFormat,&savedOffset);
@@ -252,11 +254,17 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
         }else for(UINT j=0;j<c->runCount;++j){
             const auto& r=c->runs[j];
             const auto flags=textures.all[r.material].d.flags;
+            // GRM3 grass takes precedence over cutout for exclusive counts.
+            if(materialFilter&&materialFilter!=((flags&1024)?1:(flags&64)?2:3))continue;
             const bool alpha=(flags&64)!=0;
             if(light)ctx->PSSetShader(alpha?gpu.mask.Get():nullptr,nullptr,0);
             if(depthOnly)ctx->PSSetShader((mirrored||alpha)?gpu.depthMask.Get():nullptr,nullptr,0);
             if(last!=r.material)textures.bind(ctx,last=r.material);
-            if(indirect)ctx->DrawInstancedIndirect(gpu.commands.Get(),(span.arg+j)*16);
+            if(indirect){
+                const UINT offset=(span.arg+j)*UINT(sizeof(Command));
+                if(indexed)ctx->DrawIndexedInstancedIndirect(gpu.commands.Get(),offset);
+                else ctx->DrawInstancedIndirect(gpu.commands.Get(),offset);
+            }
             else draw(r.count,r.first);
         }
     }
@@ -270,10 +278,13 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
     ctx->PSSetShaderResources(7,3,none);
     ctx->IASetVertexBuffers(0,2,empty,strides,offsets);ctx->IASetInputLayout(nullptr);
 }
-void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTargetView* const* targets,
-                  UINT targetCount,ID3D11DepthStencilView* depth,bool cull){
-    if(regions.empty()||!lateCount)return;
-    if(cull&&needsDispatch){
+UINT dispatchedCandidates=0;
+void filterGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTargetView* const* targets,
+                  UINT targetCount,ID3D11DepthStencilView* depth,bool includeEarly){
+    const UINT candidates=lateCount+(includeEarly?earlyCount:0);
+    if(!candidates)return;
+    if(needsDispatch||dispatchedCandidates!=candidates){
+        dispatchedCandidates=candidates;
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->CSSetConstantBuffers(0,1,&view);
         ctx->CSSetShader(gpu.reduce.Get(),nullptr,0);
@@ -283,9 +294,9 @@ void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTarget
         ID3D11UnorderedAccessView* empty[2]{};
         ID3D11ShaderResourceView* none[2]{};
         ctx->CSSetUnorderedAccessViews(0,1,empty,nullptr);
-        D3D11_BOX box{0,0,0,16*commandCount,1,1};
+        D3D11_BOX box{0,0,0,UINT(sizeof(Command))*commandCount,1,1};
         ctx->UpdateSubresource(gpu.commands.Get(),0,&box,commands.data(),0,0);
-        UINT params[4]={lateCount};
+        UINT params[4]={candidates};
         ctx->UpdateSubresource(gpu.params.Get(),0,nullptr,params,0,0);
         ctx->CSSetConstantBuffers(2,1,gpu.params.GetAddressOf());
         ctx->CSSetShader(gpu.filter.Get(),nullptr,0);
@@ -293,19 +304,20 @@ void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTarget
         ctx->CSSetShaderResources(10,1,gpu.sourceView.GetAddressOf());
         ID3D11UnorderedAccessView* out[]={gpu.outWrite.Get(),gpu.commandWrite.Get()};
         ctx->CSSetUnorderedAccessViews(4,2,out,nullptr);
-        ctx->Dispatch((lateCount+63)/64,1,1);
+        ctx->Dispatch((candidates+63)/64,1,1);
         ctx->CSSetUnorderedAccessViews(4,2,empty,nullptr);
         ctx->CSSetShaderResources(2,2,none);ctx->CSSetShaderResources(10,1,none);
         ctx->CSSetShader(nullptr,nullptr,0);
         ctx->OMSetRenderTargets(targetCount,targets,depth);
         needsDispatch=false;
     }
-    drawGroups(ctx,Late,cull);
 }
-UINT hiddenCount(ID3D11Device* dev,ID3D11DeviceContext* ctx){
+// Read only in diagnostic modes. Early and Late occupy disjoint instance
+// and command ranges. The shadow list never uses camera occlusion.
+UINT hiddenCount(ID3D11Device* dev,ID3D11DeviceContext* ctx,int pass=Late){
     if(!commandCount)return 0;
     D3D11_BUFFER_DESC d{};
-    d.ByteWidth=commandCount*16;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    d.ByteWidth=commandCount*UINT(sizeof(Command));d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Buffer> temp;
     dx(dev->CreateBuffer(&d,nullptr,&temp));
     D3D11_BOX range{0,0,0,d.ByteWidth,1,1};
@@ -316,12 +328,13 @@ UINT hiddenCount(ID3D11Device* dev,ID3D11DeviceContext* ctx){
     UINT kept=0;
     bool valid=true;
     for(auto* c:selection){
-        const auto& span=sets[c->index.key].pass[Late];
+        const auto& span=sets[c->index.key].pass[pass];
         if(!span.count)continue;
         UINT n=args[span.arg].count;kept+=n;
         for(UINT j=0;j<c->runCount;++j)valid&=args[span.arg+j].count==n&&n<=span.count;
     }
     ctx->Unmap(temp.Get(),0);
-    check(valid&&kept<=lateCount,"instance counter mismatch");
-    return lateCount-kept;
+    const UINT tested=pass==Late?lateCount:earlyCount;
+    check(valid&&kept<=tested,"instance counter mismatch");
+    return tested-kept;
 }

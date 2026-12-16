@@ -21,8 +21,10 @@ struct Instance {
 };
 struct RangeDraw {UINT first=0,count=0,arg=0;};
 struct DrawSet {RangeDraw pass[3];UINT mark=0,mirrorCount=0,detail=0;bool keep=false;};
-struct Command {UINT vertices,count,first,base;};
-static_assert(sizeof(Instance)==64&&sizeof(Command)==16,"indirect layout");
+// Indexed and linear indirect commands share a 20-byte stride. For a
+// linear draw, word 3 is StartInstance. For indexed draws it is BaseVertex.
+struct Command {UINT vertices,count,first,base,instance;};
+static_assert(sizeof(Instance)==64&&sizeof(Command)==20,"indirect layout");
 enum {Early=0,Late=1,Light=2};
 std::vector<Placement> placements;
 std::vector<Region> regions;
@@ -31,7 +33,7 @@ std::vector<DrawSet> sets;
 std::vector<Instance> records;
 std::vector<Command> commands;
 GammaMemory::Owner groupOwner;
-UINT stamp=0,sceneVersion=0,plannedView=0,plannedVersion=0,lateCount=0,commandCount=0,drawCount=0;
+UINT stamp=0,sceneVersion=0,plannedView=0,plannedVersion=0,lateCount=0,earlyCount=0,commandCount=0,drawCount=0;
 unsigned long long expanded=0;
 struct Resources {
     ComPtr<ID3D11Buffer> source,output,commands,minima,params,poses;
@@ -190,12 +192,12 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
     check(totalRuns<=65536&&offset<length,"GRM3 directory size");
     const GammaMemory::Amount data{
         groups*(sizeof(Region)+sizeof(Region*))+items*(sizeof(Placement)+2*sizeof(unsigned short)+2*sizeof(Instance))+
-        meshCount*sizeof(DrawSet)+totalRuns*sizeof(Command),0};
+        meshCount*sizeof(DrawSet)+2*totalRuns*sizeof(Command),0};
     check(groupOwner.ensure(data),"GRM3 directory budget");
     regions.resize(groups);nearby.reserve(groups);placements.resize(items);poseSlot.resize(items);
     chosenMesh.resize(items);sets.resize(meshCount);
     for(UINT i=4;i<1024;i++)if(detailMesh[i])sets[detailMesh[i]-1].detail=i;
-    records.resize(2*items);commands.resize(totalRuns);
+    records.resize(2*items);commands.resize(2*totalRuns);
     check(groupOwner.commit(data),"GRM3 directory accounting");
     UINT used=0;
     int previous=-1;
@@ -224,7 +226,7 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
     check(used==items,"GRM3 placement count");
     textures.open(path,offset,length,device);
     transfer.materials=UINT(textures.all.size());
-    allocateGroups(device,depth,items,totalRuns);
+    allocateGroups(device,depth,items,2*totalRuns);
 }
 bool pin(Region& g,int level,UINT& available){
     ++stamp;

@@ -32,7 +32,8 @@ bool visibleVolume(float3 center,float3 halfBox,int maxSpan){
     float2 uv=float2(dot(center,rightAxis.xyz),-dot(center,upAxis.xyz));
     float2 spread=float2(dot(halfBox,abs(rightAxis.xyz)),dot(halfBox,abs(upAxis.xyz)));
     float2 tangent=float2(rightAxis.w,upAxis.w);
-    if(any(abs(uv)-spread>(z+dz)*tangent))return false;
+    // The last subpixel of an otherwise outside object can enter with TAA.
+    if(any(abs(uv)-spread>(z+dz)*tangent*(1+abs(jitter.xy))))return false;
     if(z-dz<=.15)return true;
     float2 a=(uv-spread)/tangent,b=(uv+spread)/tangent;
     float2 lo=min(a/(z-dz),a/(z+dz));

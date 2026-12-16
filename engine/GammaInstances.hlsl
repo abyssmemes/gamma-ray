@@ -257,12 +257,13 @@ void instanceCS(uint id:SV_DispatchThreadID){
     uint4 mid=inputRows.Load4(src+32);
     float3 center=asfloat(mid.xyz)-camera.xzy;
     float3 halfBox=asfloat(inputRows.Load3(src+48));
-    if(!visibleVolume(center,halfBox,24))return;
     uint4 rot=inputRows.Load4(src+16);
+    // A skinned pose can exceed the rest bounds.
+    if(!(rot.w&0x8000u)&&!visibleVolume(center,halfBox,24))return;
     uint offset;
-    meshCommands.InterlockedAdd(mid.w*16+4,1,offset);
+    meshCommands.InterlockedAdd(mid.w*20+4,1,offset);
     uint dest=(rot.z+offset)*32;
     survivors.Store4(dest,inputRows.Load4(src));
     survivors.Store4(dest+16,rot);
-    [loop]for(uint j=1;j<(rot.w&8191);++j)meshCommands.InterlockedAdd((mid.w+j)*16+4,1);
+    [loop]for(uint j=1;j<(rot.w&8191);++j)meshCommands.InterlockedAdd((mid.w+j)*20+4,1);
 }

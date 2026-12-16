@@ -45,6 +45,11 @@ static void inspectMarshPerformance(Renderer& r){
     struct Shot {const char* name;float second;};
     const bool mistCheck=GetEnvironmentVariableW(L"GAMMA_AIR_CHECK",nullptr,0)!=0;
     if(mistCheck)w.effectLevel=2;
+    const bool replay=GetEnvironmentVariableW(L"GAMMA_MATERIAL_STATS",nullptr,0)!=0;
+    if(replay){
+        check(r.earlyDepth,"material stats require prepass");
+        r.materialStats.init(r.device.Get());
+    }
     const Shot shots[]={{"morning",17},{"storm",85},{"rain",94},{"lantern",132}};
     constexpr const char* airNames[]={"wide","zoom","dense","moon"};
     for(const auto& shot:shots){
@@ -64,13 +69,25 @@ static void inspectMarshPerformance(Renderer& r){
             r.update(cam,false);
             r.render(cam,6+t);
         };
-        for(int i=-60;i<0;i++)frame(i);
+        for(int i=-60;i<0;i++){
+            r.materialStats.pending=replay&&i==-1;
+            frame(i);
+        }
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
         read(w.disjoint.Get(),&clock,sizeof clock);
         UINT64 warm=0;
         read(w.timing[5].Get(),&warm,sizeof warm);
         check(w.data.climate.w==3&&w.temporalActive&&w.motionTarget&&w.surfaceTarget&&w.data.optics.w>0&&
               r.forestReady&&r.probes.ready,"benchmark quality downgrade");
+        std::string material;
+        if(replay){
+            check(!clock.Disjoint,"material timestamp disjoint");
+            material=r.materialStats.report(read,clock.Frequency);
+            if(r.earlyCull&&r.scene.earlyCount){
+                material+=",\"earlyCandidates\":"+std::to_string(r.scene.earlyCount)+",\"earlyRejected\":"+
+                    std::to_string(r.scene.hiddenCount(r.device.Get(),ctx,StaticScene::Early));
+            }
+        }
         using Clock=std::chrono::steady_clock;
         const auto broad=r.forest->broadBuilds,mirrors=w.mirrorBuilds;
         const auto begin=Clock::now();
@@ -108,7 +125,7 @@ static void inspectMarshPerformance(Renderer& r){
             report+="\""+std::string(labels[j])+"\":"+std::to_string(totals[j]/times.size());
         }
         report+="},\"distantShadowUpdates\":"+std::to_string(r.forest->broadBuilds-broad)+
-            ",\"mirrorUpdates\":"+std::to_string(w.mirrorBuilds-mirrors)+"}";
+            ",\"mirrorUpdates\":"+std::to_string(w.mirrorBuilds-mirrors)+material+"}";
         if(&shot==shots)r.snapshot((path+".bmp").c_str());
         if(mistCheck){
             const std::string name="mist-"+std::to_string(&shot-shots);
@@ -124,8 +141,40 @@ static void inspectMarshPerformance(Renderer& r){
             cam.materialMode=0;
         }
     }
+    if(replay){
+        // Freeze each wind phase twice. The comparison includes a turn,
+        // zoom and an impulse in the near field. Never time the readback.
+        w.temporalRequested=false;
+        tour=MarshTour{};tour.enabled=true;tour.choice=5;tour.mix[0]=0;tour.mix[5]=1;
+        cam=Camera{};cam.y=1.78f;
+        unsigned rejected=0,candidates=0;
+        for(unsigned i=0;i<4;i++){
+            const float yaw[]={.14f,.48f,-.52f,3.28f};
+            const float t=160+i*.31f;
+            cam.yaw=yaw[i];cam.lens=i==1?.39f:.66f;
+            r.update(cam,true);
+            airBurst=true;
+            r.render(cam,t-.04f);
+            r.render(cam,t);
+            r.render(cam,t);
+            auto colour=r.pixels(true),depth=r.pixels();
+            if(r.earlyCull){
+                candidates+=r.scene.earlyCount;
+                rejected+=r.scene.hiddenCount(r.device.Get(),ctx,StaticScene::Early);
+            }
+            r.render(cam,t,false);
+            auto ref=r.pixels(true),z=r.pixels();
+            unsigned dc=0,dz=0;
+            for(size_t j=0;j<ref.size();j++){dc+=ref[j]!=colour[j];dz+=z[j]!=depth[j];}
+            if(dc||dz)throw std::runtime_error("wind visibility "+std::to_string(i)+" colour "+
+                std::to_string(dc)+" depth "+std::to_string(dz));
+        }
+        check(!r.earlyCull||rejected>0,"wind occlusion inactive");
+        report+="],\"windViews\":4,\"windCandidates\":"+std::to_string(candidates)+
+            ",\"windRejected\":"+std::to_string(rejected);
+    }else report+="]";
     auto stats=r.budget.snapshot();
-    report+="],\"trackedPeakBytes\":"+std::to_string(stats.total.peak.video)+
+    report+=",\"trackedPeakBytes\":"+std::to_string(stats.total.peak.video)+
         ",\"denied\":"+std::to_string(stats.denied)+"}\n";
     FILE* f=nullptr;
     check(!fopen_s(&f,(path+".json").c_str(),"wb"),"benchmark output");

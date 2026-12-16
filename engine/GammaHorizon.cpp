@@ -229,6 +229,9 @@ struct Stream {
 #include "GammaLampShadows.inl"
 #include "GammaGpuBudget.inl"
 #include "GammaHud.inl"
+#ifdef GAMMA_MARSH_DEMO
+#include "GammaDrawStats.inl"
+#endif
 struct Renderer {
     const UINT width,height;
     explicit Renderer(UINT rows):width(rows*16/9),height(rows){}
@@ -246,6 +249,7 @@ struct Renderer {
     GpuBudget effects;
     MarshHud hud;
 #ifdef GAMMA_MARSH_DEMO
+    DrawStats materialStats;
     bool captureHud=false;
 #endif
     Weather weather{budget};
@@ -264,6 +268,8 @@ struct Renderer {
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11DepthStencilView> zview;
     ComPtr<ID3D11DepthStencilState> zstate,readOnlyDepth;
+    bool previousJitter=false;
+    bool earlyCull=GetEnvironmentVariableW(L"GAMMA_SKIP_EARLY_CULL",nullptr,0)==0;
     bool earlyDepth=GetEnvironmentVariableW(L"GAMMA_SKIP_PREPASS",nullptr,0)==0;
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11VertexShader> skyVS,landVS;
@@ -515,10 +521,23 @@ struct Renderer {
             views[0]=views[1]=nullptr;
             context->VSSetShaderResources(0,2,views);
         }
+        // A complete current-frame depth prepass lets a single conservative
+        // reduction serve nearby material shading and distant instances.
+        const bool compact=prepass&&earlyCull&&cull&&scene.earlyCount;
+        if(view.jitter[2]!=0||previousJitter){scene.needsDispatch=true;if(forestReady)forest->prepared=0;}
+        previousJitter=view.jitter[2]!=0;
+        if(compact)scene.filterGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),true);
         if(prepass)context->OMSetDepthStencilState(readOnlyDepth.Get(),0);
-        scene.draw(context.Get(),view,false);
+#ifdef GAMMA_MARSH_DEMO
+        if(prepass&&materialStats.pending)materialStats.replay(context.Get(),scene,readOnlyDepth.Get(),compact);
+#endif
+        if(compact)scene.drawGroups(context.Get(),StaticScene::Early,true);
+        else scene.draw(context.Get(),view,false);
         if(prepass)context->OMSetDepthStencilState(zstate.Get(),0);
-        scene.finishGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),cull);
+        if(scene.lateCount){
+            if(cull&&!compact)scene.filterGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),false);
+            scene.drawGroups(context.Get(),StaticScene::Late,cull);
+        }
         if(forestReady){
             forest->prepare(context.Get(),stream,heights.Get(),constants.Get(),width,height,lists,cull);
             context->OMSetRenderTargets(targetCount,targets,zview.Get());
