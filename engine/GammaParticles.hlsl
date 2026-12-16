@@ -213,7 +213,7 @@ float4 speckPS(AirPixel p):SV_Target{
         float vein=abs(q.x+.13*sin(q.y*3));
         clip(1-q.y*q.y-vein*(1.25+.21*sin(15*q.y)));
         colour=linearRGB(lerp(float3(.59,.186,.042),float3(1,.68,.12),seed));
-        colour*=(.5+.5*light+.3*back)*(.9+.18*step(vein,.054));
+        colour*=(.25*solar.w+sunlight()*light*(.85+.44*back))*(.9+.18*step(vein,.054));
     }else{
         float g=saturate(1-dot(q,q));
         float3 offset=p.delta+camera.xzy-beam.xyz;
@@ -226,5 +226,16 @@ float4 speckPS(AirPixel p):SV_Target{
     float3 lampDirection;
     colour*=lerp(float3(.35,.47,.70),float3(1,1,1),cycle.x);
     [loop]for(int i=0;i<int(cycle.z);i++)colour+=lampAt(i,p.delta,lampDirection)*.23;
+    // Scene fog was resolved before drawing transparent particles. Apply
+    // only the fraction in front of this particle, not the whole column.
+    if(climate.w>0){
+        int2 cell=int2(p.clip.xy/clockAir.w);
+        float4 air=integrated.Load(int3(cell,0));
+        float end=airEnd((float2(cell)+.5)*clockAir.w);
+        float ratio=saturate(length(p.delta)/max(.1,end));
+        float trans=exp(-air.w*ratio);
+        float weight=air.w<.001?ratio:(1-trans)/max(.0001,1-exp(-air.w));
+        colour=colour*trans+air.rgb*weight;
+    }
     return float4(colour,saturate(a));
 }

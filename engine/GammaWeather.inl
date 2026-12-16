@@ -37,13 +37,13 @@ struct WeatherProfile {
     }
 };
 static int weatherChoice=0;
-static bool airBurst=false,autoExposure=false;
+static bool airBurst=false,autoExposure=false,showMist=true;
 struct Weather:WeatherProfile {
     struct Row {float x,y,z,w;};
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
         Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh;} data{};
-    bool dayDemo=false,lanternDemo=false;
+    bool dayDemo=false,lanternDemo=false,mistDemo=false;
     float hour=0;
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
     bool contactDemo=false;
@@ -81,7 +81,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11PixelShader> integrate,compose,speck,develop;
     ComPtr<ID3D11VertexShader> cast,render;
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
-    ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,disjoint;
+    ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,volumeEnd,disjoint;
     ~Weather(){
         hits={};rippleField.Reset();rippleTarget.Reset();
         particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
@@ -202,6 +202,7 @@ struct Weather:WeatherProfile {
         data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};
         worldLight(v.time);
         if(tour.enabled)tour.apply(data);
+        if(!showMist)data.fog.x=data.fog.y=0;
         int q=values[Quality];
         slots=q?4096u<<q:0;
         if(!(values[Rain]+values[Drizzle]+values[Leaves]+values[Dust]+values[Pollen])&&
@@ -314,6 +315,7 @@ struct Weather:WeatherProfile {
             dx(dev->CreateQuery(&query,&lampEnd));
             dx(dev->CreateQuery(&query,&movementEnd));
             dx(dev->CreateQuery(&query,&rippleEnd));
+            dx(dev->CreateQuery(&query,&volumeEnd));
         }
         check(owner.commit(bytes),"weather allocation");
     }
@@ -527,6 +529,7 @@ struct Weather:WeatherProfile {
             ctx->PSSetShader(integrate.Get(),nullptr,0);ctx->Draw(3,0);
         }
         viewport(ctx,width,height);
+        if(measure)ctx->End(volumeEnd.Get());
         // Diagnostic channels are display values already.
         ctx->OMSetRenderTargets(1,show?lit.GetAddressOf():finalView.GetAddressOf(),nullptr);
         ID3D11ShaderResourceView* layers[]={source.Get(),volume.Get(),mirror.Get()};
@@ -538,12 +541,14 @@ struct Weather:WeatherProfile {
         if(measure)ctx->End(timing[3].Get());
         if(slots&&show){
             ID3D11ShaderResourceView* inputs[]={points.Get(),roof.Get()};
+            ctx->PSSetShaderResources(12,1,volume.GetAddressOf());
             ctx->VSSetShaderResources(13,2,inputs);
             ctx->VSSetShader(render.Get(),nullptr,0);ctx->PSSetShader(speck.Get(),nullptr,0);
             ctx->OMSetBlendState(blend.Get(),nullptr,UINT_MAX);
             ctx->DrawInstanced(6,slots,0,0);
             ctx->OMSetBlendState(nullptr,nullptr,UINT_MAX);
             ctx->VSSetShaderResources(13,2,none);
+            ctx->PSSetShaderResources(12,1,none);
         }
         ctx->PSSetShaderResources(2,1,none);
         ctx->PSSetShaderResources(14,1,none);

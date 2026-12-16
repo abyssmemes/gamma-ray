@@ -517,8 +517,9 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
             else weatherChoice=int(key-'0');
         }
         if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
-        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;LampShadows::enabled=true;}
+        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;LampShadows::enabled=true;showMist=true;}
         if(key=='B')airBurst=true;
+        if(key=='G')showMist=!showMist;
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::probeMode+1);
@@ -893,7 +894,8 @@ static void inspectAir(Renderer& r){
         read(w.disjoint.Get(),&result,sizeof result);
         UINT64 stamps[6]{};
         for(int i=0;i<6;++i)read(w.timing[i].Get(),&stamps[i],sizeof(UINT64));
-        UINT64 grassEnd=0,movementEnd=0,rippleEnd=0;
+        UINT64 grassEnd=0,movementEnd=0,rippleEnd=0,volumeEnd=0;
+        read(w.volumeEnd.Get(),&volumeEnd,sizeof volumeEnd);
         read(w.movementEnd.Get(),&movementEnd,sizeof movementEnd);
         read(w.rippleEnd.Get(),&rippleEnd,sizeof rippleEnd);
         read(w.grassEnd.Get(),&grassEnd,sizeof grassEnd);
@@ -903,6 +905,7 @@ static void inspectAir(Renderer& r){
         const bool valid=!result.Disjoint&&result.Frequency;
         const double rippleMs=valid?1000.*(rippleEnd-movementEnd)/result.Frequency:-1.;
         const double particleMs=valid?ms(3)+1000.*(movementEnd-stamps[2])/result.Frequency:-1.;
+        const double volumeMs=valid?1000.*(volumeEnd-rippleEnd)/result.Frequency:-1.;
         const double fogMs=valid?1000.*(stamps[3]-rippleEnd)/result.Frequency:-1.;
         std::string file=std::string("horizon-")+names[k]+".bmp";
         r.snapshot(file.c_str());
@@ -931,8 +934,8 @@ static void inspectAir(Renderer& r){
         }
         char row[600];
         sprintf_s(row,"%s{\"name\":\"%s\",\"grassMs\":%.4f,\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
-            "\"rippleMs\":%.4f,\"particleMs\":%.4f,\"outputMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
-            json.back()=='['?"":",",names[k],grassMs,ms(0),ms(1),fogMs,rippleMs,particleMs,ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
+            "\"rippleMs\":%.4f,\"volumeMs\":%.4f,\"particleMs\":%.4f,\"outputMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
+            json.back()=='['?"":",",names[k],grassMs,ms(0),ms(1),fogMs,rippleMs,volumeMs,particleMs,ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
         json+=row;
         if(k==0){
             // Keep the initial measurement. Report subsequent GPU frame times
@@ -1060,7 +1063,12 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             cam.y=start.y+.63f*t;
             cam.pitch=start.pitch+1.07f*rise;
         }
-        if(tour.enabled){
+        if(r.weather.mistDemo&&!stationary){
+            // Approach the reference position from the shaded bank.
+            cam.x=start.x-.62*(1-t);cam.z=start.z-1.82*(1-t);
+            cam.yaw=start.yaw-.23f*(1-t);
+            cam.pitch=start.pitch+.052f*(1-t);
+        }else if(tour.enabled&&!r.weather.mistDemo){
             tour.choice=i<26?2:i<133?3:1;
             if(!stationary)cam.pitch=start.pitch-.37f*t;
         }
@@ -1254,6 +1262,50 @@ static void inspectLampShadows(Renderer& r,float t){
         "\"darkenedPixels\":%u,\"videoBytes\":%llu}\n",cost,with[2],without[2],affected,LampShadows::cost.video);
     check(!fclose(report),"lamp report flush");
 }
+// Fixed camera and simulation time. Check the half-resolution transport
+// buffer itself, before exposure, bloom, water and transparent particles.
+static void inspectMist(Renderer& r,float time){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    ComPtr<ID3D11Resource> source;
+    w.volume->GetResource(&source);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=r.width/2;desc.Height=r.height/2;
+    desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+    desc.Usage=D3D11_USAGE_STAGING;desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> copy;
+    dx(r.device->CreateTexture2D(&desc,nullptr,&copy));
+    auto capture=[&](){
+        r.render(cam,time,false);
+        ctx->CopyResource(copy.Get(),source.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        dx(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&data));
+        std::vector<unsigned short> values(desc.Width*desc.Height*4);
+        for(UINT y=0;y<desc.Height;y++)
+            memcpy(values.data()+y*desc.Width*4,static_cast<const char*>(data.pData)+y*data.RowPitch,desc.Width*8);
+        ctx->Unmap(copy.Get(),0);
+        for(auto v:values)check((v&0x7fff)<0x7c00,"non-finite mist");
+        return values;
+    };
+    const auto full=capture();
+    const int bank=w.values[Weather::Bank];
+    w.values[Weather::Bank]=0;
+    const auto high=capture();
+    UINT denser=0;
+    for(size_t i=3;i<full.size();i+=4){
+        check(full[i]>=high[i],"low mist reduced optical depth");
+        denser+=full[i]>high[i];
+    }
+    check(denser>1000,"no low mist layer");
+    w.values[Weather::Bank]=bank;
+    showMist=false;
+    const auto clear=capture();
+    for(auto v:clear)check(!v,"residual scattering without fog");
+    r.snapshot("walk-no-mist.bmp",false);
+    showMist=true;
+    check(capture()==full,"fog changed without a clock step");
+}
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
     float t=0;
@@ -1287,6 +1339,7 @@ static void inspectMarsh(Renderer& r){
     check(MarshTour::inside(0,0)&&MarshTour::inside(-1.4,2)&&
         !MarshTour::inside(0,2)&&!MarshTour::inside(-1.4,2.6),"shoreline");
     frame(0,0,"walk-start.bmp");
+    inspectMist(r,t);
     frame(1,2,"walk-day.bmp");
     const auto dry=particles();
     check(dry[6]&&dry[2]&&!dry[0],"marsh swarm and falling leaves");
@@ -1351,6 +1404,9 @@ static int run(bool probe,bool airTest,bool film){
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&(argc>=2||(tour.enabled&&argc==1)),"expected Horizon arguments");
+        if(film&&argc>2&&wcscmp(args[argc-1],L"--mist")==0){
+            r.weather.mistDemo=tour.enabled=true;--argc;
+        }
         if(film&&argc>2&&wcscmp(args[argc-1],L"--rain")==0){
             tour.enabled=true;tour.choice=2;tour.hour=17.5f;
             --argc;
@@ -1448,7 +1504,7 @@ static int run(bool probe,bool airTest,bool film){
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   L тени %s   B ветер   R сброс   Esc выход",
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   B ветер   R сброс   Esc выход",
                 minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл");
             SetWindowTextW(wnd,text);title=now;
         }

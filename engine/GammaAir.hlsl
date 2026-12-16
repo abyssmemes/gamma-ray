@@ -22,7 +22,7 @@ float shaftDensity(float3 offset,float depth){
     float f=depth/shaft.x;
     float3 radial=offset+sun*depth;
     float r2=dot(radial,radial)/(beam.w*beam.w);
-    return (exp(-r2*1.65)+.19*exp(-r2*.48))*smoothstep(0,.1,f)*(1-smoothstep(.65,1,f));
+    return (exp(-r2*1.65)+.19*exp(-r2*.48))*smoothstep(0,.22,f)*(1-smoothstep(.58,1,f));
 }
 float beamLight(float3 ray,float end){
     if(shaft.y<=0||mistRGB.w<=0||daylight.w<=0)return 0;
@@ -52,116 +52,186 @@ float beamLight(float3 ray,float end){
         float3 d=ray*(start+(i+.5)*stride);
         float3 world=d+camera.xzy;
         float density=shaftDensity(world-beam.xyz,dot(world-beam.xyz,axis));
-        float billow=noise((world.xz+world.y*.47-airDrift(world.xz)*.13)*2.5);
-        sum+=density*exposureAt(d)*(.24+.76*billow);
+        float2 flow=world.xz+world.y*.47-airDrift(world.xz)*.13;
+        float billow=.67*noise(flow*1.18)+.33*noise(flow*3.7);
+        // Sample across the sun disc with a deterministic spiral. The
+        // angular spread softens the narrow gaps in the canopy.
+        float angle=i*2.39996;
+        float3 side=normalize(float3(sun.z,0,-sun.x));
+        float3 scatter=side*cos(angle)+cross(side,sun)*sin(angle);
+        float spread=.052*sqrt((i+.5)/steps);
+        float nearFade=smoothstep(1.1,3.45,length(d));
+        sum+=nearFade*density*exposureAt(d+scatter*spread)*(.32+.99*billow);
     }
-    return sum*stride/beam.w;
+    return sum*stride/beam.w*cloudTransmission(beam.xyz-camera.xzy);
 }
 float3 shaftScattering(float optical,float3 ray){
     float phase=.78+.74*pow(saturate(dot(ray,sun)),4);
     float medium=saturate((fogLayer.x+fogLayer.y)*160);
-    return sunlight()*phase*mistRGB.w*(1-exp(-.28*shaft.y*medium*optical));
+    float3 tint=lerp(1,mistRGB.rgb*float3(1.66,1.92,1.45),.64);
+    return sunlight()*tint*phase*mistRGB.w*(1-exp(-.54*shaft.y*medium*optical));
+}
+// The volume stores premultiplied radiance and optical depth. Reconstruct
+// the exact sampling ray when resolving silhouettes at full resolution.
+float airEnd(float2 pixel){
+    float2 ndc=pixel/viewport.xy*float2(2,-2)+float2(-1,1);
+    float3 dir=forwardAxis.xyz+rightAxis.xyz*(ndc.x*rightAxis.w)+upAxis.xyz*(ndc.y*upAxis.w);
+    float z=sceneZ.Load(int3(int2(pixel),0));
+    float span=.15/max(1e-7,z);
+    if(z>0&&camera.z>0&&dir.y<0)span=min(span,camera.z/-dir.y);
+    return min(150,span*length(dir));
+}
+// Two wind speeds separate slow pools of air from finer filaments. The
+// density field is continuous over world coordinates and chunk boundaries.
+float2 mistDensity(float3 world){
+    float2 drift=airDrift(world.xz);
+    float2 slow=world.xz-drift*.16;
+    float2 fast=world.xz-drift*.29;
+    float h=world.y-fogLayer.z;
+    float bank=noise(slow*.086+float2(.023,-.04)*h);
+    float fold=noise(fast*float2(.25,.18)+h*float2(.19,-.13)+.46*bank);
+    float detail=noise(fast*float2(.46,.68)+float2(.42,.83)*h+fold*.61);
+    float top=-.72+1.48*(bank-.5)+.82*(fold-.5)+.48*(detail-.5);
+    float height=clamp(exp(-h/fogLayer.w),.025,2.8);
+    float vapor=.58*bank+.28*fold+.14*detail;
+    float base=height*(.25+1.22*smoothstep(.22,.8,vapor));
+    float layer=exp2(-abs(h-top)*2.5)*(.17+2.6*smoothstep(.28,.73,vapor));
+    float threads=exp2(-abs(h-top+.51)*4)*smoothstep(.32,.79,detail);
+    // Narrow streamers roll just above the surface, below the main bank.
+    float stream=exp2(-abs(h+1.57-.43*(fold-.5)-.19*(detail-.5))*6.2);
+    return float2(base,water.z*(layer+threads*.91+stream*(.32+1.46*fold)));
+}
+float canopyOpenness(float3 d){
+    float3 p=d+(camera.xzy-cover.xyz);
+    float edge=max(abs(p.x),abs(p.z));
+    if(climate.w<2||edge>29)return 1;
+    // Compare the heights before filtering so foreground branches do not
+    // place an interpolated roof in the middle of a clearing.
+    float2 uv=p.xz*float2(.5,-.5)/cover.w+.5;
+    float4 height=(shelter.GatherRed(frameFilter,uv)-.5)*512;
+    return 1-.62*dot(smoothstep(.25,2.1,height-p.y),float4(.25,.25,.25,.25))*(1-smoothstep(22,29,edge));
 }
 float4 airPS(Sky input):SV_Target{
+    if(fogLayer.x+fogLayer.y<=0)return 0;
     float2 pixel=input.clip.xy*clockAir.w;
     float3 ray=normalize(input.ray);
-    float z=sceneZ.Load(int3(int2(pixel),0));
-    float end=min(150,.15/max(.000001,z*dot(ray,forwardAxis.xyz)));
-    if(z>0&&camera.z>0&&ray.y<0)end=min(end,camera.z/-ray.y);
-    int steps=climate.w<1.5?6:climate.w<2.5?12:20;
-    float light=0,total=0;
+    float end=max(.001,airEnd(pixel));
+    float beamDepth=beamLight(ray,end);
+    float3 narrow=shaftScattering(beamDepth,ray);
+    if(viewport.z==9)return float4(narrow,0);
+    int steps=climate.w<1.5?6:climate.w<2.5?14:28;
     float jitter=frac(dot(floor(input.clip.xy),float2(.75487767,.56984029)));
+    float phase=pow(saturate(dot(ray,sun)),8);
+    float3 fogColour=linearRGB(mistRGB.rgb);
+    float3 diffuse=skyScale.rgb*lerp(fogColour,haze(ray),.12)*(.49+.14*solar.w);
+    float3 overcast=lerp(diffuse,diffuse.bgr*float3(1.04,.84,1.38),water.y);
+    float3 bankColour=skyScale.rgb*fogColour*float3(.76,.98,.79);
+    float3 solarLight=sunlight()*mistRGB.w*(.28+.82*phase)*lerp(1,mistRGB.rgb,.55);
+    float cloudNear=cloudTransmission(ray*min(6,end));
+    float cloudFar=cloudTransmission(ray*end);
+    float optical=0,through=1;
+    float3 light=0;
+    float prev=0;
     [loop]for(int i=0;i<steps;i++){
-        float f=(i+.2+.6*jitter)/steps;
-        float3 d=ray*(end*f*f);
-        float3 world=camera.xzy+d;
-        float2 p=(world.xz-airDrift(world.xz)*.52)*.025;
-        float wisps=noise(p+world.y*.031)*.74+.26*noise(p*2.81-world.y*.07);
-        float density=clamp(exp((fogLayer.z-world.y)/fogLayer.w),.03,2.6);
-        float billow=noise(p*4.7+world.y*.16);
-        float top=fogLayer.z+(billow-.5)*2.4;
-        float bank=water.z*exp(-abs(world.y-top)*.84)*smoothstep(.15,.8,.63*wisps+.37*billow);
-        float weight=2*f*(.09+density*lerp(.15,1.9,smoothstep(.14,.83,wisps))+2.8*bank);
-        total+=weight;
-        light+=weight*exposureAt(d);
+        // Exact lengths of adjacent segments, jitter only the evaluation
+        // point. More samples in the first metres between the tree trunks.
+        float f=(i+1.)/steps;
+        float next=end*f*f;
+        float ds=next-prev;
+        float t=prev+ds*(.19+.62*frac(jitter+i*.618034));
+        prev=next;
+        float3 d=ray*t;
+        float2 mist=mistDensity(camera.xzy+d);
+        float local=mist.y*(1-smoothstep(38,90,t));
+        float clearance=lerp(.08,1,smoothstep(.65,6.4,t));
+        float veil=clearance*(1-.48*smoothstep(.04,.38,ray.y));
+        float openSky=canopyOpenness(d);
+        float undergrowth=(1-openSky)*smoothstep(1,6,t);
+        float altitude=smoothstep(1.5,6.5,d.y+camera.z-fogLayer.z);
+        float thin=fogLayer.x+fogLayer.y*mist.x*(1+undergrowth*1.65+.72*altitude);
+        float thick=fogLayer.y*local*3.45;
+        float tau=(thin+thick)*ds*veil;
+        float trans=exp(-tau);
+        float exposed=exposureAt(d)*lerp(cloudNear,cloudFar,t/end);
+        float3 ambient=lerp(lerp(diffuse,overcast,altitude),bankColour,thick/max(.000001,thin+thick));
+        float3 source=ambient*(.32+.68*openSky)+
+            solarLight*exposed*(.49+.65*saturate(local)+1.7*undergrowth);
+        light+=through*(1-trans)*source;
+        through*=trans;
+        optical+=tau;
     }
-    float transmission=cloudTransmission(ray*(end*.5));
-    return float4(total*end/steps,light*end/steps*transmission,beamLight(ray,end)*transmission,end);
+    // Small lights have their own bounded intervals. Sampling them on the
+    // far terrain grid would miss the lamp when a ray ends at the horizon.
+    [loop]for(int lamp=0;lamp<int(cycle.z);lamp++){
+        float3 centre=lampPos[lamp].xyz-camera.xzy;
+        float along=dot(centre,ray);
+        float3 side=centre-ray*along;
+        float halfSpan=sqrt(max(0,lampPos[lamp].w*lampPos[lamp].w-dot(side,side)));
+        float a=max(0,along-halfSpan),b=min(end,along+halfSpan);
+        if(b>a){
+            float3 flux=0;
+            [loop]for(int j=0;j<6;j++){
+                float3 dir;
+                float t=lerp(a,b,(j+.5)/6.);
+                float2 mist=mistDensity(camera.xzy+ray*t);
+                float extinction=fogLayer.x+fogLayer.y*(mist.x+.64*mist.y);
+                flux+=lampAt(lamp,ray*t,dir)*extinction*exp(-optical*t/end);
+            }
+            light+=flux*((b-a)/6.)*.60;
+        }
+    }
+    return float4(max(0,light+narrow*exp(-optical*min(.5,length(beam.xyz-camera.xzy)/end))),optical);
+}
+float4 resolveAir(float2 uv,float end){
+    float2 coord=uv*viewport.xy/clockAir.w-.5;
+    int2 cell=int2(floor(coord));
+    float2 sub=frac(coord);
+    float weights=0;
+    float4 sums=0;
+    [unroll]for(int y=0;y<2;y++)[unroll]for(int x=0;x<2;x++){
+        int2 pos=clamp(cell+int2(x,y),0,int2(viewport.xy/clockAir.w)-1);
+        float4 v=integrated.Load(int3(pos,0));
+        float sampleEnd=airEnd((float2(pos)+.5)*clockAir.w);
+        float k=(x?sub.x:1-sub.x)*(y?sub.y:1-sub.y);
+        float diff=(sampleEnd-end)/max(.24,.065*end);
+        k/=1+diff*diff;
+        // Limit extrapolation at reed silhouettes. A long background ray
+        // must not project the entire fog bank onto a leaf in the foreground.
+        float ratio=min(1.5,end/max(.1,sampleEnd));
+        float tau=v.w*ratio;
+        float lightScale=v.w<.002?ratio:(1-exp(-tau))/max(.0001,1-exp(-v.w));
+        // Near the eye the medium is intentionally much thinner. Keep the
+        // foreground correction local instead of erasing distant silhouettes.
+        float nearScale=lerp(min(1,ratio),1,smoothstep(2,10,end));
+        sums+=float4(v.rgb*lightScale,tau)*(nearScale*k);
+        weights+=k;
+    }
+    return sums/max(weights,1e-9);
 }
 float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
-    float nearEnd=min(150,dist);
-    float3 sums=float3(.65*nearEnd,.65*nearEnd,0);
-    if(climate.w>0){
-        float2 coord=uv*viewport.xy/clockAir.w-.5;
-        int2 cell=int2(floor(coord));
-        float2 sub=frac(coord);
-        float weights=0;sums=0;
-        [unroll]for(int y=0;y<2;y++)[unroll]for(int x=0;x<2;x++){
-            int2 pos=clamp(cell+int2(x,y),0,int2(viewport.xy/clockAir.w)-1);
-            float4 v=integrated.Load(int3(pos,0));
-            float k=(x?sub.x:1-sub.x)*(y?sub.y:1-sub.y);
-            float diff=(v.w-nearEnd)/max(1,.09*nearEnd);
-            k/=1+diff*diff;
-            weights+=k;
-            sums.xy+=v.xy*k*(nearEnd/max(.1,v.w));
-            sums.z+=v.z*k;
-        }
-        sums/=max(weights,1e-7);
+    float end=clamp(dist,.001,150);
+    float4 air=0;
+    if(climate.w>0)air=resolveAir(uv,end);
+    else{
+        air.w=end*(fogLayer.x+.65*fogLayer.y)*lerp(.05,1,smoothstep(1,12,end));
+        air.rgb=skyScale.rgb*linearRGB(mistRGB.rgb)*.58*(1-exp(-air.w));
     }
-    float tail=max(0,dist-150);
-    float y0=camera.z+ray.y*150;
-    float y1=camera.z+ray.y*dist;
-    float a=clamp((fogLayer.z-y0)/fogLayer.w,-8,1);
-    float b=clamp((fogLayer.z-y1)/fogLayer.w,-8,1);
-    float density=abs(a-b)<.001?exp(a):(exp(a)-exp(b))/(a-b);
-    float2 worldXZ=camera.xy+ray.xz*min(dist,850);
-    float2 p=worldXZ-airDrift(worldXZ)*.42;
-    float ribbons=.63+.68*noise(p*.004+float2(0,y1*.03));
-    float optical=fogLayer.x*(sky?130:dist)+fogLayer.y*(sums.x+tail*density*ribbons);
-    float low=fogLayer.z-1.1;
-    // A cool, slowly advected layer between reeds and the water. Vary its
-    // height so that banks at different distances do not form a flat stripe.
-    float ripple=noise(p*.24+float2(.07*y1,.18*y1));
-    float tendril=noise(p*.61+float2(.17*y1,.67*y1));
-    float drift=noise(p*.071+float2(0,camera.w*.04));
-    float ribbon=exp(-abs(y1-low-1.45*(drift-.5)-.75*(ripple-.5))*.68)*smoothstep(3.75,15,dist);
-    float pocket=exp(-abs(y1-low)*.17)*smoothstep(4,13,dist)*(1-smoothstep(22,65,dist));
-    pocket*=.28+1.44*smoothstep(.24,.77,.59*ripple+.41*tendril);
-    if(!sky)optical+=water.z*(.14*ribbon*(.36+noise(p*.12))+.21*pocket*(.5+ripple));
-    // Thin the veil at the camera and in the higher, clearer part of the air.
-    float clearance=smoothstep(1,12,dist);
-    optical*=lerp(.045,1,clearance)*(1-.44*smoothstep(.02,.22,ray.y));
-    float trans=exp(-optical*(sky?.31:1));
-    float phase=pow(saturate(dot(ray,sun)),10);
-    float3 scatter=lerp(linearRGB(mistRGB.rgb),haze(ray),.08)*(.49+.10*solar.w);
-    float elevated=smoothstep(-.06,.27,ray.y);
-    scatter=lerp(scatter,scatter.bgr*float3(.94,.78,1.12),water.y*elevated);
-    float3 c=rgb*trans+scatter*skyScale.rgb*(1-trans);
-    // The low bank is denser near the water than above the treeline.
-    if(!sky)c+=skyScale.rgb*water.z*float3(.004,.014,.007)*pocket*(.21+ripple);
-    if(!sky)c+=skyScale.rgb*water.z*ribbon*(.34+.66*saturate(sums.y/max(.01,sums.x)))*float3(.009,.025,.013);
-    float nearLight=saturate(sums.y/max(.001,sums.x));
-    c+=skyScale.rgb*scatter*.085*water.z*nearLight*(1-trans);
+    if(!sky&&dist>150){
+        float a=clamp((fogLayer.z-camera.z-ray.y*150)/fogLayer.w,-8,1);
+        float b=clamp((fogLayer.z-camera.z-ray.y*dist)/fogLayer.w,-8,1);
+        float density=abs(a-b)<.001?exp(a):(exp(a)-exp(b))/(a-b);
+        float tail=(dist-150)*(fogLayer.x+fogLayer.y*density);
+        rgb=lerp(skyScale.rgb*linearRGB(mistRGB.rgb)*.62,rgb,exp(-tail));
+    }
+    float3 c=rgb*exp(-air.w*(sky?.47:1))+air.rgb;
     [loop]for(int lamp=0;lamp<int(cycle.z);lamp++){
-        // Integrate the in-scattered light only over the part of the
-        // sphere visible before the nearest receiver.
-        float3 center=lampPos[lamp].xyz-camera.xzy;
-        float along=dot(center,ray);
-        float3 side=center-ray*along;
-        float r2=dot(side,side);
-        float halfSpan=sqrt(max(0,lampPos[lamp].w*lampPos[lamp].w-r2));
-        float a=max(0,along-halfSpan),b=min(dist,along+halfSpan);
-        if(b>a){
-            float3 dir;
-            float3 flux=0;
-            [unroll]for(int j=0;j<6;j++)flux+=lampAt(lamp,ray*lerp(a,b,(j+.5)/6.),dir);
-            c+=flux*((b-a)/6.)*(fogLayer.x+fogLayer.y)*.63;
-            if(along>0&&along<dist)c+=lampRGB[lamp].rgb*lampRGB[lamp].w*exp(-r2*1250)*3*exp(-along*fogLayer.x);
-        }
+        float3 centre=lampPos[lamp].xyz-camera.xzy;
+        float along=dot(centre,ray);
+        float3 side=centre-ray*along;
+        if(along>0&&along<dist)c+=lampRGB[lamp].rgb*lampRGB[lamp].w*exp(-dot(side,side)*1250)*3*
+            exp(-air.w*saturate(along/end));
     }
-    float shafts=(1-exp(-sums.y*fogLayer.y*2.45))*(.095+phase*.63)*lerp(.05,1,clearance);
-    c+=shaftScattering(sums.z,ray);
-    return c+shafts*mistRGB.w*sunlight()*.23*exp(-sums.x*fogLayer.y*.42);
+    return c;
 }
 float2 ringWave(float2 pos){
     float2 cell=floor(pos);
@@ -229,7 +299,7 @@ float3 reflectedWater(float3 ray,float dist){
         float3 lamp=lampAt(k,origin,lampDir);
         local+=lamp*pow(saturate(dot(r,lampDir)),74)*.78;
     }
-    return local+lerp(skyScale.rgb*float3(.013,.022,.012),colour,.52+.40*f)+skyScale.rgb*glint*.22*(.7+.3*sunVis)+
+    return local+lerp(skyScale.rgb*float3(.013,.022,.012),colour,.34+.56*f)+skyScale.rgb*glint*.22*(.7+.3*sunVis)+
         sunlight()*pow(saturate(dot(r,sun)),190)*.49*sunVis*(1-.82*climate.z);
 }
 // Opposite depth samples cancel the slope of a flat surface. Reject distant
@@ -286,8 +356,7 @@ float4 composePS(Sky input):SV_Target{
     float3 c=sceneColour.Load(int3(p,0)).rgb;
     if(viewport.z==9){
         if(climate.w<=0)return float4(0,0,0,1);
-        float integratedLight=integrated.SampleLevel(frameFilter,uv,0).z;
-        return float4(displayRGB(shaftScattering(integratedLight,normalize(input.ray))),1);
+        return float4(displayRGB(resolveAir(uv,airEnd(input.clip.xy)).rgb),1);
     }
     if(viewport.z>0||forwardAxis.w>0)return float4(c,1);
     float z=sceneZ.Load(int3(p,0));
@@ -357,6 +426,20 @@ float4 developPS(Sky input):SV_Target{
     float2 texel=1/viewport.xy;
     float2 uv=input.clip.xy*texel;
     float3 c=sceneColour.Load(int3(int2(input.clip.xy),0)).rgb;
+    // After the depth-aware resolve, isolate single-pixel outliers on
+    // subpixel branches. Keep continuous silhouettes and bright highlights.
+    if(climate.w>=2){
+        float3 north=sceneColour.SampleLevel(frameFilter,uv-float2(0,texel.y),0).rgb;
+        float3 south=sceneColour.SampleLevel(frameFilter,uv+float2(0,texel.y),0).rgb;
+        float3 east=sceneColour.SampleLevel(frameFilter,uv+float2(texel.x,0),0).rgb;
+        float3 west=sceneColour.SampleLevel(frameFilter,uv-float2(texel.x,0),0).rgb;
+        float3 low=min(min(north,south),min(east,west));
+        float3 high=max(max(north,south),max(east,west));
+        float3 median=clamp(c,low,high);
+        float3 dif=abs(c-median);
+        float strength=smoothstep(.08,.56,length(dif)/max(.035,length(high)));
+        c=lerp(c,median,.74*strength*(1-smoothstep(.32,.76,max(c.r,max(c.g,c.b)))));
+    }
     if(grade.w>0){
         float3 bloom=0;
         [unroll]for(int i=0;i<8;i++){

@@ -363,7 +363,7 @@ mesh('block',()=>{
     if(i%4===1)box('slab',[i*2-10,j*2.32+1.27,-4.42],1.88,.79,.78);
   }
 });
-for(const [x,z,s,a] of [[34,94,.83,6],[82,104,.92,16],[-14,106,.86,-34],[91,96,1.9,-5],[-34,87,1,14]])
+for(const [x,z,s,a] of [[34,94,.83,6],[82,104,.92,16],[-14,106,.86,-34],[91,96,walking?.82:1.9,-5],[-34,87,1,14]])
   place('block',x,0,z,s,a);
 mesh('poplar',()=>{
   rod('ash',[0,-.7,0],[0,14,0],.38,.045);
@@ -802,6 +802,34 @@ if(walking){
     place('spires',x,0,z,range(.26,.63),rand()*360);
   }
   for(let j=0;j<12;j++)place('thicket',range(-4.3,-2.6),.03,range(5.5,12),range(.68,1.12),rand()*360);
+  // Give the mist three distinct banks to cross. Keep the channel open
+  // and leave the wheel visible between the tips of the distant treeline.
+  const beforeBanks=seed;
+  for(const obj of objects){
+    if(!['poplar.obj','spires.obj'].includes(obj.mesh))continue;
+    const dx=obj.position[0]+74,dz=obj.position[2]+780;
+    const x=dx*cos(.14)-dz*sin(.14),z=dx*sin(.14)+dz*cos(.14);
+    if(z>25&&x/z>.18&&x/z<.46)obj.scale*=.63;
+  }
+  for(let j=0;j<20;j++){
+    const z=range(13,23),x=-range(.09,.35)*z;
+    place('thicket',x,0,z,range(.82,1.42),rand()*360);
+    if(j%4===0)place('copse',x-.7,0,z,range(.4,.75),rand()*360);
+  }
+  for(let j=0;j<14;j++){
+    const z=range(7,11),x=range(-2.83,-1.34);
+    place('sedge',x,.03,z,range(.72,1.28),rand()*360);
+    if(j%3===0)place('thicket',x-.33,-.05,z,range(.75,1.23),rand()*360);
+  }
+  for(let j=0;j<30;j++){
+    const x=range(-2,28),z=range(31,48);
+    place('thicket',x,.05,z,range(1.02,1.94),rand()*360);
+  }
+  for(let j=0;j<8;j++)place('pads',range(-1.1,.32),0,range(3.2,7.1),range(.46,1),rand()*360);
+  place('arcs',-1.84,0,5.24,1.25,-41);
+  place('arcs',-1.42,0,6.71,.91,111);
+  place('arcs',2.81,0,3.34,1.23,127);
+  seed=beforeBanks;
   mesh('landing',()=>{
     const floor=(x,z)=>{
       const bank=Math.max(z-.62,Math.abs(x)-4.3,-7-z);
