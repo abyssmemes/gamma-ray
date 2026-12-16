@@ -3,11 +3,12 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
 export function verifyPool(log,count,flags=[]){
-  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices'];
+  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices','--scheduler'];
   assert(Array.isArray(flags)&&flags.every(f=>supported.includes(f)),'Unknown pool check');
   assert(Number.isInteger(count)&&count>0&&count<=30,'Invalid world count');
-  assert(!/! Gamma (?:nav|pool):/.test(log),'Navigation error');
-  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|spatial: (?:scene|physics) cached|R4: (?:pass storage|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  assert(!/! Gamma (?:nav|pool|scheduler):/.test(log),'World lifecycle error');
+  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|scheduler:|spatial: (?:scene|physics) cached|R4: (?:pass storage|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const schedulerAudit=flags.includes('--scheduler')||events.some(e=>/Gamma scheduler:/.test(e));
   const indexAudit=flags.includes('--indices')||events.some(e=>/Gamma indices:/.test(e));
   const spatialAudit=flags.includes('--spatial')||events.some(e=>/Gamma spatial:/.test(e));
   const compiler=flags.includes('--compiler')||events.some(e=>/Gamma R4: compiler/.test(e));
@@ -71,6 +72,12 @@ export function verifyPool(log,count,flags=[]){
       assert(beforeKiB&&firstKiB&&afterKiB,'Missing Lua compiler measurements');
       shaderVm={beforeKiB,firstKiB,afterKiB,us};
     }
+    let scheduler;
+    if(schedulerAudit){
+      const [pending,cancelled,before]=expect(/Gamma scheduler: pending (\d+) cancelled (\d+) regular 0 realtime 0 left 0 before (\d+) after 0$/);
+      assert(pending&&cancelled&&before,'Scheduler was not exercised');
+      scheduler={pending,cancelled,before};
+    }
     let spatial;
     if(spatialAudit){
       spatial={};
@@ -99,7 +106,7 @@ export function verifyPool(log,count,flags=[]){
     const signature={workers,zaton,jupiter,north,south,revision,ticks};
     reference??=signature;
     assert.deepEqual(signature,reference,'World result diverged');
-    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,shaderVm,spatial,indices});
+    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,shaderVm,spatial,indices,scheduler});
   }
   assert.equal(events.length,0,'Unexpected lifecycle event');
   const report={count,...reference,sessions};

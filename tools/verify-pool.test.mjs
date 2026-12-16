@@ -14,6 +14,16 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+test('A disconnect drains scheduled work and returns the storage of all empty queues',()=>{
+  const line='* Gamma scheduler: pending 102 cancelled 80 regular 0 realtime 0 left 0 before 4096 after 0\r\n';
+  const rows=log.replaceAll('workers 0\r\n','workers 0\r\n'+line);
+  const read=text=>verifyPool(text,2,['--scheduler']);
+  assert.deepEqual(read(rows).sessions[1].scheduler,{pending:102,cancelled:80,before:4096});
+  for(const field of ['regular','realtime','left','after'])
+    assert.throws(()=>read(rows.replace(field+' 0',field+' 1')));
+  for(const invalid of [log,rows.replace('pending 102','pending 0'),rows.replace('before 4096','before 0'),
+    rows+line,rows+'! Gamma scheduler: active update at disconnect'])assert.throws(()=>read(invalid));
+});
 test('Every requested lifecycle check must run even when the build has no matching events',()=>{
   for(const flag of ['--heap','--trim','--indices','--spatial','--draws','--compiler','--typo'])
     assert.throws(()=>verifyPool(log,2,[flag]));

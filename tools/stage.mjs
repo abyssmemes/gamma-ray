@@ -460,6 +460,7 @@ patch('x_ray.cpp',[
   [/g_pGamePersistent->Disconnect\(\);/,s=>s+
     '\n        if(gammaHadLevel){'+
     '\n            const bool gammaAudit=strstr(Core.Params,"-gamma_cycles ")&&strstr(Core.Params,"-gamma_smoke");'+
+    '\n            Engine.Sheduler.finishLevel(gammaAudit);'+
     '\n            g_SpatialSpace->releaseCachedItems(gammaAudit?"scene":nullptr);'+
     '\n            g_SpatialSpacePhysic->releaseCachedItems(gammaAudit?"physics":nullptr);'+
     '\n        }'],
@@ -515,7 +516,12 @@ patch('../xrPhysics/PHWorld.cpp',[
     'extern "C" __declspec(dllimport) void dGammaReplayStep(unsigned seed);'],
   [/\+\+m_steps_num;/,s=>s+'\n    if(GammaReplayClock::active())dGammaReplayStep(GammaReplayClock::mix(45404u^unsigned(m_steps_num)));']
 ]);
+put('GammaSchedulerRelease.inl',readFileSync('engine/GammaSchedulerRelease.inl'));
+patch('xrSheduler.h',[
+  [/void\s+Destroy\s*\(\);/,s=>s+'\n    void finishLevel(bool audit);']
+]);
 patch('xrSheduler.cpp',[
+  [/void CSheduler::Destroy\(\)/,s=>'#include "GammaSchedulerRelease.inl"\n\n'+s],
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaReplayClock.h"'],
   [/Device\.dwPrecacheFrame == 0 && CPU::QPC\(\) > cycles_limit/,s=>'!GammaReplayClock::active() && '+s]
 ]);
