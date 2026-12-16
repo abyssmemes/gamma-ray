@@ -63,7 +63,7 @@ sealed class Extensions : Form {
         Validate(data);
         return data;
     }
-    void SaveProject(string path){
+    internal void SaveProject(string path){
         var data=Current();
         File.WriteAllText(path,json.Serialize(data)+Environment.NewLine,new UTF8Encoding(false));
         dirty=false;status.Text=path;
@@ -83,7 +83,7 @@ sealed class Extensions : Form {
         c.Items.AddRange(items);
         grid.Columns.Add(c);
     }
-    public Extensions(){
+    public Extensions(string linkedFile=null,string lockedId=null){
         Text="Gamma-Ray  /  Расширения мода";ClientSize=new Size(935,498);
         MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedDialog;
         StartPosition=FormStartPosition.CenterParent;
@@ -111,14 +111,21 @@ sealed class Extensions : Form {
         Tool("Удалить",152,110,()=>{if(grid.CurrentRow!=null)grid.Rows.RemoveAt(grid.CurrentRow.Index);});
         Tool("Проверить",452,125,()=>{status.Text="Проверено расширений — "+Current().bindings.Length;});
         const string filter="Описание мода (*.json)|*.json";
-        Tool("Открыть",585,123,()=>{
+        if(linkedFile==null)Tool("Открыть",585,123,()=>{
             using(var d=new OpenFileDialog{Filter=filter})if(Discard()&&d.ShowDialog(this)==DialogResult.OK)LoadProject(d.FileName);
         });
-        Tool("Сохранить как…",716,195,()=>{
+        if(linkedFile==null)Tool("Сохранить как…",716,195,()=>{
             var data=Current();
             using(var d=new SaveFileDialog{Filter=filter,FileName=data.project+".extensions.json",DefaultExt="json"})
                 if(d.ShowDialog(this)==DialogResult.OK)SaveProject(d.FileName);
         });
+        if(linkedFile!=null){
+            if(File.Exists(linkedFile))LoadProject(linkedFile);
+            else{project.Text=lockedId;status.Text=linkedFile;}
+            if(project.Text!=lockedId)throw new InvalidDataException("Расширения принадлежат другому проекту.");
+            project.ReadOnly=true;
+            Tool("Сохранить",716,195,()=>SaveProject(linkedFile));
+        }
         project.TextChanged+=(s,e)=>dirty=true;grid.CellValueChanged+=(s,e)=>dirty=true;
         grid.RowsAdded+=(s,e)=>dirty=true;grid.RowsRemoved+=(s,e)=>dirty=true;
         FormClosing+=(s,e)=>{grid.EndEdit();if(!Discard())e.Cancel=true;};

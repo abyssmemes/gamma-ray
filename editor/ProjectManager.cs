@@ -1,0 +1,371 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+static class Studio {
+    internal static readonly Color Ink=Color.FromArgb(20,36,41),Panel=Color.FromArgb(32,51,57),
+        Paper=Color.FromArgb(233,240,237),Mint=Color.FromArgb(139,225,195),
+        Faint=Color.FromArgb(173,194,193),Orange=Color.FromArgb(255,158,75);
+    internal static void Setup(Form f,string title,int w,int h){
+        f.Text="Gamma-Ray   /   "+title;f.AutoScaleMode=AutoScaleMode.None;
+        f.Font=new Font("Segoe UI",10);f.BackColor=Ink;f.ForeColor=Paper;
+        f.FormBorderStyle=FormBorderStyle.FixedSingle;f.MaximizeBox=false;
+        f.ClientSize=new Size(w,h);f.StartPosition=FormStartPosition.CenterParent;
+        f.KeyPreview=true;
+    }
+    internal static Label Text(Control root,string text,int x,int y,int w,int h,float size,Color fg,bool bold=false){
+        var label=new Label{Text=text,Font=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular),
+            ForeColor=fg,AutoEllipsis=true,UseMnemonic=false,TextAlign=ContentAlignment.MiddleLeft};
+        label.SetBounds(x,y,w,h);root.Controls.Add(label);return label;
+    }
+    internal static Button Action(Control root,string caption,int x,int y,int w,Action click,bool primary=false){
+        var button=new Button{Text=caption,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,
+            BackColor=primary?Mint:Color.FromArgb(49,72,78),ForeColor=primary?Ink:Paper,
+            Font=new Font("Segoe UI",10,FontStyle.Bold),UseMnemonic=false};
+        button.FlatAppearance.BorderSize=0;button.SetBounds(x,y,w,39);
+        button.Click+=(s,e)=>Guard(root,click);root.Controls.Add(button);
+        return button;
+    }
+    internal static void Guard(Control root,Action fn){
+        try{fn();}catch(Exception e){MessageBox.Show(root,e.Message,"Gamma-Ray",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+    }
+    internal static TextBox Field(Control root,string value,int x,int y,int w){
+        var bg=new Panel{BackColor=Paper};
+        bg.SetBounds(x,y,w,38);root.Controls.Add(bg);
+        var box=new TextBox{Text=value,BorderStyle=BorderStyle.None,BackColor=Paper,ForeColor=Ink,
+            Font=new Font("Segoe UI",11)};
+        box.SetBounds(10,8,w-20,24);bg.Controls.Add(box);return box;
+    }
+    internal static string PickFolder(IWin32Window parent,string hint,string start){
+        using(var d=new FolderBrowserDialog{Description=hint,SelectedPath=start})
+            return d.ShowDialog(parent)==DialogResult.OK?d.SelectedPath:null;
+    }
+}
+
+sealed class NewProject : Form {
+    internal GammaProject created;
+    internal NewProject(){
+        Studio.Setup(this,"Новый проект",560,314);
+        Studio.Text(this,"Новый проект",24,16,470,36,17,Studio.Paper,true);
+        Studio.Text(this,"Имя проекта и новой папки",24,66,500,23,10,Studio.Faint);
+        var name=Studio.Field(this,"",24,94,512);
+        Studio.Text(this,"Родительская папка",24,148,450,24,10,Studio.Faint);
+        var folder=Studio.Field(this,Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),24,177,408);
+        Studio.Action(this,"Обзор…",442,177,94,()=>{
+            var path=Studio.PickFolder(this,"Расположение нового проекта",folder.Text);
+            if(path!=null)folder.Text=path;
+        });
+        CancelButton=Studio.Action(this,"Отмена",264,251,118,Close);
+        AcceptButton=Studio.Action(this,"Создать",392,251,144,()=>{
+            created=GammaProject.Create(folder.Text.Trim(),name.Text);
+            DialogResult=DialogResult.OK;
+        },true);
+        Shown+=(s,e)=>name.Focus();
+    }
+}
+
+class StudioWindow : Form {
+    protected override bool ShowWithoutActivation {get{return !ShowInTaskbar;}}
+}
+
+sealed class Inspector : StudioWindow {
+    readonly GammaProject data;
+    readonly string root;
+    readonly TextBox title,tags;
+    readonly Label terrain,status;
+    readonly Button save,run;
+    string height;
+    bool dirty,busy;
+    internal Inspector(string rootPath,GammaProject item){
+        root=rootPath;data=item;
+        Studio.Setup(this,"Свойства проекта",760,500);
+        Studio.Text(this,"Проект",28,16,650,45,21,Studio.Paper,true);
+        Studio.Text(this,data.folder,30,60,696,27,10,Studio.Faint);
+        Studio.Text(this,"Название",30,100,344,24,10,Studio.Faint);
+        Studio.Text(this,"Метки через запятую",385,100,345,24,10,Studio.Faint);
+        title=Studio.Field(this,data.name,30,129,342);tags=Studio.Field(this,String.Join(", ",data.tags),385,129,345);
+        title.TextChanged+=(s,e)=>dirty=true;tags.TextChanged+=(s,e)=>dirty=true;
+        Studio.Text(this,"Стартовая сцена   /   Horizon",30,190,640,29,12,Studio.Mint,true);
+        terrain=Studio.Text(this,"",30,223,699,32,10,Studio.Paper);
+        height=data.TerrainPath;
+        UpdateLabel();
+        Studio.Action(this,"Выбрать GRH…",30,263,169,()=>{
+            using(var d=new OpenFileDialog{Filter="Ландшафт Gamma-Ray (*.grh)|*.grh",Title="Скопировать карту в проект при сохранении"}){
+                if(d.ShowDialog(this)!=DialogResult.OK)return;
+                height=d.FileName;dirty=true;UpdateLabel();
+            }
+        });
+        Studio.Action(this,"Встроенный рельеф",210,263,191,()=>{height=null;dirty=true;UpdateLabel();});
+        Studio.Text(this,"Внешняя карта копируется в terrain при сохранении. Исходный файл сохраняется.",30,307,694,24,9,Studio.Faint);
+        Studio.Action(this,"Расширения мода",30,360,192,()=>{
+            using(var form=new Extensions(data.Bindings,data.id))form.ShowDialog(this);
+        });
+        save=Studio.Action(this,"Сохранить",368,360,140,()=>Save(false));
+        run=Studio.Action(this,"▶   Запустить    F5",518,360,212,()=>Save(true),true);
+        status=Studio.Text(this,"Запуск открывает отдельное окно DX11 без NPC и скриптов.",30,421,695,49,10,Studio.Faint);
+        KeyDown+=(s,e)=>{
+            if(e.KeyCode==Keys.F5)run.PerformClick();
+            if(e.Control&&e.KeyCode==Keys.S){e.SuppressKeyPress=true;save.PerformClick();}
+        };
+        FormClosing+=(s,e)=>{
+            if(busy){e.Cancel=true;return;}
+            if(dirty&&MessageBox.Show(this,"Закрыть без сохранения?","Проект",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)e.Cancel=true;
+        };
+    }
+    void UpdateLabel(){
+        if(height==null){terrain.Text="Процедурная долина   ·   16,384 × 16,384 км";return;}
+        terrain.Text=ProjectFiles.Same(height,data.TerrainPath)?
+            Path.Combine("terrain",Path.GetFileName(height)):Path.GetFileName(height)+"   ·   будет скопирована";
+    }
+    internal static ProcessStartInfo Preview(string root,GammaProject item){
+        string exe=Path.Combine(root,@".build\axr\OutputDirectory\Binaries\Release\AdvancedXRay.exe");
+        if(!File.Exists(exe))throw new FileNotFoundException("Сначала соберите движок через tools/build.ps1.");
+        string args="-gamma_horizon";
+        if(item.TerrainPath!=null){
+            if(!File.Exists(item.TerrainPath))throw new FileNotFoundException("Файл рельефа отсутствует.",item.TerrainPath);
+            args+=" \""+item.TerrainPath+"\"";
+        }
+        return new ProcessStartInfo(exe,args){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false};
+    }
+    async void Save(bool launch){
+        if(busy)return;
+        try{
+            if(dirty){
+                busy=true;Enabled=false;status.Text="Сохранение проекта…";
+                string name=title.Text,labels=tags.Text,file=height;
+                await Task.Run(()=>data.Save(name,labels,file));
+                height=data.TerrainPath;UpdateLabel();dirty=false;
+            }
+            status.Text="Проект сохранён.";
+            if(launch){
+                using(var p=Process.Start(Preview(root,data)))status.Text="Открыт Horizon. Для выхода нажмите Esc в окне движка.";
+            }
+        }catch(Exception e){status.Text=e.Message;}
+        finally{busy=false;Enabled=true;}
+    }
+}
+
+sealed class ProjectManager : StudioWindow {
+    readonly ProjectCatalog catalog;
+    readonly string root;
+    readonly TextBox search;
+    readonly ListBox list=new ListBox();
+    readonly Label status,count,empty,chosen,detail;
+    readonly Button open,star,forget,scan;
+    readonly Font itemTitle=new Font("Segoe UI",12,FontStyle.Bold);
+    readonly Font itemPath=new Font("Segoe UI",9);
+    readonly Font symbol=new Font("Segoe UI Symbol",16);
+    CancellationTokenSource scanning;
+    ProjectCatalog.Entry Selected {get{return list.SelectedItem as ProjectCatalog.Entry;}}
+    internal ProjectManager(string rootPath,string library){
+        root=rootPath;
+        catalog=new ProjectCatalog(library);
+        Studio.Setup(this,"Проекты",992,614);
+        StartPosition=FormStartPosition.CenterScreen;DoubleBuffered=true;
+        Icon=new Icon(Path.Combine(root,@"branding\gamma-ray.ico"));
+        var logo=new PictureBox{Image=Icon.ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom};
+        logo.SetBounds(26,18,44,44);Controls.Add(logo);
+        Studio.Text(this,"Gamma-Ray",82,15,215,48,20,Studio.Paper,true);
+        Studio.Text(this,"МЕНЕДЖЕР ПРОЕКТОВ",300,19,270,40,10,Studio.Faint,true);
+        Studio.Action(this,"+   Создать проект",764,20,201,New,true);
+        Studio.Text(this,"Проекты",27,88,160,36,16,Studio.Paper,true);
+        count=Studio.Text(this,"",178,89,100,35,11,Studio.Mint,true);
+        Studio.Text(this,"Поиск",291,90,73,34,10,Studio.Faint);
+        search=Studio.Field(this,"",365,88,337);
+        search.TextChanged+=(s,e)=>RefreshList(null);
+        list.DrawMode=DrawMode.OwnerDrawFixed;list.ItemHeight=78;
+        list.BackColor=Studio.Panel;list.ForeColor=Studio.Paper;list.BorderStyle=BorderStyle.None;
+        list.IntegralHeight=false;list.SetBounds(28,144,674,390);
+        list.DrawItem+=DrawRow;list.SelectedIndexChanged+=(s,e)=>Selection();
+        list.DoubleClick+=(s,e)=>Studio.Guard(this,Edit);Controls.Add(list);
+        empty=Studio.Text(this,"",60,247,610,140,13,Studio.Faint);
+        empty.BackColor=Studio.Panel;empty.TextAlign=ContentAlignment.MiddleCenter;empty.BringToFront();
+        var panel=new Panel{BackColor=Studio.Panel};panel.SetBounds(721,144,244,390);Controls.Add(panel);
+        Studio.Text(panel,"ВЫБРАННЫЙ ПРОЕКТ",16,14,215,24,9,Studio.Mint,true);
+        chosen=Studio.Text(panel,"",15,44,212,34,13,Studio.Paper,true);
+        detail=Studio.Text(panel,"",16,80,212,46,9,Studio.Faint);
+        open=Studio.Action(panel,"Открыть",16,132,212,Edit,true);
+        star=Studio.Action(panel,"В избранное",16,181,212,Favorite);
+        forget=Studio.Action(panel,"Убрать из списка",16,230,212,Forget);
+        Studio.Action(panel,"Добавить файл…",16,289,212,Import);
+        scan=Studio.Action(panel,"Сканировать папку…",16,338,212,Scan);
+        status=Studio.Text(this,"Поиск по имени, папке или метке    ·    tag:demo",27,551,935,39,10,Studio.Faint);
+        KeyDown+=(s,e)=>{
+            if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;open.PerformClick();}
+            if(e.Control&&e.KeyCode==Keys.F){e.SuppressKeyPress=true;search.Focus();search.SelectAll();}
+        };
+        FormClosing+=(s,e)=>{if(scanning!=null)scanning.Cancel();};
+        RefreshList(null);
+    }
+    void DrawRow(object sender,DrawItemEventArgs e){
+        if(e.Index<0)return;
+        var item=(ProjectCatalog.Entry)list.Items[e.Index];
+        var b=e.Bounds;bool active=(e.State&DrawItemState.Selected)!=0;
+        using(var bg=new SolidBrush(active?Color.FromArgb(48,79,82):Studio.Panel))e.Graphics.FillRectangle(bg,b);
+        if(active)using(var pen=new SolidBrush(Studio.Mint))e.Graphics.FillRectangle(pen,b.X,b.Y,4,b.Height);
+        var flags=TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
+        TextRenderer.DrawText(e.Graphics,item.favorite?"★":"◇",symbol,new Rectangle(12,b.Y+20,40,39),
+            item.favorite?Studio.Orange:Studio.Faint,flags);
+        TextRenderer.DrawText(e.Graphics,item.Name,itemTitle,new Rectangle(58,b.Y+11,b.Width-82,30),Studio.Paper,flags);
+        TextRenderer.DrawText(e.Graphics,Path.GetDirectoryName(item.path),itemPath,new Rectangle(59,b.Y+42,b.Width-82,26),
+            item.issue==null?Studio.Faint:Studio.Orange,TextFormatFlags.PathEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+        using(var line=new Pen(Studio.Ink))e.Graphics.DrawLine(line,0,b.Bottom-1,b.Right,b.Bottom-1);
+    }
+    void Selection(){
+        var item=Selected;
+        open.Enabled=item!=null&&item.issue==null;forget.Enabled=star.Enabled=item!=null;
+        star.Text=item!=null&&item.favorite?"Снять звезду":"В избранное";
+        chosen.Text=item==null?"Нет выбора":item.Name;
+        detail.Text=item==null?"Создайте проект или добавьте существующий.":item.issue??
+            (item.project.tags.Length==0?"Horizon   ·   DX11":String.Join("   ·   ",item.project.tags));
+    }
+    void RefreshList(ProjectCatalog.Entry wanted){
+        list.BeginUpdate();
+        list.Items.Clear();
+        foreach(var item in catalog.Filter(search.Text))list.Items.Add(item);
+        if(list.Items.Count>0)list.SelectedIndex=wanted!=null&&list.Items.Contains(wanted)?list.Items.IndexOf(wanted):0;
+        list.EndUpdate();
+        count.Text=list.Items.Count+" / "+catalog.items.Count;
+        empty.Visible=list.Items.Count==0;
+        empty.Text=catalog.items.Count==0?"Начните с нового проекта\r\nили найдите project.gamma.json на диске.":"Совпадений нет";
+        Selection();
+    }
+    void Register(string file){
+        var project=GammaProject.Open(file);
+        var row=catalog.Register(project.FileName,true);
+        catalog.Save();search.Clear();RefreshList(row);
+    }
+    void New(){
+        using(var dialog=new NewProject()){
+            if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+            Register(dialog.created.FileName);Edit();
+        }
+    }
+    void Edit(){
+        var item=Selected;
+        if(item==null)return;
+        item.Reload();
+        if(item.issue!=null){Selection();status.Text=item.issue;return;}
+        item.opened=DateTime.UtcNow.Ticks;catalog.Save();
+        using(var form=new Inspector(root,item.project))form.ShowDialog(this);
+        item.Reload();RefreshList(item);
+    }
+    void Import(){
+        using(var d=new OpenFileDialog{Filter="Проект Gamma-Ray|project.gamma.json"}){
+            if(d.ShowDialog(this)==DialogResult.OK)Register(d.FileName);
+        }
+    }
+    void Favorite(){
+        var item=Selected;if(item==null)return;
+        item.favorite=!item.favorite;catalog.Save();RefreshList(item);
+    }
+    void Forget(){
+        var item=Selected;
+        if(item==null)return;
+        catalog.items.Remove(item);catalog.Save();RefreshList(null);
+        status.Text="Проект убран из списка. Все файлы остались на диске.";
+    }
+    async void Scan(){
+        if(scanning!=null){scanning.Cancel();return;}
+        var dir=Studio.PickFolder(this,"Найти проекты Gamma-Ray","");if(dir==null)return;
+        scanning=new CancellationTokenSource();
+        var token=scanning.Token;
+        scan.Text="Отменить поиск";status.Text="Поиск проектов…";
+        try{
+            var paths=await Task.Run(()=>ProjectCatalog.Scan(dir,token),token);
+            if(IsDisposed||token.IsCancellationRequested)return;
+            foreach(var path in paths)catalog.Register(path,false);
+            catalog.Save();search.Clear();RefreshList(null);
+            status.Text="Найдено проектов в папке — "+paths.Count;
+        }catch(OperationCanceledException){if(!IsDisposed)status.Text="Поиск отменён.";}
+        catch(Exception e){if(!IsDisposed)status.Text=e.Message;}
+        finally{
+            if(!IsDisposed)scan.Text="Сканировать папку…";
+            scanning.Dispose();scanning=null;
+        }
+    }
+
+    static void Check(bool condition,string detail){
+        if(!condition)throw new Exception(detail);
+    }
+    static void Snapshot(Form form,string file){
+        form.ShowInTaskbar=false;
+        form.Opacity=0;
+        form.Show();
+        form.PerformLayout();
+        using(var image=new Bitmap(form.Width,form.Height)){
+            form.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));
+            image.Save(file,System.Drawing.Imaging.ImageFormat.Png);
+        }
+        form.Hide();
+    }
+    static void Verify(string root,string output){
+        string dir=Path.Combine(output,"session-"+Guid.NewGuid().ToString("N"));
+        string library=Path.Combine(dir,".catalog");
+        var catalog=new ProjectCatalog(library);
+        var a=GammaProject.Create(dir,"Северная долина");
+        var b=GammaProject.Create(dir,"Foothills");
+        GammaProject.Create(library,"Ignored");
+        try{GammaProject.Create(dir,"Foothills");throw new Exception("Accepted occupied directory");}catch(IOException){}
+        string height=Path.Combine(dir,"High pass.grh");
+        using(var writer=new BinaryWriter(File.Create(height))){
+            writer.Write(0x31485247u);writer.Write(33u);writer.Write(.02f);writer.Write(-100f);writer.Write(new byte[37*37*2]);
+        }
+        a.Save("Северная долина","mountains, demo, demo",height);
+        Check(a.tags.Length==2&&File.Exists(a.TerrainPath)&&File.Exists(height),"Terrain import");
+        Check(GammaProject.Open(a.FileName).id==a.id,"Lost project ID");
+        using(var form=new Extensions(a.Bindings,a.id))form.SaveProject(a.Bindings);
+        Check(ProjectFiles.Read<Extensions.Manifest>(a.Bindings).project==a.id,"Unlinked manifest");
+        try{
+            using(var other=new Extensions(a.Bindings,b.id))throw new Exception("Accepted foreign bindings");
+        }catch(InvalidDataException){}
+        var paths=ProjectCatalog.Scan(dir,CancellationToken.None);
+        Check(paths.Count==2,"Scan isolation");
+        foreach(var path in paths)catalog.Register(path,false);
+        catalog.Register(a.FileName,false).favorite=true;
+        catalog.Register(b.FileName,true);
+        catalog.Save();
+        catalog=new ProjectCatalog(library);
+        Check(catalog.items.Count==2&&catalog.Filter("").First().project.id==a.id,"Favorites or deduplication");
+        Check(catalog.Filter("СЕВЕР tag:demo tag:mountains").Count()==1,"Tag search");
+        Check(!catalog.Filter("tag:demo tag:forest").Any(),"Tag conjunction");
+        Check(catalog.Filter(dir.Replace('\\','/')).Count()==2,"Path search");
+        try{ProjectCatalog.Scan(dir,new CancellationToken(true));throw new Exception("Scan cancellation");}
+        catch(OperationCanceledException){}
+        using(var app=new ProjectManager(root,library)){
+            Check(app.Selected!=null&&app.Selected.favorite,"UI selection");
+            Snapshot(app,Path.Combine(output,"manager.png"));
+            using(var inspector=new Inspector(root,a))Snapshot(inspector,Path.Combine(output,"inspector.png"));
+            if(File.Exists(Path.Combine(root,@".build\axr\OutputDirectory\Binaries\Release\AdvancedXRay.exe"))){
+                Check(Inspector.Preview(root,a).Arguments=="-gamma_horizon \""+a.TerrainPath+"\"","Custom start");
+                Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon","Default start");
+            }
+            app.Forget();
+            Check(File.Exists(a.FileName)&&File.Exists(a.TerrainPath)&&new ProjectCatalog(library).items.Count==1,"Forget modified files");
+        }
+        var wrong=GammaProject.Open(b.FileName);
+        wrong.version=34;ProjectFiles.Write(wrong.FileName,wrong,false);
+        Check(new ProjectCatalog(library).items[0].issue!=null,"Unsupported project");
+    }
+    [STAThread] static int Main(string[] args){
+        Application.EnableVisualStyles();
+        bool test=args.Length==2;
+        try{
+            if(test){Verify(args[0],args[1]);return 0;}
+            string library=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Gamma-Ray");
+            using(var app=new ProjectManager(args[0],library))Application.Run(app);
+            return 0;
+        }catch(Exception e){
+            if(test)File.WriteAllText(Path.Combine(args[1],"error.txt"),e.ToString());
+            else MessageBox.Show(e.Message,"Gamma-Ray");
+            return 1;
+        }
+    }
+}
