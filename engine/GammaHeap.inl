@@ -14,8 +14,8 @@ static std::atomic<bool> tracing{false};
 static Path capture(void* site){
     Path path{{site}};
     if(!tracing.load(std::memory_order_relaxed))return path;
-    void* frames[12];
-    const unsigned n=CaptureStackBackTrace(0,12,frames,nullptr);
+    void* frames[18];
+    const unsigned n=CaptureStackBackTrace(0,18,frames,nullptr);
     unsigned i=0;
     while(i<n&&frames[i]!=site)++i;
     for(unsigned j=1;j<Path::depth&&++i<n;++j)path.frames[j]=frames[i];
@@ -24,7 +24,7 @@ static Path capture(void* site){
 static void track(void* ptr,void* site,size_t n,const Path& path){
     if(!census.slots)return;
     unsigned id=0;
-    if(n>=pathThreshold){
+    if(captureSize(n)){
         id=paths.intern(path);
         if(!id)++census.lost;
     }
@@ -38,7 +38,7 @@ static void* allocate(size_t bytes,void* site){
     void* p=malloc(bytes);
     if(!active.load(std::memory_order_relaxed))return p;
     const size_t n=p?_msize(p):0;
-    const auto path=n>=pathThreshold?capture(site):Path{};
+    const auto path=captureSize(n)?capture(site):Path{};
     AcquireSRWLockExclusive(&guard);
     if(p){
         stats.bytes[group(n)]+=static_cast<long long>(n);
@@ -70,7 +70,7 @@ static void* resize(void* p,size_t bytes,void* site){
     ReleaseSRWLockExclusive(&guard);
     void* result=realloc(p,bytes);
     const auto n=result?_msize(result):0;
-    const auto path=n>=pathThreshold?capture(site):Path{};
+    const auto path=captureSize(n)?capture(site):Path{};
     AcquireSRWLockExclusive(&guard);
     if(result){
         stats.bytes[group(old)]-=static_cast<long long>(old);
@@ -86,6 +86,12 @@ static void* resize(void* p,size_t bytes,void* site){
 }
 }
 void GammaEnableHeap(){
+    const char* key="-gamma_trace_bytes ";
+    if(const char* arg=strstr(Core.Params,key)){
+        const auto size=strtoul(arg+strlen(key),nullptr,10);
+        if(size&&size<GammaHeap::pathThreshold&&strstr(Core.Params,"-gamma_owners"))
+            GammaHeap::extraSize.store(unsigned(size),std::memory_order_relaxed);
+    }
     GammaHeap::active.store(true,std::memory_order_relaxed);
 }
 bool GammaHeapBoundary(unsigned closed,unsigned total){
@@ -94,6 +100,7 @@ bool GammaHeapBoundary(unsigned closed,unsigned total){
     Entry* storage=nullptr;
     Path* traces=nullptr;
     if(closed==1){
+        Msg("* Gamma allocation filter: bytes %u",extraSize.load(std::memory_order_relaxed));
         storage=static_cast<Entry*>(calloc(capacity,sizeof(Entry)));
         if(!storage)return false;
         traces=static_cast<Path*>(calloc(pathCapacity,sizeof(Path)));

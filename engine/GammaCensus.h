@@ -7,7 +7,7 @@
 namespace GammaHeap {
 constexpr std::size_t pathThreshold=65536;
 struct Path {
-    static constexpr unsigned depth=6;
+    static constexpr unsigned depth=12;
     void* frames[depth];
 };
 // Index 0 means no stack. Keep the paths immutable for the duration of the

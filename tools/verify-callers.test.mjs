@@ -31,3 +31,12 @@ test('A later frame can identify a retained index in the final world',()=>{
     assert.throws(()=>checkIndices(report),/131072 bytes from world 3/);
   }
 });
+test('An exact extra size supplements the large block census',()=>{
+  const more=stacks+'3,xrCore.dll,4,0,3,65535,2\n';
+  const report=callers(allocations,more,3,undefined,65535);
+  assert.equal(report.groups.length,3);
+  assert.equal(report.extraSize,65535);
+  for(const bytes of [0,536,65536,-1,1.5])assert.throws(()=>callers(allocations,more,3,undefined,bytes));
+  assert.throws(()=>callers(allocations,stacks,3,undefined,65535),/missing/);
+  assert.equal(callers(allocations,stacks,3,undefined,536).groups.length,2);
+});

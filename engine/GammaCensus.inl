@@ -6,6 +6,12 @@ static constexpr size_t capacity=1u<<21;
 static Census<capacity> census;
 static constexpr unsigned pathCapacity=8192;
 static Paths<pathCapacity> paths;
+// The optional size is the actual block size reported by _msize, not the
+// requested allocation size. Set once before counting starts.
+static std::atomic<unsigned> extraSize{0};
+static bool captureSize(size_t n){
+    return n>=pathThreshold||(n&&n==extraSize.load(std::memory_order_relaxed));
+}
 static int compare(const void* x,const void* y){
     const auto& a=*static_cast<const Entry*>(x);
     const auto& b=*static_cast<const Entry*>(y);
@@ -53,7 +59,7 @@ static bool report(Entry* rows,size_t expected,const Path* traces){
         const auto& e=rows[i];
         const Location site(e.site);
         fprintf(out,"%u,%s,%zu,%zu,%zu\n",e.world,site.name,site.offset,e.bytes,end-i);
-        if(e.bytes>=pathThreshold)for(size_t j=i;j<end;){
+        if(captureSize(e.bytes))for(size_t j=i;j<end;){
             size_t stop=j+1;
             while(stop<end&&rows[stop].path==rows[j].path)++stop;
             const auto& path=traces[rows[j].path-1];

@@ -10,13 +10,15 @@ function count(value){
   return +value;
 }
 
-export function callers(allocations,stacks,cycles,symbolText){
+export function callers(allocations,stacks,cycles,symbolText,extraSize=0){
+  assert(Number.isInteger(extraSize)&&extraSize>=0&&extraSize<65536,'Invalid extra block size');
+  const selected=bytes=>bytes>=65536||bytes===extraSize;
   owners(allocations,cycles);
   const remaining=new Map();
   const key=(world,module,offset,size)=>[world,site(module,offset),size].join('/');
   for(const line of allocations.trim().split(/\r?\n/).slice(1)){
     const [world,module,offset,bytes,blocks]=line.split(',');
-    if(+bytes>=65536)remaining.set(key(world,module,offset,bytes),+blocks);
+    if(selected(+bytes))remaining.set(key(world,module,offset,bytes),+blocks);
   }
   const symbols=new Map();
   if(symbolText!==undefined){
@@ -39,7 +41,7 @@ export function callers(allocations,stacks,cycles,symbolText){
     const [group,offset,frame,world,bytes,blocks]=[0,2,3,4,5,6].map(i=>count(fields[i]));
     assert(/^(?:unknown|[\w .-]+\.(?:dll|exe))$/i.test(module));
     assert.equal(offset===0,module==='unknown');
-    assert(offset<=0xffffffff&&frame<6&&bytes>=65536&&blocks&&Number.isSafeInteger(bytes*blocks));
+    assert(offset<=0xffffffff&&frame<12&&bytes&&selected(bytes)&&blocks&&Number.isSafeInteger(bytes*blocks));
     if(!frame){
       assert.equal(group,groups.length+1,'Repeated or skipped stack group');
       const k=key(world,module,offset,bytes);
@@ -56,10 +58,10 @@ export function callers(allocations,stacks,cycles,symbolText){
     seen.add(id);
     item.frames.push({module,offset,...symbols.get(id)});
   }
-  assert.equal(remaining.size,0,'Large blocks missing from stack report');
+  assert.equal(remaining.size,0,'Selected blocks missing from stack report');
   for(const id of symbols.keys())assert(seen.has(id),'Stale symbol file');
   groups.sort((a,b)=>b.total-a.total||a.group-b.group);
-  return {cycles,sites:seen.size,resolved:symbols.size,groups};
+  return {cycles,extraSize,sites:seen.size,resolved:symbols.size,groups};
 }
 
 export function checkIndices(report){
@@ -74,13 +76,16 @@ export function checkIndices(report){
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const [root,cycles,option]=process.argv.slice(2);
+  const [root,cycles,...options]=process.argv.slice(2);
+  const sizes=options.filter(x=>x.startsWith('--bytes='));
+  assert(sizes.length<2,'Duplicate size selection');
+  const extraSize=sizes.length?count(sizes[0].slice(8)):0;
   const read=name=>readFileSync(join(root,'gamma-'+name),'latin1');
   const report=callers(read('owners.csv'),read('callers.csv'),Number(cycles),
-    option==='--symbols'?read('callers.tsv'):undefined);
+    options.includes('--symbols')?read('callers.tsv'):undefined,extraSize);
   writeFileSync(join(root,'gamma-callers.json'),JSON.stringify(report,null,2)+'\n');
   if(process.argv.includes('--indices')){
-    assert.equal(option,'--symbols','Index audit requires symbol resolution');
+    assert(options.includes('--symbols'),'Index audit requires symbol resolution');
     assert(report.resolved>0,'No stack symbols available');
     checkIndices(report);
   }

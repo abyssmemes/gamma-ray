@@ -16,6 +16,7 @@ param(
     [ValidateRange(1,30)][int]$NavCycles,
     [switch]$TrimHeap,
     [switch]$HeapOwners,
+    [ValidateRange(0,65535)][int]$HeapTraceBytes=0,
     [ValidateSet('0','1','2','3','4','5','6','7','8','auto')][string]$NavWorkers='0',
     [switch]$CourierCheck,
     [switch]$WorldSave,
@@ -55,6 +56,7 @@ if($LowScratch){
 }
 if($TrimHeap -and !$NavCycles){throw '-TrimHeap requires -NavCycles'}
 if($HeapOwners -and ($NavCycles -lt 2 -or $TrimHeap)){throw 'Use -HeapOwners with -NavCycles 2 or more without -TrimHeap'}
+if($HeapTraceBytes -and !$HeapOwners){throw '-HeapTraceBytes requires -HeapOwners'}
 if($NavCycles){
     if($ResumeJourney -or $ThreadProbe -or $PrepareOnly){throw 'Run -NavCycles separately from other checks'}
     $NavCheck=$true
@@ -211,6 +213,7 @@ if($PSBoundParameters.ContainsKey('NavWorkers') -or $NavCycles){$arguments+=" -g
 if($NavCycles){$arguments+=" -gamma_cycles $NavCycles"}
 if($TrimHeap){$arguments+=' -gamma_trim_heap'}
 if($HeapOwners){$arguments+=' -gamma_owners'}
+if($HeapTraceBytes){$arguments+=" -gamma_trace_bytes $HeapTraceBytes"}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
 if($GateSave){$arguments+=' -gamma_gate_save'}
@@ -428,7 +431,9 @@ if($Smoke){
                 if($LASTEXITCODE){throw 'Invalid memory ownership report'}
                 $callers=Get-Item -LiteralPath "$work/gamma-callers.csv"
                 if($callers.LastWriteTimeUtc -lt $started -or !$callers.Length){throw 'Missing current stack report'}
-                node "$PSScriptRoot/verify-callers.mjs" $work $NavCycles
+                $filter=Select-String -Path $log.FullName -Pattern 'Gamma allocation filter: bytes (\d+)$'
+                if(@($filter).Count -ne 1 -or [int]$filter.Matches[0].Groups[1].Value -ne $HeapTraceBytes){throw 'Wrong allocation size filter'}
+                node "$PSScriptRoot/verify-callers.mjs" $work $NavCycles "--bytes=$HeapTraceBytes"
                 if($LASTEXITCODE){throw 'Invalid allocation stack report'}
             }
         }
