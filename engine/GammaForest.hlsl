@@ -119,6 +119,10 @@ void shadowCS(uint3 id:SV_DispatchThreadID){
     if(placePine(cell,tree)&&length(tree.xyz)<334)closeSet.Append(tree);
 }
 float3 lightSpace(float3 d){
+    if(clockAir.z>0){
+        float3 p=d+camera.xzy-cover.xyz;
+        return float3(p.xz/cover.w,.5+p.y/512);
+    }
     float3 x=normalize(float3(sun.z,0,-sun.x)),y=cross(sun,x);
     float3 eye=float3(camera.x,camera.z,camera.y);
     float2 origin=float2(dot(eye,x),dot(eye,y));
@@ -190,8 +194,8 @@ TreePixel pine(uint v,uint instance,uint level){
             if(k==2)shade*=.51;
         }
     }
-    float bend=.008*p.y*p.y*sin(camera.w*1.55+seed*40+tree.z*.016+camera.y*.016);
-    p.x+=bend;
+    float2 w=windAt(tree.xyz+camera.xzy);
+    p.xz+=p.y*p.y*(.75+.25*sin(camera.w*1.55+seed*40))*clamp(w*.0027,-.022,.022);
     TreePixel o;
     o.delta=tree.xyz+p*h;
     o.clip=project(o.delta);
@@ -220,9 +224,8 @@ float4 pinePS(TreePixel p):SV_Target{
         p.rgb*=.67+.51*branch;
     }
     if(p.level==0)p.rgb*=.74+.26*canopyLight(p.delta);
-    float3 ray=p.delta/distanceM;
-    float fog=1-exp(-distanceM*(.000165+.00019*exp(-max(camera.z+p.delta.y,0)/210)));
-    float3 rgb=lerp(p.rgb,haze(ray),fog);
+    float3 rgb=p.rgb*(float3(.56,.68,.79)*solar.w+.47*sunlight())*(1-.19*climate.y);
+    rgb+=p.rgb*sunlight()*.72*pow(saturate(dot(p.delta/distanceM,sun)),9);
     if(forwardAxis.w>0)rgb=lerp(rgb,p.level==0?float3(1,.52,.18):p.level==1?float3(.17,.88,.77):float3(.71,.73,1),.65);
     return float4(rgb,1);
 }

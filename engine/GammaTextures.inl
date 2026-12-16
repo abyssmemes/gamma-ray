@@ -59,7 +59,7 @@ struct TextureBank {
     Chain next;
     UINT cursor=0,readSize=0,frame=0,loads=0,shrinks=0,evictions=0,cancelled=0,peakRead=0;
     unsigned long long bytesRead=0;
-    bool settled=true,aging=false;
+    bool settled=true,aging=false,wind=false;
     explicit TextureBank(GammaMemory::Ledger& ledger):owner(ledger,4){}
     ~TextureBank(){
         worker.close();
@@ -76,11 +76,11 @@ struct TextureBank {
         UINT n=0;
         check(!_fseeki64(io.file,offset,SEEK_SET)&&fread(&n,4,1,io.file)==1&&n&&n<=4096,"GRM2 material count");
         offset+=4;
-        const GammaMemory::Amount directory{n*(sizeof(Material)+sizeof(Material*)),48};
+        const GammaMemory::Amount directory{n*(sizeof(Material)+sizeof(Material*)),64};
         check(owner.ensure(directory),"material directory budget");
         all.resize(n);requests.reserve(n);
         D3D11_BUFFER_DESC cb{};
-        cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.ByteWidth=48;
+        cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.ByteWidth=64;
         dx(device->CreateBuffer(&cb,nullptr,&constants));
         check(owner.commit(directory),"material directory accounting");
         D3D11_SAMPLER_DESC filter{};
@@ -100,9 +100,11 @@ struct TextureBank {
                 return (bits&0x7f800000)!=0x7f800000&&v>=0&&v<=hi;
             };
             auto dim=[](UINT v){return v&&v<=2048&&!(v&(v-1));};
-            check(d.flags<64&&(d.flags?dim(d.width)&&dim(d.height):!d.width&&!d.height)&&
+            check(d.flags<256&&(!(d.flags&128)||(d.flags&1))&&(!(d.flags&64)||((d.flags&1)&&!(d.flags&16)))&&
+                (d.flags?dim(d.width)&&dim(d.height):!d.width&&!d.height)&&
                 valid(d.roughness,1)&&valid(d.metallic,1),"invalid GRM2 material");
             for(float v:d.emission)check(valid(v,64),"invalid GRM2 emission");
+            wind|=(d.flags&128)!=0;
             if(!d.flags)continue;
             mapped=true;
             for(UINT k=std::max(d.width,d.height);k;k>>=1)++m.levels;
@@ -253,7 +255,7 @@ struct TextureBank {
         }while(sync);
     }
     UINT resident()const{
-        return all.empty()?0:UINT(owner.snapshot().live.video)-48;
+        return all.empty()?0:UINT(owner.snapshot().live.video)-64;
     }
     // Exercise only the small end of a real chain. This keeps author probes bounded.
     bool inspect(ID3D11Device* device,ID3D11DeviceContext* ctx){
@@ -289,9 +291,10 @@ struct TextureBank {
     void bind(ID3D11DeviceContext* ctx,UINT id){
         auto& m=all[id];
         const bool ready=m.live.top!=missing;
-        float param[12]={m.d.roughness,m.d.metallic,ready?1.f:0.f,ready?float(m.live.top):-1.f,
+        const bool cutout=(m.d.flags&64)!=0;
+        float param[16]={m.d.roughness,m.d.metallic,ready?(cutout?2.f:1.f):(cutout?-1.f:0.f),ready?float(m.live.top):-1.f,
             m.d.emission[0],m.d.emission[1],m.d.emission[2],ready&&m.planes()==3?1.f:0.f,
-            m.preview[0],m.preview[1],m.preview[2],m.preview[3]};
+            m.preview[0],m.preview[1],m.preview[2],m.preview[3],(m.d.flags&128)?1.f:0.f};
         if(!ready){
             param[0]*=m.rough;param[1]*=m.metal;
             for(UINT j=0;j<3;++j)param[4+j]*=m.glow[j];

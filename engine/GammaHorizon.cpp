@@ -11,6 +11,7 @@
 #include <memory>
 #include <stdexcept>
 #include <chrono>
+#include <string>
 #include "GammaHorizon.h"
 #include "GammaBatch.h"
 #include "GammaBudget.h"
@@ -199,6 +200,7 @@ struct Stream {
 #include "GammaTextures.inl"
 #include "GammaScene.inl"
 #include "GammaForest.inl"
+#include "GammaWeather.inl"
 struct Renderer {
     static constexpr UINT width=1440,height=810;
     static constexpr UINT indices=cells*cells*6;
@@ -206,7 +208,8 @@ struct Renderer {
         sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
     static constexpr GammaMemory::Amount foliage{Forest::sideCount*Forest::sideCount*sizeof(UINT),Forest::bytes(width,height)};
     std::unique_ptr<Forest> forest;
-    GammaMemory::Ledger budget{{2*1024*1024,32*1024*1024}};
+    GammaMemory::Ledger budget{{2*1024*1024,44*1024*1024}};
+    Weather weather{budget};
     GammaMemory::Owner owner{budget,1};
     GammaMemory::Owner forestOwner{budget,2};
     StaticScene scene{budget};
@@ -304,8 +307,10 @@ struct Renderer {
         check(owner.ensure(payload),"terrain memory limit");
         forest=std::make_unique<Forest>();
         forest->init(device.Get(),compile);
+        weather.init(device.Get(),depth.Get(),target.Get(),compile);
+        target=weather.raw;
         if(withScene){
-            budget.resize({40*1024*1024,264*1024*1024});
+            budget.resize({40*1024*1024,276*1024*1024});
             scene.init(device.Get(),compile);
         }
         stream.init();
@@ -397,12 +402,18 @@ struct Renderer {
         prepare(cam,view,cull);
         scene.streamTextures(device.Get(),context.Get(),view,!swap,lists);
         context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
+        weather.begin(context.Get(),view,stream,scene,heights.Get(),indices,
+            stream.changes+scene.uploads+scene.drops+scene.sceneVersion);
+        if(scene.textures.wind&&weather.data.climate.w>0){
+            scene.needsDispatch=true;
+            if(forestReady)forest->prepared=0;
+        }
         if(forestReady){
             forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists,scene,view);
-            D3D11_VIEWPORT viewport{0,0,float(width),float(height),0,1};
-            context->RSSetViewports(1,&viewport);
-            context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
         }
+        weather.reflectScene(context.Get(),scene,view,constants.Get());
+        weather.viewport(context.Get(),width,height);
+        context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
         context->ClearDepthStencilView(zview.Get(),D3D11_CLEAR_DEPTH,0,0);
         context->VSSetShader(skyVS.Get(),nullptr,0);context->PSSetShader(skyPS.Get(),nullptr,0);
         context->Draw(3,0);
@@ -421,6 +432,7 @@ struct Renderer {
             context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
             forest->draw(context.Get());
         }
+        weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&!cam.materialMode);
         if(swap)dx(swap->Present(1,0));
     }
 
@@ -481,6 +493,8 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key==VK_ESCAPE){DestroyWindow(wnd);return 0;}
         if(key==VK_TAB)cam.debug=!cam.debug;
         if(key=='V')cam.forest=!cam.forest;
+        if(key>='0'&&key<='5')weatherChoice=int(key-'0');
+        if(key=='B')airBurst=true;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%8;
         if(key=='F')cam.fly=!cam.fly;
     }
@@ -520,7 +534,7 @@ static void inspect(Renderer& renderer){
     check(seen&&seen<count&&count<=maxTiles,"frustum rejection");
     renderer.update(cam,false);
     renderer.render(cam,.1f);
-    check(renderer.lists==1&&!s.batch&&s.uploads==initial&&renderer.forest->dispatches==1,"idle terrain work");
+    check(renderer.lists==1&&!s.batch&&s.uploads==initial&&(textures.wind||renderer.forest->dispatches==1),"idle terrain work");
     check(textures.bytesRead==read,"idle texture read");
     unsigned drawn=0,available=0;
     std::array<unsigned,3> first{};
@@ -658,7 +672,122 @@ static void inspect(Renderer& renderer){
         UINT(textures.all.size()),loaded,read,distant,textures.peakRead,mipSwap?"true":"false");
     check(fclose(report)==0,"report flush");
 }
-static int run(bool probe){
+static void inspectAir(Renderer& r){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    struct Particle {Vec p;float age;Vec v;float type;};
+    auto states=[&](){
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=Weather::capacity*32;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Buffer> buffer;
+        dx(r.device->CreateBuffer(&desc,nullptr,&buffer));
+        ctx->CopyResource(buffer.Get(),w.particles.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        dx(ctx->Map(buffer.Get(),0,D3D11_MAP_READ,0,&data));
+        auto* p=static_cast<Particle*>(data.pData);
+        std::vector<Particle> result(p,p+w.slots);
+        ctx->Unmap(buffer.Get(),0);
+        return result;
+    };
+    std::string json="{\"gpuResourceBytes\":"+std::to_string(w.owner.snapshot().live.video)+",\"profiles\":[";
+    const char* names[]={"project","dawn","drizzle","storm","autumn"};
+    auto read=[&](ID3D11Query* query,void* dest,UINT n){
+        HRESULT hr;
+        do{hr=ctx->GetData(query,dest,n,0);if(hr==S_FALSE)Sleep(1);}while(hr==S_FALSE);
+        dx(hr);
+    };
+    for(int k=w.path.empty()?1:0;k<=4;++k){
+        weatherChoice=k;
+        float t=6.f+k;
+        r.render(cam,t);
+        ctx->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT result{};
+        read(w.disjoint.Get(),&result,sizeof result);
+        w.revision=UINT_MAX;
+        r.render(cam,t+.033f);
+        ctx->Flush();
+        read(w.disjoint.Get(),&result,sizeof result);
+        UINT64 stamps[5]{};
+        for(int i=0;i<5;++i)read(w.timing[i].Get(),&stamps[i],sizeof(UINT64));
+        auto ms=[&](int i){return result.Disjoint||!result.Frequency?-1.:1000.*(stamps[i+1]-stamps[i])/result.Frequency;};
+        std::string file=std::string("horizon-")+names[k]+".bmp";
+        r.snapshot(file.c_str());
+        auto before=states();
+        UINT counts[6]{};
+        for(auto& s:before){
+            if(s.type<0)continue;
+            check(StaticScene::finite(s.p)&&StaticScene::finite(s.v)&&s.type<=5,"invalid atmospheric state");
+            ++counts[int(s.type)];
+        }
+        if(k==1)check(counts[3]&&counts[4]&&!counts[0],"dry atmosphere");
+        if(k==2)check(counts[1]&&!counts[0],"drizzle");
+        if(k==3)check(counts[0]&&!counts[4],"storm");
+        if(k==4)check(counts[2],"leaves");
+        UINT moved=0;
+        if(k==1){
+            airBurst=true;
+            r.render(cam,t+.033f);
+            auto after=states();
+            for(UINT i=0;i<before.size();++i)if(before[i].type>=2&&before[i].type<=4){
+                auto dv=after[i].v+before[i].v*(-1.f);
+                auto radial=before[i].p+Vec{-w.data.pulse.x,-w.data.pulse.y,-w.data.pulse.z};
+                if(dv.dot(dv)>.01f&&dv.dot(radial)>0)++moved;
+            }
+            check(moved,"air impulse");
+        }
+        char row[600];
+        sprintf_s(row,"%s{\"name\":\"%s\",\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
+            "\"particleMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
+            json.back()=='['?"":",",names[k],ms(0),ms(1),ms(2),ms(3),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
+        json+=row;
+    }
+    FILE* f=nullptr;
+    check(!fopen_s(&f,"weather.json","wb"),"weather report");
+    fprintf(f,"%s]}\n",json.c_str());check(!fclose(f),"weather report flush");
+}
+// A camera take uses the regular Horizon renderer. Only this offscreen tool
+// streams readbacks to a parent process, never the interactive viewport.
+static void filmTake(Renderer& r){
+    HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
+    check(GetFileType(out)==FILE_TYPE_PIPE,"film requires a stdout pipe");
+    const auto start=cam;
+    constexpr int fps=24, count=8*fps;
+    for(int i=-fps;i<count;++i){
+        float a=3.14159265f*std::max(i,0)/(count-1);
+        float t=.5f-.5f*std::cos(a);
+        cam.x=start.x+.28*t;cam.z=start.z+.49*t;
+        cam.y=start.y+.028f*std::sin(a);
+        cam.yaw=start.yaw-.036f*t;
+        cam.pitch=start.pitch+.016f*t;
+        const float time=6.f+float(i)/fps;
+        if(i<0)r.render(cam,time);
+        if(i<0)continue;
+        // Rotated four-point pattern. All sub-samples share one simulation step.
+        const float dx[]={-.125f,.375f,-.375f,.125f},dy[]={-.375f,-.125f,.125f,.375f};
+        std::vector<unsigned short> sum(r.width*r.height*4,2);
+        std::vector<UINT> frame;
+        for(int j=0;j<4;++j){
+            auto view=cam.view(time,float(r.width)/r.height,r.stream.centerX,r.stream.centerZ);
+            view.forward=view.forward+view.right*(dx[j]*2*view.tx/r.width)+view.up*(dy[j]*2*view.ty/r.height);
+            // Rotate the view axes by subpixel angles around a fixed eye.
+            view.right=view.right+view.forward*(-dx[j]*2*view.tx/r.width);
+            view.up=view.up+view.forward*(-dy[j]*2*view.ty/r.height);
+            r.renderView(cam,view,false);
+            frame=r.pixels(true);
+            auto bytes=reinterpret_cast<unsigned char*>(frame.data());
+            for(size_t k=0;k<sum.size();++k)sum[k]+=bytes[k];
+            if(j==3)for(size_t k=0;k<sum.size();++k)bytes[k]=static_cast<unsigned char>(sum[k]>>2);
+        }
+        const char* p=reinterpret_cast<const char*>(frame.data());
+        DWORD left=DWORD(frame.size()*sizeof(UINT));
+        while(left){
+            DWORD n=0;
+            check(WriteFile(out,p,left,&n,nullptr)&&n>0,"film pipe closed");
+            left-=n;p+=n;
+        }
+    }
+}
+static int run(bool probe,bool airTest,bool film){
     HWND wnd=nullptr;
     if(!probe){
         WNDCLASSW c{};
@@ -677,15 +806,17 @@ static int run(bool probe){
     int argc=0;
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
-        check(args&&argc>=2&&argc<=4,"expected optional GRH and GRM files");
+        check(args&&argc>=2&&argc<=5,"expected optional GRH, GRM and GRW files");
         const wchar_t* terrain=nullptr;
         const wchar_t* objects=nullptr;
         for(int i=2;i<argc;++i){
             const wchar_t* ext=wcsrchr(args[i],L'.');
             if(ext&&!_wcsicmp(ext,L".grh")&&!terrain)terrain=args[i];
             else if(ext&&!_wcsicmp(ext,L".grm")&&!objects)objects=args[i];
-            else check(false,"expected one GRH and/or one GRM file");
+            else if(ext&&!_wcsicmp(ext,L".grw")&&r.weather.path.empty())r.weather.path=args[i];
+            else check(false,"expected optional GRH, GRM and GRW files");
         }
+        r.weather.measure=airTest;
         r.init(wnd,objects!=nullptr);
         if(terrain)r.stream.source.open(terrain,r.owner);
         if(objects)r.scene.open(objects,r.device.Get(),r.depth.Get());
@@ -695,6 +826,8 @@ static int run(bool probe){
     // Terrain is required for camera support. Only the probe waits for objects.
     r.update(cam,true,!probe);
     r.stream.support(cam);
+    if(film){filmTake(r);return 0;}
+    if(airTest){inspectAir(r);return 0;}
     if(probe){inspect(r);return 0;}
     ShowWindow(wnd,SW_SHOWNORMAL);
     using Clock=std::chrono::steady_clock;
@@ -718,18 +851,18 @@ static int run(bool probe){
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
             static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips"};
-            swprintf_s(text,L"Gamma-Ray / Horizon   %s   %u/%u tiles   Groups %u (%u far)   Forest %s   X %.0f Z %.0f Y %.0f   M: %s  %.1f MiB   WASD Shift F Q/E V Tab Esc",
+            static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
+            swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   B Wind   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
                 cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
-                r.forestReady?L"ON":L"OFF",cam.x,cam.z,cam.y,modes[cam.materialMode],
-                r.scene.textures.resident()/1048576.);
+                conditions[weatherChoice],modes[cam.materialMode],r.scene.textures.resident()/1048576.);
             SetWindowTextW(wnd,text);title=now;
         }
     }
 }
 }
-int GammaHorizonRun(bool probe,bool forest){
+int GammaHorizonRun(bool probe,bool forest,bool airTest,bool film){
     GammaHorizon::cam.forest=forest;
-    try{return GammaHorizon::run(probe);}
+    try{return GammaHorizon::run(probe,airTest,film);}
     catch(const std::exception& e){
         FILE* f=nullptr;
         if(!fopen_s(&f,"horizon-error.log","w")){fprintf(f,"%s\n",e.what());fclose(f);}

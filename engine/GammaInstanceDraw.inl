@@ -10,6 +10,8 @@ template<class Compile>void initGroups(ID3D11Device* dev,Compile compile,const D
     dx(dev->CreateInputLayout(elems,6,code->GetBufferPointer(),code->GetBufferSize(),&gpu.layout));
     code=compile("instanceShadowVS","vs_5_0");
     dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.shadow));
+    code=compile("cutoutShadowPS","ps_5_0");
+    dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.mask));
     code=compile("depthCS","cs_5_0");
     dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.reduce));
     code=compile("instanceCS","cs_5_0");
@@ -116,24 +118,29 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
         ctx->UpdateSubresource(gpu.source.Get(),0,&box,records.data(),0,0);
     }
 }
-void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false){
-    const bool light=pass==Light;
+void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirrored=false){
+    const bool light=pass==Light&&!mirrored;
     ctx->IASetInputLayout(gpu.layout.Get());
     ctx->VSSetShader(light?gpu.shadow.Get():gpu.vs.Get(),nullptr,0);
     ctx->PSSetShader(light?nullptr:mappedPS.Get(),nullptr,0);
-    if(!light){
-        ctx->PSSetSamplers(1,1,textures.sampler.GetAddressOf());
-        ctx->PSSetConstantBuffers(1,1,textures.constants.GetAddressOf());
-    }
+    ctx->PSSetSamplers(1,1,textures.sampler.GetAddressOf());
+    ctx->VSSetConstantBuffers(1,1,textures.constants.GetAddressOf());
+    ctx->PSSetConstantBuffers(1,1,textures.constants.GetAddressOf());
     UINT strides[]={sizeof(Mapped),indirect?32u:64u},offsets[2]{},last=UINT_MAX;
     for(auto* c:selection){
         const auto& span=sets[c->index.key].pass[pass];
         if(!span.count)continue;
         ID3D11Buffer* vb[]={c->mesh.Get(),indirect?gpu.output.Get():gpu.source.Get()};
         ctx->IASetVertexBuffers(0,2,vb,strides,offsets);
-        if(light)ctx->DrawInstanced(c->index.count[0],span.count,0,span.first);
-        else for(UINT j=0;j<c->runCount;++j){
+        bool masked=false;
+        if(light)for(UINT j=0;j<c->runCount;++j)masked|=(textures.all[c->runs[j].material].d.flags&192)!=0;
+        if(light&&!masked&&!textures.wind){
+            ctx->PSSetShader(nullptr,nullptr,0);
+            ctx->DrawInstanced(c->index.count[0],span.count,0,span.first);
+        }else for(UINT j=0;j<c->runCount;++j){
             const auto& r=c->runs[j];
+            const bool alpha=(textures.all[r.material].d.flags&64)!=0;
+            if(light)ctx->PSSetShader(alpha?gpu.mask.Get():nullptr,nullptr,0);
             if(last!=r.material)textures.bind(ctx,last=r.material);
             if(indirect)ctx->DrawInstancedIndirect(gpu.commands.Get(),(span.arg+j)*16);
             else ctx->DrawInstanced(r.count,span.count,r.first,span.first);

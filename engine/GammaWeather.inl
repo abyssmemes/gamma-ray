@@ -1,0 +1,287 @@
+// Same parameter order and ranges in the SDK and runtime.
+struct WeatherProfile {
+#define FIELD(key,lo,hi,a,b,c,d,e) key,
+    enum {
+#include "GammaWeather.inc"
+        Count
+    };
+#undef FIELD
+    static constexpr int schema[Count][7]={
+#define FIELD(key,lo,hi,a,b,c,d,e) {lo,hi,a,b,c,d,e},
+#include "GammaWeather.inc"
+#undef FIELD
+    };
+    int values[Count]{};
+    void preset(int n){for(int i=0;i<Count;++i)values[i]=schema[i][2+n];}
+    bool read(const wchar_t* path){
+        FILE* f=nullptr;
+        if(_wfopen_s(&f,path,L"rb"))return false;
+        int data[Count+1]{};
+        bool ok=fread(data,sizeof data,1,f)==1&&data[0]==0x31575247&&fgetc(f)==EOF;
+        fclose(f);
+        for(int i=0;i<Count;++i)if(data[i+1]<schema[i][0]||data[i+1]>schema[i][1])ok=false;
+        if(ok)std::copy_n(data+1,Count,values);
+        return ok;
+    }
+};
+static int weatherChoice=0;
+static bool airBurst=false;
+struct Weather:WeatherProfile {
+    struct Row {float x,y,z,w;};
+    struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,axis,beamTint;} data{};
+    std::wstring path;
+    FILETIME stamp{};
+    int chosen=-1;
+    bool reset=true,measure=false;
+    float lastTime=-1,lastPoll=-1;
+    UINT width=0,height=0,slots=0,scale=3,revision=0;
+    static constexpr UINT capacity=32768;
+    GammaMemory::Owner owner;
+    explicit Weather(GammaMemory::Ledger& ledger):owner(ledger,6){}
+    ComPtr<ID3D11Buffer> constants,particles,tiles;
+    ComPtr<ID3D11RenderTargetView> raw,air,finalView,reflection;
+    ComPtr<ID3D11ShaderResourceView> source,volume,depth,roof,points,patches,mirror;
+    ComPtr<ID3D11UnorderedAccessView> edit;
+    ComPtr<ID3D11DepthStencilView> roofDepth,mirrorDepth;
+    ComPtr<ID3D11SamplerState> filter;
+    ComPtr<ID3D11BlendState> blend;
+    ComPtr<ID3D11PixelShader> integrate,compose,speck;
+    ComPtr<ID3D11VertexShader> cast,render;
+    ComPtr<ID3D11ComputeShader> advance;
+    ComPtr<ID3D11Query> timing[5],disjoint;
+    ~Weather(){
+        particles.Reset();tiles.Reset();constants.Reset();raw.Reset();air.Reset();source.Reset();
+        volume.Reset();roof.Reset();roofDepth.Reset();points.Reset();patches.Reset();edit.Reset();
+        reflection.Reset();mirror.Reset();mirrorDepth.Reset();
+        owner.cancel();auto used=owner.snapshot();if(!used.empty())owner.release(used.live);
+    }
+    void refresh(float time){
+        bool changed=chosen!=weatherChoice;
+        FILETIME modified{};
+        if(weatherChoice==0&&!path.empty()&&(changed||time-lastPoll>.45f)){
+            lastPoll=time;
+            WIN32_FILE_ATTRIBUTE_DATA info{};
+            if(GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info)){
+                modified=info.ftLastWriteTime;
+                changed|=CompareFileTime(&stamp,&modified)!=0;
+            }
+        }
+        if(!changed)return;
+        if(!weatherChoice&&!path.empty()){
+            if(!read(path.c_str())){
+                check(chosen>=0,"Invalid GRW1 environment");return;
+            }
+            stamp=modified;
+        }else preset(std::max(0,weatherChoice-1));
+        chosen=weatherChoice;reset=true;
+    }
+    void impulse(Vec world,float strength){
+        data.pulse={world.x,world.y,world.z,std::clamp(strength,0.f,40.f)};
+    }
+    void prepare(const View& v){
+        refresh(v.time);
+        auto f=[&](int i){return float(values[i])*.01f;};
+        auto rad=[&](int i){return values[i]*.01745329252f;};
+        const float angle=rad(Azimuth),e=rad(Elevation),w=rad(Heading);
+        data.sunDir={std::sin(angle)*std::cos(e),std::sin(e),std::cos(angle)*std::cos(e),f(Intensity)};
+        data.solar={f(Red),f(Green),f(Blue),f(Ambient)};
+        data.grade={std::exp2(f(Exposure)),f(Contrast),f(Saturation),f(Bloom)};
+        data.fog={f(Haze)*.00115f,f(Mist)*.00255f,float(values[SeaLevel]),float(values[Falloff])};
+        data.tint={f(FogRed),f(FogGreen),f(FogBlue),f(Shafts)};
+        data.band={f(BandR),f(BandG),f(BandB),rad(BandYaw)};
+        data.water={f(BandLight),f(CloudShade),f(Bank),f(Ripples)};
+        float yaw=rad(BeamYaw),tilt=rad(BeamTilt);
+        data.beam={values[BeamX]*.1f,values[BeamY]*.1f,values[BeamZ]*.1f,f(BeamWidth)};
+        data.axis={std::sin(yaw)*std::cos(tilt),-std::sin(tilt),std::cos(yaw)*std::cos(tilt),values[BeamLength]*.1f};
+        data.beamTint={.91f,1.f,.75f,f(BeamPower)};
+        data.wind={std::sin(w)*f(Speed)*10,std::cos(w)*f(Speed)*10,f(Gusts),f(Turbulence)};
+        data.rates={f(Rain),f(Drizzle),f(Leaves),f(Dust)};
+        data.climate={f(Pollen),f(Wet),f(Cloud),float(values[Quality])};
+        int q=values[Quality];
+        slots=q?4096u<<q:0;
+        if(!(values[Rain]+values[Drizzle]+values[Leaves]+values[Dust]+values[Pollen]))slots=0;
+        scale=q==3?2:q==2?3:5;
+        auto snap=[](float x){return std::round(x*.25f)*4;};
+        data.clock={std::clamp(v.time-lastTime,0.f,.05f),reset?1.f:0.f,0,float(scale)};
+        data.cover={snap(v.camX),snap(v.alt),snap(v.camZ),32};
+        if(airBurst){
+            impulse(Vec{v.camX,v.alt,v.camZ}+v.forward*2.8f,15*f(Impulse));
+            airBurst=false;
+        }
+        lastTime=v.time;
+    }
+    template<class Compile>void init(ID3D11Device* dev,ID3D11Texture2D* z,ID3D11RenderTargetView* out,Compile compile){
+        finalView=out;
+        D3D11_TEXTURE2D_DESC d{};z->GetDesc(&d);width=d.Width;height=d.Height;
+        const GammaMemory::Amount bytes{0,width*height*8+512*512*4+capacity*32+sizeof(Data)+sizeof(Patch)*maxTiles};
+        check(owner.ensure(bytes),"weather budget");
+        auto colour=[&](DXGI_FORMAT fmt,UINT w,UINT h,ID3D11RenderTargetView** rt,ID3D11ShaderResourceView** srv){
+            d.Width=w;d.Height=h;d.Format=fmt;
+            d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> texture;
+            dx(dev->CreateTexture2D(&d,nullptr,&texture));
+            dx(dev->CreateRenderTargetView(texture.Get(),nullptr,rt));
+            dx(dev->CreateShaderResourceView(texture.Get(),nullptr,srv));
+        };
+        colour(DXGI_FORMAT_R8G8B8A8_UNORM,width,height,&raw,&source);
+        colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width/2,height/2,&air,&volume);
+        colour(DXGI_FORMAT_R8G8B8A8_UNORM,width/2,height/2,&reflection,&mirror);
+        d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> reflectedZ;
+        dx(dev->CreateTexture2D(&d,nullptr,&reflectedZ));
+        dx(dev->CreateDepthStencilView(reflectedZ.Get(),nullptr,&mirrorDepth));
+        d.Width=d.Height=512;d.Format=DXGI_FORMAT_R32_TYPELESS;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> cover;
+        dx(dev->CreateTexture2D(&d,nullptr,&cover));
+        D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+        s.Format=DXGI_FORMAT_R32_FLOAT;s.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;s.Texture2D.MipLevels=1;
+        dx(dev->CreateShaderResourceView(z,&s,&depth));
+        dx(dev->CreateShaderResourceView(cover.Get(),&s,&roof));
+        D3D11_DEPTH_STENCIL_VIEW_DESC t{};t.Format=DXGI_FORMAT_D32_FLOAT;t.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        dx(dev->CreateDepthStencilView(cover.Get(),&t,&roofDepth));
+        D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(Data);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        dx(dev->CreateBuffer(&b,nullptr,&constants));
+        b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        b.ByteWidth=capacity*32;b.StructureByteStride=32;b.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        dx(dev->CreateBuffer(&b,nullptr,&particles));
+        s={};s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;s.Buffer.NumElements=capacity;
+        dx(dev->CreateShaderResourceView(particles.Get(),&s,&points));
+        D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=capacity;
+        dx(dev->CreateUnorderedAccessView(particles.Get(),&u,&edit));
+        b.ByteWidth=sizeof(Patch)*maxTiles;b.StructureByteStride=sizeof(Patch);b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        dx(dev->CreateBuffer(&b,nullptr,&tiles));s.Buffer.NumElements=maxTiles;
+        dx(dev->CreateShaderResourceView(tiles.Get(),&s,&patches));
+        D3D11_SAMPLER_DESC sm{};sm.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sm.MaxLOD=D3D11_FLOAT32_MAX;
+        sm.AddressU=sm.AddressV=sm.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sm.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        dx(dev->CreateSamplerState(&sm,&filter));
+        D3D11_BLEND_DESC a{};auto& r=a.RenderTarget[0];
+        r.BlendEnable=TRUE;r.SrcBlend=D3D11_BLEND_SRC_ALPHA;r.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+        r.BlendOp=r.BlendOpAlpha=D3D11_BLEND_OP_ADD;r.SrcBlendAlpha=D3D11_BLEND_ONE;r.DestBlendAlpha=D3D11_BLEND_ZERO;
+        r.RenderTargetWriteMask=7;
+        dx(dev->CreateBlendState(&a,&blend));
+        auto ps=[&](const char* entry,ID3D11PixelShader** result){
+            auto code=compile(entry,"ps_5_0");
+            dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,result));
+        };
+        ps("airPS",&integrate);ps("composePS",&compose);ps("speckPS",&speck);
+        auto code=compile("roofVS","vs_5_0");
+        dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cast));
+        code=compile("speckVS","vs_5_0");
+        dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&render));
+        code=compile("moveAir","cs_5_0");
+        dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&advance));
+        if(measure){
+            D3D11_QUERY_DESC query{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+            dx(dev->CreateQuery(&query,&disjoint));
+            query.Query=D3D11_QUERY_TIMESTAMP;
+            for(auto& item:timing)dx(dev->CreateQuery(&query,&item));
+        }
+        check(owner.commit(bytes),"weather allocation");
+    }
+    void bind(ID3D11DeviceContext* ctx){
+        ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
+        ctx->VSSetConstantBuffers(3,1,constants.GetAddressOf());
+        ctx->PSSetConstantBuffers(3,1,constants.GetAddressOf());
+        ctx->CSSetConstantBuffers(3,1,constants.GetAddressOf());
+    }
+    void viewport(ID3D11DeviceContext* ctx,UINT w,UINT h){
+        D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
+        ctx->RSSetViewports(1,&vp);
+    }
+    void begin(ID3D11DeviceContext* ctx,const View& v,Stream& stream,StaticScene& scene,
+               ID3D11ShaderResourceView* heights,UINT indices,UINT version){
+        const auto old=data.cover;
+        prepare(v);
+        if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}
+        if(std::abs(old.x-data.cover.x)>32||std::abs(old.z-data.cover.z)>32||std::abs(old.y-data.cover.y)>32){
+            reset=true;data.clock.y=1;
+        }
+        if(slots&&(reset||revision!=version||old.x!=data.cover.x||old.y!=data.cover.y||old.z!=data.cover.z)){
+            revision=version;
+            data.clock.z=1;bind(ctx);
+            ctx->OMSetRenderTargets(0,nullptr,roofDepth.Get());
+            ctx->ClearDepthStencilView(roofDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
+            viewport(ctx,512,512);
+            Patch batch[maxTiles];UINT count=0;
+            for(const auto& obj:stream.draw){
+                const auto& t=obj.tile;
+                float x=t.x-data.cover.x,z=t.z-data.cover.z;
+                if(x>32||z>32||x+t.size< -32||z+t.size< -32)continue;
+                batch[count++]={float(t.x-v.camX),float(t.z-v.camZ),float(t.size),obj.slot|(obj.mask<<16)};
+            }
+            if(count){
+                D3D11_BOX box{0,0,0,count*UINT(sizeof(Patch)),1,1};
+                ctx->UpdateSubresource(tiles.Get(),0,&box,batch,0,0);
+                ID3D11ShaderResourceView* in[]={heights,patches.Get()};
+                ctx->VSSetShaderResources(0,2,in);
+                ctx->VSSetShader(cast.Get(),nullptr,0);ctx->PSSetShader(nullptr,nullptr,0);
+                ctx->DrawIndexedInstanced(indices,count,0,0,0);
+                ID3D11ShaderResourceView* none[3]{};ctx->VSSetShaderResources(0,2,none);
+            }
+            scene.draw(ctx,v,true);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            data.clock.z=0;
+        }
+        bind(ctx);
+        if(measure)ctx->End(timing[1].Get());
+    }
+    void reflectScene(ID3D11DeviceContext* ctx,StaticScene& scene,View v,ID3D11Buffer* constantsView){
+        if(data.climate.w<3)return;
+        viewport(ctx,width/2,height/2);
+        ctx->OMSetRenderTargets(1,reflection.GetAddressOf(),mirrorDepth.Get());
+        const float transparent[4]{};
+        ctx->ClearRenderTargetView(reflection.Get(),transparent);
+        ctx->ClearDepthStencilView(mirrorDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
+        if(v.alt<=0||v.alt>32||v.debug||v.viewport[2]||scene.regions.empty())return;
+        // Reuse the conservative caster list. Mirror vertices around y=0 in VS
+        // so the original sun shadow coordinates remain valid.
+        v.viewport[3]=1;
+        ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
+        scene.drawGroups(ctx,StaticScene::Light,false,true);
+        v.viewport[3]=0;
+        ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
+    }
+    void finish(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky,ID3D11Buffer* view,bool show){
+        if(measure)ctx->End(timing[2].Get());
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->VSSetShader(sky,nullptr,0);
+        ctx->PSSetShaderResources(2,1,depth.GetAddressOf());
+        ctx->PSSetSamplers(2,1,filter.GetAddressOf());
+        if(show&&data.climate.w>0){
+            viewport(ctx,width/scale,height/scale);
+            ctx->OMSetRenderTargets(1,air.GetAddressOf(),nullptr);
+            ctx->PSSetShader(integrate.Get(),nullptr,0);ctx->Draw(3,0);
+        }
+        viewport(ctx,width,height);
+        ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
+        ID3D11ShaderResourceView* layers[]={source.Get(),volume.Get(),mirror.Get()};
+        ctx->PSSetShaderResources(11,3,layers);
+        ctx->PSSetShader(compose.Get(),nullptr,0);ctx->Draw(3,0);
+        ID3D11ShaderResourceView* none[3]{};
+        ctx->PSSetShaderResources(11,3,none);
+        if(measure)ctx->End(timing[3].Get());
+        if(slots&&show){
+            if(reset||data.clock.x>0||data.pulse.w>0){
+                ctx->CSSetShader(advance.Get(),nullptr,0);
+                ctx->CSSetConstantBuffers(0,1,&view);
+                ctx->CSSetShaderResources(14,1,roof.GetAddressOf());
+                ctx->CSSetUnorderedAccessViews(6,1,edit.GetAddressOf(),nullptr);
+                ctx->Dispatch(slots/64,1,1);
+                ID3D11UnorderedAccessView* clear=nullptr;
+                ctx->CSSetUnorderedAccessViews(6,1,&clear,nullptr);
+                ctx->CSSetShaderResources(14,1,none);ctx->CSSetShader(nullptr,nullptr,0);
+                reset=false;data.pulse.w=0;
+            }
+            ID3D11ShaderResourceView* inputs[]={points.Get(),roof.Get()};
+            ctx->VSSetShaderResources(13,2,inputs);
+            ctx->VSSetShader(render.Get(),nullptr,0);ctx->PSSetShader(speck.Get(),nullptr,0);
+            ctx->OMSetBlendState(blend.Get(),nullptr,UINT_MAX);
+            ctx->DrawInstanced(6,slots,0,0);
+            ctx->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+            ctx->VSSetShaderResources(13,2,none);
+        }
+        ctx->PSSetShaderResources(2,1,none);
+        data.pulse.w=0;
+        if(measure){ctx->End(timing[4].Get());ctx->End(disjoint.Get());}
+    }
+};

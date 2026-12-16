@@ -8,7 +8,7 @@ function chunk(type,data){
 }
 export function imagePNG(w,h,channels,bytes){
   const head=Buffer.alloc(13);
-  head.writeUInt32BE(w);head.writeUInt32BE(h,4);head[8]=8;head[9]=channels===3?2:0;
+  head.writeUInt32BE(w);head.writeUInt32BE(h,4);head[8]=8;head[9]=channels===4?6:channels===3?2:0;
   const row=w*channels,scan=Buffer.alloc(h*(row+1));
   for(let y=0;y<h;y++)bytes.copy(scan,y*(row+1)+1,row*y,row*(y+1));
   return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',head),

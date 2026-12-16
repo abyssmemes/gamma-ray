@@ -32,7 +32,7 @@ function index(items,id){
   requireValue(Number.isInteger(value)&&item,'Invalid OBJ index');
   return item;
 }
-function model(path,materials){
+function model(path,materials,resources){
   const points=[],normals=[],coords=[],tris=[],palette=new Map();
   let material={color:[.6,.6,.6],ks:0,ns:0};
   lines(path,(op,a)=>{
@@ -61,6 +61,8 @@ function model(path,materials){
     if(op==='usemtl'){
       material=palette.get(a.join(' '));
       requireValue(material?.color,'Missing diffuse material '+a.join(' '));
+      const local=resources?.substitutes?.[a.join(' ')];
+      if(typeof local==='string')material={...material,color:[.78,.76,.71],maps:{map_Kd:'cop:'+local}};
     }
     if(op==='v')points.push(triple(a));
     if(op==='vn')normals.push(unit(triple(a)));
@@ -129,17 +131,18 @@ function bake(list,cell,item,materials){
   }
   return bytes;
 }
-export function packScene(file,output){
+export function packScene(file,output,resources){
   const scene=JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''));
   requireValue([1,2,3].includes(scene.version)&&Array.isArray(scene.objects)&&scene.objects.length,'Expected v1, v2 or v3 scene with objects');
   const materials=scene.version>=2?new Materials():null;
+  if(materials)materials.images=resources?.images;
   const cells=new Map(),models=new Map();
   function load(name){
     requireValue(typeof name==='string'&&/\.obj$/i.test(name),'Expected OBJ file');
     const path=resolve(dirname(file),name);
     if(!models.has(path)){
       if(models.size===8)models.delete(models.keys().next().value);
-      models.set(path,model(path,materials));
+      models.set(path,resources?.meshes.get(name)??model(path,materials,resources));
     }
     return models.get(path);
   }
@@ -215,6 +218,8 @@ export function packScene(file,output){
   return {cells:cells.size,triangles,proxies};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  if(process.argv.length!==4)throw Error('node tools/pack-scene.mjs scene.json output.grm');
-  console.log(packScene(process.argv[2],process.argv[3]));
+  const local=process.argv.length===5&&process.argv[4]==='--cop';
+  if(process.argv.length!==4&&!local)throw Error('node tools/pack-scene.mjs scene.json output.grm [--cop]');
+  const resources=local?(await import('./cop-nature.mjs')).wetlandResources():null;
+  console.log(packScene(process.argv[2],process.argv[3],resources));
 }

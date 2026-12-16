@@ -8,18 +8,36 @@ float3 rotatePlacement(float3 p,PlacementInput t){
     float2 r=t.rotation;
     return float3(r.x*p.x+r.y*p.z,t.originScale.w*p.y,r.x*p.z-r.y*p.x);
 }
+float3 swayingPosition(Building v,PlacementInput t){
+    float3 world=rotatePlacement(v.position,t)+t.originScale.xyz;
+    if(response.x>0&&climate.w>0){
+        float flex=saturate((world.y-t.originScale.y)*.67);
+        float2 movement=windAt(world);
+        world.xz+=movement*(.16*flex*flex/(4+length(movement)));
+    }
+    return world-camera.xzy;
+}
 SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
     SurfacePixel o;
-    o.delta=rotatePlacement(v.position,t)+(t.originScale.xyz-camera.xzy);
-    o.clip=project(o.delta);
+    o.delta=swayingPosition(v,t);
+    float3 projection=o.delta;
+    if(viewport.w>0)projection.y=-projection.y-2*camera.z;
+    o.clip=project(projection);
     o.normal=rotatePlacement(v.normal.xyz*2-1,t)/t.originScale.w;
     o.albedo=v.color.rgb;
     o.uv=uv;
     return o;
 }
-float4 instanceShadowVS(Building v,PlacementInput t):SV_Position{
-    float3 d=rotatePlacement(v.position,t)+(t.originScale.xyz-camera.xzy);
-    return float4(lightSpace(d),1);
+struct ShadowPoint {float4 pos:SV_Position;float2 uv:TEXCOORD0;};
+ShadowPoint instanceShadowVS(Building v,float2 uv:TEXCOORD,PlacementInput t){
+    float3 d=swayingPosition(v,t);
+    ShadowPoint o;
+    o.pos=float4(lightSpace(d),1);o.uv=float2(uv.x,1-uv.y);
+    return o;
+}
+void cutoutShadowPS(ShadowPoint p){
+    if(factors.z<0)discard;
+    clip(baseOcclusion.Sample(tiled,p.uv).a-.38);
 }
 ByteAddressBuffer inputRows:register(t10);
 RWByteAddressBuffer survivors:register(u4);

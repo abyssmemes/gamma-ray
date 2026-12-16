@@ -7,6 +7,7 @@ cbuffer Surface : register(b1) {
     float4 factors; // roughness, metallic, ready, resident top mip
     float4 emission;
     float4 averageColour;
+    float4 response;
 };
 struct SurfacePixel {
     float4 clip:SV_Position;
@@ -46,6 +47,7 @@ float3 displayRGB(float3 x){
     return lerp(x*12.92,1.055*pow(x,1/2.4)-.055,step(.0031308,x));
 }
 float4 mappedPS(SurfacePixel p):SV_Target{
+    if(viewport.w>0)clip(camera.z+p.delta.y-.025);
     float2 uv=float2(p.uv.x,1-p.uv.y);
     float4 base=averageColour,packed=float4(.5,.5,1,1);
     float3 glow=emission.rgb;
@@ -55,10 +57,18 @@ float4 mappedPS(SurfacePixel p):SV_Target{
         if(emission.w>0)glow*=radianceMap.Sample(tiled,uv).rgb;
     }
     float3 albedo=p.albedo*base.rgb;
-    float occlusion=base.a;
+    if(response.x>0){
+        float vein=noise((p.delta.xz+camera.xy)*97+p.delta.y*13);
+        albedo*=.78+.39*vein;
+    }
+    bool cutout=factors.z>1.5;
+    if(factors.z<0)discard;
+    if(cutout)clip(base.a-.38);
+    float occlusion=cutout?1:base.a;
     float rough=clamp(factors.x*packed.b,.055,1);
     float metal=saturate(factors.y*packed.a);
     float3 n=mappedNormal(normalize(p.normal),p.delta,p.uv,packed.rg*2-1);
+    if((cutout||response.x>0)&&dot(n,p.delta)>0)n=-n;
     int mode=int(viewport.z);
     if(mode==1)return float4(displayRGB(albedo),1);
     if(mode==2)return float4(n*.5+.5,1);
@@ -68,9 +78,32 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     if(mode==6)return float4(displayRGB(glow),1);
     if(mode==7)return float4(factors.w<0?float3(.25,.25,.25):
         lerp(float3(.16,.93,.58),float3(.96,.21,.08),saturate(factors.w/5)),1);
+    float moisture=climate.y*saturate(n.y*.73+.28)*(cutout?.3:1);
+    rough=lerp(rough,min(rough,.24),moisture);
+    albedo*=1-.26*moisture*(1-metal);
 
     float dist=length(p.delta);
     float3 v=-p.delta/dist,l=normalize(sun);
+    if(cutout||response.x>0){
+        float sunlit=focus.w>0?canopyLight(p.delta):1;
+        float wrap=.26+.74*abs(dot(n,l));
+        float rim=pow(saturate(dot(-v,l)),4);
+        float3 irradiance=float3(.46,.55,.67)*solar.w*(.85+.15*n.y)+
+            sunlight()*(wrap+.53*rim)*(.18+.82*sunlit);
+        if(!cutout){
+            // Thin blades transmit light at grazing angles. A damp cuticle
+            // catches the sky along the curled margin, with darker roots.
+            float glint=pow(saturate(dot(reflect(-v,n),normalize(float3(-.51,.57,.65)))),17);
+            float edge=pow(abs(2*frac(p.uv.x)-1),8);
+            float height=saturate(camera.z+p.delta.y);
+            irradiance*=float3(1.18,.98,.65)*(.19+.52*height);
+            albedo*=.66+.34*noise((p.delta.xz+camera.xy)*23);
+            glow+=climate.y*(.21*glint+.039*edge*rim)*height;
+        }
+        float3 thin=displayRGB(irradiance*albedo+glow);
+        if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
+        return float4(thin,1);
+    }
     float3 h=(v+l)*rsqrt(max(1e-8,dot(v+l,v+l)));
     float nl=saturate(dot(n,l)),nv=max(.001,saturate(dot(n,v))),nh=saturate(dot(n,h));
     float3 f0=lerp(.04,albedo,metal);
@@ -83,14 +116,20 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float3 diffuse=(1-metal)*(1-f)*albedo/3.14159265;
     float shade=focus.w>0?canopyLight(p.delta):1;
     float cloud=.62+.38*smoothstep(.13,.65,noise((p.delta.xz+camera.xy)*.00092));
-    float3 direct=(diffuse+distribution*visibility*f)*nl*float3(4.3,3.7,2.7)*shade*cloud;
-    float3 ambient=float3(.46,.56,.69)*(.59+.41*n.y);
+    float3 direct=(diffuse+distribution*visibility*f)*nl*4.1*sunlight()*shade*cloud;
+    float3 ambient=solar.w*float3(.46,.56,.69)*(.59+.41*n.y);
     float3 reflected=reflect(-v,n);
     float3 env=lerp(float3(.078,.096,.067),skyLight(reflected),smoothstep(-.22,.06,reflected.y));
     float3 indirect=ambient*albedo*(1-metal)+lerp(env*env,ambient*.45,rough)*
         fresnelSchlick(f0,nv)*(1-.55*rough);
+    // A thin wet coat picks up the broad sky opening even on dark timber.
+    float sheen=pow(1-saturate(dot(normalize(p.normal),v)),3);
+    float2 wetUV=(p.delta.xz+camera.xy)*float2(1,2.2);
+    float pool=smoothstep(.45,.81,.62*noise(wetUV*4)+.23*noise(wetUV*32)+.15*noise(wetUV*96));
+    float reflection=pow(saturate(dot(reflected,normalize(float3(-.24,.49,.84)))),23);
+    indirect+=moisture*moisture*float3(.68,.78,.93)*(.02+.98*pool)*
+        (.012*sheen+.31*reflection)*saturate(n.y);
     float3 color=displayRGB(direct+occlusion*indirect+glow);
-    float fog=1-exp(-dist*(.000165+.00019*exp(-max(camera.z+p.delta.y,0)/210)));
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
-    return float4(lerp(color,haze(-v),fog),1);
+    return float4(color,1);
 }

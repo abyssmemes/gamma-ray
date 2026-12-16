@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Probe,[string]$Terrain,[switch]$CreateShortcut,[string]$Scene)
+param([switch]$Probe,[string]$Terrain,[switch]$CreateShortcut,[string]$Scene,[switch]$WeatherProbe,[string]$EnvironmentFile)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $exe=Join-Path $root '.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe'
@@ -9,8 +9,17 @@ if(Get-Process AdvancedXRay,MSBuild -ErrorAction SilentlyContinue){throw 'Wait f
 $dir=Join-Path $root '.build/horizon'
 if($Terrain){$dir=Join-Path $dir 'external'}
 if($Scene){$dir=Join-Path $dir 'scene'}
+if($WeatherProbe){
+    if($Probe){throw 'Select a single diagnostic'}
+    $dir=Join-Path $dir 'weather'
+}
 $null=New-Item -ItemType Directory -Force -Path $dir
-$option=if($Probe){'-gamma_horizon_probe'}else{'-gamma_horizon'}
+$option=if($WeatherProbe){'-gamma_horizon_weather'}elseif($Probe){'-gamma_horizon_probe'}else{'-gamma_horizon'}
+if($EnvironmentFile){
+    $envFile=Get-Item -LiteralPath $EnvironmentFile
+    if($envFile.PSIsContainer -or $envFile.Extension -ne '.grw'){throw 'Expected a .grw environment'}
+    $option+=' "'+$envFile.FullName+'"'
+}
 if($Terrain){
     $source=Get-Item -LiteralPath $Terrain
     if($source.PSIsContainer -or $source.Extension -ne '.grh'){throw 'Expected a packed .grh file'}
@@ -22,7 +31,7 @@ if($Scene){
     $option+=' "'+$file.FullName+'"'
 }
 if($CreateShortcut){
-    if($Probe -or $Terrain){throw 'Create the shortcut separately from the probe or custom terrain'}
+    if($Probe -or $WeatherProbe -or $Terrain){throw 'Create the shortcut separately from the probe or custom terrain'}
     $null=New-Item -ItemType Directory -Force -Path "$root\out"
     $shell=New-Object -ComObject WScript.Shell
     $name=if($Scene){"Horizon - "+$file.BaseName}else{"Horizon"}
@@ -34,7 +43,7 @@ if($CreateShortcut){
     $link.Save()
     return
 }
-if(!$Probe){
+if(!$Probe -and !$WeatherProbe){
     Start-Process -FilePath $exe -ArgumentList $option -WorkingDirectory $dir
     return
 }
@@ -50,10 +59,11 @@ if($proc.ExitCode){
     throw "Horizon probe failed with code $($proc.ExitCode)"
 }
 $views=@('walk','fly','lod')
-$report=Get-Item -LiteralPath "$dir/horizon.json"
+$report=Get-Item -LiteralPath $(if($WeatherProbe){"$dir/weather.json"}else{"$dir/horizon.json"})
 if($report.LastWriteTimeUtc -lt $start){throw "Missing fresh report"}
 $result=Get-Content -Raw -LiteralPath $report.FullName | ConvertFrom-Json
 if($result.firstTextureBytes){$views+='normals'}
+if($WeatherProbe){$views=@($result.profiles.name)}
 foreach($view in $views){
     $name="horizon-$view.bmp"
     $file=Get-Item -LiteralPath (Join-Path $dir $name)
@@ -65,6 +75,7 @@ foreach($name in $views){
     try{$img.Save("$dir/horizon-$name.png",[System.Drawing.Imaging.ImageFormat]::Png)}
     finally{$img.Dispose()}
 }
+if($WeatherProbe){$result | ConvertTo-Json -Compress -Depth 5;return}
 if($Terrain -and ($result.requests -ne ($result.initial+$result.newPages) -or $result.diskPages -lt 1 -or
     $result.diskPages -gt $result.requests)){throw 'Unexpected disk page count'}
 if(!$Terrain -and $result.diskPages){throw 'Unexpected access to a terrain file'}

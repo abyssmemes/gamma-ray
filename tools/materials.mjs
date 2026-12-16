@@ -46,7 +46,10 @@ export function png(path){
 }
 const names=['map_Kd','norm','map_Pr','map_Pm','map_AO','map_Ke'];
 export function property(mat,library,key,args){
-  if(key==='Pr'||key==='Pm'){
+  if(key==='gr_wind'||key==='gr_cutout'){
+    check(args.length===1&&/^[01]$/.test(args[0]),'Expected 0 or 1 for '+key);
+    mat[key.slice(3)]=args[0]==='1';
+  }else if(key==='Pr'||key==='Pm'){
     const v=Number(args[0]);
     check(Number.isFinite(v)&&v>=0&&v<=1,'Expected '+key+' in [0,1]');
     mat[key]=v;
@@ -64,7 +67,7 @@ export function property(mat,library,key,args){
 const linear=Array.from({length:256},(_,i)=>i<=10?i/3294.6:((i/255+.055)/1.055)**2.4);
 const srgb=x=>Math.round(255*(x<=.0031308?12.92*x:1.055*x**(1/2.4)-.055));
 const encode=v=>Math.round(127.5*(v+1));
-function planes(images,w,h){
+function planes(images,w,h,cutout){
   const [base,normal,rough,metal,ao,glow]=images;
   const data=Buffer.alloc(w*h*4*(glow?3:2)),b=w*h*4;
   if(normal)check(normal.channels>=3,'Expected tangent-space RGB normal map');
@@ -74,7 +77,7 @@ function planes(images,w,h){
       data[p+j]=base?base.data[i*base.channels+(base.channels>=3?j:0)]:255;
       if(glow)data[b*2+p+j]=glow.data[i*glow.channels+(glow.channels>=3?j:0)];
     }
-    data[p+3]=ao?ao.data[i*ao.channels]:255;
+    data[p+3]=cutout?base.data[i*4+3]:ao?ao.data[i*ao.channels]:255;
     if(normal){
       const k=i*normal.channels,x=normal.data[k]-127.5,y=normal.data[k+1]-127.5,z=normal.data[k+2]-127.5;
       check(z>=-.5,'Normal map must point out of the surface');
@@ -124,20 +127,22 @@ export class Materials {
     const count=Buffer.alloc(4);count.writeUInt32LE(this.items.length);
     append([count]);
     for(const mat of this.items){
-      const images=names.map(name=>mat.maps?.[name]?png(mat.maps[name]):null);
+      const images=names.map(name=>mat.maps?.[name]?(this.images?.get(mat.maps[name])??png(mat.maps[name])):null);
+      if(mat.wind)check(images[0],"Wind requires a diffuse map");
+      if(mat.cutout)check(images[0]?.channels===4&&!images[4],'Cutout needs RGBA without separate AO');
       const first=images.find(Boolean);
       let w=first?.w??0,h=first?.h??0;
       check(images.every(m=>!m||m.w===w&&m.h===h),'All maps in one material must have the same dimensions');
       const header=Buffer.alloc(32);
       header.writeUInt32LE(w,0);header.writeUInt32LE(h,4);
-      header.writeUInt32LE(images.reduce((mask,m,i)=>m?mask|(1<<i):mask,0),8);
+      header.writeUInt32LE(images.reduce((mask,m,i)=>m?mask|(1<<i):mask,(mat.cutout?64:0)|(mat.wind?128:0)),8);
       const rough=mat.Pr??(images[2]?1:mat.ns?(2/(mat.ns+2))**.25:.7);
       const metal=mat.Pm??(images[3]?1:0);
       const emission=mat.Ke??(images[5]?[1,1,1]:[0,0,0]);
       [rough,metal,...emission].forEach((v,i)=>header.writeFloatLE(v,12+i*4));
       append([header]);
       if(!first)continue;
-      let pixels=planes(images,w,h);
+      let pixels=planes(images,w,h,mat.cutout);
       for(;;){
         append([pixels]);
         if(w===1&&h===1)break;

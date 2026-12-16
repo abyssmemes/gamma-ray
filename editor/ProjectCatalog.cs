@@ -36,6 +36,7 @@ sealed class GammaProject {
     internal string folder;
     internal string FileName {get{return Path.Combine(folder,Marker);}}
     internal string Bindings {get{return Path.Combine(folder,"extensions.json");}}
+    internal string Weather {get{return Path.Combine(folder,"environment.grw");}}
     internal string TerrainPath {get{return String.IsNullOrEmpty(terrain)?null:Path.Combine(folder,"terrain",terrain);}}
     internal string ScenePath {get{return String.IsNullOrEmpty(scene)?null:Path.Combine(folder,"scenes",scene);}}
 
@@ -143,7 +144,7 @@ sealed class GammaProject {
                 for(int i=0;i<materials;++i){
                     r.BaseStream.Position=size;
                     int w=r.ReadInt32(),h=r.ReadInt32(),flags=r.ReadInt32();
-                    if(flags<0||flags>63||(flags==0?w!=0||h!=0:
+                    if(flags<0||flags>255||((flags&128)!=0&&(flags&1)==0)||((flags&64)!=0&&((flags&1)==0||(flags&16)!=0))||(flags==0?w!=0||h!=0:
                         w<1||h<1||w>2048||h>2048||(w&(w-1))!=0||(h&(h-1))!=0))
                         throw new InvalidDataException("Проверьте размеры текстур GRM2.");
                     for(int k=0;k<5;k++){

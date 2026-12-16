@@ -1,0 +1,481 @@
+// Original small environment study. Local +Z looks down the channel.
+import {mkdirSync,mkdtempSync,writeFileSync,readFileSync} from 'node:fs';
+import {resolve,join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {imagePNG} from './lookout-materials.mjs';
+import {pack} from '../tools/pack-horizon.mjs';
+import {packScene} from '../tools/pack-scene.mjs';
+import {scans} from './marsh-scans.mjs';
+import {wetlandResources} from '../tools/cop-nature.mjs';
+
+const root=resolve('out');
+mkdirSync(root,{recursive:true});
+const resources=process.argv.includes('--cop')?wetlandResources():null;
+const dir=mkdtempSync(join(root,resources?'Marsh-CoP-':'Marsh-'));
+const src=join(dir,'source');
+for(const d of [src,join(dir,'scenes'),join(dir,'terrain')])mkdirSync(d);
+const write=(name,bytes)=>writeFileSync(join(src,name),bytes,{flag:'wx'});
+const scanned=process.argv.includes('--scans')?scans(write):[];
+let seed=38832;
+const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+const range=(a,b)=>a+(b-a)*rand(),choose=a=>a[Math.floor(rand()*a.length)];
+const {cos,sin,PI,hypot}=Math,tau=2*PI;
+const add=(p,d,k=1)=>p.map((x,i)=>x+d[i]*k);
+const unit=p=>p.map(x=>x/hypot(...p));
+const cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a];
+const byte=x=>Math.min(255,Math.max(0,Math.round(x)));
+const materials={
+  bark:[.25,.18,.14],ash:[.31,.29,.24],birch:[.92,.9,.84],moss:[.15,.16,.047],
+  leaf:[.54,.31,.054],bronze:[.25,.145,.046],olive:[.14,.145,.033],fern:[.058,.126,.04],
+  peat:[.061,.046,.035],straw:[.53,.36,.112],rush:[.182,.156,.049],pad:[.19,.27,.049],
+  rust:[.225,.09,.042],steel:[.084,.082,.07],timber:[.44,.315,.215],slab:[.227,.241,.23],
+  pane:[.027,.044,.049],amber:[.84,.45,.104],lamp:[1,.16,.021],cloth:[.15,.082,.058]
+};
+materials.silverBark=[1,.98,.96];
+for(const type of ['silverBark','bark','birch','timber','slab']){
+  const n=256,base=Buffer.alloc(n*n*3),detail=Buffer.alloc(n*n*3);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+    const i=(y*n+x)*3;
+    const u=(type==='timber'?y:x)*tau/n,v=(type==='timber'?x:y)*tau/n;
+    const rough=rand()-.5,grain=sin(29*u+4*sin(3*v+u)+1.5*sin(v*11+5*u)+rough*3);
+    const mark=sin(19*v+.19*sin(4*u)+.6*sin(9*v+u)+rough*1.18);
+    let l=145+rough*60+grain*46+33*sin(9*u+.7*sin(3*v));
+    if(type==='birch'||type==='silverBark')l=mark>.87&&sin(4*u+7*v)>.29||sin(3*u+2*v)+sin(8*v+2*u)+rough*.5>1.73?41+rough*49:174+19*mark+rough*64;
+    if(type==='slab')l=183+rough*31+grain*17+10*sin(14*v);
+    base.fill(byte(l),i,i+3);
+    detail[i]=byte(128+grain*25+rough*31);detail[i+1]=byte(128+mark*20);detail[i+2]=241;
+  }
+  write(type+'.png',imagePNG(n,n,3,base));write(type+'-n.png',imagePNG(n,n,3,detail));
+}
+
+const grass=['reedGold','reedDull','reedTip','reedGreen'];
+materials.reedGold=[.28,.165,.041];materials.reedDull=[.14,.12,.034];
+materials.reedTip=[.097,.033,.015];materials.reedGreen=[.082,.103,.024];
+write('reed.png',imagePNG(1,1,3,Buffer.from([255,255,255])));
+for(const key of scanned)materials[key]=[.86,.82,.72];
+const iron=scanned.length?'oxide':'rust',wood=scanned.length?'plank':'timber';
+write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
+  let text='newmtl '+name+'\nKd '+rgb.join(' ')+'\nPr '+(['steel','pane','pad','timber','plank'].includes(name)?.49:.84);
+  if(['silverBark','bark','birch','timber','slab',...scanned].includes(name))text+='\nmap_Kd '+name+'.png\nnorm '+name+'-n.png';
+  if(name==='rust'||name==='steel'||name==='oxide')text+='\nPm .69';
+  if(name==='fernScan')text+='\ngr_cutout 1\ngr_wind 1';
+  if(grass.includes(name))text+='\nmap_Kd reed.png\ngr_wind 1';
+  if(name==='lamp')text+='\nKe 3.2 .14 .01';
+  return text;
+}).join('\n'));
+const objects=[];
+const num=x=>+x.toFixed(6);
+let lines,last;
+function tri(m,a,b,c,uv=[[0,0],[1,0],[1,1]],normal){
+  const g=cross(add(b,a,-1),add(c,a,-1));
+  if(hypot(...g)<1e-7)return;
+  const n=normal||unit(g);
+  if(m!==last){lines.push('usemtl '+m);last=m;}
+  for(const p of [a,b,c])lines.push('v '+num(p[0])+' '+num(p[1])+' '+num(-p[2]));
+  for(const [u,v] of uv)lines.push('vt '+num(u)+' '+num(v));
+  lines.push('vn '+num(n[0])+' '+num(n[1])+' '+num(-n[2]),'f -3/-3/-1 -2/-2/-1 -1/-1/-1');
+}
+function quad(m,a,b,c,d,u=1,v=1,n){
+  tri(m,a,b,c,[[0,0],[u,0],[u,v]],n);
+  tri(m,a,c,d,[[0,0],[u,v],[0,v]],n);
+}
+function box(m,p,w,h,d,angle=0){
+  const q=[];
+  for(const j of [-1,1])for(const [i,k] of [[-1,-1],[1,-1],[1,1],[-1,1]])
+    q.push(add(p,[(w*i*cos(angle)+d*k*sin(angle))*.5,j*h*.5,(d*k*cos(angle)-w*i*sin(angle))*.5]));
+  for(const face of [[0,1,2,3],[7,6,5,4],[0,4,5,1],[1,5,6,2],[2,6,7,3],[3,7,4,0]])
+    quad(m,...face.map(i=>q[i]),1,1);
+}
+function rod(m,a,b,r,s=r,k=5){
+  const d=unit(add(b,a,-1));
+  const u=unit(cross(d,Math.abs(d[1])>.9?[1,0,0]:[0,1,0])),v=cross(d,u);
+  const edge=t=>add(u.map(x=>x*cos(t)),v,sin(t));
+  for(let j=0;j<k;j++){
+    const e=edge(tau*j/k),f=edge(tau*(j+1)/k);
+    quad(m,add(a,e,r),add(a,f,r),add(b,f,s),add(b,e,s),.34,1,unit(add(e,f)));
+  }
+}
+function mesh(name,fn){
+  lines=['mtllib wetland.mtl'];last='';
+  fn();write(name+'.obj',lines.join('\n'));
+  lines=null;
+}
+function place(name,x=0,y=0,z=0,scale=1,yaw=0){
+  const a=.14;
+  objects.push({mesh:name+'.obj',proxy:false,position:[-74+x*cos(a)+z*sin(a),y,-780+z*cos(a)-x*sin(a)],scale,yaw:a*180/PI+yaw});
+}
+function blade(m,a,b,w,sway){
+  const mid=add(add(a,add(b,a,-1),.56),sway);
+  const left=[w,0,w*.31];
+  quad(m,add(a,left,-.42),add(a,left,.42),add(mid,left),add(mid,left,-1));
+  tri(m,add(mid,left,-1),add(mid,left),b);
+}
+mesh('jetty',()=>{
+  const center=z=>-.3-z*.395+.09*sin(1.7*z);
+  const rail=z=>[center(z)-.72,1.27-.17*Math.max(0,z-3.2),z-.23];
+  for(let i=0;i<24;i++){
+    const z=i*.271+.3,x=center(z);
+    if(i===17||i===21)continue;
+    const w=range(1.46,1.96),h=.188+.028*sin(i)+range(-.042,.043)-Math.max(0,z-4.27)*.185;
+    const ang=range(-.36,-.17)+(i===15?.57:0);
+    const at=(u,v,y)=>[x+u*cos(ang)+v*sin(ang),h+y+.027*u,z-u*sin(ang)+v*cos(ang)];
+    const p=rand()*.5,q=Math.floor(rand()*6)/6;
+    const a=at(-w*.5,-.115,0),b=at(-w*.5,.115,0),c=at(w*.5,.115,0),d=at(w*.5,-.115,0);
+    const lower=v=>add(v,[0,-.091,0]);
+    const top=[0,1,0];
+    tri(wood,a,b,c,[[p,q],[p,q+.14],[p+.73,q+.14]],top);
+    tri(wood,a,c,d,[[p,q],[p+.73,q+.14],[p+.73,q]],top);
+    for(const [u,v] of [[a,b],[b,c],[c,d],[d,a]])quad(wood,u,lower(u),lower(v),v,.09,.71);
+    for(let j=0;j<8;j++){
+      const t=range(-.68,.74),s=range(-.11,.11);
+      tri('peat',at(t,s,.003),at(t-.23,s,.003),at(t,s+.007,.003));
+    }
+    for(let j=0;j<25;j++){
+      const t=(rand()<.5?-1:1)*range(.18,.86),s=range(-.14,.14),o=at(t,s,.006+rand()*.014),rot=rand()*tau;
+      const v=[.057*cos(rot),.009*rand(),.057*sin(rot)],u=[-v[2],.01,v[0]];
+      const mat=choose(['olive','peat','bronze','leaf','peat','moss']);
+      for(const k of [-1,1])tri(mat,o,add(add(o,v),u,k*.56),add(o,v,1.84),undefined,top);
+    }
+  }
+  for(const z of [1,2.53,4.15,5.72]){
+    const b=rail(z),a=add(b,[range(-.13,.12),-1.72,-.04]);
+    rod(iron,a,b,.039,.039,12);
+    rod(iron,add(b,[0,-.072,0]),b,.048,.048,12);
+    if(z>5)break;
+    const mid=rail(z+.78),end=rail(z+1.58);
+    rod(iron,b,mid,.039,.041,12);rod(iron,mid,end,.041,.04,12);
+  }
+});
+place('jetty');
+function branch(start,dir,len,r,level,wood){
+  let prev=start;
+  for(let seg=0;seg<3;seg++){
+    dir=unit(add(dir,[range(-.18,.18),range(-.045,.19),range(-.17,.17)]));
+    const next=add(prev,dir,len/3);
+    rod(wood,prev,next,r*(1-.17*seg),r*(.83-.17*seg),level>1?7:4);
+    if(level>0&&seg>=1){
+      const angle=rand()*tau;
+      const side=unit(add(dir,[cos(angle)*1.42,range(-.4,.91),sin(angle)*1.42]));
+      branch(next,side,len*range(.45,.79),r*.48,level-1,wood);
+    }else if(!level&&rand()<.62){
+      const size=range(.035,.085);
+      blade(choose(['bronze','olive','leaf']),next,add(next,[range(-.11,.11),-.145,.07]),size,[.02,0,.025]);
+    }
+    prev=next;
+  }
+}
+for(const [type,name] of [['bark','alder'],['birch','silver'],['ash','willow']]){
+  mesh(name,()=>{
+    const birch=type==='birch',radius=birch?.24:.43;
+    let p=[0,-.68,0],d=[birch?.186:.236,1,0];
+    for(let j=0;j<11;j++){
+      d=unit(add(d,[range(-.145,.145),.12,range(-.055,.055)]));
+      const q=add(p,d,1.24),r=radius*(1-.074*j);
+      rod(type==='bark'&&scanned.length?'willowBark':birch?'silverBark':type,p,q,r*(j===0?1.6:1),r-.074*radius,16);
+      if(j<3)for(let i=0;i<6;i++){
+        const a=rand()*tau,e=[cos(a),0,sin(a)];
+        rod(birch?'silverBark':type,add(p,e,r*.87),add(q,e,.82*r),r*.18,r*.083,5);
+      }
+      if(j>=2){
+        const a=j*2.39;
+        branch(add(p,d,.36),unit([cos(a),range(.15,.91),sin(a)]),range(1.55,3.37),r*.4,3,type);
+      }
+      p=q;
+    }
+    for(let j=0;j<8;j++){
+      const angle=j*tau/8;
+      rod(type,[0,.8,0],[cos(angle)*1.29,-.13,sin(angle)*1.29],radius*.5,.057);
+    }
+  });
+}
+// The two foreground trunks have dedicated bark geometry.
+// The two foreground trunks have dedicated bark geometry.
+place('willow',-3.88,0,5.6,1.04,87);
+place('silver',5.41,0,4.63,1.28,15);
+mesh('arch',()=>{
+  branch([-3.42,2.56,3.54],unit([.81,.54,.6]),3.45,.146,4,'bark');
+  branch([2.85,4.23,2.74],unit([-.73,.34,.89]),2.3,.036,4,'ash');
+});
+place('arch');
+for(let i=0;i<28;i++)place('copse',-12-i*.64,0,9+i*.36,1+sin(i)*.31,i*62);
+mesh('copse',()=>{
+  let p=[0,-.6,0];
+  for(let j=0;j<6;j++){
+    const q=add(p,[range(-.26,.26),1.9,range(-.22,.22)]);
+    rod('ash',p,q,.28-j*.042,.238-j*.042,5);
+    if(j>1)for(let i=0;i<3;i++){
+      const a=rand()*tau;
+      branch(p,unit([cos(a),.83,sin(a)]),2.3,.071,1,'bark');
+    }
+    p=q;
+  }
+});
+for(let j=0;j<128;j++){
+  const z=range(8,89),side=rand()<.64?-1:1;
+  const x=side*(range(1,15)+z*(side>0?.78:.3));
+  place(j<11?choose(['alder','silver','willow']):'copse',x,0,z,range(.69,1.56),rand()*360);
+}
+for(let j=0;j<3;j++)mesh('reeds'+j,()=>{
+  for(let i=0;i<62;i++){
+    const x=range(-1.1,1.1),z=range(-.9,.9),h=range(.26,1.33);
+    const a=[x,-.21,z],b=[x+range(-.21,.21),h,z+range(-.14,.14)];
+    const mat=choose(['rush','straw','olive','rush','bronze']);
+    if(i%8===0){
+      rod('rush',a,b,.012,.008,3);
+      rod('bronze',b,add(b,[0,.235,.01]),.033,.024,5);
+    }
+    for(let k=0;k<3;k++){
+      const side=range(-.5,.5);
+      blade(mat,a,add(b,[side,range(-.37,.05),range(-.52,.52)]),range(.005,.021),[-side*.16,.17,.035]);
+    }
+  }
+});
+for(let j=0;j<21;j++)place('reeds'+j%3,-9-j*.55,0,8+j*.43,.88,j*17);
+for(let i=0;i<96;i++){
+  const z=range(5,41),x=rand()>.52?-z*.48-range(.72,4.5):z*.65+range(.36,5);
+  place('reeds'+i%3,x,0,z,range(.6,1.42),range(-45,45));
+}
+for(let i=0;i<28;i++)place('reeds'+i%3,range(-14,22),0,range(27,42),range(.95,1.85),range(-26,26));
+for(let i=0;i<13;i++)place('reeds'+i%3,range(3.65,5.85),0,range(2.8,7.7),range(.59,1.19),range(-60,60));
+for(let i=0;i<7;i++)place('reeds'+i%3,range(-5,-2.6),0,range(2.8,6),range(.52,1.16),range(-60,60));
+mesh('pads',()=>{
+  for(let i=0;i<198;i++){
+    const a=tau*rand(),r=rand(),x=r*cos(a),z=r*sin(a)*.63;
+    const y=.01+.028*rand(),o=[x,y,z],size=range(.006,.029),base=tau*rand();
+    const mat=choose(['moss','olive','pad','pad','bronze']);
+    const at=t=>add(o,[size*cos(t),.001+.002*sin(t),size*sin(t)]);
+    for(let k=0;k<7;k++)tri(mat,o,at(base+k*.83),at(base+(k+1)*.83),undefined,[0,1,0]);
+  }
+});
+for(let j=0;j<33;j++){
+  const z=range(2,23);
+  place('pads',range(-.48,.78)*z,0,z,range(.24,1.06),360*rand());
+}
+mesh('wheel',()=>{
+  const n=22,r=11.8,at=(k,r,z)=>[cos(tau*k/n)*r,15+sin(tau*k/n)*r,z];
+  for(let j=0;j<n;j++){
+    const a=at(j,r,0);
+    for(const z of [-.8,.8]){
+      rod('steel',at(j,r,z),at(j+1,r,z),.114);
+      rod('rust',[0,15,z],at(j,r,z),.064,.046,4);
+      rod('steel',at(j,3,z),at(j+1,3,z),.077);
+      rod('rust',at(j,3,z),at(j+2,r,z),.043,.026,3);
+    }
+    rod('rust',at(j,r,-1.1),at(j,r,1.1),.083);
+    box('amber',add(a,[0,-1.08,0]),1.54,.78,2.1);
+    box('rust',add(a,[0,.16,0]),1.97,.22,2.32);
+    for(const i of [-1,1])rod('steel',add(a,[i*.71,-1,-1]),add(a,[i*.71,.15,-1]),.055);
+  }
+  for(const z of [-1.6,1.6])for(const i of [-1,1])rod('steel',[i*5.7,-.53,z],[0,15,z],.41,.24,7);
+  rod('rust',[0,15,-2.5],[0,15,2.5],1,1,12);
+});
+place('wheel',39,0,72,.69,-10);
+mesh('block',()=>{
+  box('slab',[0,7.5,0],23,16,8);
+  box('slab',[4,15.64,.5],5,1.3,3);
+  rod('steel',[4,16,0],[4,18.6,0],.066);
+  for(let i=0;i<11;i++)for(let j=0;j<6;j++){
+    box('pane',[i*2-10,j*2.32+1.6,-4.09],1.16,1.25,.17);
+    if(i%4===1)box('slab',[i*2-10,j*2.32+1.27,-4.42],1.88,.79,.78);
+  }
+});
+for(const [x,z,s,a] of [[34,94,.83,6],[82,104,.92,16],[-14,106,.86,-34],[91,96,1.9,-5],[-34,87,1,14]])
+  place('block',x,0,z,s,a);
+mesh('poplar',()=>{
+  rod('ash',[0,-.7,0],[0,14,0],.38,.045);
+  for(let j=0;j<25;j++){
+    const a=rand()*tau,y=range(1,12),x=range(.43,1.55)*cos(a),z=range(.54,1.3)*sin(a);
+    rod('ash',[0,y,0],[x,y+3,z],.07,.025,3);
+    for(let i=0;i<8;i++){
+      const p=[x+range(-.42,.42),y+range(1.4,3.1),z+rand()*.48];
+      blade(choose(['moss','olive','bronze','ash']),p,add(p,[.11,range(1,2.5),.21]),.32,[.16,0,.13]);
+    }
+  }
+});
+for(let i=0;i<72;i++){
+  const x=range(-61,79);
+  place('poplar',x,0,range(42,58),range(.21,Math.abs(x-27)<6?.26:.78),range(-88,88));
+}
+if(resources){
+  for(const o of objects){
+    if(o.mesh==='copse.obj'){o.mesh='cop/tall.obj';o.scale*=.42;}
+    else if(o.mesh.startsWith('reeds')){
+      o.mesh=rand()<.22?'cop/sedge.obj':'cop/small.obj';o.scale*=.37;
+    }else if(o.mesh==='poplar.obj'){
+      o.mesh='cop/tall.obj';o.scale*=.41;
+    }else if(o.mesh==='willow.obj'){
+      o.mesh='cop/dry.obj';o.scale*=1.47;
+    }
+  }
+  for(let j=0;j<16;++j)place('cop/thorn',choose([-1,1])*range(7,10),0,range(5,14),range(.45,.92),rand()*360);
+  place('cop/dry',-4.97,0,9.52,1.13,-12);
+  place('cop/dry',6.95,0,5.7,.91,75);
+  for(let i=0;i<9;i++){
+    place('cop/small',range(2.71,3.64),-.08,range(2.6,4.4),range(.28,.47),rand()*360);
+    place('cop/small',range(-4.2,-3.3),-.08,range(3.25,5.9),range(.31,.58),rand()*360);
+  }
+  place('cop/thorn',2.82,-.31,3.48,.61,128);
+}
+// Irregular banks break the reflection. The scanned stump is shared across placements.
+mesh('bank',()=>{
+  const grid=[];
+  for(let j=-10;j<=10;j++){
+    const row=[];
+    for(let i=-10;i<=10;i++){
+      const x=i*.16,z=j*.16;
+      row.push([x,.305-.148*(x*x+z*z)+range(-.048,.052),z]);
+    }
+    grid.push(row);
+  }
+  for(let z=0;z<20;z++)for(let x=0;x<20;x++){
+    const a=grid[z][x],b=grid[z+1][x],c=grid[z+1][x+1],d=grid[z][x+1];
+    for(const face of [[a,b,c],[a,c,d]])tri(scanned.length?'soil':'peat',...face,face.map(p=>[p[0]*.62,p[2]*.62]));
+  }
+});
+for(const [x,z,s] of [[-3.02,2.3,1.34],[-3.77,4.1,1.37],[3.55,2.96,1.39],[4.63,5.74,1.78],[-6,9,2.2],[8,11,2.73]]){
+  place('bank',x,-.24,z,s,rand()*360);
+  if(scanned.length)place('stump',x*.9,.087,z-.28,s*.7,rand()*360);
+}
+mesh('sedge',()=>{
+  for(let i=0;i<68;i++){
+    const a=[range(-.63,.63),-.14,range(-.66,.66)];
+    const angle=tau*rand(),r=range(.24,.98),h=range(.45,1.34);
+    const mat=choose(['reedGold','reedDull','reedGreen','reedDull','reedGreen']);
+    if(i%19===0){
+      const b=add(a,[.16*cos(angle),h+.17,.18*sin(angle)]);
+      rod('reedDull',a,b,.009,.006,4);
+      rod('reedTip',b,add(b,[.018,.24,.023]),.03,.022,7);
+      rod('reedDull',b,add(b,[.021,.35,.028]),.006,.002,3);
+    }
+    const pt=t=>add(a,[r*cos(angle)*t*t,h*(t-1.35*t*t*t*.51),r*sin(angle)*t*t]);
+    const edge=(t,k)=>add(pt(t),[-sin(angle),.28,cos(angle)],k*.016*(1-t*t));
+    for(let j=0;j<8;j++){
+      const l=j/8,b=(j+1)/8;
+      quad(mat,edge(l,-1),edge(l,1),edge(b,1),edge(b,-1));
+    }
+  }
+});
+for(let i=0;i<38;i++){
+  const z=range(3.5,19),side=i%2?1:-1;
+  place('sedge',side*range(.68,1.04)*z,0,z,range(.93,1.51),rand()*360);
+}
+place('sedge',2.25,0,2.72,1.15,0);
+place('sedge',2.87,0,3.81,1.26,90);
+place('sedge',-3.12,0,4.22,1.58,36);
+for(let i=0;i<52;i++){
+  const x=range(-25,39),z=range(28,42);
+  place(resources?'cop/tall':'copse',x,-.24,z,range(.114,Math.abs(x/z-.54)<.14?.125:.201),rand()*360);
+}
+for(let i=0;i<47;i++){
+  const z=range(11,29);
+  place(resources?'cop/sedge':'reeds1',range(-.48,-.07)*z,0,z,range(.144,.32),rand()*360);
+}
+for(let i=0;i<9;i++)place(resources?'cop/dry':'alder',range(-7,-3.2),.03,range(7,18),range(.85,1.42),rand()*360);
+for(let i=0;i<14;i++)place('pads',range(-1.03,1.5),0,range(2.3,6.8),range(.45,.94),rand()*360);
+// Continuous rings share their silhouette and UV seam through each bend.
+function trunk(name,mat,radius,lean){
+  mesh(name,()=>{
+    const count=26,rows=49;
+    function point(j,k,offset=0){
+      const y=j*.168-.35,a=k*tau/count;
+      const groove=sin(a*9+y*.86)*.036+.048*cos(a*5-y*.44)+.09*sin(a*3+j*.16);
+      const r=radius*(1+groove+.69*Math.exp(-Math.max(y,0)*2)-.079*y)+offset;
+      return [lean*y+.069*sin(y*1.84)+r*cos(a),y,.105*sin(y*1.43)+r*sin(a)];
+    }
+    for(let j=0;j<rows;j++)for(let k=0;k<count;k++){
+      const a=point(j,k),b=point(j+1,k),c=point(j+1,k+1),d=point(j,k+1);
+      const uv=(j,k)=>[k/count,j*.094];
+      tri(mat,a,b,c,[uv(j,k),uv(j+1,k),uv(j+1,k+1)]);
+      tri(mat,a,c,d,[uv(j,k),uv(j+1,k+1),uv(j,k+1)]);
+    }
+    for(let j=0;j<126;j++){
+      const y=range(3,27),t=range(11,25);
+      const p=point(y,t,.003);
+      if(lean<0){
+        // Curl small flakes back from the light side of the trunk.
+        if(j%5===0)quad(mat,p,point(y,t+.67,.016),point(y+.18,t+.72,.02),point(y+.22,t,.004),.04,.025);
+      }else if(j%29===0){
+        for(let k=0;k<9;k++){
+          const tip=u=>add(p,[cos(u)*.13,-.012,sin(u)*.14]);
+          tri('bronze',add(p,[0,.031,0]),tip(k*tau/9),tip((k+1)*tau/9));
+          tri('peat',add(p,[0,-.046,0]),tip((k+1)*tau/9),tip(k*tau/9));
+        }
+      }
+    }
+  });
+}
+trunk('ancient',scanned.length?'willowBark':'bark',.406,.16);
+trunk('pale',scanned.length?'birchScan':'silverBark',.27,-.215);
+place('ancient',-3.73,0,3.67,1,0);
+place('ancient',-3.94,0,4.47,.93,17);
+place('pale',3.51,0,2.96,1.04,0);
+mesh('twigs',()=>{
+  function shoot(p,d,r,steps){
+    for(let i=0;i<steps;i++){
+      d=unit(add(d,[range(-.15,.15),range(-.17,.18),range(-.24,.24)]));
+      const b=add(p,d,range(.116,.23));
+      const k=1-i/steps;
+      rod('bark',p,b,r*k+.002,r*(k-1/steps)+.002,5);
+      if(steps>5&&i%3===1){
+        shoot(b,unit(add(d,[range(-.64,.26),range(-.93,.93),range(-.95,.78)])),r*k*.54,Math.floor(steps*.53));
+      }else if(steps<6&&rand()<.18){
+        const c=add(b,[.015,-.08,.012]),v=add(c,[.02,-.066,0]);
+        const m=choose(['olive','bronze','peat','leaf']);
+        for(const side of [-1,1])quad(m,b,add(c,[.028*side,.032,.009]),add(c,[.032*side,-.005,.015]),v);
+      }
+      p=b;
+    }
+  }
+  for(let j=0;j<6;j++){
+    const p=[-2.88,range(3.2,4.32),range(3.86,4.36)];
+    shoot(p,unit([1,range(-.08,.44),range(.16,.7)]),range(.023,.063),20);
+  }
+  shoot([2.87,3.4,2.93],unit([-.85,.36,.41]),.033,14);
+});
+place('twigs');
+mesh('arcs',()=>{
+  for(let i=0;i<108;i++){
+    const p=[range(-.66,.66),-.13,range(-.54,.53)];
+    const h=range(.45,1.74),dx=range(-.81,.81),dz=range(-.59,.59),k=range(.31,.73);
+    const m=choose(['reedGold','reedDull','reedGreen','reedGold']);
+    function at(t,side){
+      const w=.013*side*(1.1-t);
+      return add(p,[dx*t+w,h*t*(1.77-k*t*t*2)+w*.54,dz*t+.038*sin(t*6)]);
+    }
+    for(let j=0;j<11;j++){
+      const t=j/11,u=(j+1)/11;
+      quad(m,at(t,-1),at(t,1),at(u,1),at(u,-1));
+    }
+  }
+});
+place('arcs',2.39,0,2.81,1.06,8);
+place('arcs',2.95,0,4.21,1.08,46);
+place('arcs',-3.24,0,3.57,.95,9);
+place('arcs',-2.92,0,5.47,1.22,-21);
+place('arcs',-3.55,0,5.93,1.48,7);
+for(let j=0;j<19;j++){
+  const z=range(11,24);
+  place('arcs',range(-.29,-.06)*z,0,z,range(.76,1.1),rand()*360);
+}
+if(scanned.length){
+  for(const [x,z,s] of [[-2.25,2.02,.81],[-2.61,2.39,1.22],[-2.79,3.08,1.13],[-3.37,3.59,.95],
+      [-3.57,4.12,1.16],[2.42,2.41,1.13],[2.79,3.24,1.31],[3.05,2.75,.98],[3.36,2.99,1.43]]){
+    place('fernScan',x,.166,z,s,rand()*360);
+    place('deadwood',x,.14,z,.79,rand()*360);
+  }
+  for(let j=0;j<11;j++){
+    const z=range(2.16,4.29),x=-.35-z*.4+range(-.52,.47);
+    place('deadwood',x,.21,z,range(.24,.55),rand()*360);
+  }
+}
+write('marsh.json',JSON.stringify({version:3,objects},null,2));
+packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);
+write('basin.r16',Buffer.alloc(33*33*2));
+pack(join(src,'basin.r16'),join(dir,'terrain','basin.grh'),.01,-.7);
+const schema=readFileSync(new URL('../engine/GammaWeather.inc',import.meta.url),'utf8').trim().split(/\r?\n/);
+const profile=Buffer.alloc(4+schema.length*4);profile.write('GRW1');
+schema.forEach((line,i)=>profile.writeInt32LE(Number(line.slice(0,-1).split(',').at(-1)),4+i*4));
+writeFileSync(join(dir,'environment.grw'),profile);
+writeFileSync(join(dir,'project.gamma.json'),JSON.stringify({version:1,id:'p_'+randomUUID().replaceAll('-',''),
+  name:'Топь',tags:['horizon','weather'],forest:true,terrain:'basin.grh',scene:'marsh.grm'},null,2));
+console.log(dir);

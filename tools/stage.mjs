@@ -93,9 +93,11 @@ for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h'])put(
 put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));
+put('GammaNature.inl',readFileSync('engine/GammaNature.inl'));
+for(const name of ['GammaWeather.inc','GammaWeather.inl'])put(name,readFileSync('engine/'+name));
 for(const name of ['GammaGroups.inl','GammaInstanceDraw.inl'])put(name,readFileSync('engine/'+name));
 // Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
-put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances'].map(name=>{
+put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances','GammaAir','GammaParticles'].map(name=>{
   const source=readFileSync('engine/'+name+'.hlsl','utf8');
   return 'R"gr(\n#line 1 "'+name+'.hlsl"\n'+source+'\n)gr"\n';
 }).join('')));
@@ -602,13 +604,17 @@ patch('x_ray.cpp',[
   [/#define STALKER_PRESENCE_MUTEX "Local\\\\STALKER-COP"/,()=>
     'const char* STALKER_PRESENCE_MUTEX = strstr(lpCmdLine,"-gamma_yanov") ? "Local\\\\GammaRay-Yanov" : "Local\\\\STALKER-COP";'],
   [/HWND CreateSplashWindow\(HINSTANCE hInst\)[\s\S]*?void SetSplashImage\([^)]*\)[\s\S]*?\n\}/,
-    ()=>'#include "GammaSplash.inl"'],
+    ()=>'#include "GammaSplash.inl"\n#include "GammaNature.inl"'],
+  [/Core\._initialize\s*\("xray",NULL, TRUE, fsgame\[0\] \? fsgame : NULL\);/,s=>s+
+    '\n    if(strstr(lpCmdLine,"-gamma_nature")){int code=GammaNature();Core._destroy();return code;}'],
   [/logoWindow = ShowSplash\(hInstance, nCmdShow\);\s*SendMessage\(logoWindow, WM_DESTROY, 0, 0\);/,s=>
     'if (!strstr(lpCmdLine, "-gamma_smoke")) {\n        bool usedFile = false;\n        logoWindow = GammaShowSplash(hInstance, true, false, usedFile);\n    }'],
   [/ShowWindow\( Device.m_hWnd , SW_SHOWNORMAL \);/,s=>'if (!strstr(Core.Params, "-gamma_smoke")) '+s],
   [/g_discord\.Initialize\(\);/,s=>'if (!strstr(Core.Params, "-gamma_smoke")) '+s],
   [/int APIENTRY WinMain\([^)]*\)\s*\{/,s=>s+'\n    extern int GammaProbe();\n'+
-    '    extern int GammaHorizonRun(bool,bool=true);\n'+
+    '    extern int GammaHorizonRun(bool,bool=true,bool=false,bool=false);\n'+
+    '    if (strncmp(lpCmdLine,"-gamma_horizon_film ",20)==0) return GammaHorizonRun(true,true,false,true);\n'+
+    '    if (strcmp(lpCmdLine, "-gamma_horizon_weather") == 0 || strncmp(lpCmdLine,"-gamma_horizon_weather ",23)==0) return GammaHorizonRun(true,true,true);\n'+
     '    if (strcmp(lpCmdLine, "-gamma_horizon_bare") == 0 || strncmp(lpCmdLine,"-gamma_horizon_bare ",20)==0) return GammaHorizonRun(false,false);\n'+
     '    if (strcmp(lpCmdLine, "-gamma_horizon") == 0 || strncmp(lpCmdLine,"-gamma_horizon ",15)==0) return GammaHorizonRun(false);\n'+
     '    if (strcmp(lpCmdLine, "-gamma_horizon_probe") == 0 || strncmp(lpCmdLine,"-gamma_horizon_probe ",21)==0) return GammaHorizonRun(true);\n'+

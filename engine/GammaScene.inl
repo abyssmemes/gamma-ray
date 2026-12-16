@@ -263,8 +263,12 @@ struct StaticScene {
             if(textures.settled&&!textures.aging&&lastView==revision&&lastMesh==sceneVersion)return;
             lastView=revision;lastMesh=sceneVersion;
             textures.begin();
-            for(auto* c:selection)if(c->distance<1e9f)
-                for(UINT i=0;i<c->runCount;++i)textures.request(c->runs[i].material,c->distance);
+            for(auto* c:selection)for(UINT i=0;i<c->runCount;++i){
+                UINT id=c->runs[i].material;
+                if(c->distance<1e9f)textures.request(id,c->distance);
+                else if(sets[c->index.key].pass[Light].count&&(textures.all[id].d.flags&64))
+                    textures.request(id,400);
+            }
             textures.update(dev,ctx,sync);
             return;
         }

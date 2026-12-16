@@ -1,0 +1,158 @@
+// Persistent world-space particles. The clock is bounded by the host.
+struct Speck {float3 p;float age;float3 v;float kind;};
+RWStructuredBuffer<Speck> moving:register(u6);
+StructuredBuffer<Speck> visibleSpecks:register(t13);
+Texture2D<float> shelter:register(t14);
+float roofAt(float2 world){
+    float2 uv=(world-cover.xz)*float2(.5,-.5)/cover.w+.5;
+    float h=shelter.Load(int3(clamp(int2(uv*512),0,511),0));
+    return max(0,cover.y+(h-.5)*512);
+}
+float pick(uint id,float k){return random2(float2(id%257+(id/257)*.527,k+id/257));}
+[numthreads(64,1,1)]
+void moveAir(uint id:SV_DispatchThreadID){
+    uint slot=id%16;
+    int kind=slot<8?0:slot<11?1:slot==11?2:slot<14?3:4;
+    float intensity=kind==0?rates.x:kind==1?rates.y:kind==2?rates.z:kind==3?rates.w:climate.x;
+    float seed=pick(id,91);
+    Speck s=moving[id];
+    if(intensity<=0||seed>=intensity){
+        s.kind=-1;moving[id]=s;return;
+    }
+    float dt=clockAir.x;
+    float3 eye=camera.xzy;
+    float radius=kind<2?19:kind==2?16:kind==3?4.5:8;
+    float range=kind<2?13:kind==2?9:4;
+    float3 d=s.p-eye;
+    float3 extent=float3(radius,range,radius);
+    bool reset=clockAir.y>0||s.kind<0;
+    float lifetime=13+21*pick(id,88);
+    if(reset||any(abs(d)>extent)||s.age>lifetime){
+        float key=reset?0:floor(camera.w*37);
+        float3 r=float3(pick(id,key+1),pick(id,key+17),pick(id,key+39));
+        if(reset||s.age>lifetime)d=(r*2-1)*extent;
+        else{
+            d=frac(d/(2*extent)+.5)*(2*extent)-extent;
+            if(s.p.y-eye.y< -range||s.kind==5)d=float3((r.x*2-1)*radius,range-r.y*.2,(r.z*2-1)*radius);
+        }
+        s.p=eye+d;s.age=reset?pick(id,73)*lifetime:0;s.kind=kind;
+        s.v=0;
+    }
+    if(s.kind==5){
+        s.age+=dt;
+        if(s.age>.13)s.p.y=eye.y-range-1;
+        moving[id]=s;return;
+    }
+    float2 w=windAt(s.p);
+    float flutter=camera.w*(2+seed*3)+seed*74+s.p.z*.63;
+    float3 target=float3(w.x,0,w.y);
+    if(kind<2){
+        target*=kind==0?.74:.91;
+        target.y=kind==0?-14-7*seed:-3-3*seed;
+    }else if(kind==2){
+        target*=.61;
+        target+=float3(sin(flutter),-1.31+.59*cos(flutter*.63),cos(flutter))*(.7+seed*.56);
+    }else{
+        target*=kind==3?.12:.44;
+        target.y=-.057;
+        target+=float3(cos(flutter*.46),sin(flutter*.53),cos(flutter*.75))*breeze.w*.23;
+    }
+    if(reset)s.v=target;
+    if(pulse.w>0){
+        float3 delta=s.p-pulse.xyz;
+        float r=length(delta);
+        float power=saturate(1-r/4.5);
+        s.v+=delta/max(r,.05)*power*power*pulse.w*(kind<2?.24:1);
+    }
+    float drag=kind<2?5:kind==2?2.6:1.63;
+    float retention=exp(-drag*dt);
+    s.p+=target*dt+(s.v-target)*((1-retention)/drag);
+    s.v=lerp(target,s.v,retention);
+    s.age+=dt;
+    if(kind<=2&&s.p.y<=roofAt(s.p.xz)){
+        float surface=roofAt(s.p.xz);
+        if(kind==0&&s.p.y>=surface-.85&&s.p.y-dt*s.v.y>=surface-.01){
+            s.kind=5;s.p.y=surface+.025;s.v=0;s.age=0;
+        }else s.p.y=eye.y-range-1;
+    }
+    moving[id]=s;
+}
+struct AirPixel {
+    float4 clip:SV_Position;
+    float2 coord:TEXCOORD0;
+    nointerpolation float4 data:TEXCOORD1;
+    nointerpolation float3 delta:TEXCOORD2;
+};
+AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
+    Speck s=visibleSpecks[id];
+    AirPixel o=(AirPixel)0;
+    o.clip=float4(-3,-3,0,1);
+    float3 d=s.p-camera.xzy;
+    float z=dot(d,forwardAxis.xyz);
+    if(s.kind<0||z<.28||z>27||abs(dot(d,rightAxis.xyz))>z*rightAxis.w+1||
+        abs(dot(d,upAxis.xyz))>z*upAxis.w+1)return o;
+    float seed=pick(id,12);
+    float2 q=float2(v==1||v==4||v==5?1:-1,v==2||v==3||v==5?1:-1);
+    int kind=int(s.kind);
+    float coverY=roofAt(s.p.xz);
+    float alpha=smoothstep(.3,1,z);
+    if(kind<=2&&s.p.y<coverY)return o;
+    if(kind==3)alpha*=s.p.y<coverY?1:.30*(1-rates.x);
+    if(kind==2||kind==4){
+        float density=max(standDensity(s.p.xz),.74*standDensity(s.p.xz-breeze.xy*3));
+        alpha*=focus.w*smoothstep(.01,.33,density)*(1-smoothstep(10,26,s.p.y-coverY));
+        if(kind==4)alpha*=(1-rates.x)*(1-.85*rates.y)*step(coverY,s.p.y);
+    }
+    float2 axis=float2(0,1);
+    float width=.01,height=.01;
+    if(kind<2){
+        float2 lineDir=float2(dot(s.v,rightAxis.xyz),dot(s.v,upAxis.xyz));
+        axis=normalize(lineDir+float2(.0001,0));
+        width=max(.002,z*.0011)*(kind==0?1:.74);
+        height=max(width,length(lineDir)*(kind==0?.009:.005));
+        alpha*=kind==0?.48:.26;
+    }else if(kind==2){
+        float angle=seed*77+camera.w*(1.8+seed*3);
+        axis=float2(cos(angle),sin(angle));
+        width=(.038+.036*seed)*(.29+.71*abs(cos(angle*1.7)));
+        height=.057+.062*seed;
+        alpha*=.94;
+    }else if(kind==5){
+        width=.025+s.age*.43;height=.018;
+        alpha*=.6*saturate(1-s.age/.13);
+    }else{
+        width=height=max(.002+seed*.006,z*.0025);
+        alpha*=kind==3?.78:.87;
+    }
+    if(alpha<.007)return o;
+    float2 ext=axis*q.y*height+float2(axis.y,-axis.x)*q.x*width;
+    o.clip=project(d+rightAxis.xyz*ext.x+upAxis.xyz*ext.y);
+    o.coord=q;o.data=float4(kind,seed,alpha,z);o.delta=d;
+    return o;
+}
+float4 speckPS(AirPixel p):SV_Target{
+    float z=sceneZ.Load(int3(int2(p.clip.xy),0));
+    float mask=saturate((.15/max(1e-7,z)-p.data.w)*9);
+    clip(mask-.001);
+    int kind=int(p.data.x);
+    float2 q=p.coord;
+    float a=mask*p.data.z;
+    float seed=p.data.y;
+    float light=exposureAt(p.delta);
+    float back=pow(saturate(dot(normalize(p.delta),sun)),5);
+    float3 colour;
+    if(kind<2||kind==5){
+        a*=saturate(1-abs(q.x))*saturate(1-q.y*q.y);
+        colour=mistRGB.rgb+.22+sunlight()*.3*light;
+    }else if(kind==2){
+        float vein=abs(q.x+.13*sin(q.y*3));
+        clip(1-q.y*q.y-vein*(1.25+.21*sin(15*q.y)));
+        colour=lerp(float3(.59,.186,.042),float3(1,.68,.12),seed);
+        colour*=(.5+.5*light+.3*back)*(.9+.18*step(vein,.054));
+    }else{
+        float g=saturate(1-dot(q,q));
+        a*=g*g*(.16+.82*light)*(.6+.8*back);
+        colour=kind==3?float3(1,.92,.77):float3(1,.83,.39);
+    }
+    return float4(saturate(colour),saturate(a));
+}

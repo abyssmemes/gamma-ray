@@ -117,6 +117,11 @@ sealed class Inspector : StudioWindow {
             }
         });
         Studio.Action(this,"Без объектов",210,358,191,()=>{objects=null;dirty=true;UpdateLabel();});
+        Studio.Action(this,"Свет и погода…",430,358,298,()=>{
+            using(var form=new Atmosphere(data.Weather)){
+                if(form.ShowDialog(this)==DialogResult.OK)Save(true);
+            }
+        });
         Studio.Text(this,"При сохранении редактор копирует внешние файлы в проект и сохраняет оригиналы.",30,402,694,24,9,Studio.Faint);
         Studio.Action(this,"Расширения мода",30,455,192,()=>{
             using(var form=new Extensions(data.Bindings,data.id))form.ShowDialog(this);
@@ -155,6 +160,10 @@ sealed class Inspector : StudioWindow {
         if(item.ScenePath!=null){
             GammaProject.DescribeScene(item.ScenePath);
             args+=" \""+item.ScenePath+"\"";
+        }
+        if(File.Exists(item.Weather)){
+            Atmosphere.LoadProfile(item.Weather);
+            args+=" \""+item.Weather+"\"";
         }
         return new ProcessStartInfo(exe,args){WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false};
     }
@@ -414,6 +423,20 @@ sealed class ProjectManager : StudioWindow {
             if(File.Exists(Path.Combine(root,@".build\axr\OutputDirectory\Binaries\Release\AdvancedXRay.exe"))){
                 Check(Inspector.Preview(root,a).Arguments=="-gamma_horizon_bare \""+a.TerrainPath+"\" \""+a.ScenePath+"\"","Custom start");
                 Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon","Default start");
+                for(int i=0;i<5;i++){
+                    var values=Atmosphere.Preset(i);
+                    Atmosphere.WriteProfile(b.Weather,values);
+                    Check(Atmosphere.LoadProfile(b.Weather).SequenceEqual(values),"Weather round trip");
+                }
+                Check(Inspector.Preview(root,b).Arguments=="-gamma_horizon \""+b.Weather+"\"","Weather preview");
+                using(var form=new Atmosphere(b.Weather)){
+                    for(int i=0;i<6;i++)form.ShowPage(i);
+                    Snapshot(form,Path.Combine(output,"weather.png"));
+                }
+                File.Copy(b.Weather,Path.Combine(output,"weather.grw"),true);
+                var invalid=Atmosphere.Preset(0);invalid[31]=7;
+                try{Atmosphere.WriteProfile(b.Weather,invalid);throw new Exception("Invalid weather accepted");}
+                catch(InvalidDataException){}
             }
             app.Forget();
             Check(File.Exists(a.FileName)&&File.Exists(a.TerrainPath)&&new ProjectCatalog(library).items.Count==1,"Forget modified files");
@@ -427,6 +450,10 @@ sealed class ProjectManager : StudioWindow {
         bool test=args.Length==2;
         try{
             if(test){Verify(args[0],args[1]);return 0;}
+            if(args.Length==3&&args[1]=="--inspect"){
+                using(var form=new Inspector(args[0],GammaProject.Open(args[2])))Application.Run(form);
+                return 0;
+            }
             string library=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Gamma-Ray");
             using(var app=new ProjectManager(args[0],library))Application.Run(app);
             return 0;
