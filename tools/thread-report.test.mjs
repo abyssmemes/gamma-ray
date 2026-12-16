@@ -47,3 +47,27 @@ test('Reject mismatched labels, lost rows, reordered slots and impossible timing
     jobs.replace('map,12','map,301')])assert.throws(()=>threadReport(named,frames,walk,changed));
   assert.throws(()=>threadReport(named.replace('15,500,100','15,4000,100'),frames,walk,jobs));
 });
+const gcJobs=jobs.replaceAll(',visibility,',',lua_gc,');
+const main=['tick,kind,name,elapsed_us',...rows.flatMap(t=>[
+  [t,'section','network',120],[t,'section','objects',100],[t,'frame','CLevel',330],[t,'frame','CInput',80]
+].map(row=>row.join(',')))].join('\n');
+const heap=['tick,before_kib,after_kib,step,cycle,elapsed_us',...rows.map(t=>
+  [t,12345+t,12300+t,10,t%30?0:1,t%30?11:320].join(','))].join('\n');
+test('Attribute nested sections separately from handlers and count Lua cycles',()=>{
+  const r=threadReport(named,frames.replace('2200','60000'),walk,gcJobs,main,heap);
+  assert.equal(r.detail.lua.cycles,6);
+  assert.equal(r.detail.lua.cycleUs.p95,320);
+  assert.equal(r.detail.lua.peakKiB,12525);
+  assert.equal(r.detail.handlers.CLevel.calls,180);
+  assert.equal(r.stalls[0].section.name,'network');
+  assert.equal(r.stalls[0].handler.name,'CLevel');
+  assert.equal(r.stalls[0].gc.us,11);
+});
+test('Reject incomplete or incoherent Lua and main traces',()=>{
+  for(const bad of [heap.replace(',10,0,11',',1,0,11'),heap.replace(',10,0,11',',10,2,11'),
+    heap.replace(',10,0,11',',10,0,450'),heap.replace('\n2,','\n1,'),heap.split('\n').slice(0,-1).join('\n')])
+    assert.throws(()=>threadReport(named,frames,walk,gcJobs,main,bad));
+  for(const bad of [main.replace('network,120','network,400'),main.replace('CInput,80','CInput,600'),
+    main.replace('frame,CLevel','overflow,missing')])
+    assert.throws(()=>threadReport(named,frames,walk,gcJobs,bad,heap));
+});

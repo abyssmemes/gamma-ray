@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
+import {frameDetail} from './thread-detail.mjs';
 
 function stats(values){
   const sorted=values.slice().sort((a,b)=>a-b);
@@ -36,7 +37,7 @@ function jobRows(text,route){
   }
   return map;
 }
-export function threadReport(threads,frames,walk,jobs){
+export function threadReport(threads,frames,walk,jobs,handlers,heap){
   const named=jobs!==undefined;
   const timeline=byTick(threads,'tick,main,worker,queued,executed,world_us,wake_us,parallel_us,mt_us,main_us,wait_us,private_bytes,working_set,slow_slot,slow_us'+(named?',setup_us,move_us,prepare_us':''));
   const rendering=byTick(frames,'tick,world,objects,frame_us,renderer,paused');
@@ -94,7 +95,8 @@ export function threadReport(threads,frames,walk,jobs){
     assert(rows.length,'Missing route region');
     areas[name]={frames:rows.length,us:summarize(rows)};
   }
-  return {frames:all.length,main,worker,queued,executed,over50ms:all.filter(r=>r.total>50000).length,
+  const detail=handlers!==undefined||heap!==undefined?frameDetail(all,batches,handlers,heap):undefined;
+  return {frames:all.length,main,worker,queued,executed,detail,over50ms:all.filter(r=>r.total>50000).length,
     waitOver1ms:all.filter(r=>r.wait>1000).length,us:summarize(all),areas,callbacks,
     stalls:all.filter(r=>r.total>50000).sort((a,b)=>b.total-a.total),
     memory:{samples:ram.length,first:ram[0],last:ram.at(-1),privatePeak:Math.max(...ram.map(r=>r.committed)),
@@ -102,8 +104,9 @@ export function threadReport(threads,frames,walk,jobs){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const report=threadReport(...process.argv.slice(2,5).map(path=>readFileSync(path,'utf8')),
-    process.argv[6]?readFileSync(process.argv[6],'utf8'):undefined);
+    ...process.argv.slice(6,9).map(path=>readFileSync(path,'utf8')));
+  if(process.argv[9])assert.equal(report.detail.lua.step,+process.argv[9],'Requested Lua step did not take effect');
   if(process.argv[5])writeFileSync(process.argv[5],JSON.stringify(report,null,2)+'\n');
-  const {areas,stalls,callbacks,...summary}=report;
-  console.log(JSON.stringify(summary));
+  const {areas,stalls,callbacks,detail,...summary}=report;
+  console.log(JSON.stringify({...summary,lua:detail?.lua}));
 }

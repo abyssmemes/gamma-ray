@@ -1,5 +1,7 @@
 #include <share.h>
 #include "GammaWorkTag.h"
+#include "GammaFrameProfile.h"
+#include <typeinfo>
 #include <psapi.h>
 #pragma comment(lib,"psapi.lib")
 
@@ -29,6 +31,13 @@ struct Trace {
     struct Call {const char* name;long long elapsed;};
     static constexpr unsigned capacity=512;
     Call calls[capacity]{};
+    struct MainCall {char label[96];long long duration;bool inner;};
+    MainCall mainCalls[capacity]{};
+    unsigned mainCount=0;
+    struct Lua {int before,after,step,cycle;long long duration;};
+    Lua gc{};
+    FILE* handlers=nullptr;
+    FILE* heap=nullptr;
     FILE* file=nullptr;
     FILE* jobs=nullptr;
     Trace(){
@@ -37,10 +46,30 @@ struct Trace {
         frequency=hz.QuadPart;
         file=_fsopen("gamma-threads.csv","wb",_SH_DENYWR);
         jobs=_fsopen("gamma-jobs.csv","wb",_SH_DENYWR);
+        handlers=_fsopen("gamma-main.csv","wb",_SH_DENYWR);
+        heap=_fsopen("gamma-lua.csv","wb",_SH_DENYWR);
+        if(handlers)fputs("tick,kind,name,elapsed_us\n",handlers);
+        if(heap)fputs("tick,before_kib,after_kib,step,cycle,elapsed_us\n",heap);
         if(jobs)fputs("tick,slot,name,elapsed_us\n",jobs);
         if(file)fputs("tick,main,worker,queued,executed,world_us,wake_us,parallel_us,mt_us,main_us,wait_us,private_bytes,working_set,slow_slot,slow_us,setup_us,move_us,prepare_us\n",file);
     }
-    ~Trace(){if(file)fclose(file);if(jobs)fclose(jobs);}
+    ~Trace(){if(file)fclose(file);if(jobs)fclose(jobs);if(handlers)fclose(handlers);if(heap)fclose(heap);}
+    void beginMove(){
+        mainCount=0;
+        gc=Lua{};
+        mainId=GetCurrentThreadId();
+        moveStart=stamp();
+    }
+    void record(const char* label,long long elapsed,bool inner){
+        if(mainCount>=capacity){++mainCount;return;}
+        auto& call=mainCalls[mainCount++];
+        call.duration=elapsed;
+        call.inner=inner;
+        if(!strncmp(label,"class ",6))label+=6;
+        strncpy_s(call.label,label,_TRUNCATE);
+        for(char* p=call.label;*p;++p)
+            if(*p==','||*p=='"'||*p=='\r'||*p=='\n')*p='_';
+    }
     long long us(long long delta)const{return delta*1000000LL/frequency;}
     void send(){
         mainId=GetCurrentThreadId();
@@ -73,11 +102,34 @@ struct Trace {
                 fprintf(jobs,"%u,%u,%s,%lld\n",tick,i+1,calls[i].name,us(calls[i].elapsed));
             if(executed>capacity)Msg("! Gamma trace: job capacity exceeded at %u",tick);
         }
+        if(handlers){
+            for(unsigned i=0;i<mainCount&&i<capacity;++i){
+                const auto& c=mainCalls[i];
+                fprintf(handlers,"%u,%s,%s,%lld\n",tick,c.inner?"section":"frame",c.label,us(c.duration));
+            }
+            if(mainCount>capacity)fprintf(handlers,"%u,overflow,missing,0\n",tick);
+        }
+        if(heap&&gc.step)
+            fprintf(heap,"%u,%d,%d,%d,%d,%lld\n",tick,gc.before,gc.after,gc.step,gc.cycle,us(gc.duration));
         dispatch=0;
         if(++rows%240==0){fflush(file);if(jobs)fflush(jobs);}
     }
 };
 static Trace& trace(){static Trace instance;return instance;}
+long long beginSection(){return enabled()?stamp():0;}
+void section(const char* label,long long start){
+    if(start&&GetCurrentThreadId()==trace().mainId)trace().record(label,stamp()-start,true);
+}
+void luaSample(int before,int after,int step,int cycle,long long start){
+    if(start)trace().gc={before,after,step,cycle,stamp()-start};
+}
+static void __fastcall frame(void* object){
+    // Capture the RTTI label before dispatch: a handler can unregister itself.
+    const char* label=typeid(*static_cast<pureFrame*>(object)).name();
+    const auto start=stamp();
+    rp_Frame(object);
+    trace().record(label,stamp()-start,false);
+}
 static long long beginCall(){
     if(!enabled())return 0;
     current=nullptr;measuring=true;

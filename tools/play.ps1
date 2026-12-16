@@ -20,6 +20,7 @@ param(
     [switch]$GateSave,
     [switch]$GateResume,
     [switch]$ThreadProbe,
+    [ValidateRange(1,1000)][int]$LuaGcStep=10,
     [switch]$ResidentsCheck,
     [switch]$ContactCheck,
     [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$')][string]$LoadSlot,
@@ -36,6 +37,7 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
+if(!$ThreadProbe -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -ThreadProbe'}
 if($ThreadProbe){
     if($Capture){throw 'Run -ThreadProbe without screenshots'}
     $Yanov=$true
@@ -174,7 +176,7 @@ if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
-if($ThreadProbe){$arguments+=' -gamma_threads'}
+if($ThreadProbe){$arguments+=" -gamma_threads -gamma_gcstep $LuaGcStep"}
 if($NavCheck){$arguments+=' -gamma_nav'}
 if($CourierCheck){$arguments+=' -gamma_body'}
 if($WorldSave){$arguments+=' -gamma_world_save'}
@@ -394,7 +396,10 @@ if($Smoke){
             if($profile.LastWriteTimeUtc -lt $started){throw 'Missing fresh thread trace'}
             $jobs=Get-Item "$work/gamma-jobs.csv"
             if($jobs.LastWriteTimeUtc -lt $started){throw 'Missing fresh callback trace'}
-            node "$PSScriptRoot/thread-report.mjs" $profile.FullName $trace.FullName $pass.FullName "$work/thread-report.json" $jobs.FullName
+            $handlers=Get-Item "$work/gamma-main.csv"
+            $heap=Get-Item "$work/gamma-lua.csv"
+            if($handlers.LastWriteTimeUtc -lt $started -or $heap.LastWriteTimeUtc -lt $started){throw 'Missing fresh main or Lua trace'}
+            node "$PSScriptRoot/thread-report.mjs" $profile.FullName $trace.FullName $pass.FullName "$work/thread-report.json" $jobs.FullName $handlers.FullName $heap.FullName $LuaGcStep
             if($LASTEXITCODE){throw 'Incomplete thread or memory trace'}
         }
         if($Reverse){

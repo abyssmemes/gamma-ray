@@ -40,9 +40,37 @@ const jobNames=new Map([
   ['../Layers/xrRender/HOM.cpp',{'CHOM::MT_RENDER':'occlusion'}]
 ]);
 const namedFiles=new Set();
+function frameSection(label,pattern){
+  return [pattern,s=>'{const auto gammaStart=GammaThreadTrace::beginSection();\n        '+s+
+    '\n        GammaThreadTrace::section("'+label+'",gammaStart);}'];
+}
 function patch(name,edits) {
   const source=join(dir,name).replaceAll('\\','/');
   let src=git('show',revision+':'+source).toString('latin1');
+  if(name==='../xrGame/Level.cpp'){
+    edits=[...edits,
+      [/#include "GammaAtlasObjects.inl"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+      frameSection('network',/ClientReceive\s*\(\s*\);/),
+      frameSection('events',/ProcessGameEvents\s*\(\s*\);/),
+      frameSection('scripts',/ai\(\)\.script_engine\(\)\.script_process\s*\(ScriptEngine::eScriptProcessorLevel\)->update\(\);/),
+      frameSection('atlas',/GammaAtlasRefresh\(\*this\);/),
+      [/lua_gc\s*\(ai\(\)\.script_engine\(\)\.lua\(\), LUA_GCSTEP, psLUA_GCSTEP\);/,s=>
+        'if(const auto gammaStart=GammaThreadTrace::beginSection()){\n'+
+        '        auto* L=ai().script_engine().lua();\n'+
+        '        static const int probeStep=[](){\n'+
+        '            const char* key="-gamma_gcstep ";\n'+
+        '            const char* value=strstr(Core.Params,key);\n'+
+        '            if(!value||!strstr(Core.Params,"-gamma_smoke"))return 0;\n'+
+        '            const auto number=strtol(value+strlen(key),nullptr,10);\n'+
+        '            return number>=1&&number<=1000?int(number):0;\n'+
+        '        }();\n'+
+        '        const int step=probeStep?probeStep:psLUA_GCSTEP;\n'+
+        '        const int before=lua_gc(L,LUA_GCCOUNT,0);\n'+
+        '        const int cycle=lua_gc(L,LUA_GCSTEP,step);\n'+
+        '        GammaThreadTrace::luaSample(before,lua_gc(L,LUA_GCCOUNT,0),step,cycle,gammaStart);\n'+
+        '    }else '+s]
+    ];
+  }
   if(jobNames.has(name)){
     namedFiles.add(name);
     const relative='../'.repeat(name.split('/').length-2)+'xrEngine/GammaWorkTag.h';
@@ -62,6 +90,7 @@ function patch(name,edits) {
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
 put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
+put('GammaFrameProfile.h',readFileSync('engine/GammaFrameProfile.h'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
 put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
@@ -113,6 +142,9 @@ patch('../xrGame/alife_update_manager.cpp',[
   [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
 ]);
 patch('IGame_Level.cpp',[
+  [/#include "stdafx.h"/i,s=>s+'\n#include "GammaFrameProfile.h"'],
+  frameSection('objects',/Objects\.Update\s*\(false\);(?=\s*g_hud->OnFrame)/),
+  frameSection('hud',/g_hud->OnFrame\s*\(\);/),
   [/IGame_Level::~IGame_Level\s*\(\)\s*\{/,s=>s+'\n    extern void GammaReleaseCourier(IGame_Level*);GammaReleaseCourier(this);']
 ]);
 put('../xrGame/GammaAtlasObjects.inl',readFileSync('engine/GammaAtlasObjects.inl'));
@@ -351,7 +383,8 @@ patch('device.cpp',[
   [/syncProcessFrame\.Set\(\);/,s=>'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().send();\n            '+s],
   [/m_pRender->End\(\);/,s=>'extern void GammaCaptureSeam(); GammaCaptureSeam();\n    '+s],
   [/void CRenderDevice::on_idle\s*\(\)/,s=>'#include "GammaWorld.inl"\n\n'+s],
-  [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s.replace('FrameMove();','if(GammaThreadTrace::enabled())GammaThreadTrace::trace().moveStart=GammaThreadTrace::stamp();\n    FrameMove();')+
+  [/Device\.seqFrame\.Process\s*\(rp_Frame\);/,()=> 'Device.seqFrame.Process(GammaThreadTrace::enabled()?GammaThreadTrace::frame:rp_Frame);'],
+  [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s.replace('FrameMove();','if(GammaThreadTrace::enabled())GammaThreadTrace::trace().beginMove();\n    FrameMove();')+
     '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldStart=GammaThreadTrace::stamp();'+
     '\n    GammaWorld::onFrame(gammaSmoke);'+
     '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldEnd=GammaThreadTrace::stamp();'],
