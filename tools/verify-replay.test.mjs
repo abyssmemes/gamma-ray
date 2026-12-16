@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stateChecksum,verifySteps,compareReplay,readTiming} from './verify-replay.mjs';
+import {stateChecksum,verifySteps,compareReplay,readTiming,readHover,requestedWorkers} from './verify-replay.mjs';
 
 const revision=4016913710;
 const gates={tick:10,waited:12,total:13,end:13,crossed:1,delivered:1};
@@ -30,6 +30,26 @@ test('Reject mixed timing policies, stale builds and duplicate markers',()=>{
   for(const bad of ['',marker+'0',marker+'11',marker+'1\n'+marker+'1'])
     assert.throws(()=>readTiming(bad,true));
   assert.throws(()=>compareReplay({...sample,stableTiming:true},{...sample,stableTiming:false}));
+});
+test('Compare every cycle with the initial serial replay',()=>{
+  for(const suffix of ['','-cycle2','-cycle10'])
+    assert.deepEqual(['0','0-repeat','1','2','4','auto'].map(mode=>requestedWorkers(mode+suffix)),
+      ['0','0','1','2','4','auto']);
+  for(const invalid of ['2-cycle1','0-repeat-cycle11','2-foo','9','auto-cycle02'])
+    assert.throws(()=>requestedWorkers(invalid));
+});
+test('Height choices are observable before a position changes',()=>{
+  const line='* Gamma replay: hover 0000000100002a09 frame 85 next 8031 height_um 1058231';
+  const event=readHover(line+'\r\n',true);
+  assert.deepEqual(event,[{id:'0000000100002a09',frame:85,next:8031,heightUm:1058231}]);
+  assert.deepEqual(readHover('',false),[]);
+  assert.throws(()=>readHover(line,false));
+  for(const bad of [line+'foo',line.replace('2a09','zzzz'),line.replace('0000000100002a09','0000000000000000')])
+    assert.throws(()=>readHover(bad,true));
+  const ref={...sample,hover:event};
+  assert.deepEqual(compareReplay(ref,{...ref,mode:'4-cycle3'}),{});
+  for(const hover of [[],readHover(line.replace('8031','8040'),true),readHover(line.replace('1058231','1058232'),true)])
+    assert.deepEqual(compareReplay(ref,{...sample,hover}),{hover:{firstEvent:1,count:1}});
 });
 test('Locate the first misaligned native frame in each category',()=>{
   const other=structuredClone(sample);

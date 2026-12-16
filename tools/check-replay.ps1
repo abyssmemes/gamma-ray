@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([string]$GamePath,[switch]$StableTiming)
+param([string]$GamePath,[switch]$StableTiming,[ValidateRange(1,10)][int]$Cycles=1)
 $ErrorActionPreference='Stop'
 $work=Join-Path $PSScriptRoot '../.build/yanov'
 $root=Join-Path $PSScriptRoot ("../.build/gate-replay/"+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
@@ -14,11 +14,15 @@ if(!(Test-Path -LiteralPath $slot) -or !(Test-Path -LiteralPath $log)){
 $stamp=(Get-FileHash -LiteralPath $slot).Hash
 $null=New-Item -ItemType Directory -Path $root -Force
 Copy-Item -LiteralPath $log -Destination "$root/checkpoint.log"
-$modes='0','0-repeat','1','2','4','auto'
+$modes=foreach($cycle in 1..$Cycles){
+    foreach($base in '0','0-repeat','1','2','4','auto'){
+        if($cycle -eq 1){$base}else{"$base-cycle$cycle"}
+    }
+}
 Write-Host "Replay evidence in $root"
 foreach($mode in $modes){
     $start=[DateTime]::UtcNow
-    $workers=if($mode -eq '0-repeat'){'0'}else{$mode}
+    $workers=$mode -replace '-cycle\d+$','' -replace '^0-repeat$','0'
     & "$PSScriptRoot/play.ps1" @common -GateReplay -NavWorkers $workers -StableTiming:$StableTiming
     if((Get-FileHash -LiteralPath $slot).Hash -ne $stamp){throw 'Gate checkpoint changed during replay'}
     $dir=Join-Path $root $mode

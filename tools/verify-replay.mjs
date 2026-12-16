@@ -81,12 +81,30 @@ export function readTiming(log,expected){
   if(expected!==undefined)assert.equal(stable,expected,'Wrong replay timing policy');
   return stable;
 }
+export function requestedWorkers(mode){
+  const match=/^(0-repeat|[0-8]|auto)(?:-cycle(?:[2-9]|10))?$/.exec(mode);
+  assert(match,'Invalid replay mode');
+  return match[1]==='0-repeat'?'0':match[1];
+}
+export function readHover(log,stableTiming){
+  const events=[];
+  for(const [,line] of log.matchAll(/Gamma replay: hover\b([^\r\n]*)/g)){
+    assert(stableTiming,'Unexpected controlled height event');
+    const m=/^ ([a-f0-9]{16}) frame (\d+) next (\d+) height_um (-?\d+)$/.exec(line.trimEnd());
+    assert(m&&m[1]!=='0000000000000000','Invalid height event');
+    const [frame,next,heightUm]=m.slice(2).map(Number);
+    assert([frame,next,heightUm].every(Number.isSafeInteger)&&frame<=0xffffffff&&next<=0xffffffff);
+    assert(heightUm>=-2147483648&&heightUm<=2147483647);
+    events.push({id:m[1],frame,next,heightUm});
+  }
+  return events;
+}
 export function inspectReplay(save,log,worldText,routeText,mode,expectedTiming){
   const gates=verifyGates(save,log);
   const stableTiming=readTiming(log,expectedTiming);
   assert(!log.includes('! Gamma replay:')&&log.includes('Gamma replay: xr seed 45401'),'Unseeded or invalid replay');
   const nav=log.match(/Gamma nav: workers (\d+) terminals (\d+) (\d+) search_us \d+ verified \d/);
-  const requested=mode==='0-repeat'?'0':mode;
+  const requested=requestedWorkers(mode);
   assert(nav&&+nav[1]<=8&&(requested==='auto'||+requested===+nav[1]),'Wrong worker count');
   const restored=log.match(/Gamma registry: loaded objects (\d+) links (\d+) actor (\d+) inventory (\d+) time (\d+) hash (\d+)/);
   assert(restored,'No restored registry');
@@ -104,13 +122,22 @@ export function inspectReplay(save,log,worldText,routeText,mode,expectedTiming){
   assert.deepEqual(actual.map(r=>[r.crossed,r.tick,r.waited,r.task]),crossings.map(m=>m.slice(1).map(Number)));
   return {mode,stableTiming,workers:+nav[1],terminals:nav.slice(2),revision,objects:world[0].objects,links:world[0].links,
     frames:world.length-1,steps:route.length,restored:sha(JSON.stringify(world[0])),
-    route:sha(JSON.stringify(route)),native:sha(JSON.stringify(world)),world};
+    route:sha(JSON.stringify(route)),native:sha(JSON.stringify(world)),hover:readHover(log,stableTiming),world};
 }
 
 export function compareReplay(reference,current){
   for(const field of ['stableTiming','terminals','revision','steps','frames','restored','route'])
     assert.deepEqual(current[field],reference[field],'Replay differs in '+field+' for '+current.mode);
   const drift={};
+  // Keep the event index distinct from the world frame. Some choices are
+  // made during precache, before the first live snapshot.
+  const aEvents=reference.hover??[],bEvents=current.hover??[];
+  for(let i=0;i<Math.max(aEvents.length,bEvents.length);i++){
+    if(JSON.stringify(aEvents[i])!==JSON.stringify(bEvents[i])){
+      drift.hover??={firstEvent:i+1,count:0};
+      ++drift.hover.count;
+    }
+  }
   for(let i=1;i<reference.world.length;i++){
     const a=reference.world[i],b=current.world[i];
     for(const key of Object.keys(a)){

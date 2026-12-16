@@ -177,6 +177,16 @@ for(const [path,method,key,stream] of [
       ',GammaReplayClock::active()?GammaRegistry::identity('+key+'):0);']
   ]);
 }
+// A hovering monster chooses a new deadline and altitude together. Those
+// draws must not depend on how much randomness earlier AI updates consumed.
+patch('../xrGame/ai/monsters/poltergeist/poltergeist.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "../../../GammaRegistry.h"\n#include "../../../../xrEngine/GammaReplayClock.h"'],
+  [/time_height_updated\s*=\s*cur_time\s*\+\s*Random\.randI\([^;]+;\s*target_height\s*=\s*Random\.randF\([^;]+;/,s=>
+    'const u64 gammaActor=GammaReplayClock::active()?GammaRegistry::identity(ID()):0;\n'+
+    '        GammaReplayClock::Scope gammaHover(Device.dwFrame,6,gammaActor);\n        '+s+
+    '\n        if(GammaReplayClock::active())Msg("* Gamma replay: hover %016llx frame %u next %u height_um %d",'+
+    'gammaActor,Device.dwFrame,time_height_updated,int(target_height*1000000.f));']
+]);
 patch('../xrGame/alife_update_manager.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
   [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
