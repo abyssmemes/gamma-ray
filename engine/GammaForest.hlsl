@@ -296,9 +296,10 @@ float4 pinePS(TreePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2
     sunVisible*=cloudTransmission(p.delta);
     p.rgb=linearRGB(p.rgb);
     float access=skyAccess(p.delta);
+    float3 bounce=probeBounce(p.delta,float3(0,1,0),access);
     float3 window=windowLight(p.delta,float3(0,1,0),access,true)*.32;
     if(viewport.z==10)return float4(displayRGB(window),1);
-    float3 bounce=probeBounce(p.delta,float3(0,1,0));
+    if(viewport.z==13)return float4(access.xxx,1);
     if(viewport.z==12)return float4(displayRGB(8*bounce),1);
     float3 ambient=bounce+float3(.56,.68,.79)*solar.w*access+window;
     float3 reflectance=p.rgb*(1-.19*climate.y);

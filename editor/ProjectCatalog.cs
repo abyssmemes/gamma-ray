@@ -114,7 +114,9 @@ sealed class GammaProject {
     static string DescribeProbes(string path,BinaryReader scene){
         if(!File.Exists(path+".gri"))return "";
         using(var r=new BinaryReader(File.OpenRead(path+".gri"))){
-            if(r.ReadUInt32()!=0x31495247)throw new InvalidDataException("Нужен файл световых проб GRI1.");
+            uint version=r.ReadUInt32();
+            if(version!=0x31495247&&version!=0x32495247)throw new InvalidDataException("Нужен файл световых проб GRI1 или GRI2.");
+            long brick=version==0x31495247?24576L:28672L;
             uint expected=r.ReadUInt32();
             for(int i=0;i<3;i++){
                 int v=r.ReadInt32();
@@ -126,7 +128,7 @@ sealed class GammaProject {
                 if(v<1||v>64)throw new InvalidDataException("Проверьте размер области световых проб.");
                 count*=v;
             }
-            if(count>512||r.BaseStream.Length!=32L+24576L*count)
+            if(count>512||r.BaseStream.Length!=32L+brick*count)
                 throw new InvalidDataException("Повреждён файл световых проб.");
             int length=(int)scene.BaseStream.Position;
             scene.BaseStream.Position=0;

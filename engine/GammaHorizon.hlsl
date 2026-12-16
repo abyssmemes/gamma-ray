@@ -166,15 +166,46 @@ float3 displayRGB(float3 x){
 }
 cbuffer ProbeWindow:register(b4){float4 probeBase;}
 Texture3D<float4> probeLight:register(t20);
-float3 probeBounce(float3 delta,float3 n){
+StructuredBuffer<uint2> probeHits:register(t19);
+uint probeIndex(uint3 id){
+    uint3 brick=uint3(int3(probeBase.xyz/8)+int3(id>>3))&3;
+    uint3 local=id&7;
+    uint slot=brick.x+4*brick.y+16*brick.z;
+    return slot*512+local.x+8*local.y+64*local.z;
+}
+// Each nibble encodes a crossing on one edge of this interpolation cell.
+// A full partition restricts the lookup to its near side. At the end of a
+// wall, blend the four parallel edges to retain a gradient into the opening.
+float probeAxis(uint edges,float3 f){
+    float4 cut=float4(edges&15,(edges>>4)&15,(edges>>8)&15,(edges>>12)&15);
+    float4 side=lerp(f.xxxx,step(cut-1,14*f.x),saturate(cut));
+    return lerp(lerp(side.x,side.y,f.y),lerp(side.z,side.w,f.y),f.z);
+}
+float3 probeCell(float3 grid,uint2 meta){
+    float3 f=frac(grid);
+    return floor(grid)+float3(probeAxis(meta.x,f),probeAxis(meta.x>>16,f.yzx),probeAxis(meta.y,f.zxy));
+}
+float3 probeBounce(float3 delta,float3 n,inout float access){
     float fade=1-smoothstep(7,11,length(delta));
     [branch]if(probeBase.w==0||fade<=0)return 0;
-    float3 uv=(camera.xzy-probeBase.xyz+delta+n*.24)/32;
-    if(any(uv<.016)||any(uv>.984))return 0;
+    bool guarded=probeBase.w==2;
+    // Keep the receiver on its own side of a thin partition. The quantised
+    // plane has at most 1/28 m error along its edge.
+    float3 grid=camera.xzy-probeBase.xyz+delta+n*(guarded?.055:.24)-.5;
+    if(any(grid<0)||any(grid>=31))return 0;
+    [branch]if(guarded){
+        uint2 meta=probeHits[7*probeIndex(uint3(grid))];
+        if((meta.x|(meta.y&65535))!=0)grid=probeCell(grid,meta);
+    }
+    float3 uv=(grid+.5)/32;
     float3 layers=(uv.z+float3(0,2,4)+step(n,0))/6;
     float3 w=n*n;
-    return fade*cycle.w*(
-        w.x*probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.x),0).rgb+
+    float4 x=probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.x),0);
+    // Share the alpha channel across all six lobes. Zero outside the
+    // authored volume means no additional occlusion. Keep rain separate.
+    if(guarded)access=lerp(access,min(access,1-.91*x.w),fade);
+    if(cycle.w<=0)return 0;
+    return fade*cycle.w*(w.x*x.rgb+
         w.y*probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.y),0).rgb+
         w.z*probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.z),0).rgb);
 }
@@ -377,9 +408,10 @@ float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
         return float4(shadow.xxx,1);
     }
     float access=skyAccess(p.delta);
+    float3 bounce=probeBounce(p.delta,n,access);
     float3 window=windowLight(p.delta,n,access,false)*.33;
     if(viewport.z==10)return float4(displayRGB(window),1);
-    float3 bounce=probeBounce(p.delta,n);
+    if(viewport.z==13)return float4(y<0&&camera.z>0?0:access.xxx,1);
     if(viewport.z==12)return float4(y<0&&camera.z>0?0:displayRGB(8*bounce),1);
     if(viewport.z<0)albedo=.46136;
     float wet=localWetness(p.delta)*(.4+.6*rough);

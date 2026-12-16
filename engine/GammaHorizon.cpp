@@ -62,7 +62,7 @@ struct Camera {
     double x=-74,z=-780;
     float y=0,yaw=.14f,pitch=-.115f,lens=.66f;
     bool fly=false,debug=false,forest=true;
-    static constexpr unsigned clayMode=11,probeMode=12;
+    static constexpr unsigned clayMode=11,probeMode=12,skyAccessMode=13;
     unsigned materialMode=0;
     void move(float dt,float tourSpeed=0){
         auto down=[](int k){return (GetAsyncKeyState(k)&0x8000)?1.f:0.f;};
@@ -544,7 +544,8 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='B')airBurst=true;
         if(key=='G')showMist=!showMist;
         if(key=='O'){contactView=(contactView+1)%4;++historyRevision;}
-        if(key=='R'&&tour.enabled)contactView=0;
+        if(key=='I'){Probes::visibility=!Probes::visibility;++historyRevision;}
+        if(key=='R'&&tour.enabled){contactView=0;Probes::visibility=true;}
         if(key=='P')showMirror=!showMirror;
         if(key=='J'){useTAA=!useTAA;showPlantMotion=false;}
         if(key=='K'&&useTAA)showPlantMotion=!showPlantMotion;
@@ -552,7 +553,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='R'||key=='G'||key=='P'||key=='V'||key=='L'||key=='J')++historyRevision;
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
         if(key=='H')autoExposure=!autoExposure;
-        if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::probeMode+1);
+        if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::skyAccessMode+1);
         if(key=='F'){
             if(tour.enabled)tour.lampFocus=!tour.lampFocus;
             else cam.fly=!cam.fly;
@@ -883,10 +884,43 @@ static std::string inspectProbes(Renderer& r){
     UINT lit=0;
     for(UINT i=0;i<shifted.size();i++)if(i%32<24){
         check(first[i+8]==shifted[i],"probe seam");
-        if(shifted[i])++lit;
+        if(shifted[i]&0x0000ffffffffffffULL)++lit;
     }
     w.data.cycle.z=0;w.bind(ctx);
-    for(auto v:capture(false))check(!v,"probe light persisted");
+    for(auto v:capture(false))check(!(v&0x0000ffffffffffffULL),"probe light persisted");
+    if(p.stride==Probes::brickBytes){
+        // Exercise both sides of the wall, floor and Z partition, an
+        // opening and a half-covered jamb using the production HLSL.
+        std::string source;
+        for(auto section:shaderSections)source+=section;
+        source+=R"gr(
+[numthreads(1,1,1)]
+void partitionCS(uint3 id:SV_DispatchThreadID){
+    if(any(id>=uint3(2,1,1)))return;
+    float3 f=.25+.5*float(id.x);
+    float3 closed=probeCell(f,uint2(0x88888888,0xbbbb));
+    float3 open=probeCell(f,uint2(0,0));
+    float3 jamb=probeCell(float3(f.x,.5,.5),uint2(0x0088,0));
+    probeWrite[id]=float4(closed,open.x);
+    probeWrite[id+uint3(2,0,0)]=float4(jamb,1);
+}
+)gr";
+        ComPtr<ID3DBlob> code,errors;
+        auto hr=D3DCompile(source.data(),source.size(),"ProbeCheck",nullptr,nullptr,"partitionCS","cs_5_0",
+            D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr)&&errors)throw std::runtime_error((const char*)errors->GetBufferPointer());
+        dx(hr);
+        ComPtr<ID3D11ComputeShader> test;
+        dx(r.device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&test));
+        p.compute.Swap(test);
+        const auto samples=capture(false);
+        p.compute.Swap(test);
+        // RGBA16F. Closed selects exactly one side, open retains 25/75%,
+        // and interpolation along the edge of the opening gives 12.5/87.5%.
+        check(samples[0]==0x3400000000000000ULL&&samples[1]==0x3a003c003c003c00ULL,"probe partitions");
+        check(samples[2]==0x3c00380038003000ULL&&samples[3]==0x3c00380038003b00ULL,"probe jamb");
+        capture(false);
+    }
     w.data=previous;w.bind(ctx);
     return ",\"probeLitOverlap\":"+std::to_string(lit)+",\"probeSlabUploads\":"+std::to_string(p.uploads-count);
 }
@@ -1662,6 +1696,32 @@ static void inspectContacts(Renderer& r,float t){
     check(!fclose(report),"contact report flush");
     contactView=0;r.render(cam,t,false);
 }
+// Compare both probe paths at a fixed camera, clock and exposure.
+static void inspectPartitions(Renderer& r,float time){
+    if(!r.probes.file||r.probes.stride!=Probes::brickBytes)return;
+    Camera eye=cam;
+    eye.yaw=-.43f;eye.pitch=-.24f;
+    auto capture=[&](bool enabled,const char* path){
+        Probes::visibility=enabled;
+        r.render(eye,time,false);
+        if(path)r.snapshot(path,false);
+        return r.pixels(true);
+    };
+    const auto before=capture(false,"walk-open-probes.bmp");
+    const auto after=capture(true,"walk-guarded-probes.bmp");
+    UINT changed=0;
+    for(size_t i=0;i<before.size();i++)changed+=before[i]!=after[i];
+    check(changed>1000,"no GRI2 light response");
+    check(before==capture(false,nullptr),"probe comparison changed the simulation");
+    eye.materialMode=Camera::skyAccessMode;
+    const auto sky=capture(true,"walk-sky-access.bmp");
+    const auto gain=r.weather.values[Weather::Bounce];
+    r.weather.values[Weather::Bounce]=0;
+    check(sky==capture(true,nullptr),"sky access depends on bounce gain");
+    r.weather.values[Weather::Bounce]=gain;
+    r.render(cam,time,false);
+}
+
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
     float t=0;
@@ -1695,6 +1755,7 @@ static void inspectMarsh(Renderer& r){
     check(MarshTour::inside(0,0)&&MarshTour::inside(-1.4,2)&&
         !MarshTour::inside(0,2)&&!MarshTour::inside(-1.4,2.6),"shoreline");
     frame(0,0,"walk-start.bmp");
+    inspectPartitions(r,t);
     inspectMist(r,t);
     inspectMirror(r,t);
     inspectContacts(r,t);
@@ -1913,8 +1974,8 @@ static int run(bool probe,bool airTest,bool film){
         if(!tour.enabled)r.stream.support(cam);
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
-            wchar_t text[192];
-            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8"};
+            wchar_t text[256];
+            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8",L"Sky access"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
             const int minutes=int(r.weather.hour*60);
             swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   %02d:%02d %s   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
@@ -1922,8 +1983,8 @@ static int run(bool probe,bool airTest,bool film){
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
             static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   J TAA %s   K движение   O %s   F фокус %s   B ветер   R сброс   Esc выход",
-                minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл");
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
+                minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
             SetWindowTextW(wnd,text);title=now;
         }
     }

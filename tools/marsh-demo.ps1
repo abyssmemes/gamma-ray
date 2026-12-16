@@ -50,6 +50,13 @@ try {
             if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
             throw "Marsh probe failed with code $($proc.ExitCode)"
         }
+        $header=[IO.File]::OpenRead("$out/scenes/marsh.grm.gri")
+        try{$header.Position=3;$gri2=$header.ReadByte() -eq 50}finally{$header.Dispose()}
+        if($gri2){
+            foreach($view in 'open-probes','guarded-probes','sky-access'){
+                Move-Item -LiteralPath "$out/walk-$view.bmp" -Destination "$build/walk-$view.bmp" -Force
+            }
+        }
         foreach($view in @('start','lens-off','lens-on','visibility','transfer','deck-base','deck','deck-ao','deck-transfer','spatial','taa','motion','no-mist','no-mirror','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
             Move-Item -LiteralPath "$out/walk-$view.bmp" -Destination "$build/walk-$view.bmp" -Force
         }

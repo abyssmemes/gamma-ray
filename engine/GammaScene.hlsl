@@ -32,6 +32,7 @@ float4 buildingPS(BuildingPixel p,out uint surface:SV_Target2):SV_Target0{
     float cloud=cloudTransmission(p.delta);
     float3 ambient=float3(.51,.61,.75)*(.62+.38*n.y);
     float access=skyAccess(p.delta);
+    if(viewport.z==13)return float4(access.xxx,1);
     float3 window=windowLight(p.delta,n,access,false)*.36;
     if(viewport.z==10)return float4(displayRGB(window),1);
     if(viewport.z<0){p.albedo=.18;p.spec=0;}

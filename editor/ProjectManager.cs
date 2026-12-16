@@ -379,6 +379,13 @@ sealed class ProjectManager : StudioWindow {
         a.Save(a.name,"",null,true,grouped);
         Check(File.Exists(a.ScenePath+".gri"),"GRI1 import");
         using(var writer=new BinaryWriter(File.OpenWrite(grouped+".gri"))){
+            writer.Write(0x32495247);
+        }
+        try{GammaProject.DescribeScene(grouped);throw new Exception("Accepted truncated GRI2");}
+        catch(InvalidDataException){}
+        using(var file=File.OpenWrite(grouped+".gri"))file.SetLength(32+28672);
+        Check(GammaProject.DescribeScene(grouped).Contains("блоков света 1"),"GRI2 metadata");
+        using(var writer=new BinaryWriter(File.OpenWrite(grouped+".gri"))){
             writer.BaseStream.Position=4;writer.Write(hash^1u);
         }
         try{GammaProject.DescribeScene(grouped);throw new Exception("Accepted stale probe file");}

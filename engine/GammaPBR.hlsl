@@ -156,10 +156,11 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     bool tree=response.y>0;
     float access=skyAccess(p.delta,tree?geometric.xz:float2(0,0));
     float3 side=thinSurface?n:normalize(geometric*.52+n*.48);
+    float3 bounce=probeBounce(p.delta,side,access);
     float3 window=windowLight(p.delta,side,access,thinSurface)*(thinSurface?.32:tree?1.08:.36);
     if(tree&&!thinSurface)window*=lerp(.48,1,smoothstep(.04,1.05,p.rest.y));
     if(mode==10)return float4(displayRGB(window),1);
-    float3 bounce=probeBounce(p.delta,side);
+    if(mode==13)return float4(access.xxx,1);
     if(mode==12)return float4(displayRGB(8*bounce),1);
     if(thinSurface){
         float sunlit=visibleSun*cloudTransmission(p.delta);
