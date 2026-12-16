@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -58,6 +58,32 @@ try {
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
         }
+    }
+    if($MistCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_AIR_CHECK']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(150000)){$proc.Kill();throw 'Mist check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Mist check failed with code $($proc.ExitCode)"
+        }
+        foreach($i in 0..3){
+            foreach($suffix in '','-direct'){
+                $file="mist-$i$suffix.bmp"
+                Move-Item -LiteralPath "$out/$file" -Destination "$build/$file" -Force
+            }
+        }
+        foreach($ext in 'bmp','json'){
+            Move-Item -LiteralPath "$out/bench-1440.$ext" -Destination "$build/mist-1440.$ext" -Force
+        }
+        $result=Get-Content "$build/mist-1440.json" -Raw |ConvertFrom-Json
+        if($result.denied -or $result.height -ne 1440 -or $result.shots[1].name -ne 'zoom'){throw 'Unexpected mist configuration'}
+        $result.shots |Format-Table name,fps,gpuMs,@{n='volumeMs';e={$_.ms.volume}}
+        node tools/check-mist.mjs $build
+        if($LASTEXITCODE){throw 'Mist lattice regression'}
     }
     if($Lighting){
         $lab=node tools/lighting-lab.mjs

@@ -15,60 +15,47 @@ float exposureAt(float3 d){
     }
     return lerp(broad,fine,blend);
 }
-// The artist marks a volume of suspended droplets below a gap in the
-// canopy. Its axis always follows the sun. Nothing here lights a surface.
-float shaftDensity(float3 offset,float depth){
-    float f=depth/shaft.x;
-    float3 radial=offset+sun*depth;
-    float r2=dot(radial,radial)/(beam.w*beam.w);
-    return (exp(-r2*1.65)+.19*exp(-r2*.48))*smoothstep(0,.22,f)*(1-smoothstep(.58,1,f));
+// GRW's authored pocket adds droplets, never light. Its orientation
+// cannot imprint a shaft: all lit gaps share the same shadowed source.
+float mistPocket(float3 world){
+    float3 q=world-beam.xyz;
+    float spread=max(.55,beam.w*2.8);
+    q/=float3(spread,max(.5,shaft.x*.62),spread);
+    float k=saturate(1-dot(q,q));
+    return shaft.y*k*k;
 }
-float beamLight(float3 ray,float end){
-    if(shaft.y<=0||mistRGB.w<=0||daylight.w<=0)return 0;
-    float3 axis=-sun,origin=camera.xzy-beam.xyz;
-    float h=dot(ray,axis),z=dot(origin,axis);
-    // Intersect the finite cylinder with the visible ray segment, including
-    // views parallel to the shaft and views from inside the medium.
-    float start=0,stop=end;
-    if(abs(h)<1e-5){
-        if(z<=0||z>=shaft.x)return 0;
-    }else{
-        float lo=-z/h,hi=(shaft.x-z)/h;
-        start=max(start,min(lo,hi));stop=min(stop,max(lo,hi));
+// Spatially soften tiny cutouts in light space. Four comparisons share
+// one projection. No extra scene draw or additional shadow cascade.
+float airVisibility(float3 d,float t){
+    if(focus.w==0)return 1;
+    float nearWeight=nearShadowWeight(d);
+    float broad=1,fine=1;
+    [branch]if(nearWeight<1){
+        float3 p=sunProjection(d,false);
+        float2 uv=p.xy*float2(.5,-.5)+.5;
+        float radius=(.5+min(2,t*.032))/1280.;
+        float2 a=float2(.92,.38)*radius,b=float2(-a.y,a.x);
+        float z=p.z+.00024;
+        broad=.25*(canopyZ.SampleCmpLevelZero(shadowFilter,uv+a,z)+canopyZ.SampleCmpLevelZero(shadowFilter,uv-a,z)
+                  +canopyZ.SampleCmpLevelZero(shadowFilter,uv+b,z)+canopyZ.SampleCmpLevelZero(shadowFilter,uv-b,z));
     }
-    float3 o=origin-axis*z,v=ray-axis*h;
-    float a=dot(v,v),b=dot(o,v),c=dot(o,o)-12*beam.w*beam.w;
-    if(a>1e-6){
-        float disc=b*b-a*c;
-        if(disc<=0)return 0;
-        float root=sqrt(disc);
-        start=max(start,(-b-root)/a);stop=min(stop,(-b+root)/a);
-    }else if(c>=0)return 0;
-    if(stop<=start)return 0;
-    int steps=climate.w>=3?16:climate.w>=2?10:6;
-    float stride=(stop-start)/steps,sum=0;
-    [loop]for(int i=0;i<steps;i++){
-        float3 d=ray*(start+(i+.5)*stride);
-        float3 world=d+camera.xzy;
-        float density=shaftDensity(world-beam.xyz,dot(world-beam.xyz,axis));
-        float2 flow=world.xz+world.y*.47-airDrift(world.xz)*.13;
-        float billow=.67*noise(flow*1.18)+.33*noise(flow*3.7);
-        // Sample across the sun disc with a deterministic spiral. The
-        // angular spread softens the narrow gaps in the canopy.
-        float angle=i*2.39996;
-        float3 side=normalize(float3(sun.z,0,-sun.x));
-        float3 scatter=side*cos(angle)+cross(side,sun)*sin(angle);
-        float spread=lerp(.052,.142,climate.z*climate.z)*sqrt((i+.5)/steps);
-        float nearFade=smoothstep(1.62,3.83,length(d));
-        sum+=nearFade*density*exposureAt(d+scatter*spread)*(.32+.99*billow);
+    [branch]if(nearWeight>0){
+        float3 p=sunProjection(d,true);
+        float2 uv=p.xy*float2(.5,-.5)+.5;
+        float2 a=float2(.86,.51)*(.036+.062*climate.z)/24,b=float2(-a.y,a.x);
+        float z=p.z+.000053;
+        fine=.25*(nearCanopy.SampleCmpLevelZero(shadowFilter,uv+a,z)+nearCanopy.SampleCmpLevelZero(shadowFilter,uv-a,z)
+                 +nearCanopy.SampleCmpLevelZero(shadowFilter,uv+b,z)+nearCanopy.SampleCmpLevelZero(shadowFilter,uv-b,z));
     }
-    return sum*stride/beam.w*cloudTransmission(beam.xyz-camera.xzy);
+    return lerp(broad,fine,nearWeight);
 }
-float3 shaftScattering(float optical,float3 ray){
-    float phase=.78+.74*pow(saturate(dot(ray,sun)),4);
-    float medium=saturate((fogLayer.x+fogLayer.y)*160);
-    float3 tint=lerp(1,mistRGB.rgb*float3(1.66,1.92,1.45),.64);
-    return sunlight()*tint*phase*mistRGB.w*(1-exp(-.54*shaft.y*medium*optical));
+float3 directionalMist(float3 ray){
+    // Normalized Henyey-Greenstein shape, softened in overcast weather.
+    float g=lerp(.56,.30,saturate(climate.z));
+    float denom=max(.08,1+g*g-2*g*dot(ray,sun));
+    float phase=(1-g*g)*rsqrt(denom)/denom;
+    float3 tint=lerp(1,mistRGB.rgb,.45);
+    return sunlight()*mistRGB.w*tint*(.23+.33*min(phase,6.));
 }
 // The volume stores premultiplied radiance and optical depth. Reconstruct
 // the exact sampling ray when resolving silhouettes at full resolution.
@@ -121,12 +108,15 @@ float canopyOpenness(float3 d){
     // place an interpolated roof in the middle of a clearing.
     float2 uv=p.xz*float2(.5,-.5)/cover.w+.5;
     float4 height=(shelter.GatherRed(frameFilter,uv)-.5)*512;
-    return 1-.62*dot(smoothstep(.25,2.1,height-p.y),float4(.25,.25,.25,.25))*(1-smoothstep(22,29,edge));
+    float4 mask=smoothstep(.25,2.1,height-p.y);
+    float2 f=frac(uv*512-.5);
+    float blocked=lerp(lerp(mask.w,mask.z,f.x),lerp(mask.x,mask.y,f.x),f.y);
+    return 1-.62*blocked*(1-smoothstep(22,29,edge));
 }
 // Analytic ray intervals keep small plumes visible even across a long
 // depth range. Integrate overlapping plumes by optical depth, independent
 // of the CPU pool order. Both walls and the authored bounds clip the ray.
-float4 localMedia(float3 ray,float end){
+float4 localMedia(float3 ray,float end,bool directOnly){
     float3 inv=lerp(-1.,1.,step(0,ray))/max(abs(ray),.00001);
     float4 result=0;
     [loop]for(int i=0;i<int(airMin.w);i++){
@@ -155,9 +145,9 @@ float4 localMedia(float3 ray,float end){
             tau+=mass*mass*smoothstep(.19,.77,curl);
         }
         tau*=(b-a)*airMedium[i].x*.55;
-        float3 light=solar.w*float3(.21,.24,.27)*canopyOpenness(q)+
-            sunlight()*exposureAt(q)*cloudTransmission(q)*(.37+.63*pow(saturate(dot(ray,sun)),5));
-        [loop]for(int k=0;k<int(cycle.z);k++){
+        float3 light=directionalMist(ray)*airVisibility(q,length(q))*cloudTransmission(q);
+        if(!directOnly)light+=solar.w*float3(.21,.24,.27)*canopyOpenness(q);
+        [loop]for(int k=0;k<(directOnly?0:int(cycle.z));k++){
             float3 axis;
             light+=lampAt(k,q,axis)*.39;
         }
@@ -172,15 +162,18 @@ float4 airPS(Sky input):SV_Target{
     float2 pixel=input.clip.xy*(viewport.xy/floor(viewport.xy/clockAir.w));
     float3 ray=normalize(input.ray);
     float end=max(.001,airEnd(pixel));
-    float beamDepth=beamLight(ray,end);
-    float3 narrow=shaftScattering(beamDepth,ray);
-    if(viewport.z==9)return float4(narrow,0);
+    bool directOnly=viewport.z==9;
     // Fix the dense integration interval in metres. A remote wall moving
     // behind the near trees must not move the samples between them.
     float closeEnd=min(end,24.);
-    int steps=climate.w<1.5?5:climate.w<2.5?9:14-int(simulation.y)*2;
-    float phaseOffset=frac(dot(floor(input.clip.xy),float2(.75487767,.56984029)));
-    float phase=pow(saturate(dot(ray,sun)),8);
+    int steps=climate.w<1.5?5:climate.w<2.5?10:20-int(simulation.y)*3;
+    // Scramble ray samples independently of the coarse pixel lattice.
+    // Use the same sequence when frozen. TAA cycles eight offsets.
+    uint2 pixelId=uint2(input.clip.xy);
+    uint hash=pixelId.x*0x9e3779b9u+pixelId.y*0x85ebca6bu;
+    hash=(hash^(hash>>16))*0x7feb352du;
+    hash=(hash^(hash>>15))*0x846ca68bu;
+    float phaseOffset=frac(((hash^(hash>>16))&65535u)/65536.+jitter.x*viewport.x*.5);
     float3 fogColour=linearRGB(mistRGB.rgb);
     float3 diffuse=skyScale.rgb*lerp(fogColour,haze(ray),.12)*(.49+.14*solar.w);
     float3 overcast=lerp(diffuse,diffuse.bgr*float3(1.04,.84,1.38),water.y);
@@ -188,7 +181,8 @@ float4 airPS(Sky input):SV_Target{
     // Warm light from the gap in the cloud deck scatters above the
     // treeline. Keep the cooler foreground and the near reeds separate.
     float3 gapLight=skyScale.rgb*band.rgb*horizonArc(ray)*(.19*water.y);
-    float3 solarLight=sunlight()*mistRGB.w*(.28+.82*phase)*lerp(1,mistRGB.rgb,.55);
+    float3 solarLight=directionalMist(ray);
+    float3 airTint=lerp(1,normalize(max(fogColour,.001))*1.72,.72);
     float cloudNear=cloudTransmission(ray*min(6,end));
     float cloudFar=cloudTransmission(ray*end);
     float optical=0,through=1;
@@ -198,33 +192,44 @@ float4 airPS(Sky input):SV_Target{
         // Exact lengths of adjacent segments, jitter only the evaluation
         // point. More samples in the first metres between the tree trunks.
         float f=(i+1.)/steps;
-        float next=closeEnd*f*f;
+        float next=closeEnd*f*(.36+.64*f);
         float ds=next-prev;
-        float t=prev+ds*(.19+.62*frac(phaseOffset+i*.618034));
+        float t=prev+ds*(.08+.84*frac(phaseOffset+i*.618034));
         prev=next;
         float3 d=ray*t;
         float2 mist=mistDensity(camera.xzy+d);
         float local=mist.y;
-        float clearance=lerp(.08,1,smoothstep(.65,6.4,t));
+        float clearance=lerp(.06,1,smoothstep(.55,4.6,t));
         float veil=clearance*(1-.48*smoothstep(.04,.38,ray.y));
         float openSky=canopyOpenness(d);
         float undergrowth=(1-openSky)*smoothstep(1,6,t);
         float altitude=smoothstep(1.5,6.5,d.y+camera.z-fogLayer.z);
-        float thin=fogLayer.x+fogLayer.y*mist.x*(1+undergrowth*1.65+.72*altitude);
+        float pocket=mistPocket(camera.xzy+d);
+        float thin=fogLayer.x+fogLayer.y*mist.x*(1+undergrowth*1.65+.72*altitude+4.5*pocket);
         float thick=fogLayer.y*local*3.45;
         float tau=(thin+thick)*ds*veil;
         float trans=exp(-tau);
-        float transition=smoothstep(16,24,t);
-        float exposed=lerp(exposureAt(d),.74,transition)*lerp(cloudNear,cloudFar,t/end);
+        // Cover both sides of the stratum for narrow leaf shadows. The
+        // two extra taps use hardware PCF and only the current cascade.
+        float visible=airVisibility(d,t);
+        [branch]if(t<12&&focus.w>0){
+            float3 delta=ray*(ds*.28);
+            visible=visible*.5+.25*(exposureAt(d-delta)+exposureAt(d+delta));
+        }
+        float exposed=visible*lerp(cloudNear,cloudFar,t/max(.001,end));
         float3 ambient=lerp(lerp(diffuse,overcast,altitude),bankColour,thick/max(.000001,thin+thick));
-        float3 source=ambient*(.32+.68*openSky)+
-            solarLight*exposed*(.49+.65*saturate(local)+1.7*undergrowth);
-        source+=gapLight*smoothstep(12,65,t)*(.35+.65*openSky);
+        // Higher contrast through broken canopy. A broad dark-adapted
+        // foreground reveals the volume even with the sun out of frame.
+        float foliage=(1-openSky)*smoothstep(.7,2.8,t);
+        float depthWeight=1-smoothstep(8,24,t);
+        float mistResponse=depthWeight*(1.4+12*foliage+9*pocket);
+        float3 source=solarLight*exposed*(.66+.56*saturate(local)+airTint*mistResponse);
+        if(!directOnly)source+=ambient*(.32+.68*openSky)+gapLight*smoothstep(12,65,t)*(.35+.65*openSky);
         light+=through*(1-trans)*source;
         through*=trans;
         optical+=tau;
     }
-    // Four coarse intervals after 24 m. No PCSS, canopy or fine noise
+    // Four coarse intervals after 24 m. No PCSS, shelter or fine noise
     // in this part. Carry through both transmittance and in-scattered
     // colour, so the distant horizon cannot overwrite the near bank.
     [branch]if(end>24){
@@ -241,8 +246,9 @@ float4 airPS(Sky input):SV_Target{
             float tau=(thin+thick)*ds*horizon;
             float trans=exp(-tau);
             float3 ambient=lerp(lerp(diffuse,overcast,height),bankColour,thick/max(.000001,thin+thick));
-            float3 source=ambient+solarLight*(.74*cloudFar)*(.49+.65*saturate(local))+
-                gapLight*smoothstep(12,65,t);
+            float visibility=lerp(airVisibility(ray*t,t),.74,smoothstep(48,112,t));
+            float3 source=airTint*solarLight*(visibility*cloudFar)*(.56+.55*saturate(local));
+            if(!directOnly)source+=ambient+gapLight*smoothstep(12,65,t);
             light+=through*(1-trans)*source;
             through*=trans;optical+=tau;
             prev=next;
@@ -250,7 +256,7 @@ float4 airPS(Sky input):SV_Target{
     }
     // Small lights have their own bounded intervals. Sampling them on the
     // far terrain grid would miss the lamp when a ray ends at the horizon.
-    [loop]for(int lamp=0;lamp<int(cycle.z);lamp++){
+    [loop]for(int lamp=0;lamp<(directOnly?0:int(cycle.z));lamp++){
         float3 centre=lampPos[lamp].xyz-camera.xzy;
         float along=dot(centre,ray);
         float3 side=centre-ray*along;
@@ -268,13 +274,33 @@ float4 airPS(Sky input):SV_Target{
             light+=flux*((b-a)/6.)*.60;
         }
     }
-    light=max(0,light+narrow*exp(-optical*min(.5,length(beam.xyz-camera.xzy)/end)));
     [branch]if(airMin.w>0){
-        float4 local=localMedia(ray,end);
+        float4 local=localMedia(ray,end,directOnly);
         light=light*exp(-local.w)+local.rgb;
         optical+=local.w;
     }
     return float4(light,optical);
+}
+// A single small bilateral pass over the fog grid, before upsampling.
+// Keep foreground silhouettes separate from bright air behind them.
+float4 smoothAirPS(Sky input):SV_Target{
+    int2 dims=int2(floor(viewport.xy/clockAir.w));
+    int2 p=int2(input.clip.xy);
+    float2 ratio=viewport.xy/dims;
+    float stop=airEnd((p+.5)*ratio);
+    float4 centre=integrated.Load(int3(p,0));
+    float4 sum=centre*4;
+    float total=4;
+    [unroll]for(int y=-1;y<=1;y++)[unroll]for(int x=-1;x<=1;x++){
+        if(x==0&&y==0)continue;
+        int2 q=clamp(p+int2(x,y),0,dims-1);
+        float4 tap=integrated.Load(int3(q,0));
+        float z=airEnd((q+.5)*ratio);
+        float error=(z-stop)/max(.10,.085*stop);
+        float weight=(x&&y?1.:2.)*saturate(1-error*error);
+        sum+=tap*weight;total+=weight;
+    }
+    return sum/total;
 }
 float4 resolveAir(float2 uv,float end){
     float2 dims=floor(viewport.xy/clockAir.w);

@@ -269,8 +269,7 @@ float4 speckPS(AirPixel p):SV_Target{
         colour*=(.25*solar.w+sunlight()*light*(.85+.44*back))*(.84+.18*ridge+.12*ribs);
     }else{
         float g=saturate(1-dot(q,q));
-        float3 offset=p.delta+camera.xzy-beam.xyz;
-        float density=shaftDensity(offset,dot(offset,-sun))*shaft.y*mistRGB.w;
+        float density=mistRGB.w*(.23+.55*mistPocket(p.delta+camera.xzy))*light;
         float3 lit=light*sunlight();
         a*=g*g*(.09+dot(lit,float3(.2126,.7152,.0722))*(.55+.85*back+.76*density));
         colour=kind==3?float3(1,.83,.55):float3(1,.66,.13);

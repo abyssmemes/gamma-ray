@@ -445,7 +445,7 @@ struct Renderer {
     void renderView(const Camera& cam,View view,bool cull){
         effects.begin(device.Get(),context.Get(),swap&&adaptiveEffects&&!weather.measure&&
             !cam.debug&&!cam.materialMode&&!contactView&&useTAA);
-        weather.effectLevel=effects.policy.level;
+        if(!weather.measure)weather.effectLevel=effects.policy.level;
         vegetation(cam.forest);
         view.viewport[0]=float(width);view.viewport[1]=float(height);
         view.viewport[2]=cam.materialMode==Camera::clayMode?-1.f:float(cam.materialMode);

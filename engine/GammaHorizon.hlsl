@@ -92,7 +92,7 @@ cbuffer Weather : register(b3){
     float4 cover;    // centre xyz, scale
     float4 band;     // horizon RGB and azimuth
     float4 water;    // horizon strength, storm cover, low fog, ripples
-    float4 beam,shaft; // scattering region XYZ/radius, length, strength, contact view, contact buffer enabled
+    float4 beam,shaft; // local mist centre/spread, height scale, density, contact view and mode
     float4 crowns[8]; // nearby GRM3 crowns, world centre and influence radius
     float4 grassGrid; // previous centre (integer cell XZ), reset, enabled
     float4 grassBody; // feet XYZ, influence radius (zero in free flight)

@@ -131,7 +131,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11DepthStencilView> roofDepth,mirrorDepth;
     ComPtr<ID3D11SamplerState> filter;
     ComPtr<ID3D11BlendState> blend;
-    ComPtr<ID3D11PixelShader> integrate,compose,speck,develop,lensPrefilter,lens;
+    ComPtr<ID3D11PixelShader> smoothAir,integrate,compose,speck,develop,lensPrefilter,lens;
     bool focused=false;
     ComPtr<ID3D11VertexShader> cast,render;
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
@@ -450,6 +450,7 @@ struct Weather:WeatherProfile {
             auto code=compile(entry,"ps_5_0");
             dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,result));
         };
+        ps("smoothAirPS",&smoothAir);
         ps("airPS",&integrate);ps("composePS",&compose);ps("speckPS",&speck);
         ps("contactPS",&contacts);
         ps("lensPrefilterPS",&lensPrefilter);ps("lensPS",&lens);
@@ -811,10 +812,10 @@ struct Weather:WeatherProfile {
         ctx->CopyResource(history.Get(),resolved.Get());
         ctx->OMSetRenderTargets(1,raw.GetAddressOf(),nullptr);
     }
-    void focusScene(ID3D11DeviceContext* ctx){
+    void ensureScratch(ID3D11DeviceContext* ctx){
         // Half-grid contacts free exactly enough memory for a separate
         // lens target. With a tight budget, retain the old aliasing path.
-        if(!lensScratch&&cacheMirror&&halfContacts){
+        if(!lensScratch&&halfContacts){
             GammaMemory::Amount cost{0,width*height*2};
             if(owner.ensure(cost)){
                 ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
@@ -829,6 +830,9 @@ struct Weather:WeatherProfile {
                 check(owner.commit(cost),"lens scratch memory");
             }
         }
+    }
+    void focusScene(ID3D11DeviceContext* ctx){
+        if(cacheMirror)ensureScratch(ctx);
         if(!lensScratch)mirrorValid=false;
         viewport(ctx,width/2,height/2);
         ctx->OMSetRenderTargets(1,(lensScratch?lensScratch:reflection).GetAddressOf(),nullptr);
@@ -929,8 +933,18 @@ struct Weather:WeatherProfile {
         ctx->PSSetSamplers(2,1,filter.GetAddressOf());
         if((show||sunShaftView)&&data.climate.w>0){
             viewport(ctx,width/scale,height/scale);
-            ctx->OMSetRenderTargets(1,air.GetAddressOf(),nullptr);
+            // The lens only needs this half-resolution target after TAA.
+            if(data.climate.w>=3)ensureScratch(ctx);
+            const bool smooth=lensScratch&&data.climate.w>=3;
+            ctx->OMSetRenderTargets(1,(smooth?lensScratch:air).GetAddressOf(),nullptr);
             ctx->PSSetShader(integrate.Get(),nullptr,0);ctx->Draw(3,0);
+            if(smooth){
+                ctx->OMSetRenderTargets(1,air.GetAddressOf(),nullptr);
+                ctx->PSSetShaderResources(12,1,lensRead.GetAddressOf());
+                ctx->PSSetShader(smoothAir.Get(),nullptr,0);ctx->Draw(3,0);
+                ID3D11ShaderResourceView* empty=nullptr;
+                ctx->PSSetShaderResources(12,1,&empty);
+            }
         }
         viewport(ctx,width,height);
         if(measure)ctx->End(volumeEnd.Get());

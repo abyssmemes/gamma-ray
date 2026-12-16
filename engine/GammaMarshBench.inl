@@ -43,13 +43,24 @@ static void inspectMarshPerformance(Renderer& r){
     std::string report="{\"width\":"+std::to_string(r.width)+",\"height\":"+std::to_string(r.height)+
         ",\"limiterFps\":"+std::to_string(pace)+",\"framesPerShot\":"+std::to_string(frames)+",\"shots\":[";
     struct Shot {const char* name;float second;};
+    const bool mistCheck=GetEnvironmentVariableW(L"GAMMA_AIR_CHECK",nullptr,0)!=0;
+    if(mistCheck)w.effectLevel=2;
     const Shot shots[]={{"morning",17},{"storm",85},{"rain",94},{"lantern",132}};
+    constexpr const char* airNames[]={"wide","zoom","dense","moon"};
     for(const auto& shot:shots){
         tour=MarshTour{};tour.enabled=tour.showcase=true;
         w.historyValid=false;w.reset=true;w.wetStamp=-1;
         auto frame=[&](int i){
             float t=shot.second+i/60.f;
-            tour.direct(cam,t);
+            if(mistCheck){
+                // Same positions as a stationary walk plus right-button zoom.
+                // Exercise the coarsest interactive grid, including moonlight.
+                cam=Camera{};cam.y=1.78f;
+                if(&shot!=shots){cam.yaw=.32f;cam.pitch=-.035f;cam.lens=.39f;}
+                tour.hour=(&shot==shots+3?0.f:9.f);
+                tour.choice=&shot==shots+2?4:0;
+                for(int j=0;j<6;j++)tour.mix[j]=j==tour.choice?1.f:0.f;
+            }else tour.direct(cam,t);
             r.update(cam,false);
             r.render(cam,6+t);
         };
@@ -88,7 +99,7 @@ static void inspectMarshPerformance(Renderer& r){
         check(times.size()>=frames*9/10,"too many disjoint timestamps");
         std::sort(times.begin(),times.end());
         if(&shot!=shots)report+=",";
-        report+="{\"name\":\""+std::string(shot.name)+"\",\"fps\":"+std::to_string(frames/seconds)+
+        report+="{\"name\":\""+std::string(mistCheck?airNames[&shot-shots]:shot.name)+"\",\"fps\":"+std::to_string(frames/seconds)+
             ",\"gpuMs\":"+std::to_string(sum/times.size())+",\"p95GpuMs\":"+
             std::to_string(times[(times.size()*95+99)/100-1])+",\"samples\":"+std::to_string(times.size())+
             ",\"ms\":{";
@@ -99,6 +110,19 @@ static void inspectMarshPerformance(Renderer& r){
         report+="},\"distantShadowUpdates\":"+std::to_string(r.forest->broadBuilds-broad)+
             ",\"mirrorUpdates\":"+std::to_string(w.mirrorBuilds-mirrors)+"}";
         if(&shot==shots)r.snapshot((path+".bmp").c_str());
+        if(mistCheck){
+            const std::string name="mist-"+std::to_string(&shot-shots);
+            r.snapshot((name+".bmp").c_str());
+            cam.materialMode=9;
+            r.render(cam,6+shot.second+(frames-1)/60.f);
+            r.snapshot((name+"-direct.bmp").c_str(),false);
+            const auto direct=r.pixels(true);
+            unsigned lit[2]{};
+            for(unsigned j=0;j<direct.size();j++)
+                if(((direct[j]>>8)&255)>10)++lit[(j%r.width)>=r.width/2];
+            check(lit[0]>direct.size()/40&&lit[1]>direct.size()/40,"missing broad sky scattering");
+            cam.materialMode=0;
+        }
     }
     auto stats=r.budget.snapshot();
     report+="],\"trackedPeakBytes\":"+std::to_string(stats.total.peak.video)+
