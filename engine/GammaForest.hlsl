@@ -159,6 +159,39 @@ float3 receiverPlane(float3 n){
     float2 slope=float2(-dot(n,x),dot(n,y))/(facing<0?-max(.21,-facing):max(.21,facing));
     return float3(slope,.68*(abs(slope.x)+abs(slope.y)));
 }
+// Search in the snapped light grid. Reconstruct the receiver depth at
+// the actual texel centre so a sloping floor does not count as a blocker.
+float softSun(Texture2D<float> map,float3 p,float3 plane,bool detail){
+    float side=detail?1024:1280,pitch=detail?24./1024.:.25;
+    float span=detail?384:768;
+    float2 uv=p.xy*float2(.5,-.5)+.5;
+    float2 pixel=uv*side;
+    float bias=detail?.008:.022;
+    float angular=.016+.034*climate.z;
+    float search=detail?3.6:1.8;
+    float sum=0,weight=0;
+    [unroll]for(int k=0;k<9;k++){
+        float a=k*2.399963;
+        float2 o=float2(cos(a),sin(a))*sqrt(k/8.)*search;
+        int2 coord=int2(floor(pixel+o));
+        float z=map.Load(int3(coord,0));
+        float2 delta=float2(coord)+.5-pixel;
+        float gap=(z-p.z)*span-pitch*dot(plane.xy,delta);
+        float valid=smoothstep(bias,bias*2+.001,gap);
+        sum+=min(max(0,gap),20)*valid;
+        weight+=valid;
+    }
+    float separation=sum/max(1,weight);
+    float radius=clamp(separation*angular/pitch,detail?.55:.45,detail?4.2:2.4);
+    float value=0;
+    [unroll]for(int i=0;i<12;i++){
+        float phi=i*2.399963;
+        float2 offset=float2(cos(phi),sin(phi))*sqrt((i+.5)/12)*radius;
+        float receiver=p.z+(bias+pitch*(plane.z+dot(plane.xy,offset)))/span;
+        value+=map.SampleCmpLevelZero(shadowFilter,uv+offset/side,receiver);
+    }
+    return value/12;
+}
 float surfaceSun(float3 delta,float3 normal){
     float fade=smoothstep(112,158,length(delta));
     if(fade>=1)return 1;
@@ -167,28 +200,25 @@ float surfaceSun(float3 delta,float3 normal){
     float3 plane=receiverPlane(normal);
     if(blend<1){
         float3 p=sunProjection(delta,false);
-        float2 uv=p.xy*float2(.5,-.5)+.5;
-        [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i)
-            broad+=canopyZ.SampleCmpLevelZero(shadowFilter,uv+float2(i,j)/1280,p.z+(.022+.25*(plane.z+dot(plane.xy,float2(i,-j))))/768);
+        if(climate.w>=3)broad=softSun(canopyZ,p,plane,false);
+        else{
+            float2 uv=p.xy*float2(.5,-.5)+.5;
+            [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i)
+                broad+=canopyZ.SampleCmpLevelZero(shadowFilter,uv+float2(i,j)/1280,p.z+(.022+.25*(plane.z+dot(plane.xy,float2(i,j))))/768)/9;
+        }
     }
     if(blend>0){
         float3 p=sunProjection(delta,true);
-        float2 uv=p.xy*float2(.5,-.5)+.5;
-        // A nearby contact stays compact. A canopy several metres above
-        // the receiver casts a softer penumbra, especially under cloud.
-        float radius=1;
-        if(climate.w>=3){
-            float4 blockers=nearCanopy.GatherRed(frameFilter,uv);
-            float4 gap=saturate(((blockers-p.z)*384-.09)*.24);
-            radius=.78+dot(gap,float4(.25,.25,.25,.25))*(.58+.92*climate.z);
-        }
-        [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i){
-            float2 offset=float2(i,j)*radius;
-            float bias=plane.z+dot(plane.xy,offset*float2(1,-1));
-            fine+=nearCanopy.SampleCmpLevelZero(shadowFilter,uv+offset/1024,p.z+(.008+(24./1024.)*bias)/384);
+        if(climate.w>=3)fine=softSun(nearCanopy,p,plane,true);
+        else{
+            float2 uv=p.xy*float2(.5,-.5)+.5;
+            [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i){
+                float bias=plane.z+dot(plane.xy,float2(i,j));
+                fine+=nearCanopy.SampleCmpLevelZero(shadowFilter,uv+float2(i,j)/1024,p.z+(.008+(24./1024.)*bias)/384)/9;
+            }
         }
     }
-    return lerp(lerp(broad,fine,blend)/9,1,fade);
+    return lerp(lerp(broad,fine,blend),1,fade);
 }
 
 float canopyLight(float3 delta){return surfaceSun(delta,sun);}

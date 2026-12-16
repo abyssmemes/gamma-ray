@@ -1963,6 +1963,10 @@ static void inspectMarsh(Renderer& r){
     inspectProbes(r);
     inspectRipples(r);
 }
+#ifdef GAMMA_MARSH_DEMO
+static bool lightLab=false;
+#include "GammaLightLab.inl"
+#endif
 static int run(bool probe,bool airTest,bool film){
     HWND wnd=nullptr;
     if(!probe){
@@ -2074,6 +2078,9 @@ static int run(bool probe,bool airTest,bool film){
     // Complete the first view before opening the small walkable exhibit.
     r.update(cam,true,!probe&&!tour.enabled);
     r.stream.support(cam);
+#ifdef GAMMA_MARSH_DEMO
+    if(lightLab){inspectGallery(r);return 0;}
+#endif
     if(tour.enabled&&probe&&!film){inspectMarsh(r);return 0;}
     if(film){filmTake(r,stationary,orbit);return 0;}
     if(airTest){inspectAir(r);return 0;}
@@ -2142,7 +2149,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     if(!n||n>=32768||!wcsrchr(path,L'\\'))return 1;
     *wcsrchr(path,L'\\')=0;
     if(!SetCurrentDirectoryW(path))return 2;
-    const bool verify=wcscmp(args,L"--verify")==0;
+    GammaHorizon::lightLab=wcscmp(args,L"--verify-light")==0;
+    const bool verify=GammaHorizon::lightLab||wcscmp(args,L"--verify")==0;
     GammaHorizon::tour.enabled=true;
     int result=GammaHorizonRun(verify,true,false,false);
     if(result&&!verify&&!GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0))MessageBoxW(nullptr,L"Проверьте файлы сцены и поддержку DirectX 11. Подробности в horizon-error.log.",L"Gamma-Ray / Топь",MB_ICONERROR);

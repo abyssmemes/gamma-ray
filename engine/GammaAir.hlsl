@@ -677,29 +677,35 @@ float4 temporalPS(Sky input):SV_Target{
     if(pond)keep=min(keep,.50);
     return float4(lerp(current,clamped,keep),depth);
 }
-// One 32x32 stratified log-luminance meter. Limit the influence of very
-// bright and very dark samples before reducing in a single thread group.
+// A single 32x32 stratified log-luminance meter. Trim the brightest 4%
+// and darkest 8% by population so a small opening cannot drive adaptation.
 RWStructuredBuffer<float> adaptEV:register(u7);
 StructuredBuffer<float> eyeEV:register(t17);
-groupshared float meterLog[256];
+groupshared uint luminanceBins[128];
 [numthreads(16,16,1)]
 void adaptCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
     uint w,h;
     sceneColour.GetDimensions(w,h);
-    float total=0;
+    if(i<128)luminanceBins[i]=0;
+    GroupMemoryBarrierWithGroupSync();
     [unroll]for(uint k=0;k<4;k++){
         float2 uv=(cell.xy*2+float2(k&1,k>>1)+.5)/32;
         float3 rgb=sceneColour.Load(int3(int2(uv*float2(w,h)),0)).rgb;
-        total+=log2(clamp(dot(rgb,float3(.2126,.7152,.0722)),.003,1.5));
+        float ev=log2(max(dot(rgb,float3(.2126,.7152,.0722)),.001));
+        uint bin=uint(clamp((ev+10)*8,0,127));
+        InterlockedAdd(luminanceBins[bin],1);
     }
-    meterLog[i]=total;
     GroupMemoryBarrierWithGroupSync();
-    [unroll]for(uint stepSize=128;stepSize>0;stepSize>>=1){
-        if(i<stepSize)meterLog[i]+=meterLog[i+stepSize];
-        GroupMemoryBarrierWithGroupSync();
-    }
     if(i==0){
-        float target=clamp(log2(.075)-meterLog[0]/1024,-1.5,1.5);
+        int count=0;
+        float total=0;
+        [loop]for(int b=0;b<128;b++){
+            int end=count+int(luminanceBins[b]);
+            int weight=max(0,min(end,983)-max(count,82));
+            total+=weight*((b+.5)/8-10);
+            count=end;
+        }
+        float target=clamp(log2(.075)-total/901,-1.5,1.5);
         float previous=adaptEV[0];
         float rate=target<previous?3.2:.92;
         adaptEV[0]=lerp(previous,target,1-exp(-rate*clockAir.x));

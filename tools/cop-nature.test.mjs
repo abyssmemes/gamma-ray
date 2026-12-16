@@ -60,3 +60,22 @@ test('a background foliage budget keeps the same filtered alpha and mip tails',(
   assert.deepEqual(half.slice(2),full.slice(3));
   assert.throws(()=>pack(3),/material limit/);
 });
+
+test('leaf mips retain cutout area and reject colour from transparent padding',()=>{
+  const bank=new Materials(),frames=[];
+  const data=Buffer.alloc(16*16*4);
+  for(let y=0;y<16;y++)for(let x=0;x<16;x++){
+    const inside=x<6||(x<10?x%2===0||y%2===0:x<14&&x%2===0);
+    data.set(inside?[20,180,60,255]:[255,0,255,0],(16*y+x)*4);
+  }
+  bank.images=new Map([['leaf',{data,w:16,h:16,channels:4}]]);
+  bank.id({maps:{map_Kd:'leaf'},cutout:true,wind:true});
+  bank.write(parts=>frames.push(...parts));
+  const half=frames[3];
+  let pixels=0;
+  for(let i=0;i<64;i++)pixels+=half[i*4+3]>=97;
+  // Target 44/64. The nearest attainable coverage is 40/64 instead of
+  // 56/64 when all half-covered texels pass the default cutoff.
+  assert.equal(pixels,40);
+  assert.deepEqual([...half.subarray(20,23)],[20,180,60]);
+});

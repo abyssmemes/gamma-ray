@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -35,6 +35,18 @@ try {
     if(!(Test-Path -LiteralPath "$out/scenes/marsh.grm.gri")){throw 'Build the scene first without -Recompile'}
     Copy-Item -LiteralPath "$build/Marsh.exe" -Destination "$out/Marsh.exe"
     Copy-Item -LiteralPath 'design/marsh-demo.md' -Destination "$out/README.txt"
+    if($Lighting){
+        $lab=node tools/lighting-lab.mjs
+        if($LASTEXITCODE){throw 'Gallery packing failed'}
+        $lab | Set-Content -LiteralPath "$build/gallery-path.txt"
+        $proc=Start-Process -FilePath "$lab/Marsh.exe" -ArgumentList '--verify-light' -WindowStyle Hidden -PassThru
+        if(!$proc.WaitForExit(60000)){$proc.Kill();throw 'Gallery timed out'}
+        if(Test-Path -LiteralPath "$lab/gallery.json"){Get-Content -LiteralPath "$lab/gallery.json"}
+        if($proc.ExitCode){
+            if(Test-Path -LiteralPath "$lab/horizon-error.log"){Get-Content -LiteralPath "$lab/horizon-error.log"}
+            throw 'Gallery failed'
+        }
+    }
     if($Verify){
         # Exercise the no-argument Explorer path including swap chain and first present.
         $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe")

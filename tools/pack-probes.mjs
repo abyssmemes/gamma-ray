@@ -103,7 +103,9 @@ export function bakeProbes(scene,origin,size,{legacy=false}={}){
     size.every(v=>Number.isInteger(v)&&v>=1&&v<=64));
   const count=size[0]*size[1]*size[2];
   check(count<=512);
-  const min=origin.map(b=>8*b-5),max=min.map((v,i)=>v+size[i]*8+10);
+  // Sky visibility must see across a room, beyond the shorter bounce radius.
+  const halo=legacy?5:9,first=4*halo+2;
+  const min=origin.map(b=>8*b-halo),max=min.map((v,i)=>v+size[i]*8+2*halo);
   // Sparse 25 cm voxels with a halo for rays leaving the authored region.
   const sx=(max[0]-min[0])*4,sy=(max[1]-min[1])*4,sz=(max[2]-min[2])*4;
   const grid=new Uint32Array(sx*sy*sz),cells=[null];
@@ -150,16 +152,16 @@ export function bakeProbes(scene,origin,size,{legacy=false}={}){
   });
   // Equal-weight cosine hemisphere, fixed in world space. A roof cuts
   // off the sky even if it is too far to contribute much bounced light.
-  const rays=Array.from({length:24},(_,i)=>{
-    const t=(i+.5)/24,angle=i*2.39996323;
+  const rays=Array.from({length:64},(_,i)=>{
+    const t=(i+.5)/64,angle=i*2.39996323;
     const dx=Math.sqrt(t)*Math.cos(angle),dy=Math.sqrt(1-t),dz=Math.sqrt(t)*Math.sin(angle);
-    return Array.from({length:16},(_,j)=>Math.round(dx*(j+1))+sx*(Math.round(dy*(j+1))+sy*Math.round(dz*(j+1))));
+    return Array.from({length:32},(_,j)=>Math.round(dx*(j+1))+sx*(Math.round(dy*(j+1))+sy*Math.round(dz*(j+1))));
   });
   let out=32,hits=0;
   for(let block=0;block<count;block++){
     const bx=block%size[0],by=Math.floor(block/size[0])%size[1],bz=Math.floor(block/(size[0]*size[1]));
     for(let i=0;i<512;i++){
-      const index=22+32*bx+4*(i&7)+sx*(22+32*by+4*((i>>3)&7)+sy*(22+32*bz+4*(i>>6)));
+      const index=first+32*bx+4*(i&7)+sx*(first+32*by+4*((i>>3)&7)+sy*(first+32*bz+4*(i>>6)));
       if(barriers){
         barriers.store(data,out,bx*8+(i&7),by*8+((i>>3)&7),bz*8+(i>>6));
         let blocked=0;

@@ -174,6 +174,14 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
             diffuseEnv=solar.w*float3(.47,.57,.73)*access*(.72+.28*n.y);
             irradiance=diffuseEnv+sunlight()*sunlit*(.14+.86*saturate(dot(n,l))+.42*through+.68*back);
         }
+        if(cutout){
+            // Thin edges transmit more sunlight than the leaf centre. Average
+            // the edge effect away once the fine silhouette is unresolved.
+            float edge=1-smoothstep(.38,.94,base.a);
+            float thickness=lerp(1,.54,edge*(1-smoothstep(.02,.14,max(footprintUV.x,footprintUV.y))));
+            float3 absorb=tree?float3(.52,.73,1.34):float3(.74,.48,.98);
+            irradiance+=sunlight()*sunlit*exp(-absorb*thickness)*saturate(dot(-n,l))*(.32+.67*back);
+        }
         if(response.w>0&&response.z==0){
             // Sun through a blade favours the thinner edges. Average the
             // rib across its footprint as a blade narrows below a pixel.

@@ -89,7 +89,32 @@ function planes(images,w,h,cutout){
   }
   return data;
 }
-function downsample(src,w,h){
+// Preserve the silhouette at the shared colour/shadow threshold. Scale
+// only the emitted mip. Feed the unscaled mean into the next reduction.
+function alphaCoverage(data,n){
+  let visible=0;
+  for(let i=0;i<n;i++)visible+=data[4*i+3]>=97;
+  return visible/n;
+}
+function matchCoverage(data,n,target){
+  if(n<64||target===0||target===1)return data;
+  const bins=new Uint32Array(256);
+  for(let i=0;i<n;i++)bins[data[4*i+3]]++;
+  const wanted=Math.round(target*n);
+  let sum=0,best=97,error=n+1;
+  for(let i=255;i>0;i--){
+    sum+=bins[i];
+    const diff=Math.abs(sum-wanted);
+    if(diff<error||(diff===error&&Math.abs(i-97)<Math.abs(best-97))){
+      best=i;error=diff;
+    }
+  }
+  if(best===97)return data;
+  const scaled=Buffer.from(data),factor=Math.min(3,96.5/(best-.5));
+  for(let i=3;i<n*4;i+=4)scaled[i]=Math.min(255,Math.round(data[i]*factor));
+  return scaled;
+}
+function downsample(src,w,h,cutout){
   const xsize=Math.max(w>>1,1),ysize=Math.max(h>>1,1),b=w*h*4,d=xsize*ysize*4;
   const result=Buffer.alloc(d*(src.length/b));
   for(let y=0;y<ysize;y++)for(let x=0;x<xsize;x++){
@@ -106,7 +131,12 @@ function downsample(src,w,h){
     result[d+p+2]=Math.round(Math.sqrt(rough2/4));result[d+p+3]=Math.round(metal/4);
     for(let plane=0;plane*b<src.length;plane+=2)for(let j=0;j<3;j++){
       const k=plane*b+i+j;
-      result[plane*d+p+j]=srgb((linear[src[k]]+linear[src[k+r]]+linear[src[k+t]]+linear[src[k+r+t]])/4);
+      if(cutout&&ao>0){
+        // Transparent padding contributes no colour to a partially covered leaf.
+        const alpha=o=>src[i+o+3];
+        result[plane*d+p+j]=srgb((linear[src[k]]*alpha(0)+linear[src[k+r]]*alpha(r)+
+          linear[src[k+t]]*alpha(t)+linear[src[k+r+t]]*alpha(r+t))/ao);
+      }else result[plane*d+p+j]=srgb((linear[src[k]]+linear[src[k+r]]+linear[src[k+t]]+linear[src[k+r+t]])/4);
     }
   }
   return result;
@@ -136,13 +166,14 @@ export class Materials {
       let w=first?.w??0,h=first?.h??0;
       check(images.every(m=>!m||m.w===w&&m.h===h),'All maps in one material must have the same dimensions');
       let pixels=first?planes(images,w,h,mat.cutout):null;
+      const coverage=mat.cutout?alphaCoverage(pixels,w*h):0;
       // An offline limit drops only the highest mip levels. Use the same
       // colour/alpha filter as the rest of the chain.
       if(mat.maxDimension!==undefined){
         const d=mat.maxDimension;
         check(Number.isInteger(d)&&d>=1&&d<=2048&&!(d&(d-1)),'Invalid material limit');
         while(Math.max(w,h)>d){
-          pixels=downsample(pixels,w,h);
+          pixels=downsample(pixels,w,h,mat.cutout);
           w=Math.max(1,w>>1);h=Math.max(1,h>>1);
         }
       }
@@ -158,9 +189,9 @@ export class Materials {
       if(!first)continue;
       // Start at the retained resolution.
       for(;;){
-        append([pixels]);
+        append([mat.cutout?matchCoverage(pixels,w*h,coverage):pixels]);
         if(w===1&&h===1)break;
-        pixels=downsample(pixels,w,h);
+        pixels=downsample(pixels,w,h,mat.cutout);
         w=Math.max(1,w>>1);h=Math.max(1,h>>1);
       }
     }
