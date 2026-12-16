@@ -68,6 +68,7 @@ struct Camera {
     double x=-74,z=-780;
     float y=0,yaw=.14f,pitch=-.115f,lens=.66f;
     bool fly=false,debug=false,forest=true;
+    float roll=0;
     static constexpr unsigned clayMode=11,probeMode=12,skyAccessMode=13,wetMode=14;
     unsigned materialMode=0;
     void move(float dt,float tourSpeed=0){
@@ -84,7 +85,12 @@ struct Camera {
     View view(float time,float aspect,int sx,int sz)const{
         float c=std::cos(yaw),s=std::sin(yaw),p=std::sin(pitch),q=std::cos(pitch);
         auto focus=[](double d){return float(d-std::clamp(d,-6.,6.));};
-        return {{c,0,-s},lens*aspect,{-s*p,q,-c*p},lens,{s*q,p,c*q},debug?1.f:0.f,
+        Vec right{c,0,-s},up{-s*p,q,-c*p};
+        if(roll!=0){
+            const float a=std::cos(roll),b=std::sin(roll);
+            const Vec old=right;right=right*a+up*b;up=up*a+old*(-b);
+        }
+        return {right,lens*aspect,up,lens,{s*q,p,c*q},debug?1.f:0.f,
             float(x),float(z),y,time,focus(sx-x),focus(sz-z),{}};
     }
 };
@@ -380,7 +386,7 @@ struct Renderer {
     }
     void prepare(const Camera& cam,const View& view,bool cull){
         if(lastCover==stream.changes&&cull==lastCull&&cam.x==previous.x&&cam.z==previous.z&&
-            cam.y==previous.y&&cam.yaw==previous.yaw&&cam.pitch==previous.pitch&&cam.lens==previous.lens)return;
+            cam.y==previous.y&&cam.yaw==previous.yaw&&cam.pitch==previous.pitch&&cam.lens==previous.lens&&cam.roll==previous.roll)return;
         previous=cam;lastCover=stream.changes;lastCull=cull;++lists;
         Patch list[maxTiles];
         Horizon horizon;
@@ -560,6 +566,7 @@ struct Renderer {
     }
 };
 static Camera cam;
+#include "GammaWalk.inl"
 static constexpr DWORD windowStyle=WS_OVERLAPPED|WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX;
 static bool borderless=false;
 static RECT windowBounds{};
@@ -578,11 +585,33 @@ static void toggleDisplay(HWND window){
         SWP_FRAMECHANGED|SWP_NOZORDER|SWP_NOACTIVATE);
 }
 static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
-    if(msg==WM_DESTROY){PostQuitMessage(0);return 0;}
+    if(msg==WM_DESTROY){mouseLook.reset();PostQuitMessage(0);return 0;}
+    if(tour.enabled){
+        if(msg==WM_INPUT)mouseLook.raw(lp);
+        if(msg==WM_KILLFOCUS||msg==WM_ENTERSIZEMOVE||msg==WM_ENTERMENULOOP||
+            (msg==WM_ACTIVATE&&LOWORD(key)==WA_INACTIVE))mouseLook.release();
+        if(msg==WM_SETFOCUS||msg==WM_EXITSIZEMOVE||msg==WM_EXITMENULOOP||
+            (msg==WM_ACTIVATE&&LOWORD(key)!=WA_INACTIVE))mouseLook.capture(wnd);
+        if(msg==WM_SETCURSOR&&LOWORD(lp)==HTCLIENT&&mouseLook.active){SetCursor(nullptr);return TRUE;}
+        if(msg==WM_LBUTTONDOWN){
+            mouseLook.freeCursor=false;mouseLook.capture(wnd);return 0;
+        }
+    }
     if(msg==WM_KEYDOWN&&!(lp&(1<<30))){
-        if(key==VK_F11){toggleDisplay(wnd);return 0;}
+        if(key==VK_F11){mouseLook.release();toggleDisplay(wnd);mouseLook.capture(wnd);return 0;}
         if(key==VK_ESCAPE){DestroyWindow(wnd);return 0;}
-        if(key==VK_TAB)cam.debug=!cam.debug;
+        if(tour.enabled&&key==VK_TAB){
+            mouseLook.freeCursor=!mouseLook.freeCursor;
+            if(mouseLook.freeCursor)mouseLook.release();else mouseLook.capture(wnd);
+            return 0;
+        }
+        if(tour.enabled&&mouseLook.active){
+            if(key==VK_SPACE)walker.jump=true;
+            if(key=='X')walker.sprint=!walker.sprint;
+            if(key==VK_OEM_PLUS||key==VK_ADD)walker.sensitivity=std::min(.012f,walker.sensitivity*1.15f);
+            if(key==VK_OEM_MINUS||key==VK_SUBTRACT)walker.sensitivity=std::max(.0002f,walker.sensitivity/1.15f);
+        }
+        if(key==VK_TAB||key==VK_F3)cam.debug=!cam.debug;
         if(key=='V')cam.forest=!cam.forest;
         if(key>='0'&&key<='5'){
             if(tour.enabled){tour.fastFront=false;tour.choice=int(key-'0');}
@@ -592,11 +621,13 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
             tour.fastFront=!tour.fastFront;tour.frontAge=0;tour.choice=0;
         }
         if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
-        if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;airEvent=-1;airClear=true;airBurst=false;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=true;}
+        if(tour.enabled&&key=='R'){
+            const float sensitivity=walker.sensitivity;walker=WalkController{};walker.sensitivity=sensitivity;
+            cam=Camera{};tour=MarshTour{};tour.enabled=true;airEvent=-1;airClear=true;airBurst=false;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=true;}
         if(key=='B')airBurst=true;
         if(key=='U')airEvent=LocalAir::Smoke;
         if(key=='Z')airEvent=LocalAir::Dust;
-        if(key=='X')airEvent=LocalAir::Sand;
+        if(key==(tour.enabled?'N':'X'))airEvent=LocalAir::Sand;
         if(key=='G')showMist=!showMist;
         if(key=='C'){CloudLayer::enabled=!CloudLayer::enabled;++historyRevision;}
         if(key=='O'){contactView=(contactView+1)%4;++historyRevision;}
@@ -616,9 +647,9 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         }
     }
     static POINT drag{};
-    if(msg==WM_LBUTTONDOWN){SetCapture(wnd);GetCursorPos(&drag);}
+    if(!tour.enabled&&msg==WM_LBUTTONDOWN){SetCapture(wnd);GetCursorPos(&drag);}
     if(msg==WM_LBUTTONUP&&GetCapture()==wnd)ReleaseCapture();
-    if(msg==WM_MOUSEMOVE&&GetCapture()==wnd){
+    if(!tour.enabled&&msg==WM_MOUSEMOVE&&GetCapture()==wnd){
         POINT p;GetCursorPos(&p);
         cam.yaw+=(p.x-drag.x)*.004f;
         cam.pitch=std::clamp(cam.pitch-(p.y-drag.y)*.004f,-1.48f,1.48f);
@@ -2275,6 +2306,7 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,0);
 #ifdef GAMMA_MARSH_DEMO
         if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
+            verifyWalk();
             D3D11_TEXTURE2D_DESC surface{};
             r.color->GetDesc(&surface);
             check(surface.Width==r.width&&surface.Height==r.height,"swap size");
@@ -2290,6 +2322,7 @@ static int run(bool probe,bool airTest,bool film){
 #endif
     }
     ShowWindow(wnd,SW_SHOWNORMAL);
+    mouseLook.capture(wnd);
     using Clock=std::chrono::steady_clock;
     GammaFramePacer limiter;
     unsigned frames=0;
@@ -2303,17 +2336,16 @@ static int run(bool probe,bool airTest,bool film){
         if(IsIconic(wnd)||GetForegroundWindow()!=wnd){Sleep(50);last=title=Clock::now();frames=0;continue;}
         limiter.wait();
         const auto now=Clock::now();
-        double oldX=cam.x,oldZ=cam.z;
-        cam.move(std::min(.05f,std::chrono::duration<float>(now-last).count()),
-            tour.enabled?((GetAsyncKeyState(VK_SHIFT)&0x8000)?2.6f:1.43f):0.f);
-        if(tour.enabled)tour.walk(cam,oldX,oldZ);
+        float dt=std::min(.05f,std::chrono::duration<float>(now-last).count());
+        if(!tour.enabled)cam.move(dt);
+        Camera eye=tour.enabled?walkFrame(wnd,dt):cam;
         last=now;
-        r.update(cam,false);
+        r.update(eye,false);
         // Stay inside the near grid even if a slow disk falls behind.
         cam.x=std::clamp(cam.x,r.stream.centerX-120.,r.stream.centerX+120.);
         cam.z=std::clamp(cam.z,r.stream.centerZ-120.,r.stream.centerZ+120.);
         if(!tour.enabled)r.stream.support(cam);
-        r.render(cam,std::chrono::duration<float>(now-start).count());
+        r.render(tour.enabled?eye:cam,std::chrono::duration<float>(now-start).count());
         const auto presented=Clock::now();
         if(!frames)title=presented;
         ++frames;
@@ -2327,7 +2359,7 @@ static int run(bool probe,bool airTest,bool film){
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
             static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   Shift/X бег   Ctrl присесть   Tab мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
                 minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
             wchar_t caption[384];
             swprintf_s(caption,L"%u×%u  |  %.1f FPS  |  max %u  |  F11  |  %s",r.width,r.height,
