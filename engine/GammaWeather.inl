@@ -465,7 +465,7 @@ struct Weather:WeatherProfile {
             }
         }
     }
-    void updateGrass(ID3D11DeviceContext* ctx,const View& v,ID3D11Buffer* view,bool enabled,bool walk){
+    void updateGrass(ID3D11DeviceContext* ctx,const View& v,ID3D11Buffer* view,bool enabled,bool walk,const Vec* feet=nullptr){
         if(!enabled||data.climate.w<2){
             data.grassGrid={};grassTime=-1;
             return;
@@ -476,6 +476,7 @@ struct Weather:WeatherProfile {
         data.grassGrid={previousGrass.x,previousGrass.y,fresh?1.f:0.f,1};
         auto oldBody=data.grassBody;
         data.grassBody={v.camX,v.alt-1.78f,v.camZ,walk?.86f:0.f};
+        if(feet)data.grassBody={feet->x,feet->y,feet->z,walk?.86f:0.f};
         if(contactDemo){
             // A silent offscreen take with a reproducible crossing at t=9 s.
             Vec p=Vec{v.camX,0,v.camZ}+v.forward*2.1f+v.right*((v.time-9)*1.45f);
@@ -553,12 +554,12 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(34,1,wetRead.GetAddressOf());
     }
     void begin(ID3D11DeviceContext* ctx,const View& v,ID3D11Buffer* view,bool walk,Stream& stream,StaticScene& scene,
-               ID3D11ShaderResourceView* heights,UINT indices,UINT version){
+               ID3D11ShaderResourceView* heights,UINT indices,UINT version,const Vec* feet=nullptr){
         const auto old=data.cover;
         prepare(v);
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}
-        updateGrass(ctx,v,view,scene.textures.grass,walk);
+        updateGrass(ctx,v,view,scene.textures.grass||scene.textures.wind,walk,feet);
         if(data.grassGrid.w)ctx->VSSetShaderResources(18,1,grassRead.GetAddressOf());
         if(measure)ctx->End(grassEnd.Get());
         if(std::abs(old.x-data.cover.x)>32||std::abs(old.z-data.cover.z)>32||std::abs(old.y-data.cover.y)>32){

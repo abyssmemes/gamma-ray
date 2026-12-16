@@ -96,7 +96,7 @@ float4 sampleGrass(float2 p,bool prior){
 float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
     float3 world=rotatePlacement(v.position,t)+t.originScale.xyz;
     tilt=0;
-    if((response.x>0||response.y>0)&&climate.w>0&&clockAir.z<3){
+    if((response.x>0||response.y>0)&&climate.w>0){
         bool woody=response.y>0;
         float h=max(0,world.y-t.originScale.y);
         float start=woody?2.3:0;
@@ -141,12 +141,29 @@ float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
                 bend=lerp(bend,target,weight);
             }
         }
+#ifndef GAMMA_RIGID_TIPS
+        // Flexible tips only. Keep the trunk and branch origins fixed.
+        // The local spring field is shared with the grass. The old field
+        // drives motion vectors for the displaced leaves.
+        [branch]if(woody&&factors.z>1.5&&grassGrid.w>0&&range2<14*14){
+            float3 rel=world-grassBody.xyz+(prior?eyeStep.xyz:0);
+            float height=smoothstep(.12,.65,rel.y)*(1-smoothstep(1.65,2.15,rel.y));
+            float tip=smoothstep(.17,.72,length(world.xz-t.originScale.xz));
+            if(height*tip>0&&dot(rel.xz,rel.xz)<9){
+                float2 push=sampleGrass(world.xz,prior).zw;
+                float2 flexTip=push*(.34*height*tip*(1-smoothstep(2,3,length(rel.xz))));
+                world.xz+=flexTip;
+                world.y-=.38*dot(flexTip,flexTip);
+                tilt+=flexTip*.56;
+            }
+        }
+#endif
         world.xz+=bend*flex;
         // Lower the tip as the stalk bends and rotate the shading normal
         // with the local slope. The foot remains fixed even in strong wind.
         float horizontal2=dot(bend,bend)*flex*flex;
         world.y-=horizontal2/max(.01,h+sqrt(max(0,h*h-horizontal2)));
-        tilt=bend*slope;
+        tilt+=bend*slope;
     }
     return world-camera.xzy;
 }

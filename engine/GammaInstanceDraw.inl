@@ -252,7 +252,6 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
         }else for(UINT j=0;j<c->runCount;++j){
             const auto& r=c->runs[j];
             const auto flags=textures.all[r.material].d.flags;
-            if(volume&&volume->local&&(flags&192))continue; // no frozen leaves or cutouts
             const bool alpha=(flags&64)!=0;
             if(light)ctx->PSSetShader(alpha?gpu.mask.Get():nullptr,nullptr,0);
             if(depthOnly)ctx->PSSetShader((mirrored||alpha)?gpu.depthMask.Get():nullptr,nullptr,0);

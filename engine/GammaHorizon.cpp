@@ -69,6 +69,8 @@ struct Camera {
     float y=0,yaw=.14f,pitch=-.115f,lens=.66f;
     bool fly=false,debug=false,forest=true;
     float roll=0;
+    Vec bodyAnchor{};
+    bool hasBody=false;
     static constexpr unsigned clayMode=11,probeMode=12,skyAccessMode=13,wetMode=14;
     unsigned materialMode=0;
     void move(float dt,float tourSpeed=0){
@@ -327,9 +329,11 @@ struct Renderer {
         dx(device->CreateRasterizerState(&rs,&raster));
         std::string shader;
         for(auto section:shaderSections)shader+=section;
-        auto compile=[&shader](const char* name,const char* profile){
+        const D3D_SHADER_MACRO rigidTips[]={{"GAMMA_RIGID_TIPS","1"},{nullptr,nullptr}};
+        const bool rigid=GetEnvironmentVariableW(L"GAMMA_RIGID_TIPS",nullptr,0)!=0;
+        auto compile=[&](const char* name,const char* profile){
             ComPtr<ID3DBlob> code,errors;
-            auto hr=D3DCompile(shader.data(),shader.size(),"GammaHorizon",nullptr,nullptr,name,profile,
+            auto hr=D3DCompile(shader.data(),shader.size(),"GammaHorizon",rigid?rigidTips:nullptr,nullptr,name,profile,
                 D3DCOMPILE_OPTIMIZATION_LEVEL3|(profile[0]=='c'?D3DCOMPILE_IEEE_STRICTNESS:0),0,&code,&errors);
             if(FAILED(hr)&&errors)throw std::runtime_error((const char*)errors->GetBufferPointer());
             dx(hr);
@@ -450,7 +454,7 @@ struct Renderer {
         scene.streamTextures(device.Get(),context.Get(),view,!swap,lists);
         context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
         weather.begin(context.Get(),view,constants.Get(),!cam.fly,stream,scene,heights.Get(),indices,
-            stream.changes+scene.uploads+scene.drops+scene.sceneVersion);
+            stream.changes+scene.uploads+scene.drops+scene.sceneVersion,cam.hasBody?&cam.bodyAnchor:nullptr);
         if(scene.textures.wind&&weather.data.climate.w>0){
             scene.needsDispatch=true;
             if(forestReady)forest->prepared=0;

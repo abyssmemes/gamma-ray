@@ -1,4 +1,4 @@
-// Static point-light shadows. Each active slot owns six D16 slices. An
+// Cached point-light shadows. Each active slot owns six D16 slices. An
 // entire cube becomes visible together, including after a GRM3 stream change.
 struct LampShadows {
     static constexpr UINT side=256;
@@ -10,6 +10,9 @@ struct LampShadows {
     struct Cache {
         Weather::Row light{};
         UINT version=0;
+        float time=-1;
+        UINT detail=0;
+        UINT64 materials=0;
         bool matches(Weather::Row p,UINT v)const{
             return version==v&&light.x==p.x&&light.y==p.y&&light.z==p.z&&light.w==p.w;
         }
@@ -67,7 +70,14 @@ struct LampShadows {
             const float distance=std::sqrt(offset.dot(offset))-p.w;
             if(distance>=48||p.w<=.15f||!allocate(dev))continue;
             d.localShadow[i]=std::clamp((48-distance)/12,0.f,1.f);
-            if(cache[i].matches(p,version))continue;
+            // Skinned and moving placements raise sceneVersion. Wind-driven
+            // foliage has a separate cadence. Do not rebuild for a camera turn.
+            const auto& slot=cache[i];
+            const bool moving=scene.textures.wind&&distance<16;
+            const float interval=w.effectLevel>0?.12f:.08f;
+            if(slot.matches(p,version)&&slot.detail==scene.detailChanges&&
+               slot.materials==scene.textures.bytesRead&&view.time>=slot.time&&
+               (!moving||view.time-slot.time<interval))continue;
             Patch tiles[maxTiles];UINT count=0;
             for(const auto& obj:stream.draw){
                 const auto& t=obj.tile;
@@ -96,7 +106,7 @@ struct LampShadows {
                 else scene.draw(ctx,view,true);
             }
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
-            cache[i]={p,version};++builds;
+            cache[i]={p,version,view.time,scene.detailChanges,scene.textures.bytesRead};++builds;
         }
         d.clock.z=0;w.bind(ctx);
         ctx->PSSetShaderResources(23,1,map.GetAddressOf());

@@ -218,6 +218,36 @@ static void inspectGallery(Renderer& r){
         changedAgain+=normal[y*r.width+x]!=repeat[y*r.width+x];
     check(normChange>15,"normal history ignored");
     check(changedAgain==0,"normal history unstable");
+    // Read the front of the lamp cube, independently of exposure/TAA.
+    w.values[Weather::LampX]=-720;w.values[Weather::LampY]=15;
+    w.values[Weather::LampZ]=-7850;w.values[Weather::LampPower]=150;
+    auto armDepth=[&](){
+        puppet();
+        check(w.data.localShadow[0]>0,"arm test lamp");
+        ComPtr<ID3D11Resource> source;
+        r.lamps.faces[4]->GetResource(&source);
+        constexpr UINT n=LampShadows::side;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width=td.Height=n;td.ArraySize=td.MipLevels=td.SampleDesc.Count=1;
+        td.Format=DXGI_FORMAT_R16_TYPELESS;td.Usage=D3D11_USAGE_STAGING;
+        td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> temp;
+        dx(r.device->CreateTexture2D(&td,nullptr,&temp));
+        ctx->CopySubresourceRegion(temp.Get(),0,0,0,0,source.Get(),4,nullptr);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        dx(ctx->Map(temp.Get(),0,D3D11_MAP_READ,0,&m));
+        std::vector<unsigned short> out(n*n);
+        for(UINT y=0;y<n;y++)memcpy(out.data()+y*n,static_cast<unsigned char*>(m.pData)+y*m.RowPitch,n*2);
+        ctx->Unmap(temp.Get(),0);
+        return out;
+    };
+    auto bentDepth=armDepth();
+    bend(0);
+    auto restDepth=armDepth();
+    UINT armShadowPixels=0;
+    for(UINT i=0;i<restDepth.size();++i)armShadowPixels+=restDepth[i]!=bentDepth[i];
+    check(armShadowPixels>60&&restDepth==armDepth(),"lamp ignored arm motion");
+    w.values[Weather::LampPower]=0;
     scene.unbindSkin();
     check(scene.groupOwner.snapshot().live.video==staticBytes,"skin memory leak");
     // The same water input reaches four different roughness/metal pairs.
@@ -324,6 +354,7 @@ static void inspectGallery(Renderer& r){
     check(boundary(-768.5f).skyScale.w==1&&w.data.rates.x==0,"world clock restore");
     FILE* f=nullptr;check(!fopen_s(&f,"gallery.json","wb"),"gallery report");
     fprintf(f,"{\"film\":[%u,%u,%u,%u],\"covered\":%u,\"overlap\":%u,",film(coupon[0]),film(coupon[1]),film(coupon[2]),film(coupon[3]),protectedFloor&255,overlap&255);
+    fprintf(f,"\"armShadowPixels\":%u,\"smokeTransfer\":%.4f,",armShadowPixels,sent);
     fprintf(f,"\"clear\":%.2f,\"smoke\":%.2f,\"dense\":%.2f,\"lampOff\":%.2f,",clearRoom,single,dense,noLamp);
     fprintf(f,"\"normalChanges\":%u,",normChange);
     fprintf(f,"\"armQ\":%d,\"uncovered\":[%.2f,%.2f,%.2f],",armQ,hidden,revealed,background);
