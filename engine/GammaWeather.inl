@@ -83,7 +83,8 @@ struct Weather:WeatherProfile {
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
         Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh,optics;
-        Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation,broadLight,broadEye;} data{};
+        Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation,broadLight,broadEye;
+        Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms];} data{};
     bool airDemo=false,dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
     // The simulation may restore an absolute hour and phase before drawing.
@@ -294,7 +295,7 @@ struct Weather:WeatherProfile {
             impulse(Vec{v.camX,v.alt,v.camZ}+v.forward*2.8f,15*f(Impulse));
             airBurst=false;
         }
-        if(airClear){localAir={};wetStamp=-1;airClear=false;}
+        if(airClear){for(auto& c:localAir.clouds)c={};wetStamp=-1;airClear=false;}
         localAir.step(v.time,{data.wind.x,0,data.wind.y},data.rates.x);
         if(data.pulse.w>0)localAir.impulse({data.pulse.x,data.pulse.y,data.pulse.z},data.pulse.w);
         if(airEvent>=0){

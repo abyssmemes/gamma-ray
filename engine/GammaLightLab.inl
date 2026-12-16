@@ -279,6 +279,34 @@ static void inspectGallery(Renderer& r){
     air.spawn({-75.5f,1.65f,-779},LocalAir::Smoke,2);
     check(std::abs(room(nullptr)-baseline)<.01f,"smoke visible through wall");
     air={};
+    // A virtual partition in the existing lab. No map or scene changes.
+    // Exchange alone must conserve mass independently of normal decay.
+    air.lo={-77.85f,.2f,-786.85f};air.hi={-70.15f,3.2f,-783.2f};
+    unsigned next=air.addRoom({-77.85f,.2f,-783.2f},{-70.15f,3.2f,-780.14f});
+    unsigned airDoor=air.connect(0,next,2,{-76,.25f,-783.2f},{-75,2.5f,-783.2f},0,2);
+    air.spawn({-75.5f,1.62f,-783.28f},LocalAir::Smoke,1);
+    auto mass=[&](unsigned id){
+        float m=0;
+        for(auto& p:air.clouds)if(p.room==id)m+=p.mass;
+        return m;
+    };
+    air.exchange(.05f);
+    check(mass(next)==0,"closed door smoke transfer");
+    air.doors[airDoor].open=1;
+    air.clouds[0].p.x=-74;
+    air.exchange(.05f);
+    check(mass(next)==0,"smoke crossed solid wall");
+    air.clouds[0].p.x=-75.5f;
+    air.exchange(.05f);
+    const float sent=mass(next);
+    check(sent>.15f&&std::abs(mass(0)+sent-1)<1e-6f,"air mass balance");
+    air.doors[airDoor].speed=-5;
+    air.exchange(.05f);
+    check(mass(next)<sent&&std::abs(mass(0)+mass(next)-1)<1e-6f,"reverse air flow");
+    air.doors[airDoor].open=0;
+    room(nullptr);
+    check(w.data.airMin.w==2&&w.data.airMedium[1].w==1,"air room bounds upload");
+    air={};
     // Cross a 256 m boundary with a world-owned time, independent of
     // the camera clock. Sample the same wet front and then switch to night.
     w.values[Weather::FrontSeconds]=360;

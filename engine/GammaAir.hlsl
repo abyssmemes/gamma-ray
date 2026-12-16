@@ -128,13 +128,14 @@ float canopyOpenness(float3 d){
 // of the CPU pool order. Both walls and the authored bounds clip the ray.
 float4 localMedia(float3 ray,float end){
     float3 inv=lerp(-1.,1.,step(0,ray))/max(abs(ray),.00001);
-    float3 t0=(airMin.xyz-camera.xzy)*inv,t1=(airMax.xyz-camera.xzy)*inv;
-    float3 enter=min(t0,t1),leave=max(t0,t1);
-    float lo=max(0,max(enter.x,max(enter.y,enter.z)));
-    float hi=min(end,min(leave.x,min(leave.y,leave.z)));
-    if(hi<=lo)return 0;
     float4 result=0;
     [loop]for(int i=0;i<int(airMin.w);i++){
+        int room=int(airMedium[i].w);
+        float3 t0=(roomMin[room].xyz-camera.xzy)*inv,t1=(roomMax[room].xyz-camera.xzy)*inv;
+        float3 enter=min(t0,t1),leave=max(t0,t1);
+        float lo=max(0,max(enter.x,max(enter.y,enter.z)));
+        float hi=min(end,min(leave.x,min(leave.y,leave.z)));
+        if(hi<=lo)continue;
         float3 p=airShape[i].xyz-camera.xzy;
         float r=airShape[i].w;
         float mid=dot(p,ray);
