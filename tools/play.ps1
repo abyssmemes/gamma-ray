@@ -395,7 +395,7 @@ if($Smoke){
             Write-Host $entry.Line
         }
         if($NavCycles){
-            node "$PSScriptRoot/verify-pool.mjs" $log.FullName $NavCycles "$work/gamma-pool.json"
+            node "$PSScriptRoot/verify-pool.mjs" $log.FullName $NavCycles "$work/gamma-pool.json" --heap
             if($LASTEXITCODE){throw 'World worker lifetime verification failed'}
         }
         if($ResumeJourney){

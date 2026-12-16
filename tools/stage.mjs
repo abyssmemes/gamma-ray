@@ -139,11 +139,23 @@ patch('../xrGame/alife_update_manager.cpp',[
 ]);
 // xrMemory is shared across DLLs. Preserve its exported layout and make
 // updates from both navigation workers and the legacy queues atomic.
-patch('../xrCore/xrMemory_subst_msvc.cpp',[
+put('../xrCore/GammaHeap.inl',readFileSync('engine/GammaHeap.inl'));
+put('../xrCore/GammaHeap.h',readFileSync('engine/GammaHeap.h'));
+patch('../xrCore/xrMemory.cpp',[
+  [/stat_counter\s*=\s*0;/,s=>s+'\n    if(strstr(Core.Params,"-gamma_cycles ")&&strstr(Core.Params,"-gamma_smoke")){extern void GammaEnableHeap();GammaEnableHeap();}']
+]);
+const countCalls=[
   /stat_calls\+\+;(?=\s*return malloc\(size\);)/,
   /stat_calls\+\+;(?=\s*free\(P\);)/,
   /stat_calls\+\+;(?=\s*return realloc\(P, size\);)/
-].map(anchor=>[anchor,()=> 'InterlockedIncrement(reinterpret_cast<volatile LONG*>(&stat_calls));']));
+].map(anchor=>[anchor,()=> 'InterlockedIncrement(reinterpret_cast<volatile LONG*>(&stat_calls));']);
+patch('../xrCore/xrMemory_subst_msvc.cpp',[
+  ...countCalls,
+  [/#include "xrMemory_pure.h"/,s=>s+'\n#include "GammaHeap.inl"'],
+  [/return malloc\(size\);/,()=> 'return GammaHeap::allocate(size);'],
+  [/\bfree\(P\);/,()=> 'GammaHeap::drop(P);'],
+  [/return realloc\(P, size\);/,()=> 'return GammaHeap::resize(P, size);']
+]);
 patch('Stats.cpp',[
   [/float\s*\(Memory.stat_calls\)/,()=> 'float(u32(InterlockedExchange(reinterpret_cast<volatile LONG*>(&Memory.stat_calls),0)))'],
   [/\s*Memory\.stat_calls\s*=\s*0\s*;/,()=> '']

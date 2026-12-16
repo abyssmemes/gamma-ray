@@ -1,6 +1,7 @@
 #include <memory>
 #include <chrono>
 #include "XR_IOConsole.h"
+#include "../xrCore/GammaHeap.h"
 bool GammaVideoMemory(unsigned long long& used,unsigned long long& budget);
 
 namespace GammaNavSession {
@@ -44,11 +45,33 @@ struct World {
     }
     bool entered()const{return probe&&probe->entered.load()==1;}
     static void sample(const char* stage,unsigned index){
+        const auto heap=GammaReadHeap();
+        HEAP_SUMMARY summary{};
+        summary.cb=sizeof summary;
+        const bool measured=!!HeapSummary(GetProcessHeap(),0,&summary);
+        DWORD handles=0;
+        GetProcessHandleCount(GetCurrentProcess(),&handles);
+        MEMORY_BASIC_INFORMATION page{};
+        size_t address=0;
+        unsigned long long privatePages=0,mapped=0;
+        while(VirtualQuery(reinterpret_cast<void*>(address),&page,sizeof page)){
+            if(page.State==MEM_COMMIT){
+                if(page.Type==MEM_PRIVATE)privatePages+=page.RegionSize;
+                if(page.Type==MEM_MAPPED)mapped+=page.RegionSize;
+            }
+            auto next=reinterpret_cast<size_t>(page.BaseAddress)+page.RegionSize;
+            if(next<=address)break;
+            address=next;
+        }
         PROCESS_MEMORY_COUNTERS_EX mem{};
         mem.cb=sizeof mem;
         GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem),sizeof mem);
         unsigned long long video=0,budget=0;
         const bool valid=GammaVideoMemory(video,budget);
+        Msg("* Gamma heap: %s %u small %lld medium %lld large %lld blocks %lld alloc %llu free %llu resize %llu fail %llu",
+            stage,index,heap.bytes[0],heap.bytes[1],heap.bytes[2],heap.blocks,heap.allocated,heap.freed,heap.resized,heap.failed);
+        Msg("* Gamma pages: %s %u private %llu mapped %llu heap %u allocated %llu committed %llu handles %u",
+            stage,index,privatePages,mapped,unsigned(measured),measured?summary.cbAllocated:0,measured?summary.cbCommitted:0,unsigned(handles));
         Msg("* Gamma pool: %s %u private %llu resident %llu dxgi %u local %llu budget %llu",
             stage,index,static_cast<unsigned long long>(mem.PrivateUsage),
             static_cast<unsigned long long>(mem.WorkingSetSize),unsigned(valid),video,budget);

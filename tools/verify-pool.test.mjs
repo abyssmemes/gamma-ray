@@ -14,6 +14,29 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+const detailed=log.replace(/\* Gamma pool: (loaded|menu) (\d+)/g,(prefix,stage,world)=>{
+  const n=Number(world);
+  return [
+    '* Gamma heap: '+stage+' '+n+' small -5 medium '+n+' large 100 blocks 5 alloc '+(n+5)+' free '+n+' resize 3 fail 0',
+    '* Gamma pages: '+stage+' '+n+' private 65536 mapped 8192 heap 1 allocated 5000 committed 8000 handles 55',
+    prefix
+  ].join('\r\n');
+});
+test('Keep signed allocator deltas separate from heap occupancy and process usage',()=>{
+  const report=verifyPool(detailed,2,true);
+  assert.equal(report.sessions[0].menu.xrBytes,96);
+  assert.equal(report.menuDelta.xrBytes,1);
+  assert.equal(report.menuDelta.bytes,0);
+  assert.equal(report.menuDelta.handles,0);
+  const partial=detailed.replace('heap 1 allocated 5000 committed 8000','heap 0 allocated 0 committed 0');
+  assert.equal(verifyPool(partial,2,true).sessions[0].loaded.heapAllocated,null);
+});
+test('Require coherent heap boundaries and monotonic operation counts',()=>{
+  for(const bad of [log,detailed.replace('blocks 5','blocks 4'),detailed.replace('resize 3','resize 4'),
+    detailed.replace('pages: menu 1','pages: menu 2'),detailed.replace('allocated 5000','allocated 9000'),
+    detailed.replace('handles 55','handles 0'),detailed.replace('small -5','small 99999999999999999999')])
+    assert.throws(()=>verifyPool(bad,2,true));
+});
 test('Measure memory at stable world and menu boundaries, preserve unavailable DXGI',()=>{
   const r=verifyPool(log,2);
   assert.equal(r.sessions.length,2);
