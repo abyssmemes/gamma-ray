@@ -111,6 +111,31 @@ sealed class GammaProject {
         label="   ·   моделей "+sources.Count+"   ·   объектов "+placements+"   ·   HLOD "+proxies+"/"+groups;
         return bytes;
     }
+    static string DescribeProbes(string path,BinaryReader scene){
+        if(!File.Exists(path+".gri"))return "";
+        using(var r=new BinaryReader(File.OpenRead(path+".gri"))){
+            if(r.ReadUInt32()!=0x31495247)throw new InvalidDataException("Нужен файл световых проб GRI1.");
+            uint expected=r.ReadUInt32();
+            for(int i=0;i<3;i++){
+                int v=r.ReadInt32();
+                if(v< -1250||v>1250)throw new InvalidDataException("Проверьте начало области световых проб.");
+            }
+            int count=1;
+            for(int i=0;i<3;i++){
+                int v=r.ReadInt32();
+                if(v<1||v>64)throw new InvalidDataException("Проверьте размер области световых проб.");
+                count*=v;
+            }
+            if(count>512||r.BaseStream.Length!=32L+24576L*count)
+                throw new InvalidDataException("Повреждён файл световых проб.");
+            int length=(int)scene.BaseStream.Position;
+            scene.BaseStream.Position=0;
+            uint hash=2166136261u;
+            foreach(byte b in scene.ReadBytes(length))hash=unchecked((hash^b)*16777619u);
+            if(hash!=expected)throw new InvalidDataException("Изменилось размещение объектов. Пересоберите световые пробы.");
+            return "   ·   блоков света "+count;
+        }
+    }
     internal static string DescribeScene(string path){
         if(!path.EndsWith(".grm",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Нужна сцена GRM.");
         using(var r=new BinaryReader(File.OpenRead(path))){
@@ -121,7 +146,10 @@ sealed class GammaProject {
             if(count<1||count>4096)throw new InvalidDataException("Некорректное число участков.");
             long size=8+36*count,triangles=0;
             string label="";
-            if(shared)size=ReadGroups(r,count,out label);
+            if(shared){
+                size=ReadGroups(r,count,out label);
+                label+=DescribeProbes(path,r);
+            }
             else for(int i=0;i<count;++i){
                 int key=r.ReadInt32(),near=r.ReadInt32(),far=r.ReadInt32();
                 if(key<=previous||key>=4096||near<3||near>196608||near%3!=0||far<0||far>=near||far%3!=0)
@@ -183,7 +211,7 @@ sealed class GammaProject {
             if(!ProjectFiles.Same(modelPath,modelTarget)&&File.Exists(modelTarget))
                 throw new IOException("Сцена с таким именем уже есть в проекте. Выберите её или переименуйте исходный файл.");
         }
-        string copiedHeight=null,copiedScene=null;
+        string copiedHeight=null,copiedScene=null,copiedProbes=null;
         try{
             if(!String.IsNullOrEmpty(height)){
                 var src=Path.GetFullPath(height);
@@ -212,11 +240,17 @@ sealed class GammaProject {
                 Directory.CreateDirectory(Path.GetDirectoryName(modelTarget));
                 File.Copy(modelPath,modelTarget,false);
                 copiedScene=modelTarget;
+                if(File.Exists(modelTarget+".gri"))throw new IOException("В проекте уже есть файл проб с таким именем.");
+                if(File.Exists(modelPath+".gri")){
+                    File.Copy(modelPath+".gri",modelTarget+".gri",false);
+                    copiedProbes=modelTarget+".gri";
+                }
             }
             disk.name=title;disk.tags=names;disk.terrain=height;disk.forest=showForest;disk.scene=Path.GetFileName(modelTarget);
             ProjectFiles.Write(FileName,disk,false);
         }catch{
             if(copiedHeight!=null)File.Delete(copiedHeight);
+            if(copiedProbes!=null)File.Delete(copiedProbes);
             if(copiedScene!=null)File.Delete(copiedScene);
             throw;
         }

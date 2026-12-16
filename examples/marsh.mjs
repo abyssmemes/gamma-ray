@@ -4,6 +4,7 @@ import {resolve,join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {imagePNG} from './lookout-materials.mjs';
 import {pack} from '../tools/pack-horizon.mjs';
+import {bakeProbes} from '../tools/pack-probes.mjs';
 import {packScene} from '../tools/pack-scene.mjs';
 import {reedMaps,shoreReeds} from './marsh-typha.mjs';
 import {foliageMaps,birchShell,dryLeaf} from './marsh-foliage.mjs';
@@ -771,6 +772,7 @@ mesh('splinters',()=>{
 place('splinters');
 write('marsh.json',JSON.stringify({version:3,objects},null,2));
 packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);
+bakeProbes(join(dir,'scenes','marsh.grm'),[-12,-1,-100],[5,3,5]);
 write('basin.r16',Buffer.alloc(33*33*2));
 pack(join(src,'basin.r16'),join(dir,'terrain','basin.grh'),.01,-.7);
 const schema=readFileSync(new URL('../engine/GammaWeather.inc',import.meta.url),'utf8').trim().split(/\r?\n/);

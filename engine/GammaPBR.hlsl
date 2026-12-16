@@ -118,6 +118,8 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float3 window=windowLight(p.delta,side,access,thinSurface)*(thinSurface?.32:tree?1.08:.36);
     if(tree&&!thinSurface)window*=lerp(.48,1,smoothstep(.04,1.05,p.rest.y));
     if(mode==10)return float4(displayRGB(window),1);
+    float3 bounce=probeBounce(p.delta,side);
+    if(mode==12)return float4(displayRGB(8*bounce),1);
     if(thinSurface){
         v=-normalize(eyeRay);
         float sunlit=visibleSun*cloudTransmission(p.delta);
@@ -158,7 +160,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
                 reflectedLight+=drop*step(.67,seed)*sparkle*film*height*2.1*(1-smoothstep(4,9,dist));
             }
         }
-        float3 thin=(irradiance+window+lampDiffuse(p.delta,n,true))*albedo+reflectedLight+glow;
+        float3 thin=(irradiance+bounce+window+lampDiffuse(p.delta,n,true))*albedo+reflectedLight+glow;
         if(forwardAxis.w>0)thin=displayRGB(thin);
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
         return float4(thin,1);
@@ -225,7 +227,7 @@ float4 mappedPS(SurfacePixel p):SV_Target{
         direct+=flux*saturate(dot(n,pointDir))*(albedo*(1-metal)+
             (clay?0:gloss*skyF*(1+film*4)*specVisibility));
     }
-    float3 color=direct+occlusion*(diffuseSky*sqrt(access)+(clay?0:indirect*access))+glow;
+    float3 color=direct+occlusion*(bounce*albedo*(1-metal)+diffuseSky*sqrt(access)+(clay?0:indirect*access))+glow;
     if(forwardAxis.w>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
     return float4(color,1);

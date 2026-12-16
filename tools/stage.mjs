@@ -94,10 +94,10 @@ put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));
 put('GammaNature.inl',readFileSync('engine/GammaNature.inl'));
-for(const name of ['GammaWeather.inc','GammaWeather.inl'])put(name,readFileSync('engine/'+name));
+for(const name of ['GammaWeather.inc','GammaWeather.inl','GammaProbes.inl'])put(name,readFileSync('engine/'+name));
 for(const name of ['GammaGroups.inl','GammaInstanceDraw.inl'])put(name,readFileSync('engine/'+name));
 // Keep individual literals below MSVC's limit and retain per-file shader diagnostics.
-put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances','GammaAir','GammaParticles'].map(name=>{
+put('GammaHorizon.inc',Buffer.from(['GammaHorizon','GammaForest','GammaScene','GammaPBR','GammaInstances','GammaAir','GammaRelight','GammaParticles'].map(name=>{
   const source=readFileSync('engine/'+name+'.hlsl','utf8');
   // Keep each literal below MSVC's limit and avoid concatenating the
   // entire shader library into a single compiler string token.

@@ -141,6 +141,20 @@ float3 displayRGB(float3 x){
     x=max(x,0);
     return lerp(x*12.92,1.055*pow(x,1/2.4)-.055,step(.0031308,x));
 }
+cbuffer ProbeWindow:register(b4){float4 probeBase;}
+Texture3D<float4> probeLight:register(t20);
+float3 probeBounce(float3 delta,float3 n){
+    float fade=1-smoothstep(7,11,length(delta));
+    [branch]if(probeBase.w==0||fade<=0)return 0;
+    float3 uv=(camera.xzy-probeBase.xyz+delta+n*.24)/32;
+    if(any(uv<.016)||any(uv>.984))return 0;
+    float3 layers=(uv.z+float3(0,2,4)+step(n,0))/6;
+    float3 w=n*n;
+    return fade*cycle.w*(
+        w.x*probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.x),0).rgb+
+        w.y*probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.y),0).rgb+
+        w.z*probeLight.SampleLevel(frameFilter,float3(uv.xy,layers.z),0).rgb);
+}
 float3 sunlight(){return solar.rgb*daylight.w*(1-.66*climate.z);}
 float3 lampAt(int index,float3 delta,out float3 direction){
     float3 v=lampPos[index].xyz-camera.xzy-delta;
@@ -282,10 +296,12 @@ float4 landPS(Pixel p):SV_Target{
     float access=skyAccess(p.delta);
     float3 window=windowLight(p.delta,n,access,false)*.33;
     if(viewport.z==10)return float4(displayRGB(window),1);
+    float3 bounce=probeBounce(p.delta,n);
+    if(viewport.z==12)return float4(y<0&&camera.z>0?0:displayRGB(8*bounce),1);
     if(viewport.z<0)albedo=.46136;
     float wet=climate.y*(.4+.6*rough);
     if(viewport.z<0)wet=0;
-    float3 color=linearRGB(albedo)*(1-.25*wet)*(lampDiffuse(p.delta,n,false)+window+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow)+
+    float3 color=linearRGB(albedo)*(1-.25*wet)*(lampDiffuse(p.delta,n,false)+window+bounce+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow)+
         1.35*sunlight()*lit*cloudShade*shadow);
     float3 reflected=reflect(dir,n);
     color+=wet*(.18*pow(1-saturate(dot(-dir,n)),4)*haze(reflected)*skyScale.rgb+

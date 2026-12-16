@@ -43,7 +43,7 @@ struct Weather:WeatherProfile {
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
         Row skyScale,cycle,lampPos[4],lampRGB[4];} data{};
-    bool dayDemo=false;
+    bool dayDemo=false,lanternDemo=false;
     float hour=0;
     static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
     bool contactDemo=false;
@@ -110,9 +110,9 @@ struct Weather:WeatherProfile {
         auto f=[&](int i){return values[i]*.01f;};
         auto ramp=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
         const float preview=std::clamp((time-6.f)/7.958333f,0.f,1.f);
-        const bool dynamic=dayDemo||values[DayMinutes]>0;
+        const bool dynamic=lanternDemo||dayDemo||values[DayMinutes]>0;
         const float elapsed=dayDemo?16.f*preview:dynamic?time*.4f/values[DayMinutes]:0.f;
-        hour=std::fmod(values[StartHour]+elapsed,24.f);
+        hour=lanternDemo?16.7f+3.2f*preview:std::fmod(values[StartHour]+elapsed,24.f);
         const float period=float(values[FrontSeconds]);
         float phase=dayDemo?preview:period>0?std::fmod(time/period,1.f):0.f;
         float front=ramp((phase-.10f)/.17f)*ramp((.54f-phase)/.20f);

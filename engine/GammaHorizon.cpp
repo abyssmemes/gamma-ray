@@ -54,7 +54,7 @@ struct Camera {
     double x=-74,z=-780;
     float y=0,yaw=.14f,pitch=-.115f,lens=.66f;
     bool fly=false,debug=false,forest=true;
-    static constexpr unsigned clayMode=11;
+    static constexpr unsigned clayMode=11,probeMode=12;
     unsigned materialMode=0;
     void move(float dt){
         auto down=[](int k){return (GetAsyncKeyState(k)&0x8000)?1.f:0.f;};
@@ -202,6 +202,7 @@ struct Stream {
 #include "GammaScene.inl"
 #include "GammaForest.inl"
 #include "GammaWeather.inl"
+#include "GammaProbes.inl"
 struct Renderer {
     static constexpr UINT width=1440,height=810;
     static constexpr UINT indices=cells*cells*6;
@@ -214,6 +215,7 @@ struct Renderer {
     static constexpr UINT hdrExtra=width*height*8+(width/2)*(height/2)*4+sizeof(float)+Weather::grassBytes+15*sizeof(Weather::Row);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
+    Probes probes{budget};
     GammaMemory::Owner owner{budget,1};
     GammaMemory::Owner forestOwner{budget,2};
     StaticScene scene{budget};
@@ -316,7 +318,9 @@ struct Renderer {
         weather.init(device.Get(),depth.Get(),target.Get(),compile);
         target=weather.raw;
         if(withScene){
-            budget.resize({40*1024*1024,276*1024*1024+hdrExtra});
+            budget.resize({40*1024*1024+(probes.file?Probes::cost.ram:0),
+                276*1024*1024+hdrExtra+(probes.file?Probes::cost.video:0)});
+            probes.init(device.Get(),compile);
             scene.init(device.Get(),compile);
         }
         stream.init();
@@ -419,6 +423,7 @@ struct Renderer {
         if(forestReady){
             forest->shadowPass(context.Get(),stream,heights.Get(),constants.Get(),lists,scene,view,weather,indices);
         }
+        probes.update(context.Get(),view,constants.Get(),*forest,weather,!swap);
         weather.reflectScene(context.Get(),scene,view,constants.Get());
         weather.viewport(context.Get(),width,height);
         context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
@@ -504,7 +509,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key>='0'&&key<='5')weatherChoice=int(key-'0');
         if(key=='B')airBurst=true;
         if(key=='H')autoExposure=!autoExposure;
-        if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::clayMode+1);
+        if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::probeMode+1);
         if(key=='F')cam.fly=!cam.fly;
     }
     static POINT drag{};
@@ -782,6 +787,62 @@ static void inspectGrass(Renderer& r){
     step(68,false);
     check(displacement()==0,"grass window alias");
 }
+// Read back only in -WeatherProbe. Isolate a fixed local light so changing
+// the shadow cascade centre cannot affect the window-overlap check.
+static std::string inspectProbes(Renderer& r){
+    auto& p=r.probes;
+    if(!p.file)return "";
+    auto ctx=r.context.Get();
+    auto& w=r.weather;
+    auto previous=w.data;
+    D3D11_TEXTURE3D_DESC desc{};
+    p.volume->GetDesc(&desc);
+    desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;desc.BindFlags=0;
+    ComPtr<ID3D11Texture3D> readback;
+    dx(r.device->CreateTexture3D(&desc,nullptr,&readback));
+    Camera eye=cam;
+    // Test inside the file even when the user's spawn is outside it.
+    auto center=[](int a,int n){return 8*(a+n/2);};
+    const auto a=p.h.first,s=p.h.size;
+    eye.x=center(a.x,s.x);eye.y=float(center(a.y,s.y));eye.z=center(a.z,s.z);
+    w.data.climate.w=3;w.data.cycle={0,0,1,1};
+    w.data.solar={};w.data.sunDir={0,.6f,.8f,0};
+    w.data.lampPos[0]={float(eye.x)+1,eye.y+2,float(eye.z)+2,13};
+    w.data.lampRGB[0]={1,.5f,.2f,2};
+    w.bind(ctx);
+    auto capture=[&](bool async){
+        View v=eye.view(6,1.78f,0,0);
+        ctx->UpdateSubresource(r.constants.Get(),0,nullptr,&v,0,0);
+        p.update(ctx,v,r.constants.Get(),*r.forest,w,!async);
+        if(async)p.update(ctx,v,r.constants.Get(),*r.forest,w,true);
+        ctx->CopyResource(readback.Get(),p.volume.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        dx(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&data));
+        std::vector<UINT64> values(32*32*192);
+        for(UINT z=0;z<192;z++)for(UINT y=0;y<32;y++){
+            auto row=static_cast<const char*>(data.pData)+data.DepthPitch*z+data.RowPitch*y;
+            memcpy(values.data()+(z*32+y)*32,row,32*8);
+        }
+        ctx->Unmap(readback.Get(),0);
+        return values;
+    };
+    const auto first=capture(false);
+    UINT count=p.uploads;
+    eye.yaw+=3.14159265f;
+    check(first==capture(false)&&p.uploads==count,"probe changed on turn");
+    eye.x+=8;
+    const auto shifted=capture(true);
+    check(p.uploads==count+16,"probe slab reuse");
+    UINT lit=0;
+    for(UINT i=0;i<shifted.size();i++)if(i%32<24){
+        check(first[i+8]==shifted[i],"probe seam");
+        if(shifted[i])++lit;
+    }
+    w.data.cycle.z=0;w.bind(ctx);
+    for(auto v:capture(false))check(!v,"probe light persisted");
+    w.data=previous;w.bind(ctx);
+    return ",\"probeLitOverlap\":"+std::to_string(lit)+",\"probeSlabUploads\":"+std::to_string(p.uploads-count);
+}
 static void inspectAir(Renderer& r){
     auto& w=r.weather;
     auto ctx=r.context.Get();
@@ -913,6 +974,12 @@ static void inspectAir(Renderer& r){
     FILE* f=nullptr;
     if(!w.path.empty()){
         weatherChoice=0;
+        Camera gi=cam;gi.materialMode=Camera::probeMode;
+        r.render(gi,6.033f);
+        r.snapshot("horizon-probes.bmp",false);
+        gi.yaw-=1.6f;
+        r.render(gi,6.033f);
+        r.snapshot("horizon-probes-turn.bmp",false);
         for(UINT mode:{8u,9u}){
             Camera debug=cam;debug.materialMode=mode;
             r.render(debug,6.033f);
@@ -927,6 +994,7 @@ static void inspectAir(Renderer& r){
             }
         }
     }
+    json+="]"+inspectProbes(r);
     inspectMeter(r);
     inspectGrass(r);
     // Exercise the normal world clock without rendering hours of frames.
@@ -944,7 +1012,7 @@ static void inspectAir(Renderer& r){
     w.values[Weather::Lamp4Power]=75;
     check(sample(0).cycle.z==1&&sample(2700).cycle.z==2,"independent lamp slots");
     check(!fopen_s(&f,"weather.json","wb"),"weather report");
-    fprintf(f,"%s]}\n",json.c_str());check(!fclose(f),"weather report flush");
+    fprintf(f,"%s}\n",json.c_str());check(!fclose(f),"weather report flush");
 }
 // A camera take uses the regular Horizon renderer. Only this offscreen tool
 // streams readbacks to a parent process, never the interactive viewport.
@@ -960,6 +1028,10 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
         cam.y=start.y+.028f*std::sin(a);
         cam.yaw=start.yaw-.036f*t;
         cam.pitch=start.pitch+.016f*t;
+        if(r.weather.lanternDemo&&!stationary){
+            cam.yaw=start.yaw-.94f*t;
+            cam.pitch=start.pitch-.075f*t;
+        }
         if(orbit){
             // Sweep around a point 2.8 m ahead, then pull back to show the crown.
             const float rise=t*t*(3-2*t),distance=2.8f+1.6f*rise;
@@ -1019,6 +1091,9 @@ static int run(bool probe,bool airTest,bool film){
     try{
         check(args&&argc>=2,"expected Horizon arguments");
         r.weather.contactDemo=film&&argc>2&&wcscmp(args[argc-1],L"--contact")==0;
+        if(film&&argc>2&&wcscmp(args[argc-1],L"--lantern")==0){
+            r.weather.lanternDemo=true;--argc;
+        }
         r.weather.dayDemo=film&&argc>2&&wcscmp(args[argc-1],L"--cycle")==0;
         if(film&&argc>2&&wcscmp(args[argc-1],L"--orbit")==0){
             orbit=true;--argc;
@@ -1051,6 +1126,7 @@ static int run(bool probe,bool airTest,bool film){
             else check(false,"expected optional GRH, GRM and GRW files");
         }
         r.weather.measure=airTest;
+        if(objects)r.probes.open(objects);
         r.init(wnd,objects!=nullptr);
         if(terrain)r.stream.source.open(terrain,r.owner);
         if(objects)r.scene.open(objects,r.device.Get(),r.depth.Get());
@@ -1084,7 +1160,7 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,std::chrono::duration<float>(now-start).count());
         if(now-title>std::chrono::milliseconds(300)){
             wchar_t text[192];
-            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay"};
+            static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8"};
             static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
             const int minutes=int(r.weather.hour*60);
             swprintf_s(text,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   %02d:%02d %s   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",

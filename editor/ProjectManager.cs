@@ -369,6 +369,21 @@ sealed class ProjectManager : StudioWindow {
             writer.Write(new byte[96]);writer.Write(1);writer.Write(new byte[32]);
         }
         Check(GammaProject.DescribeScene(grouped).Contains("объектов 2"),"GRM3 instance count");
+        uint hash=2166136261u;
+        foreach(byte value in File.ReadAllBytes(grouped).Take(136))hash=unchecked((hash^value)*16777619u);
+        using(var writer=new BinaryWriter(File.Create(grouped+".gri"))){
+            writer.Write(0x31495247);writer.Write(hash);writer.Write(new byte[12]);
+            writer.Write(1);writer.Write(1);writer.Write(1);writer.Write(new byte[24576]);
+        }
+        Check(GammaProject.DescribeScene(grouped).Contains("блоков света 1"),"GRI1 metadata");
+        a.Save(a.name,"",null,true,grouped);
+        Check(File.Exists(a.ScenePath+".gri"),"GRI1 import");
+        using(var writer=new BinaryWriter(File.OpenWrite(grouped+".gri"))){
+            writer.BaseStream.Position=4;writer.Write(hash^1u);
+        }
+        try{GammaProject.DescribeScene(grouped);throw new Exception("Accepted stale probe file");}
+        catch(InvalidDataException){}
+        File.Delete(grouped+".gri");
         using(var writer=new BinaryWriter(File.OpenWrite(grouped))){
             writer.BaseStream.Position=88;writer.Write(1);
         }
