@@ -1,4 +1,5 @@
 #include "../engine/GammaBatch.h"
+#include "check-budget.h"
 #include <cassert>
 #include <cstdio>
 
@@ -17,6 +18,7 @@ static void combine(void* data,Stop){
 }
 
 int main(){
+    CheckBudget::check();
     GammaTasks::Pool pool;
     assert(!pool.open(Batch::limit+1));
     for(unsigned workers:{0u,1u,2u,4u,8u}){

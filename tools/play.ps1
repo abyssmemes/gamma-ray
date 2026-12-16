@@ -12,6 +12,7 @@ param(
     [switch]$Atlas,
     [switch]$Yanov,
     [switch]$NavCheck,
+    [switch]$LowScratch,
     [ValidateRange(1,30)][int]$NavCycles,
     [ValidateSet('0','1','2','3','4','5','6','7','8','auto')][string]$NavWorkers='0',
     [switch]$CourierCheck,
@@ -39,6 +40,10 @@ param(
     [switch]$Smoke
 )
 $ErrorActionPreference='Stop'
+if($LowScratch){
+    if($ResumeJourney -or $NavCycles -or $ThreadProbe -or $PrepareOnly){throw 'Run -LowScratch separately'}
+    $NavCheck=$true
+}
 if($NavCycles){
     if($ResumeJourney -or $ThreadProbe -or $PrepareOnly){throw 'Run -NavCycles separately from other checks'}
     $NavCheck=$true
@@ -190,6 +195,7 @@ if($Yanov){$arguments+=' -gamma_yanov'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($PSBoundParameters.ContainsKey('LuaGcStep')){$arguments+=" -gamma_gcstep $LuaGcStep"}
 if($NavCheck){$arguments+=' -gamma_nav'}
+if($LowScratch){$arguments+=' -gamma_low_scratch'}
 if($PSBoundParameters.ContainsKey('NavWorkers') -or $NavCycles){$arguments+=" -gamma_workers $($NavWorkers.ToLowerInvariant())"}
 if($NavCycles){$arguments+=" -gamma_cycles $NavCycles"}
 if($CourierCheck){$arguments+=' -gamma_body'}
@@ -372,6 +378,15 @@ if($Smoke){
         if(!$log){throw 'Missing fresh navigation log'}
         $search=Select-String -Path $log.FullName -Pattern 'Gamma nav: workers ([0-8]) terminals (\d+) (\d+) search_us (\d+) verified 1$'
         $expectedSearches=[Math]::Max(1,$NavCycles)
+        $scratch=@(Select-String -Path $log.FullName -Pattern 'Gamma nav: scratch paired ([01]) peak (\d+) allocations (\d+) frees (\d+) denied (\d+) live 0 held 0$')
+        if($scratch.Count -ne $expectedSearches){throw 'Missing scratch allocation report or leaked storage'}
+        foreach($row in $scratch){
+            $values=$row.Matches[0].Groups
+            if($values[3].Value -ne $values[4].Value -or [long]$values[2].Value -le 0 -or
+                [int]$values[1].Value -ne [int](!$LowScratch) -or [long]$values[5].Value -ne [int]$LowScratch.IsPresent -or
+                ($LowScratch -and [long]$values[2].Value -gt 8MB)){throw 'Invalid search budget or allocation balance'}
+        }
+        Write-Host $scratch[0].Line
         if(@($search).Count -ne $expectedSearches){
             throw 'Navigation search missing, duplicated or run in the wrong mode'
         }

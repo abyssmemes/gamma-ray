@@ -27,5 +27,12 @@ $measurements=foreach($mode in '0','1','2','4','auto'){
 $resume=@{ResumeJourney=$true;NavWorkers='0'}
 if($GamePath){$resume.GamePath=$GamePath}
 & "$PSScriptRoot/play.ps1" @resume | Out-Host
+$pressure=@{LowScratch=$true;NavWorkers='4'}
+if($GamePath){$pressure.GamePath=$GamePath}
+& "$PSScriptRoot/play.ps1" @pressure | Out-Host
+$limited=foreach($file in 'gamma-journey.csv','gamma-journey.sav','gamma-pending.sav'){
+    (Get-FileHash -LiteralPath "$work/$file" -Algorithm SHA256).Hash
+}
+if(($limited -join '/') -ne ($hashes -join '/')){throw 'Memory pressure changed the route or checkpoint'}
 $measurements | ConvertTo-Json | Set-Content -LiteralPath $report -Encoding utf8
 $measurements | Format-Table mode,workers,searchUs,zaton,jupiter

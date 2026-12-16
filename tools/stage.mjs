@@ -91,6 +91,8 @@ for(const name of ['GammaAccess.h','GammaAccess.inl','GammaGateCheck.inl'])put(n
 put('../xrGame/GammaAccessLua.inl',readFileSync('engine/GammaAccessLua.inl'));
 put('GammaNavigation.inl',readFileSync('engine/GammaNavigation.inl'));
 put('GammaBatch.h',readFileSync('engine/GammaBatch.h'));
+put('GammaBudget.h',readFileSync('engine/GammaBudget.h'));
+put('GammaResourceProbe.inl',readFileSync('engine/GammaResourceProbe.inl'));
 put('GammaNavSession.inl',readFileSync('engine/GammaNavSession.inl'));
 put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('GammaCourier.inl',readFileSync('engine/GammaCourier.inl'));

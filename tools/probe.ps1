@@ -19,7 +19,7 @@ for ($i=0;$i -lt 3;$i++){
         throw "Invalid DX11 report row $i"
     }
 }
-Write-Host "DX11 hardware probe passed, 3 readbacks. $report"
+Write-Host "DX11 probe passed, 3 frame readbacks plus RAM/VRAM denial, cancellation and replacement. $report"
 foreach($source in 'file','embedded'){
     $proc=Start-Process -FilePath $exe -ArgumentList "-gamma_splash_$source" -WorkingDirectory $bin -PassThru -WindowStyle Hidden
     if(!$proc.WaitForExit(15000)){

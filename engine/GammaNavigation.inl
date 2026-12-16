@@ -1,5 +1,6 @@
 #include "xrLevel.h"
 #include "GammaBatch.h"
+#include "GammaBudget.h"
 #include "GammaNavSession.inl"
 namespace GammaNavigation {
 // Native indices are local to level.ai. The connecting chain is sampled in
@@ -139,13 +140,23 @@ struct Route {
 // Search outwards from the destination within the untouched part of its map.
 // A gate must be reachable both ways. No adjacency is inferred from close
 // coordinates alone, even if there are multiple floors in the same cell.
+struct SearchHeap {
+    static void* get(size_t bytes){return xr_malloc(bytes);}
+    static void drop(void* ptr){xr_free(ptr);}
+};
 struct Approach {
     const Graph& graph;
     unsigned root;
     const std::vector<Fvector>& road;
-    std::vector<unsigned> prev,queue;
+    GammaMemory::Owner owner;
+    template<class T> using Storage=GammaMemory::Allocator<T,SearchHeap>;
+    std::vector<unsigned,Storage<unsigned>> prev,queue;
     struct Candidate {unsigned id;int sample;float gap;};
-    std::vector<Candidate> candidates;
+    std::vector<Candidate,Storage<Candidate>> candidates;
+    Approach(const Graph& g,unsigned start,const std::vector<Fvector>& points,GammaMemory::Ledger& budget):
+        graph(g),root(start),road(points),owner(budget,unsigned(g.region)),
+        prev(Storage<unsigned>(owner)),queue(Storage<unsigned>(owner)),candidates(Storage<Candidate>(owner)){}
+    bool reserve(){return owner.ensure({sizeof(unsigned)*size_t(graph.h.count),0});}
 
     static void visit(void* data,const std::atomic<bool>& cancelled){
         static_cast<Approach*>(data)->search(cancelled);
@@ -230,14 +241,43 @@ static bool build(CDB::MODEL* base,const GammaPass::Road& guide,Route& result){
     }
     Msg("* Gamma nav: workers %u terminals %u %u search_us %lld verified %u",workers,northEnd.id,southEnd.id,
         (end.QuadPart-start.QuadPart)*1000000LL/hz.QuadPart,unsigned(verify));
-    Approach arrival{north,northEnd.id,road},departure{south,southEnd.id,road};
-    GammaTasks::Batch walks;
-    QueryPerformanceCounter(&start);
-    if(!walks.add(Approach::visit,&arrival)||!walks.add(Approach::visit,&departure)||!pool.run(walks))return false;
-    QueryPerformanceCounter(&end);
-    Msg("* Gamma nav: approach_us %lld candidates %u %u",(end.QuadPart-start.QuadPart)*1000000LL/hz.QuadPart,
-        unsigned(arrival.candidates.size()),unsigned(departure.candidates.size()));
-    if(!arrival.commit(base,path.nodes,a)||!departure.commit(base,exit,b)||a>=b)return false;
+    const bool low=verify&&strstr(Core.Params,"-gamma_low_scratch");
+    const auto limit=low?8ull*1024*1024:(std::numeric_limits<GammaMemory::Bytes>::max)();
+    GammaMemory::Ledger ledger({limit,0});
+    unsigned left=0,right=0;
+    long long elapsed=0;
+    auto run=[&](Approach& x,Approach* y){
+        GammaTasks::Batch walks;
+        if(!walks.add(Approach::visit,&x)||(y&&!walks.add(Approach::visit,y)))return false;
+        QueryPerformanceCounter(&start);
+        const bool success=pool.run(walks);
+        QueryPerformanceCounter(&end);
+        elapsed+=end.QuadPart-start.QuadPart;
+        return success;
+    };
+    bool paired=false;
+    {
+        Approach arrival(north,northEnd.id,road,ledger),departure(south,southEnd.id,road,ledger);
+        if(!arrival.reserve())return false;
+        paired=departure.reserve();
+        if(!run(arrival,paired?&departure:nullptr)||!arrival.commit(base,path.nodes,a))return false;
+        left=unsigned(arrival.candidates.size());
+        if(paired){
+            if(!departure.commit(base,exit,b))return false;
+            right=unsigned(departure.candidates.size());
+        }
+    }
+    if(!paired){
+        Approach departure(south,southEnd.id,road,ledger);
+        if(!departure.reserve()||!run(departure,nullptr)||!departure.commit(base,exit,b))return false;
+        right=unsigned(departure.candidates.size());
+    }
+    const auto stats=ledger.snapshot();
+    const auto& mem=stats.total;
+    Msg("* Gamma nav: scratch paired %u peak %llu allocations %llu frees %llu denied %llu live %llu held %llu",
+        unsigned(paired),mem.peak.ram,mem.allocations,mem.frees,stats.denied,mem.live.ram,mem.held.ram);
+    if(!mem.empty()||mem.frees!=mem.allocations||a>=b)return false;
+    Msg("* Gamma nav: approach_us %lld candidates %u %u",elapsed*1000000LL/hz.QuadPart,left,right);
     path.gates[0]=unsigned(path.nodes.size());
     for(int i=a;i<=b;i++)path.nodes.push_back({Pass,unsigned(i),road[i]});
     path.gates[1]=unsigned(path.nodes.size());

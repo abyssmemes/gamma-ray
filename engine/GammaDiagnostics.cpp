@@ -73,6 +73,7 @@ bool GammaVideoMemory(unsigned long long& used,unsigned long long& budget) {
     return true;
 }
 
+#include "GammaResourceProbe.inl"
 // Boot diagnostic, before the splash, game archives and engine console.
 // Exercise a real hardware device and verify a GPU readback. No world is loaded.
 int GammaProbe() {
@@ -111,5 +112,6 @@ int GammaProbe() {
         if (!ok) return 16;
         trace.finish(i+1,"dx11-probe",0,0,false);
     }
-    return ferror(trace.out) || fflush(trace.out) ? 17 : 0;
+    if(ferror(trace.out)||fflush(trace.out))return 17;
+    return GammaResourceProbe::test(dev.Get(),ctx.Get());
 }
