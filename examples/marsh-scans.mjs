@@ -29,7 +29,7 @@ function mesh(root,write,key,id){
 }
 export function scans(write){
   const root='.build/marsh-cc0/';
-  const entries={fernScan:'fern_02',deadwood:'dry_branches_medium_01',betula:'betula',typha:'typha',stump:'tree_stump_01',willowBark:'bark_willow',soil:'forest_floor',oxide:'rust_coarse_01',plank:'weathered_planks'};
+  const entries={fernScan:'fern_02',deadwood:'dry_branches_medium_01',typha:'typha',stump:'tree_stump_01',willowBark:'bark_willow',soil:'forest_floor',oxide:'rust_coarse_01',plank:'weathered_planks'};
   for(const [key,id] of Object.entries(entries)){
     if(['stump','fernScan','deadwood'].includes(key))mesh(root,write,key,id);
     const diffuse=root+id+'_diff_1k.png';

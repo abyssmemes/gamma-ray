@@ -893,7 +893,7 @@ static void inspectAir(Renderer& r){
 }
 // A camera take uses the regular Horizon renderer. Only this offscreen tool
 // streams readbacks to a parent process, never the interactive viewport.
-static void filmTake(Renderer& r,bool stationary){
+static void filmTake(Renderer& r,bool stationary,bool orbit){
     HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
     check(GetFileType(out)==FILE_TYPE_PIPE,"film requires a stdout pipe");
     const auto start=cam;
@@ -905,6 +905,15 @@ static void filmTake(Renderer& r,bool stationary){
         cam.y=start.y+.028f*std::sin(a);
         cam.yaw=start.yaw-.036f*t;
         cam.pitch=start.pitch+.016f*t;
+        if(orbit){
+            // Sweep around a point 2.8 m ahead, then pull back to show the crown.
+            const float rise=t*t*(3-2*t),distance=2.8f+1.6f*rise;
+            cam.yaw=start.yaw+1.09f*t;
+            cam.x=start.x+2.8*std::sin(start.yaw)-distance*std::sin(cam.yaw);
+            cam.z=start.z+2.8*std::cos(start.yaw)-distance*std::cos(cam.yaw);
+            cam.y=start.y+.63f*t;
+            cam.pitch=start.pitch+1.07f*rise;
+        }
         const float time=6.f+float(i)/fps;
         if(i<0)r.render(cam,time);
         if(i<0)continue;
@@ -950,11 +959,14 @@ static int run(bool probe,bool airTest,bool film){
     }
     Renderer r;
     int argc=0;
-    bool stationary=false;
+    bool stationary=false,orbit=false;
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&argc>=2,"expected Horizon arguments");
         r.weather.contactDemo=film&&argc>2&&wcscmp(args[argc-1],L"--contact")==0;
+        if(film&&argc>2&&wcscmp(args[argc-1],L"--orbit")==0){
+            orbit=true;--argc;
+        }
         if(r.weather.contactDemo||(film&&argc>2&&wcscmp(args[argc-1],L"--still")==0)){
             stationary=true;--argc;
         }
@@ -992,7 +1004,7 @@ static int run(bool probe,bool airTest,bool film){
     // Terrain is required for camera support. Only the probe waits for objects.
     r.update(cam,true,!probe);
     r.stream.support(cam);
-    if(film){filmTake(r,stationary);return 0;}
+    if(film){filmTake(r,stationary,orbit);return 0;}
     if(airTest){inspectAir(r);return 0;}
     if(probe){inspect(r);return 0;}
     ShowWindow(wnd,SW_SHOWNORMAL);

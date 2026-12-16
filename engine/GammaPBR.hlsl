@@ -108,7 +108,8 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float dist=length(p.delta);
     float3 v=-p.delta/dist,l=normalize(sun);
     float shaftLight=localIrradiance(p.delta);
-    float access=skyAccess(p.delta);
+    bool tree=response.y>0;
+    float access=skyAccess(p.delta,tree?geometric.xz:float2(0,0));
     if(mode==9)return float4(saturate(shaftLight).xxx,1);
     if(thinSurface){
         v=-normalize(eyeRay);
@@ -117,6 +118,12 @@ float4 mappedPS(SurfacePixel p):SV_Target{
         float back=pow(saturate(dot(-v,l)),4);
         float3 irradiance=float3(.47,.57,.73)*solar.w*lerp(.62,1,access)*(.85+.15*n.y)+
             sunlight()*(wrap+.53*back)*sunlit;
+        if(tree){
+            // Keep the crown interior dark, with transmission at the edges.
+            float through=saturate(dot(-n,l));
+            irradiance=solar.w*float3(.47,.57,.73)*access*(.72+.28*n.y)+
+                sunlight()*sunlit*(.14+.86*saturate(dot(n,l))+.42*through+.68*back);
+        }
         float3 reflectedLight=0;
         if(!cutout){
             float height=saturate(p.rest.y);
@@ -173,6 +180,20 @@ float4 mappedPS(SurfacePixel p):SV_Target{
     float3 opening=normalize(float3(sin(band.w),.52,cos(band.w)));
     float skyWrap=saturate(.28+.72*dot(n,opening));
     float3 fill=solar.w*band.rgb*water.x*(.34*skyWrap*skyWrap);
+    if(tree){
+        // Diffuse skylight from the gap above the local shaft. Limit it
+        // to the neighbourhood of the opening, including its shaded bank.
+        float3 toGap=beam.xyz-(p.delta+camera.xzy);
+        float gap2=max(.01,dot(toGap,toGap));
+        float reach=max(.1,beamAxis.w*3);
+        float local=saturate(beamTint.w)*(1-smoothstep(.05,1,gap2/(reach*reach)));
+        float3 side=normalize(geometric*.52+n*.48);
+        float diffuseGap=saturate(dot(side,toGap*rsqrt(gap2)));
+        float ground=lerp(.48,1,smoothstep(.04,1.05,p.rest.y));
+        ambient*=ground*lerp(1,.29,local);
+        fill=ground*(fill*1.65+solar.w*beamTint.rgb*local*sqrt(access)*
+            (.81*diffuseGap*diffuseGap+.16*diffuseGap)*(.67+.33*saturate(n.y+.5)));
+    }
     float3 reflected=reflect(-v,n);
     float3 env=lerp(float3(.007,.009,.006),skyRadiance(reflected,0),smoothstep(-.22,.06,reflected.y));
     // One sky reflection lobe. Limit grazing Fresnel on rough surfaces and

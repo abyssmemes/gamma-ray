@@ -49,7 +49,7 @@ execFileSync('pwsh.exe',['-NoProfile','-Command',`
   foreach($file in Get-ChildItem -LiteralPath .build/marsh-cc0 -Filter '*.jpg'){
     $pic=[Drawing.Bitmap]::FromFile($file.FullName)
     try{
-      $n=if($file.Name -match '^(typha|betula|LeafSet|fern_02|dry_branches|forest_floor|rust_coarse|tree_stump)'){512}else{1024}
+      $n=if($file.Name -match '^(typha|LeafSet|fern_02|dry_branches|forest_floor|rust_coarse|tree_stump)'){512}else{1024}
       $small=[Drawing.Bitmap]::new($pic,$n,$n)
       try{$small.Save([IO.Path]::ChangeExtension($file.FullName,'png'),[Drawing.Imaging.ImageFormat]::Png)}
       finally{$small.Dispose()}

@@ -83,21 +83,27 @@ cbuffer Weather : register(b3){
 Texture2D<float> shelter:register(t14);
 // Approximate diffuse sky access from a footprint of the overhead depth map.
 // Ignore the local receiver, and fade before the snapped 64 m map boundary.
-float skyAccess(float3 delta){
+float skyAccess(float3 delta,float2 side){
     float3 p=delta+(camera.xzy-cover.xyz);
     float edge=max(abs(p.x),abs(p.z));
     if(climate.w<2||edge>=cover.w-2)return 1;
     float2 uv=p.xz*float2(.5,-.5)/cover.w+.5;
-    float blocked=0;
+    float blocked=0,total=0;
     [unroll]for(int i=0;i<12;i++){
         float angle=2.39996*i,rad=.16+.115*i;
-        float2 offset=float2(cos(angle),sin(angle))*rad;
+        float2 dir=float2(cos(angle),sin(angle));
+        float2 offset=dir*rad;
         float h=shelter.Load(int3(int2((uv+offset*(.5/cover.w))*512),0));
         float rise=(h-.5)*512-p.y;
-        blocked+=smoothstep(.12+rad*.55,.5+rad*1.4,rise);
+        // A vertical surface gathers most of its sky light from the
+        // outward hemisphere. Do not count its own trunk as a roof.
+        float weight=max(.08,1+1.65*dot(float2(dir.x,-dir.y),side));
+        blocked+=weight*smoothstep(.12+rad*.55,.5+rad*1.4,rise);
+        total+=weight;
     }
-    return 1-.69*(blocked/12)*(1-smoothstep(21,29,edge));
+    return 1-.69*(blocked/total)*(1-smoothstep(21,29,edge));
 }
+float skyAccess(float3 delta){return skyAccess(delta,float2(0,0));}
 // Legacy weather swatches and procedural palettes were authored for SDR.
 // Convert at the input only. Material texture views already decode sRGB.
 float3 linearRGB(float3 x){

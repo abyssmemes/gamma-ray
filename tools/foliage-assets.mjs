@@ -5,8 +5,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 
 const models={
-  typha:['cattail-reeds-clump','64643ea827f82a3129b960f16852ae140f2c956af7c7bb27e3226719d207f5fe'],
-  betula:['autumn-yellow-birch-tree','477a515d42d8c47c8030b6be239e2c80efc76ddaa598c7f24abb089d7335bd7b']
+  typha:['cattail-reeds-clump','64643ea827f82a3129b960f16852ae140f2c956af7c7bb27e3226719d207f5fe']
 };
 export function readModel(file){
   const b=readFileSync(file);

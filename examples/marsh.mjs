@@ -7,6 +7,7 @@ import {pack} from '../tools/pack-horizon.mjs';
 import {packScene} from '../tools/pack-scene.mjs';
 import {reedMaps,shoreReeds} from './marsh-typha.mjs';
 import {foliageMaps,birchShell,dryLeaf} from './marsh-foliage.mjs';
+import {growTree} from './marsh-trees.mjs';
 import {scans} from './marsh-scans.mjs';
 import {mossBark} from './marsh-moss.mjs';
 import {wetlandResources} from '../tools/cop-nature.mjs';
@@ -60,7 +61,7 @@ write('reed.png',imagePNG(1,1,3,Buffer.from([255,255,255])));
 for(const key of scanned)materials[key]=[.86,.82,.72];
 if(height){
   materials.birchScan=[.53,.52,.56];materials.autumn=[.95,.94,.36];materials.litter=[.51,.44,.19];
-  materials.typha=[.64,.38,.19];materials.betula=[.39,.32,.16];
+  materials.typha=[.64,.38,.19];
   materials.twig=[.19,.125,.078];
   materials.reedStalk=[.4,.44,.26];materials.reedDry=[.72,.41,.14];materials.catkin=[.66,.48,.37];
   reedMaps(write);
@@ -81,11 +82,11 @@ write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
   if(['catkin','twig','soil'].includes(name))text+='\ngr_porous 1';
   if(name==='catkin')text+='\nmap_Kd catkin.png\ngr_wind 1';
   if(name==='typha')text+='\ngr_wind 1';
-  if(name==='birchScan')text+='\nmap_Kd birchScan.png\nnorm birchScan-n.png';
-  if(['betula','birchScan','silverBark'].includes(name))text+='\ngr_canopy 1';
+  if(name==='birchScan')text+='\nmap_Kd birchScan.png\nnorm birchScan-n.png\nmap_AO birchScan-ao.png\ngr_porous 1';
+  if(['birchScan','silverBark','twig','autumn'].includes(name))text+='\ngr_canopy 1';
   if(name==='autumn'||name==='litter')text+='\nmap_Kd autumn.png\nnorm autumn-n.png\ngr_cutout 1';
   if(name==='autumn')text+='\ngr_wind 1';
-  if(name==='twig')text+='\nmap_Kd bark.png\ngr_wind 1';
+  if(name==='twig')text+='\nmap_Kd bark.png';
   if(name==='fernScan')text+='\ngr_cutout 1\ngr_wind 1';
   if(grass.includes(name))text+='\nmap_Kd reed.png\ngr_wind 1';
   if(blade||name==='catkin'||name==='typha'||grass.includes(name))text+='\ngr_grass 1';
@@ -462,6 +463,33 @@ function trunk(name,mat,radius,lean){
         };
         return {p:blend(point),uv:blend(uv),n:unit(blend(outward))};
       }
+      // Raised bark plates inherit the trunk UVs. Embed the outside
+      // margins in the support mesh and vary the ridge along each strip.
+      for(let strip=0;strip<64;strip++){
+        const base=range(.8,23),angle=range(0,count),phase=rand()*tau;
+        const span=range(1.1,6.3),width=range(.11,.48),rise=range(.012,.046);
+        let previous;
+        for(let row=0;row<=8;row++){
+          const t=row/8,j=base+t*span;
+          const middle=angle+.18*sin(4*t+phase)+.09*cos(7*t+phase);
+          const w=width*(.2+.8*sin(t*PI))*(1+.17*sin(11*t+phase));
+          const line=[-1,0,1].map(side=>{
+            const a=surface(j,middle+side*w);
+            const tangent=unit(cross(a.n,[0,1,0]));
+            const depth=side?-.004:rise*sin(t*PI)*(1+.21*cos(9*t+phase))-.002;
+            a.p=add(a.p,a.n,depth);
+            a.n=unit(add(a.n,tangent,side*.58));
+            return a;
+          });
+          if(previous)for(let k=0;k<2;k++){
+            const q=[previous[k],line[k],line[k+1],previous[k+1]];
+            for(const f of [[0,1,2],[0,2,3]])
+              tri(mat,...f.map(i=>q[i].p),f.map(i=>q[i].uv),f.map(i=>q[i].n));
+          }
+          previous=line;
+        }
+      }
+      seed=saved;
       let clusters=0;
       for(let i=0;i<1800&&clusters<112;i++){
         const j=range(2,22),k=range(0,count);
@@ -520,17 +548,35 @@ place('ancient',-3.88,0,3.81,.94,0);
 place('ancient',-3.56,0,4.52,.72,29);
 place('pale',3.67,0,3.11,1,0);
 if(height){
+  mesh('birchCrown',()=>growTree(tri,true));
+  mesh('willowCrown',()=>growTree(tri,false));
+  place('willowCrown',-3.88,0,3.81,.94,0);
+  place('willowCrown',-3.56,0,4.52,.72,29);
   for(let i=0;i<2;i++)mesh('rush'+i,()=>shoreReeds(tri,i,(x,z)=>lines.push('#gr_root '+num(x)+' '+num(-z))));
   place('rush0',2.38,0,2.84,.99,122);
   place('rush1',3.34,0,3.55,.96,34);
   place('rush1',-3.19,0,4.42,1.01,127);
   place('rush0',-3.12,0,5.68,.88,-59);
   place('rush1',3.27,0,4.99,1.06,235);
-  place('betula',3.67,0,3.11,1,0);
+  place('birchCrown',3.67,0,3.11,1,0);
   place('pale',-10.22,0,14.4,.64,72);
   place('pale',13.73,0,15.4,.59,156);
-  place('betula',-10.22,0,14.4,.64,72);
-  place('betula',13.73,0,15.4,.59,156);
+  place('birchCrown',-10.22,0,14.4,.64,72);
+  place('birchCrown',13.73,0,15.4,.59,156);
+  // Stagger side stands behind the foreground trees. Preserve the sightline
+  // down the water and the original seed for reeds and ground cover.
+  const saved=seed;
+  for(const side of [-1,1]){
+    for(let j=0;j<18;j++){
+      const x=side*range(15,36),z=range(-16,9);
+      place(resources?'cop/tall':'copse',x,-.3,z,range(.29,.54),rand()*360);
+    }
+    for(let j=0;j<9;j++){
+      const x=side*range(7.5,14),z=range(-6,6.5);
+      place(resources?'cop/dry':'alder',x,-.14,z,range(.8,1.39),rand()*360);
+    }
+  }
+  seed=saved;
   for(const args of [[5.39,-.19,9.35,.82,55],[6.9,-.25,12.3,.8,171],
     [4.86,-.21,7.6,.74,280],[-4.32,-.2,10.15,.76,33],[-5.8,-.21,11.12,.89,124],
     [4.54,-.21,8.34,.74,221],[-2.68,-.21,10.55,.68,84]])place('typha',...args);
