@@ -57,13 +57,15 @@ try {
                 Move-Item -LiteralPath "$out/walk-$view.bmp" -Destination "$build/walk-$view.bmp" -Force
             }
         }
-        foreach($view in @('start','lens-off','lens-on','visibility','transfer','deck-base','deck','deck-ao','deck-transfer','spatial','taa','motion','no-mist','no-mirror','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
+        foreach($view in @('start','cloud-bank','lens-off','lens-on','visibility','transfer','deck-base','deck','deck-ao','deck-transfer','spatial','taa','motion','no-mist','no-mirror','day','drizzle','rain','fog','storm','night','unshadowed','shadowed','jetty','back','return')){
             Move-Item -LiteralPath "$out/walk-$view.bmp" -Destination "$build/walk-$view.bmp" -Force
         }
         Move-Item -LiteralPath "$out/local-light.json" -Destination "$build/local-light.json" -Force
         Move-Item -LiteralPath "$out/temporal.json" -Destination "$build/temporal.json" -Force
         Move-Item -LiteralPath "$out/motion.json" -Destination "$build/motion.json" -Force
         Move-Item -LiteralPath "$out/contact.json" -Destination "$build/contact.json" -Force
+        Move-Item -LiteralPath "$out/clouds.json" -Destination "$build/clouds.json" -Force
+        Get-Content -LiteralPath "$build/clouds.json"
         Get-Content -LiteralPath "$build/contact.json"
         Get-Content -LiteralPath "$build/motion.json"
         Get-Content -LiteralPath "$build/temporal.json"

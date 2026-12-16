@@ -41,7 +41,9 @@ static bool airBurst=false,autoExposure=false,showMist=true,showMirror=true;
 static bool useTAA=true,showPlantMotion=false;
 static UINT historyRevision=0;
 static int contactView=0; // lit, previous filter, visibility, bounced light
+#include "GammaClouds.inl"
 struct Weather:WeatherProfile {
+    CloudLayer clouds;
     bool temporalRequested=false,temporalActive=false,historyValid=false,reedsDemo=false,deckDemo=false;
     UINT sampleIndex=0,historyStamp=0;
     float lastFlash=0;
@@ -104,6 +106,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11ComputeShader> advance,adapt,bend;
     ComPtr<ID3D11Query> timing[6],grassEnd,movementEnd,rippleEnd,lampStart,lampEnd,mirrorStart,mirrorEnd,volumeEnd,temporalStart,disjoint;
     ~Weather(){
+        clouds={};
         resolved.Reset();historyRead.Reset();history.Reset();
         surfaceTarget.Reset();surfaceRead.Reset();contactTarget.Reset();contactRead.Reset();
         motionTarget.Reset();motionRead.Reset();oldGrassRead.Reset();oldGrass.Reset();
@@ -261,6 +264,7 @@ struct Weather:WeatherProfile {
         lastTime=v.time;
     }
     template<class Compile>void init(ID3D11Device* dev,ID3D11Texture2D* z,ID3D11RenderTargetView* out,Compile compile){
+        clouds.init(dev,compile,measure);
         finalView=out;
         D3D11_TEXTURE2D_DESC d{};z->GetDesc(&d);width=d.Width;height=d.Height;
         // Full-res RGBA16F scene, R11G11B10F composite. Half-res fog,
@@ -505,7 +509,9 @@ struct Weather:WeatherProfile {
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
             data.clock.z=0;
         }
+        data.optics.w=clouds.prepare(ctx,owner,CloudLayer::enabled&&data.climate.w>=3&&v.alt<800)?1.f:0.f;
         bind(ctx);
+        clouds.update(ctx,view,data.optics.w>0);
         ctx->PSSetSamplers(2,1,filter.GetAddressOf());
         ctx->PSSetShaderResources(14,1,roof.GetAddressOf());
         if(measure)ctx->End(timing[1].Get());

@@ -92,7 +92,7 @@ cbuffer Weather : register(b3){
     float4 lampRGB[4];  // linear colour, power
     float4 localShadow; // point-light visibility blend per active lamp
     float4 marsh;       // walk demo, sheet lightning, insect activity, drift time
-    float4 optics;      // focal plane in metres, blur in pixels, sheltered wetness, reserved
+    float4 optics;      // focal plane in metres, blur in pixels, sheltered wetness, volumetric clouds
 };
 #define sun daylight.xyz
 Texture2D<float> shelter:register(t14);
@@ -305,6 +305,10 @@ float3 haze(float3 ray){
     return linearRGB(mistRGB.rgb)*(1-.24*climate.z)+float3(.29,.145,.05)*a*sunlight()+
         .12*band.rgb*horizonArc(ray);
 }
+static const float cloudPeriod=4096,cloudBase=840,cloudDepth=420;
+Texture2D<float4> cloudDome:register(t30);
+Texture2D<float> cloudShadow:register(t31);
+SamplerState cloudWrap:register(s4);
 // Project both the sky ray and the light ray onto the same moving layer.
 // The shadow uses only the broad bands, with the fine noise averaged out.
 float2 cloudPoint(float3 world,float3 dir){
@@ -317,6 +321,12 @@ float cloudCoverage(float vapor,float elevation){
 }
 float cloudTransmission(float3 delta){
     float3 world=camera.xzy+delta;
+    [branch]if(optics.w>0){
+        float2 hit=world.xz+sun.xz*((cloudBase-world.y)/max(.06,sun.y));
+        float trans=cloudShadow.SampleLevel(cloudWrap,hit/cloudPeriod,0);
+        float weight=smoothstep(.035,.17,sun.y)*(1-smoothstep(cloudBase,cloudBase+cloudDepth,world.y));
+        return 1-(1-trans)*weight*(.42+.36*climate.z);
+    }
     if(world.y>=1200||climate.z<=0)return 1;
     float cover=cloudCoverage(cloudBands(cloudPoint(world,sun))+.11,sun.y);
     return 1-.55*climate.z*cover;
@@ -325,11 +335,23 @@ float3 skyRadiance(float3 ray,float discVisibility){
     float cosA=saturate(dot(ray,sun));
     float3 sky=linearRGB(lerp(float3(.118,.289,.483),float3(.28,.37,.48),climate.z));
     float3 color=lerp(haze(ray),sky,sqrt(saturate(ray.y*1.95)));
-    float2 p=cloudPoint(camera.xzy,ray);
-    float vapor=cloudBands(p)+noise(p*5.6)*.14+noise(p*13)*.08;
-    float clouds=cloudCoverage(vapor,ray.y);
-    float3 shade=lerp(float3(.98,.93,.84),float3(.38,.455,.51),saturate(vapor+climate.z*.54-.29));
-    color=lerp(color,linearRGB(shade)+.17*sunlight()*pow(cosA,9),clouds);
+    float clouds=0,vapor=0;
+    [branch]if(optics.w>0){
+        float2 uv=.5+.5*ray.xz/(1+max(0,ray.y));
+        float3 layer=cloudDome.SampleLevel(frameFilter,uv,0).rgb*step(0,ray.y);
+        clouds=layer.z;
+        float3 indirect=lerp(float3(.81,.87,.98),float3(.32,.39,.48),climate.z)*layer.x;
+        float phase=.46+.37*cosA*cosA+1.23*pow(cosA,12);
+        float3 scatter=sunlight()*phase*layer.y;
+        color=color*(1-clouds)+indirect+scatter;
+        vapor=.28+.46*clouds;
+    }else{
+        float2 p=cloudPoint(camera.xzy,ray);
+        vapor=cloudBands(p)+noise(p*5.6)*.14+noise(p*13)*.08;
+        clouds=cloudCoverage(vapor,ray.y);
+        float3 shade=lerp(float3(.98,.93,.84),float3(.38,.455,.51),saturate(vapor+climate.z*.54-.29));
+        color=lerp(color,linearRGB(shade)+.17*sunlight()*pow(cosA,9),clouds);
+    }
     float veil=smoothstep(.06,.46,ray.y);
     color*=1-water.y*(.61+.31*veil+.12*clouds);
     color+=water.y*float3(.041,.028,.073)*veil;
@@ -338,7 +360,7 @@ float3 skyRadiance(float3 ray,float discVisibility){
     // A second drifting cloud layer breaks up the edge of the opening.
     float2 cirrus=ray.xz*float2(5,7)+float2(ray.y*3,ray.y*6)-driftTime()*breeze.xy*.009;
     float coverNoise=.49*noise(cirrus)+.29*noise(cirrus*2.71)+.15*noise(cirrus*5.8)+.07*noise(cirrus*13);
-    float opening=smoothstep(.16,.76,.62*coverNoise+.38*cloudEdge);
+    float opening=optics.w>0?.81*clouds+.19*coverNoise:smoothstep(.16,.76,.62*coverNoise+.38*cloudEdge);
     color*=1+water.y*.36*(.5-opening);
     float arc=horizonArc(ray);
     color+=band.rgb*arc*(.49+.64*(.52-cloudEdge)+.36*(.54-opening));
@@ -347,7 +369,7 @@ float3 skyRadiance(float3 ray,float discVisibility){
     color=marsh.y*float3(.36,.46,.67)*(.54+clouds)+skyScale.rgb*color+float3(.51,.18,.065)*horizonGlow*(1-.74*clouds);
     float disc=skyScale.w>.5?.15*pow(cosA,90)+2.8*smoothstep(.99991,.99995,cosA):
         .22*pow(cosA,26)+.52*pow(cosA,370)+1.4*smoothstep(.99978,.99993,cosA);
-    return color+solar.rgb*daylight.w*discVisibility*disc*(1-.84*clouds)*(1-climate.z*climate.z);
+    return color+solar.rgb*daylight.w*discVisibility*disc*(1-(optics.w>0?1:.84)*clouds)*(1-climate.z*climate.z);
 }
 float3 skyLight(float3 ray){return skyRadiance(ray,1);}
 float4 skyPS(Sky i):SV_Target{

@@ -222,7 +222,7 @@ struct Renderer {
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
-    static constexpr UINT hdrExtra=width*height*(8+8+4+8)+(width/2)*(height/2)*4+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    static constexpr UINT hdrExtra=CloudLayer::bytes+width*height*(8+8+4+8)+(width/2)*(height/2)*4+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     Weather weather{budget};
     Probes probes{budget};
@@ -536,16 +536,20 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key==VK_TAB)cam.debug=!cam.debug;
         if(key=='V')cam.forest=!cam.forest;
         if(key>='0'&&key<='5'){
-            if(tour.enabled)tour.choice=int(key-'0');
+            if(tour.enabled){tour.fastFront=false;tour.choice=int(key-'0');}
             else weatherChoice=int(key-'0');
+        }
+        if(tour.enabled&&key=='Y'){
+            tour.fastFront=!tour.fastFront;tour.frontAge=0;tour.choice=0;
         }
         if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
         if(tour.enabled&&key=='R'){cam=Camera{};tour=MarshTour{};tour.enabled=true;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=true;}
         if(key=='B')airBurst=true;
         if(key=='G')showMist=!showMist;
+        if(key=='C'){CloudLayer::enabled=!CloudLayer::enabled;++historyRevision;}
         if(key=='O'){contactView=(contactView+1)%4;++historyRevision;}
         if(key=='I'){Probes::visibility=!Probes::visibility;++historyRevision;}
-        if(key=='R'&&tour.enabled){contactView=0;Probes::visibility=true;}
+        if(key=='R'&&tour.enabled){contactView=0;Probes::visibility=true;CloudLayer::enabled=true;}
         if(key=='P')showMirror=!showMirror;
         if(key=='J'){useTAA=!useTAA;showPlantMotion=false;}
         if(key=='K'&&useTAA)showPlantMotion=!showPlantMotion;
@@ -970,6 +974,10 @@ static void inspectAir(Renderer& r){
         read(w.rippleEnd.Get(),&rippleEnd,sizeof rippleEnd);
         read(w.grassEnd.Get(),&grassEnd,sizeof grassEnd);
         double grassMs=result.Disjoint||!result.Frequency?-1.:1000.*(grassEnd-stamps[0])/result.Frequency;
+        UINT64 cloudStart=0,cloudEnd=0;
+        read(w.clouds.start.Get(),&cloudStart,sizeof cloudStart);
+        read(w.clouds.finish.Get(),&cloudEnd,sizeof cloudEnd);
+        const double cloudsMs=result.Disjoint||!result.Frequency?-1.:1000.*(cloudEnd-cloudStart)/result.Frequency;
         stamps[0]=grassEnd;
         auto ms=[&](int i){return result.Disjoint||!result.Frequency?-1.:1000.*(stamps[i+1]-stamps[i])/result.Frequency;};
         const bool valid=!result.Disjoint&&result.Frequency;
@@ -1009,10 +1017,10 @@ static void inspectAir(Renderer& r){
             casters+=set.pass[StaticScene::Light].count;
         }
         char row[600];
-        sprintf_s(row,"%s{\"name\":\"%s\",\"grassMs\":%.4f,\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
+        sprintf_s(row,"%s{\"name\":\"%s\",\"grassMs\":%.4f,\"cloudsMs\":%.4f,\"roofMs\":%.4f,\"sceneMs\":%.4f,\"fogColourMs\":%.4f,"
             "\"reflectionMs\":%.4f,\"mirrorCandidates\":%u,\"mirrorVisible\":%u,"
             "\"rippleMs\":%.4f,\"volumeMs\":%.4f,\"particleMs\":%.4f,\"outputMs\":%.4f,\"active\":[%u,%u,%u,%u,%u,%u],\"pushed\":%u}",
-            json.back()=='['?"":",",names[k],grassMs,ms(0),ms(1),fogMs,reflectionMs,casters,reflected,
+            json.back()=='['?"":",",names[k],grassMs,cloudsMs,valid?std::max(0.,ms(0)-cloudsMs):-1.,ms(1),fogMs,reflectionMs,casters,reflected,
             rippleMs,volumeMs,particleMs,ms(4),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],moved);
         json+=row;
         if(k==0){
@@ -1120,7 +1128,7 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
     HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
     check(GetFileType(out)==FILE_TYPE_PIPE,"film requires a stdout pipe");
     const auto start=cam;
-    const int fps=tour.scout?1:24,count=(tour.showcase?MarshTour::duration:8)*fps;
+    const int fps=tour.scout?1:24,count=(tour.showcase?MarshTour::duration:tour.fastFront?MarshTour::frontPeriod:8)*fps;
     for(int i=-fps;i<count;++i){
         float a=stationary?0.f:3.14159265f*std::max(i,0)/(count-1);
         float t=.5f-.5f*std::cos(a);
@@ -1141,7 +1149,16 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             cam.y=start.y+.63f*t;
             cam.pitch=start.pitch+1.07f*rise;
         }
-        if(tour.showcase){
+        if(tour.fastFront){
+            float seconds=float(std::max(0,i))/fps;
+            auto ease=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
+            float up=ease(seconds/7)-ease((seconds-10)/7);
+            float down=ease((seconds-16)/5)-ease((seconds-23)/6);
+            float clearing=ease((seconds-24)/6)-ease((seconds-31)/5);
+            cam.x=start.x;cam.z=start.z;cam.y=start.y;
+            cam.pitch=-.06f+.66f*up-.32f*down+.52f*clearing;
+            cam.yaw=.38f+.09f*std::sin(seconds*.174533f);
+        }else if(tour.showcase){
             tour.direct(cam,float(i)/fps);
         }else if(r.weather.deckDemo){
             if(!stationary){
@@ -1176,7 +1193,7 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
         if(i<0)r.render(cam,time);
         if(i<0)continue;
         std::vector<UINT> frame;
-        if(tour.showcase||r.weather.reedsDemo||r.weather.deckDemo){
+        if(tour.showcase||tour.fastFront||r.weather.reedsDemo||r.weather.deckDemo){
             // Exactly one render per frame, just like the interactive walk.
             r.render(cam,time);
             frame=r.pixels(true);
@@ -1722,6 +1739,118 @@ static void inspectPartitions(Renderer& r,float time){
     r.render(cam,time,false);
 }
 
+// Readbacks only for --verify. Trace through the sky towards the sun and
+// compare that opacity with the projected shadow at the observer's feet.
+static void inspectClouds(Renderer& r,float time){
+    auto& w=r.weather;
+    auto ctx=r.context.Get();
+    auto& clouds=w.clouds;
+    check(w.data.optics.w==1&&clouds.shadow.read&&clouds.dome.read,"cloud resources");
+    auto read=[&](CloudLayer::Field& field,bool dome){
+        ComPtr<ID3D11Resource> src;
+        field.read->GetResource(&src);
+        ComPtr<ID3D11Texture2D> texture,staging;dx(src.As(&texture));
+        D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+        d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;
+        dx(r.device->CreateTexture2D(&d,nullptr,&staging));
+        ctx->CopyResource(staging.Get(),texture.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        dx(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m));
+        std::vector<float> samples(d.Width*d.Height);
+        for(UINT j=0;j<d.Height;j++){
+            auto row=static_cast<const BYTE*>(m.pData)+j*m.RowPitch;
+            for(UINT i=0;i<d.Width;i++){
+                float v;
+                if(dome){
+                    // B stores opacity as a nonnegative half float.
+                    UINT h=reinterpret_cast<const unsigned short*>(row)[4*i+2];
+                    v=h<1024?std::ldexp(float(h),-24):std::ldexp(float(1024+(h&1023)),int(h>>10)-25);
+                }else v=1-reinterpret_cast<const float*>(row)[i];
+                samples[j*d.Width+i]=v;
+            }
+        }
+        ctx->Unmap(staging.Get(),0);
+        for(float v:samples)check(v>=0&&v<=1,"invalid cloud opacity");
+        return samples;
+    };
+    auto mean=[](const std::vector<float>& map){
+        double sum=0;for(float v:map)sum+=v;return sum/map.size();
+    };
+    const auto bytes=w.owner.snapshot().live.video;
+    const auto original=tour;
+    const int cover=w.values[Weather::Cloud];
+    Camera eye=cam;
+    eye.pitch=.52f;eye.yaw=.36f;
+    auto sample=[&](int amount){
+        w.values[Weather::Cloud]=amount;
+        r.render(eye,time,false);
+        return read(clouds.shadow,false);
+    };
+    check(mean(sample(0))==0,"clouds in clear sky");
+    auto mixed=sample(45);
+    r.snapshot("walk-cloud-bank.bmp",false);
+    auto sky=read(clouds.dome,true);
+    const auto sun=w.data.sunDir;
+    int x=int(256+256*sun.x/(1+sun.y)),y=int(256+256*sun.z/(1+sun.y));
+    // Put the observer under a translucent part of the bank. Comparing
+    // two clear texels could pass even with a misregistered projection.
+    int pick=-1;
+    float best=1;
+    for(int i=257;i<256*255-1;i++){
+        if((i&255)==0||(i&255)==255)continue;
+        float error=std::abs(mixed[i]-.5f);
+        for(int offset:{-256,-1,1,256})error+=.25f*std::abs(mixed[i]-mixed[i+offset]);
+        if(error<best){best=error;pick=i;}
+    }
+    check(pick>=0&&mixed[pick]>.3f&&mixed[pick]<.7f,"no translucent cloud edge");
+    const float distance=(840-eye.y)/std::max(.06f,sun.y);
+    auto view=eye.view(time,1.78f,0,0);
+    view.camX=((pick&255)+.5f)*16-sun.x*distance;
+    view.camZ=((pick>>8)+.5f)*16-sun.z*distance;
+    ctx->UpdateSubresource(r.constants.Get(),0,nullptr,&view,0,0);
+    w.bind(ctx);
+    check(clouds.prepare(ctx,w.owner,true),"cloud test allocation");
+    clouds.update(ctx,r.constants.Get(),true);
+    const float skyOpacity=read(clouds.dome,true)[x+y*512];
+    const float projected=mixed[pick];
+    check(std::abs(skyOpacity-projected)<.08f,"sky disagrees with cloud shadow");
+    eye.yaw+=1.4f;
+    check(sample(45)==mixed&&read(clouds.dome,true)==sky,"camera rotation moved clouds");
+    tour.windDistance+=32;
+    auto drift=sample(45);
+    double travel=0;
+    for(size_t i=0;i<mixed.size();i++)travel+=std::abs(mixed[i]-drift[i]);
+    travel/=mixed.size();
+    check(travel>.01&&sky!=read(clouds.dome,true),"static cloud layer");
+    tour=original;
+    const auto rain=sample(97);
+    check(mean(mixed)>.05&&mean(rain)>mean(mixed)+.2,"cloud front response");
+    CloudLayer::enabled=false;
+    r.render(eye,time,false);
+    check(!clouds.shadow.read&&!clouds.dome.read&&!clouds.seed.read&&
+          w.owner.snapshot().live.video+CloudLayer::bytes==bytes,"cloud budget release");
+    CloudLayer::enabled=true;
+    check(sample(45)==mixed&&w.owner.snapshot().live.video==bytes,"cloud restore");
+    w.values[Weather::Cloud]=cover;
+    r.render(cam,time,false);
+    // A full preview loop must start with cloud, progress to rain and
+    // clear without a lightning event or advancing twice for sub-samples.
+    MarshTour preview;
+    preview.fastFront=true;preview.tick(0);
+    for(int i=1;i<=36*24;i++){
+        preview.tick(i/24.f);
+        float t=preview.frontAge;preview.tick(i/24.f);
+        check(t==preview.frontAge&&preview.flash()==0,"unstable cloud clock");
+        if(i==9*24)check(preview.leadingCloud>.4f&&preview.mix[3]==0,"missing cloud lead");
+        if(i==18*24)check(preview.mix[3]>.85f,"missing rain peak");
+    }
+    check(preview.mix[1]>.99f&&preview.leadingCloud<.01f,"weather did not clear");
+    FILE* report=nullptr;check(!fopen_s(&report,"clouds.json","wb"),"cloud report");
+    fprintf(report,"{\"mixedOpacity\":%.4f,\"rainOpacity\":%.4f,\"windChange\":%.4f,\"skySun\":%.4f,\"shadow\":%.4f,\"videoBytes\":%u}\n",
+        mean(mixed),mean(rain),travel,skyOpacity,projected,CloudLayer::bytes);
+    check(!fclose(report),"cloud report flush");
+}
+
 static void inspectMarsh(Renderer& r){
     auto& w=r.weather;
     float t=0;
@@ -1755,6 +1884,7 @@ static void inspectMarsh(Renderer& r){
     check(MarshTour::inside(0,0)&&MarshTour::inside(-1.4,2)&&
         !MarshTour::inside(0,2)&&!MarshTour::inside(-1.4,2.6),"shoreline");
     frame(0,0,"walk-start.bmp");
+    inspectClouds(r,t);
     inspectPartitions(r,t);
     inspectMist(r,t);
     inspectMirror(r,t);
@@ -1854,6 +1984,12 @@ static int run(bool probe,bool airTest,bool film){
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
     try{
         check(args&&(argc>=2||(tour.enabled&&argc==1)),"expected Horizon arguments");
+        if(film&&argc>2&&!wcscmp(args[argc-1],L"--front")){
+            tour.enabled=tour.fastFront=true;
+            tour.mix[0]=0;tour.mix[1]=1;tour.hour=10;
+            cam.x=-74.97;cam.z=-778.26;cam.y=1.82f;cam.lens=.67f;
+            --argc;
+        }
         if(film&&argc>2&&(!wcscmp(args[argc-1],L"--showcase")||!wcscmp(args[argc-1],L"--scout"))){
             tour.enabled=tour.showcase=true;
             tour.scout=!wcscmp(args[argc-1],L"--scout");
@@ -1926,7 +2062,7 @@ static int run(bool probe,bool airTest,bool film){
             else if(ext&&!_wcsicmp(ext,L".grw")&&r.weather.path.empty())r.weather.path=args[i];
             else check(false,"expected optional GRH, GRM and GRW files");
         }
-        r.weather.temporalRequested=(!probe&&!film)||tour.showcase||r.weather.reedsDemo||r.weather.deckDemo;
+        r.weather.temporalRequested=(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.reedsDemo||r.weather.deckDemo;
         r.weather.measure=airTest||(tour.enabled&&probe&&!film);
         if(objects)r.probes.open(objects);
         r.init(wnd,objects!=nullptr);
@@ -1983,8 +2119,8 @@ static int run(bool probe,bool airTest,bool film){
                 conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
                 autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
             static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
-            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   T время   G туман   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
-                minutes/60,minutes%60,MarshTour::names[tour.choice],LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
+            if(tour.enabled)swprintf_s(text,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   ЛКМ + мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
+                minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"вкл":L"выкл",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
             SetWindowTextW(wnd,text);title=now;
         }
     }

@@ -7,6 +7,9 @@ struct MarshTour {
     float retained=-1,wetTime=-1,sheltered=-1;
     bool showcase=false,scout=false,lampFocus=false;
     float focusMix=0;
+    static constexpr int frontPeriod=36;
+    bool fastFront=false;
+    float frontAge=0,leadingCloud=0;
     float focusDistance=0,blurRadius=0,showTime=0;
     float windScale()const{
         return mix[0]+.92f*mix[1]+.78f*mix[2]+1.55f*mix[3]+.35f*mix[4]+2.47f*mix[5];
@@ -95,8 +98,24 @@ struct MarshTour {
     void tick(float time){
         const float dt=last<0?0:std::clamp(time-last,0.f,.1f);
         last=time;
+        float goal[6]{},ceiling=0;
+        if(fastFront){
+            // Clouds arrive before precipitation. Let the rain stop while
+            // the bank is still in shade. Never select the lightning preset.
+            frontAge=std::fmod(frontAge+dt,float(frontPeriod));
+            auto ramp=[&](float a,float b){
+                float u=std::clamp((frontAge-a)/(b-a),0.f,1.f);
+                return u*u*(3-2*u);
+            };
+            ceiling=ramp(3,12)*(1-ramp(23,33));
+            float damp=ramp(9,13)*(1-ramp(22,26));
+            float rain=ramp(13,17)*(1-ramp(19,23));
+            goal[1]=1-damp;goal[2]=damp-rain;goal[3]=rain;
+        }else goal[choice]=1;
+        const float follow=1-std::exp(-dt*1.65f);
+        leadingCloud+=(ceiling-leadingCloud)*follow;
         for(int i=0;i<6;i++){
-            mix[i]+=((choice==i?1.f:0.f)-mix[i])*(1-std::exp(-dt*1.65f));
+            mix[i]+=(goal[i]-mix[i])*follow;
             if(mix[i]<.0001f)mix[i]=0;
         }
         windDistance+=dt*windScale();
@@ -125,6 +144,7 @@ struct MarshTour {
         d.rates.y=blend(d.rates.y,0,.91f,.32f,.12f,.47f);
         d.rates.z=blend(d.rates.z,.74f,.45f,.36f,.22f,.88f);
         d.climate.z=blend(d.climate.z,.23f,.84f,.97f,.91f,1);
+        d.climate.z=std::max(d.climate.z,.81f*leadingCloud);
         // Wet quickly, then dry over tens of seconds. Only advance once
         // per simulation time, even when the film takes four sub-samples.
         const float target=blend(d.climate.y,.36f,.83f,1,.88f,1);
@@ -148,6 +168,7 @@ struct MarshTour {
         d.water.z*=blend(1,.31f,.92f,1,1.75f,1.12f);
         d.water.w*=blend(1,.54f,1,1.71f,.49f,2.15f);
         d.water.y=blend(d.water.y,.23f,.71f,.87f,.80f,.95f);
+        d.water.y=std::max(d.water.y,.72f*leadingCloud);
         float wind=windScale();
         d.wind.x*=wind;d.wind.y*=wind;
         float flashLight=flash();

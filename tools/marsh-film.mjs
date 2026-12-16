@@ -5,12 +5,13 @@ import {existsSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {once} from 'node:events';
 
-if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--showcase|--scout|--detail|--bark|--light|--contact|--birch|--cycle|--lantern|--rain|--mist|--water|--reeds|--reeds-raw|--wind|--wind-camera|--wind-motion|--deck|--deck-base|--deck-ao|--deck-transfer|--grove] [--still]');
+if(!process.argv[2])throw Error('node tools/marsh-film.mjs <project> [ffmpeg.exe] [--showcase|--front|--scout|--detail|--bark|--light|--contact|--birch|--cycle|--lantern|--rain|--mist|--water|--reeds|--reeds-raw|--wind|--wind-camera|--wind-motion|--deck|--deck-base|--deck-ao|--deck-transfer|--grove] [--still]');
 const root=resolve(process.argv[2]);
 const exe=resolve('.build/axr/OutputDirectory/Binaries/Release/AdvancedXRay.exe');
 const landing=['-74','1.78','-780','-29','-39','51'];
 const poses=new Map([
   ['--showcase',['Showcase']],
+  ['--front',['Front']],
   ['--scout',['Scout']],
   ['--deck',['Deck',...landing]],
   ['--deck-base',['DeckBase',...landing]],
@@ -40,8 +41,8 @@ if(selected.length>1)throw Error('Choose one camera per take');
 if(args.some(a=>a.startsWith('--')&&a!=='--still'&&!poses.has(a)))throw Error('Unknown camera option');
 const [name,...pose]=poses.get(selected[0])??['Marsh'];
 const view=pose.length?['--view',...pose]:[];
-const longTake=name==='Showcase'||name==='Scout';
-const frameCount=name==='Scout'?180:longTake?180*24:192;
+const longTake=name==='Showcase'||name==='Scout'||name==='Front';
+const frameCount=name==='Scout'?180:name==='Front'?36*24:longTake?180*24:192;
 if(longTake){
   if(still)throw Error('The showcase has its own camera track');
   view.push(selected[0]);
