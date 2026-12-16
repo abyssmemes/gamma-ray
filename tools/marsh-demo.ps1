@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -57,6 +57,29 @@ try {
             if($result.denied -or $result.height -ne $size -or $result.limiterFps -gt 144){throw 'Benchmark configuration'}
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
+        }
+    }
+    if($StabilityCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_STABILITY_CHECK']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(120000)){$proc.Kill();throw 'Lighting stability check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Lighting stability check failed with code $($proc.ExitCode)"
+        }
+        foreach($file in 'stability.json','stable-water.bmp','stable-rail.bmp','stable-mist.bmp','stable-lantern.bmp','stable-unshadowed.bmp','stable-zoom.bmp'){
+            Move-Item -LiteralPath "$out/$file" -Destination "$build/$file" -Force
+        }
+        $result=Get-Content "$build/stability.json" -Raw |ConvertFrom-Json
+        if($result.height -ne 1440 -or $result.views.Count -ne 5){throw 'Unexpected stability configuration'}
+        node tools/check-lantern.mjs "$build/stable-zoom.bmp"
+        if($LASTEXITCODE){throw 'Lantern scattering regression'}
+        $result.views |Format-Table name,mean,rms,smoothRms,spikesPerMillion
+        foreach($view in $result.views){
+            if($view.smoothRms -gt 1 -or $view.spikesPerMillion -gt 15000){throw "Lighting shimmer in $($view.name)"}
         }
     }
     if($MaterialCheck){

@@ -1,6 +1,75 @@
+// A frozen world must remain stable across an entire eight-phase TAA cycle.
+// Measure adjacent-frame changes in smooth areas and across the whole frame.
+static void inspectMarshStability(Renderer& r){
+    auto& w=r.weather;
+    w.effectLevel=2;
+    std::string report="{\"width\":"+std::to_string(r.width)+",\"height\":"+std::to_string(r.height)+",\"views\":[";
+    struct Shot {const char* name;float yaw,lens;int weather;};
+    const Shot views[]={{"water",1.13f,.43f,0},{"rail",-.96f,.55f,0},{"mist",.14f,.39f,4},
+                        {"lantern",-.36f,.66f,5},{"zoom",-.31f,.39f,5}};
+    for(const auto& shot:views){
+        Camera cam;cam.y=1.78f;cam.yaw=shot.yaw;cam.pitch=-.06f;cam.lens=shot.lens;
+        tour=MarshTour{};tour.enabled=tour.showcase=true;tour.hour=9.6f;
+        if(shot.weather==5){
+            tour.hour=0;tour.showTime=83;cam.pitch=.025f;
+            if(shot.lens<.5f){
+                cam.x-=.59;cam.z-=.12;cam.pitch=-.006f;
+            }
+        }
+        tour.choice=shot.weather;
+        for(int j=0;j<6;++j)tour.mix[j]=j==shot.weather?1.f:0.f;
+        w.historyValid=false;w.reset=true;
+        r.update(cam,true);
+        for(int i=0;i<40;++i)r.render(cam,18.f);
+        check(w.temporalActive&&w.historyView.jitter[3]>.85f,"unstable TAA warmup");
+        auto prev=r.pixels(true);
+        auto luma=[](UINT c){return int((54*(c&255)+183*((c>>8)&255)+19*((c>>16)&255)+128)>>8);};
+        UINT64 flat=0,spikes=0,pixels=0;
+        double noise=0,full=0,mean=0;
+        for(int i=0;i<8;++i){
+            r.render(cam,18.f);
+            auto cur=r.pixels(true);
+            for(UINT y=2;y<r.height-2;++y)for(UINT x=2;x<r.width-2;++x){
+                UINT j=y*r.width+x;
+                int c=luma(prev[j]),d=c-luma(cur[j]);
+                full+=d*d;mean+=c;++pixels;
+                if(std::abs(c-luma(prev[j-2]))>6||std::abs(c-luma(prev[j+2]))>6||
+                   std::abs(c-luma(prev[j-2*r.width]))>6||std::abs(c-luma(prev[j+2*r.width]))>6)continue;
+                noise+=d*d;++flat;spikes+=std::abs(d)>=4;
+            }
+            prev.swap(cur);
+        }
+        check(flat>pixels/10,"insufficient smooth pixels");
+        r.snapshot(("stable-"+std::string(shot.name)+".bmp").c_str());
+        if(shot.weather==5&&shot.lens<.5f){
+            check(w.data.localShadow[0]>0,"lamp shadow unavailable");
+            const auto shaded=r.pixels(true);
+            LampShadows::enabled=false;w.historyValid=false;
+            for(int j=0;j<16;++j)r.render(cam,18.f);
+            r.snapshot("stable-unshadowed.bmp");
+            const auto unshaded=r.pixels(true);
+            unsigned dimmed=0;
+            for(size_t i=0;i<shaded.size();++i)
+                dimmed+=luma(unshaded[i])-luma(shaded[i])>=4;
+            check(dimmed>shaded.size()/1000,"lamp shadow contrast lost");
+            LampShadows::enabled=true;
+        }
+        if(&shot!=views)report+=",";
+        report+="{\"name\":\""+std::string(shot.name)+"\",\"mean\":"+std::to_string(mean/pixels)+
+            ",\"rms\":"+std::to_string(std::sqrt(full/pixels))+",\"smoothRms\":"+std::to_string(std::sqrt(noise/flat))+
+            ",\"spikesPerMillion\":"+std::to_string(1000000.*spikes/flat)+"}";
+    }
+    report+="]}\n";
+    FILE* out=nullptr;
+    check(!fopen_s(&out,"stability.json","wb"),"stability output");
+    const auto n=fwrite(report.data(),1,report.size(),out);
+    check(!fclose(out)&&n==report.size(),"stability flush");
+}
+
 // Fixed-time DX11 comparison. Submit the whole sequence before reading
 // timestamps. No Present, frame cap, encoding or per-frame readback.
 static void inspectMarshPerformance(Renderer& r){
+    if(GetEnvironmentVariableW(L"GAMMA_STABILITY_CHECK",nullptr,0)){inspectMarshStability(r);return;}
     auto& w=r.weather;
     auto ctx=r.context.Get();
     auto read=[&](ID3D11Query* q,void* data,UINT bytes){

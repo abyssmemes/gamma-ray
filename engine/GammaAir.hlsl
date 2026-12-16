@@ -167,13 +167,10 @@ float4 airPS(Sky input):SV_Target{
     // behind the near trees must not move the samples between them.
     float closeEnd=min(end,24.);
     int steps=climate.w<1.5?5:climate.w<2.5?10:20-int(simulation.y)*3;
-    // Scramble ray samples independently of the coarse pixel lattice.
-    // Use the same sequence when frozen. TAA cycles eight offsets.
-    uint2 pixelId=uint2(input.clip.xy);
-    uint hash=pixelId.x*0x9e3779b9u+pixelId.y*0x85ebca6bu;
-    hash=(hash^(hash>>16))*0x7feb352du;
-    hash=(hash^(hash>>15))*0x846ca68bu;
-    float phaseOffset=frac(((hash^(hash>>16))&65535u)/65536.+jitter.x*viewport.x*.5);
+    // Distribute neighbouring rays across each integration interval.
+    // TAA already moves the ray in XY. Re-randomising depth as well
+    // pumps entire 4x4 blocks of light even when the camera stands still.
+    float phaseOffset=frac(52.9829189*frac(dot(floor(input.clip.xy),float2(.06711056,.00583715))));
     float3 fogColour=linearRGB(mistRGB.rgb);
     float3 diffuse=skyScale.rgb*lerp(fogColour,haze(ray),.12)*(.49+.14*solar.w);
     float3 overcast=lerp(diffuse,diffuse.bgr*float3(1.04,.84,1.38),water.y);
@@ -194,7 +191,8 @@ float4 airPS(Sky input):SV_Target{
         float f=(i+1.)/steps;
         float next=closeEnd*f*(.36+.64*f);
         float ds=next-prev;
-        float t=prev+ds*(.08+.84*frac(phaseOffset+i*.618034));
+        float phase=frac(phaseOffset+i*.618034);
+        float t=prev+ds*(.16+.68*phase);
         prev=next;
         float3 d=ray*t;
         float2 mist=mistDensity(camera.xzy+d);
@@ -213,8 +211,11 @@ float4 airPS(Sky input):SV_Target{
         // two extra taps use hardware PCF and only the current cascade.
         float visible=airVisibility(d,t);
         [branch]if(t<12&&focus.w>0){
-            float3 delta=ray*(ds*.28);
-            visible=visible*.5+.25*(exposureAt(d-delta)+exposureAt(d+delta));
+            // Keep the side taps inside this interval, even for rays
+            // terminating on a foreground trunk. Cover complementary depths.
+            float3 left=ray*(next-ds*(.99-.22*phase));
+            float3 right=ray*(next-ds*(.23-.22*phase));
+            visible=visible*.5+.25*(exposureAt(left)+exposureAt(right));
         }
         float exposed=visible*lerp(cloudNear,cloudFar,t/max(.001,end));
         float3 ambient=lerp(lerp(diffuse,overcast,altitude),bankColour,thick/max(.000001,thin+thick));
@@ -261,17 +262,31 @@ float4 airPS(Sky input):SV_Target{
         float along=dot(centre,ray);
         float3 side=centre-ray*along;
         float halfSpan=sqrt(max(0,lampPos[lamp].w*lampPos[lamp].w-dot(side,side)));
-        float a=max(0,along-halfSpan),b=min(end,along+halfSpan);
-        if(b>a){
-            float3 flux=0;
-            [loop]for(int j=0;j<6;j++){
-                float3 dir;
-                float t=lerp(a,b,(j+.5)/6.);
-                float2 mist=mistDensity(camera.xzy+ray*t);
+        float a=max(0,along-halfSpan),b=along+halfSpan;
+        [branch]if(b>a&&end>a){
+            // Fix samples to the light sphere. A far branch may truncate
+            // the integral but must never move the samples near the bulb.
+            // dt/(.16+r^2) = dAngle/width, matching lampFlux's soft core.
+            float width=sqrt(.16+dot(side,side));
+            float angle=atan((a-along)/width);
+            float stepAngle=(atan(halfSpan/width)-angle)/8;
+            float tau=a*(fogLayer.x+fogLayer.y);
+            float flux=0;
+            [loop]for(int j=0;j<8;j++){
+                float limit=j==7?b:along+width*tan(angle+stepAngle);
+                if(end<=a)break;
+                float t=along+width*tan(angle+.5*stepAngle);
+                float3 q=ray*t;
+                float3 v=q-centre;
+                float2 mist=mistDensity(camera.xzy+q);
                 float extinction=fogLayer.x+fogLayer.y*(mist.x+.64*mist.y);
-                flux+=lampAt(lamp,ray*t,dir)*extinction*exp(-optical*t/end);
+                float edge=saturate(1-dot(v,v)/(lampPos[lamp].w*lampPos[lamp].w));
+                float coverage=saturate((end-a)/max(.0001,limit-a));
+                flux+=edge*edge*coverage*extinction*exp(-tau-extinction*(t-a))*lampVisibility(lamp,v,true);
+                tau+=extinction*(limit-a);
+                a=limit;angle+=stepAngle;
             }
-            light+=flux*((b-a)/6.)*.60;
+            light+=lampRGB[lamp].rgb*lampRGB[lamp].w*(flux*stepAngle/width)*.60;
         }
     }
     [branch]if(airMin.w>0){
@@ -289,15 +304,17 @@ float4 smoothAirPS(Sky input):SV_Target{
     float2 ratio=viewport.xy/dims;
     float stop=airEnd((p+.5)*ratio);
     float4 centre=integrated.Load(int3(p,0));
-    float4 sum=centre*4;
-    float total=4;
-    [unroll]for(int y=-1;y<=1;y++)[unroll]for(int x=-1;x<=1;x++){
-        if(x==0&&y==0)continue;
+    float4 sum=centre;
+    float total=1;
+    // Broader support removes residual phase patterns at quarter resolution.
+    [unroll]for(int y=-2;y<=2;y++)[unroll]for(int x=-2;x<=2;x++){
+        int r2=x*x+y*y;
+        if(!r2||r2>5)continue;
         int2 q=clamp(p+int2(x,y),0,dims-1);
         float4 tap=integrated.Load(int3(q,0));
         float z=airEnd((q+.5)*ratio);
         float error=(z-stop)/max(.10,.085*stop);
-        float weight=(x&&y?1.:2.)*saturate(1-error*error);
+        float weight=exp2(-.49*r2)*saturate(1-error*error);
         sum+=tap*weight;total+=weight;
     }
     return sum/total;
