@@ -392,7 +392,9 @@ if($Smoke){
         if($ThreadProbe){
             $profile=Get-Item "$work/gamma-threads.csv"
             if($profile.LastWriteTimeUtc -lt $started){throw 'Missing fresh thread trace'}
-            node "$PSScriptRoot/thread-report.mjs" $profile.FullName $trace.FullName $pass.FullName "$work/thread-report.json"
+            $jobs=Get-Item "$work/gamma-jobs.csv"
+            if($jobs.LastWriteTimeUtc -lt $started){throw 'Missing fresh callback trace'}
+            node "$PSScriptRoot/thread-report.mjs" $profile.FullName $trace.FullName $pass.FullName "$work/thread-report.json" $jobs.FullName
             if($LASTEXITCODE){throw 'Incomplete thread or memory trace'}
         }
         if($Reverse){

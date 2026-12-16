@@ -25,9 +25,33 @@ function put(name,buf) {
   const dest=join(base,dir,name);
   if(!existsSync(dest)||!readFileSync(dest).equals(buf)) writeFileSync(dest,buf);
 }
+// Profile the routine that actually executes. Its position in seqParallel
+// changes with visibility, A-Life updates and AI requests.
+const jobNames=new Map([
+  ['../xrGame/Level.cpp',{'CLevel::script_gc':'lua_gc'}],
+  ['../xrGame/alife_update_manager.cpp',{'CALifeUpdateManager::update':'alife'}],
+  ['../xrGame/CustomMonster.cpp',{'CCustomMonster::Exec_Visibility':'visibility','CCustomMonster::update_sound_player':'sound_player'}],
+  ['../xrGame/ai/stalker/ai_stalker.cpp',{'CAI_Stalker::update_object_handler':'object_handler'}],
+  ['../xrGame/map_manager.cpp',{'CMapManager::Update':'map'}],
+  ['../xrGame/GametaskManager.cpp',{'CGameTaskManager::UpdateTasks':'tasks'}],
+  ['../xrGame/level_sounds.cpp',{'CLevelSoundManager::Update':'level_sound'}],
+  ['../xrGame/detail_path_builder.h',{process_impl:'detail_path'}],
+  ['../xrGame/level_path_builder.h',{process_impl:'level_path'}],
+  ['../Layers/xrRender/HOM.cpp',{'CHOM::MT_RENDER':'occlusion'}]
+]);
+const namedFiles=new Set();
 function patch(name,edits) {
   const source=join(dir,name).replaceAll('\\','/');
   let src=git('show',revision+':'+source).toString('latin1');
+  if(jobNames.has(name)){
+    namedFiles.add(name);
+    const relative='../'.repeat(name.split('/').length-2)+'xrEngine/GammaWorkTag.h';
+    edits=[...edits,[name.endsWith('.h')?/#pragma once/:/#include "(?:stdafx|pch_script)\.h"/i,
+      s=>s+'\n#include "'+relative+'"']];
+    for(const [fn,label] of Object.entries(jobNames.get(name))){
+      edits.push([new RegExp('\\b'+fn+'\\s*\\([^()]*\\)\\s*\\{'),s=>s+'\n    GammaThreadTrace::mark("'+label+'");']);
+    }
+  }
   for(const [anchor,value] of edits) {
     const matches=src.match(new RegExp(anchor.source,'g'));
     if(matches?.length!==1) throw Error('Expected exactly one anchor in '+name+' for '+anchor);
@@ -37,6 +61,7 @@ function patch(name,edits) {
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
+put('GammaWorkTag.h',readFileSync('engine/GammaWorkTag.h'));
 put('GammaWorld.inl',readFileSync('engine/GammaWorld.inl'));
 put('GammaAtlasWalk.inl',readFileSync('engine/GammaAtlasWalk.inl'));
 put('GammaPassWalk.inl',readFileSync('engine/GammaPassWalk.inl'));
@@ -253,6 +278,7 @@ patch('../xrCDB/xrCDB.cpp',[
   [/tree->Load\(rstream\);\s*status = S_READY;/,s=>s+'\n    GammaSpatial::attach(this);']
 ]);
 patchPhysics(patch);
+for(const name of jobNames.keys())if(!namedFiles.has(name))patch(name,[]);
 for(const [query,args] of [['ray','r_start,r_dir,r_range'],['box','b_center,b_dim'],['frustum','F']]){
   patch('../xrCDB/xrCDB_'+query+'.cpp',[spatialHeader,
     [/\}\s*$/,()=> '    GammaSpatial::'+query+'(*this,m_def,'+query+'_mode,'+args+');\n}\n']
@@ -317,7 +343,7 @@ patch('device.cpp',[
     'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().receive(unsigned(device.seqParallel.size()));\n'+
     '        u32 pit=0;\n        for (; pit < device.seqParallel.size(); pit++)'],
   [/device\.seqParallel\[pit\]\(\);/,s=>'{\n'+
-    '            const auto before=GammaThreadTrace::enabled()?GammaThreadTrace::stamp():0;\n'+
+    '            const auto before=GammaThreadTrace::beginCall();\n'+
     '            '+s+'\n            if(before)GammaThreadTrace::trace().job(pit,GammaThreadTrace::stamp()-before);\n        }'],
   [/device.seqParallel.clear\(\);/,s=>
     'if(GammaThreadTrace::enabled()){auto& t=GammaThreadTrace::trace();t.parallelEnd=GammaThreadTrace::stamp();t.executed=pit;}\n        '+s],
@@ -325,7 +351,7 @@ patch('device.cpp',[
   [/syncProcessFrame\.Set\(\);/,s=>'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().send();\n            '+s],
   [/m_pRender->End\(\);/,s=>'extern void GammaCaptureSeam(); GammaCaptureSeam();\n    '+s],
   [/void CRenderDevice::on_idle\s*\(\)/,s=>'#include "GammaWorld.inl"\n\n'+s],
-  [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s+
+  [/ImGui_NewFrame\(\);\s*FrameMove\(\);/,s=>s.replace('FrameMove();','if(GammaThreadTrace::enabled())GammaThreadTrace::trace().moveStart=GammaThreadTrace::stamp();\n    FrameMove();')+
     '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldStart=GammaThreadTrace::stamp();'+
     '\n    GammaWorld::onFrame(gammaSmoke);'+
     '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldEnd=GammaThreadTrace::stamp();'],
@@ -336,16 +362,18 @@ patch('device.cpp',[
     '\n    static const bool gammaSmoke = strstr(Core.Params, "-gamma_smoke") != nullptr;\n'+
     '    static const bool gammaTrace = gammaSmoke || strstr(Core.Params, "-gamma_trace") != nullptr;\n'+
     '    if (gammaSmoke) b_is_Active = TRUE;\n'+
-    '    extern void GammaBeginFrame();\n    if (gammaTrace) GammaBeginFrame();'],
+    '    extern void GammaBeginFrame();\n    if (gammaTrace) GammaBeginFrame();\n'+
+    '    if (GammaThreadTrace::enabled()) GammaThreadTrace::trace().frameStart=GammaThreadTrace::stamp();'],
   [/syncFrameDone\.Wait\(\);[^\r\n]*/,s=>
     'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().wait=GammaThreadTrace::stamp();\n    '+s+'\n'+
-    '    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().end(dwFrame);\n'+
+    '    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().done=GammaThreadTrace::stamp();\n'+
     '    if (gammaTrace) {\n'+
     '        extern void GammaEndFrame(unsigned,const char*,unsigned,int,bool);\n'+
     '        const bool ready = g_pGameLevel && g_pGameLevel->bReady;\n'+
     '        const char* world = ready && pApp && pApp->Level_Current < pApp->Levels.size()\n'+
     '            ? pApp->Levels[pApp->Level_Current].folder : "menu";\n'+
     '        GammaEndFrame(dwFrame, world ? world : "unknown", ready ? g_pGameLevel->Objects.o_count() : 0, g_current_renderer, !!Paused());\n'+
+    '        if(GammaThreadTrace::enabled())GammaThreadTrace::trace().end(dwFrame);\n'+
     '        static unsigned samples = 0;\n'+
     '        if (gammaSmoke && ready && !dwPrecacheFrame && !Paused() && g_pGameLevel->Objects.o_count() && GammaWorld::shouldStop(++samples)) {\n'+
     '            Engine.Event.Defer("KERNEL:disconnect");\n'+
