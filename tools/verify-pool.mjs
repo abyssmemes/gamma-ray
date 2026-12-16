@@ -3,11 +3,13 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
 export function verifyPool(log,count,flags=[]){
-  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices','--scheduler','--history'];
+  const supported=['--heap','--trim','--draws','--compiler','--spatial','--indices','--scheduler','--history','--rain'];
   assert(Array.isArray(flags)&&flags.every(f=>supported.includes(f)),'Unknown pool check');
   assert(Number.isInteger(count)&&count>0&&count<=30,'Invalid world count');
   assert(!/! Gamma (?:nav|pool|scheduler|history):/.test(log),'World lifecycle error');
-  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|scheduler:|history:|spatial: (?:scene|physics) cached|R4: (?:pass storage|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const events=log.split(/\r?\n/).filter(line=>/Gamma (?:pool:|heap:|pages:|indices:|scheduler:|history:|spatial: (?:scene|physics) cached|R4: (?:pass storage|rain slots|compiler)|nav: (?:workers|approach_us|journey revision)|pass: navigation ready)/.test(line));
+  const rainAudit=flags.includes('--rain')||events.some(e=>/Gamma R4: rain slots/.test(e));
+  let rainSlots;
   const historyAudit=flags.includes('--history')||events.some(e=>/Gamma history:/.test(e));
   let offset=0,hash=2166136261,lineCount=0,archived=0;
   const schedulerAudit=flags.includes('--scheduler')||events.some(e=>/Gamma scheduler:/.test(e));
@@ -68,6 +70,13 @@ export function verifyPool(log,count,flags=[]){
       [drawBytes]=expect(/Gamma R4: pass storage before (\d+) after 0$/);
       assert(drawBytes>0,'No draw storage measured');
     }
+    let rain;
+    if(rainAudit){
+      const [slots,drops,before]=expect(/Gamma R4: rain slots (\d+) drops (\d+) before (\d+) after 0 active 0$/);
+      rainSlots??=slots;
+      assert(slots>0&&slots===rainSlots&&before>=slots+drops,'Rain storage was not recreated');
+      rain={slots,drops,before};
+    }
     let shaderVm;
     if(compiler){
       const [beforeKiB,firstKiB,afterKiB,us]=expect(/Gamma R4: compiler before (\d+) first (\d+) after (\d+) stack 0 us (\d+)$/);
@@ -124,7 +133,7 @@ export function verifyPool(log,count,flags=[]){
     const signature={workers,zaton,jupiter,north,south,revision,ticks};
     reference??=signature;
     assert.deepEqual(signature,reference,'World result diverged');
-    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,shaderVm,spatial,indices,scheduler,history});
+    sessions.push({closed,loaded,menu,searchUs,approachUs,trim,drawBytes,rain,shaderVm,spatial,indices,scheduler,history});
   }
   assert.equal(events.length,0,'Unexpected lifecycle event');
   const report={count,...reference,sessions};

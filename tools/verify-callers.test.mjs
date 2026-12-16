@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {callers,checkIndices,checkSupplyDescriptors} from './verify-callers.mjs';
+import {callers,checkIndices,checkSupplyDescriptors,checkRainBuffers} from './verify-callers.mjs';
 
 const allocations='world,module,offset,bytes,blocks\n2,xrGame.dll,7,65536,3\n3,xrCore.dll,4,65535,2\n';
 const stacks='group,module,offset,frame,world,bytes,blocks\n'+
@@ -62,4 +62,13 @@ test('No selected survivors requires an empty, reconciled stack table',()=>{
   assert.throws(()=>callers(csv,header,3,tsv,536),/Stale/);
   const unknown=callers(csv,header+'1,xrGame.dll,7,0,3,32,1\n',3,names,32);
   assert.throws(()=>checkSupplyDescriptors(unknown),/Missing game symbol/);
+});
+test('Only attribute weather arrays through their allocating owner',()=>{
+  const stack=(...names)=>({groups:[{world:4,frames:names.map(name=>({name}))}]});
+  for(const [type,owner] of [['Item','dxRainRender::Render'],['Particle','CEffect_Rain::p_create']]){
+    const buffer='std::vector<CEffect_Rain::'+type+',xalloc<T>>';
+    assert.throws(()=>checkRainBuffers(stack(buffer,owner)),/weather storage/);
+    checkRainBuffers(stack(buffer,'Other'));
+    checkRainBuffers(stack('GlobalCache',owner));
+  }
 });

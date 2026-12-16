@@ -14,6 +14,16 @@ function world(n){
   ].join('\r\n')+'\r\n';
 }
 const log=world(1)+world(2);
+test('Rain buffers and both splash lists are reset even across a dry level',()=>{
+  const line='* Gamma R4: rain slots 64 drops 0 before 7168 after 0 active 0\r\n';
+  const sample=log.replaceAll('workers 0\r\n','workers 0\r\n'+line)
+    .replace('drops 0 before 7168','drops 40 before 10000');
+  const read=text=>verifyPool(text,2,['--rain']);
+  assert.deepEqual(read(sample).sessions.map(s=>s.rain.drops),[40,0]);
+  for(const bad of [log,sample.replace('slots 64','slots 32'),sample.replace('after 0','after 64'),
+    sample.replace('active 0','active 1'),sample.replace('before 7168','before 0')])
+    assert.throws(()=>read(bad));
+});
 test('Persist all console rows including the tail across multiple disconnects',()=>{
   let text='render é\r\n'.repeat(4200),retired=0;
   for(const n of [1,2]){

@@ -30,5 +30,6 @@ static void release(CRender& r){
     r.r_dsgraph_destroy();
     if(probe)Msg("* Gamma R4: pass storage before %llu after %llu",
         static_cast<unsigned long long>(before),static_cast<unsigned long long>(passes(r)));
+    dxRainRender::finishLevel(probe);
 }
 }

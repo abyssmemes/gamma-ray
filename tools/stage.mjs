@@ -326,6 +326,13 @@ put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
 put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
 put(r4+'GammaAtlasR4.inl',readFileSync('engine/GammaAtlasR4.inl'));
 put(r4+'GammaR4Release.inl',readFileSync('engine/GammaR4Release.inl'));
+put('../Layers/xrRender/GammaRainRelease.inl',readFileSync('engine/GammaRainRelease.inl'));
+patch('../Layers/xrRender/dxRainRender.h',[
+  [/virtual ~dxRainRender\(\);/,s=>s+'\n#if RENDER==R_R4\n    static void startLevel();\n    static void finishLevel(bool audit);\n#endif']
+]);
+patch('../Layers/xrRender/dxRainRender.cpp',[
+  [/int current_items;/,s=>s+'\n#include "GammaRainRelease.inl"']
+]);
 put(r4+'GammaFoliage.inl',readFileSync('engine/GammaFoliage.inl'));
 put('../Layers/xrRender/GammaLights.inl',readFileSync('engine/GammaLights.inl'));
 patch('../Layers/xrRender/Light_DB.cpp',[
@@ -384,6 +391,8 @@ patch('../Layers/xrRenderDX10/dx10ResourceManager_Scripting.cpp',[
   [/void\s+CResourceManager::LS_Unload\s*\(\)/,s=>'#include "GammaShaderVm.inl"\n'+s]
 ]);
 patch(r4+'r4_loader.cpp',[
+  [/void CRender::level_Load\(IReader\* fs\)/,s=>'#include "../xrRender/dxRainRender.h"\n'+s],
+  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    dxRainRender::startLevel();'],
   [/Shaders\.clear_and_free\s*\(\);/,s=>s+'\n    extern void GammaCollectShaderTemps(); GammaCollectShaderTemps();'],
   [/void CRender::level_Unload\(\)/,s=>'#include "GammaR4Release.inl"\n'+s],
   [/Puddles->Load\(\);/,()=> 'if(Puddles){Puddles->Unload();xr_delete(Puddles);}\n    GammaR4Release::release(*this);'],

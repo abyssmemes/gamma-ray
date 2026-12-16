@@ -81,6 +81,16 @@ export function checkSupplyDescriptors(report){
   }
 }
 
+export function checkRainBuffers(report){
+  for(const group of report.groups){
+    const names=group.frames.map(frame=>frame.name??'');
+    const allocated=names.some(name=>name.includes('vector<CEffect_Rain::Item')||
+      name.includes('vector<CEffect_Rain::Particle'));
+    const owner=names.includes('dxRainRender::Render')||names.includes('CEffect_Rain::p_create');
+    assert(!(allocated&&owner),'Retained weather storage from world '+group.world);
+  }
+}
+
 export function checkIndices(report){
   // An allocation can be attributed to a folded vector implementation. Use
   // all available frames, including those from the most recent world.
@@ -101,11 +111,12 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const report=callers(read('owners.csv'),read('callers.csv'),Number(cycles),
     options.includes('--symbols')?read('callers.tsv'):undefined,extraSize);
   writeFileSync(join(root,'gamma-callers.json'),JSON.stringify(report,null,2)+'\n');
-  if(options.includes('--indices')||options.includes('--supplies')){
+  if(options.includes('--indices')||options.includes('--supplies')||options.includes('--rain')){
     assert(options.includes('--symbols'),'Lifetime audit requires symbol resolution');
     assert(report.groups.length===0||report.resolved>0,'No stack symbols available');
     if(options.includes('--indices'))checkIndices(report);
     if(options.includes('--supplies'))checkSupplyDescriptors(report);
+    if(options.includes('--rain'))checkRainBuffers(report);
   }
   console.log(JSON.stringify({groups:report.groups.length,sites:report.sites,resolved:report.resolved}));
 }
