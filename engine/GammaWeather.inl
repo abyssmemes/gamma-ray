@@ -76,7 +76,7 @@ struct Weather:WeatherProfile {
     struct Data {Row sunDir,solar,grade,fog,tint,wind,rates,climate,clock,pulse,cover,band,water,beam,shaft;
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
         Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh,optics;
-        Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation;} data{};
+        Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation,broadLight,broadEye;} data{};
     bool airDemo=false,dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
     // The simulation may restore an absolute hour and phase before drawing.
@@ -277,7 +277,7 @@ struct Weather:WeatherProfile {
         slots=q?4096u<<q:0;
         if(!(values[Rain]+values[Drizzle]+values[Leaves]+values[Dust]+values[Pollen])&&
             !((values[FrontSeconds]||dayDemo)&&values[RainPeak]))slots=0;
-        scale=q==3?2:q==2?3:5;
+        scale=q==3?(height>1080?3:2):q==2?3:5;
         auto snap=[](float x){return std::round(x*.25f)*4;};
         data.clock={std::clamp(v.time-lastTime,0.f,.05f),reset?1.f:0.f,0,float(scale)};
         data.cover={snap(v.camX),snap(v.alt),snap(v.camZ),32};
@@ -581,7 +581,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(14,1,roof.GetAddressOf());
         if(measure)ctx->End(timing[1].Get());
     }
-    void reflectScene(ID3D11DeviceContext* ctx,StaticScene& scene,View v,ID3D11Buffer* constantsView){
+    void reflectScene(ID3D11DeviceContext* ctx,StaticScene& scene,View v,ID3D11Buffer* constantsView,ID3D11DepthStencilState* readonlyZ,ID3D11DepthStencilState* normalZ){
         if(data.climate.w<3)return;
         viewport(ctx,width/2,height/2);
         ctx->OMSetRenderTargets(1,reflection.GetAddressOf(),mirrorDepth.Get());
@@ -593,7 +593,14 @@ struct Weather:WeatherProfile {
         // so the original sun shadow coordinates remain valid.
         v.viewport[3]=1;
         ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
+        if(readonlyZ){
+            ctx->OMSetRenderTargets(0,nullptr,mirrorDepth.Get());
+            scene.drawGroups(ctx,StaticScene::Light,false,true,nullptr,true);
+            ctx->OMSetRenderTargets(1,reflection.GetAddressOf(),mirrorDepth.Get());
+            ctx->OMSetDepthStencilState(readonlyZ,0);
+        }
         scene.drawGroups(ctx,StaticScene::Light,false,true);
+        if(readonlyZ)ctx->OMSetDepthStencilState(normalZ,0);
         v.viewport[3]=0;
         ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
     }

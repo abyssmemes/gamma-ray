@@ -37,8 +37,8 @@ struct Resources {
     ComPtr<ID3D11Buffer> source,output,commands,minima,params,poses;
     ComPtr<ID3D11ShaderResourceView> sourceView,depth,minView;
     ComPtr<ID3D11UnorderedAccessView> outWrite,commandWrite,minWrite;
-    ComPtr<ID3D11VertexShader> vs,shadow;
-    ComPtr<ID3D11PixelShader> mask;
+    ComPtr<ID3D11VertexShader> vs,shadow,depthVS;
+    ComPtr<ID3D11PixelShader> mask,depthMask;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11ComputeShader> reduce,filter;
 } gpu;

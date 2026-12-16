@@ -94,6 +94,7 @@ cbuffer Weather : register(b3){
     float4 marsh;       // walk demo, sheet lightning, insect activity, drift time
     float4 optics;      // focal plane in metres, blur in pixels, sheltered wetness, volumetric clouds
     float4 airMin,airMax,airShape[12],airMedium[12],wetWindow,simulation;
+    float4 broadLight,broadEye;
 };
 #define sun daylight.xyz
 Texture2D<float4> mirrorColour:register(t13);
@@ -452,6 +453,10 @@ float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     float3 dir=p.delta/distanceM;
     float2 xz=p.delta.xz+camera.xy;
     float y=p.delta.y+camera.z;
+    // At high quality the water composite replaces submerged terrain.
+    // Preserve its depth, but skip terrain lighting below the surface.
+    if(y<-.05&&camera.z>0&&climate.w>=3&&viewport.z==0&&forwardAxis.w==0)
+        return float4(0,0,0,1);
     float slope=1-saturate(n.y);
     float broad=noise(xz*.008);
     float rough=noise(xz*.071);

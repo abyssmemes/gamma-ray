@@ -104,8 +104,20 @@ float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
         float f=saturate((h-start)/span);
         float flex=f*f*(3-2*f);
         float slope=6*f*(1-f)/span;
-        float2 bend=windBend(world.xz,woody,prior);
-        [branch]if(response.w>0&&grassGrid.w>0){
+        // Resolve local flutter only while it is visible. A distant
+        // clump shares a single gust phase at its root in all passes.
+        float2 offset=t.originScale.xz-camera.xy+(prior?eyeStep.xz:0);
+        float range2=dot(offset,offset);
+        float farWind=smoothstep(14*14,26*26,range2);
+        float2 bend=0;
+        [branch]if(farWind>0){
+            float4 air=prior?oldBreeze:breeze;
+            float phase=dot(t.originScale.xz,float2(.21,.17))-(prior?oldForward.w:camera.w)*1.44;
+            bend=air.xy*((.65+.35*sin(phase))*rsqrt(12+dot(air.xy,air.xy))*(woody?.34:.28));
+            bend*=1-smoothstep(55*55,110*110,range2);
+        }
+        [branch]if(farWind<1)bend=lerp(windBend(world.xz,woody,prior),bend,farWind);
+        [branch]if(response.w>0&&grassGrid.w>0&&range2<14*14){
             float2 root=world.xz;
             if(v.normal.w>0){
                 float2 pivot=(float2(v.normal.w,v.color.a)*255-128)*.01;
@@ -193,6 +205,25 @@ ShadowPoint instanceShadowVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint
     ShadowPoint o;
     o.pos=shadowClip(d);o.uv=float2(uv.x,1-uv.y);
     return o;
+}
+// Same clip position as instanceVS. No previous wind, motion or
+// shading outputs in the depth pass. Only alpha needs an interpolator.
+struct DepthPoint {float4 pos:SV_Position;float2 uv:TEXCOORD0;float waterline:TEXCOORD1;};
+DepthPoint instanceDepthVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint vertex:SV_VertexID){
+    [branch]if((t.params&0x8000)!=0)skinVertex(v,vertex,false);
+    float2 tilt;
+    float3 d=swayingPosition(v,t,false,tilt);
+    DepthPoint o;
+    o.waterline=viewport.w>0?camera.z+d.y-.025:1;
+    if(viewport.w>0)d.y=-d.y-2*camera.z;
+    o.pos=project(d);
+    o.uv=uv;
+    return o;
+}
+void cutoutDepthPS(DepthPoint p){
+    clip(p.waterline);
+    if(factors.z<0)discard;
+    if(factors.z>1.5)clip(baseOcclusion.Sample(tiled,float2(p.uv.x,1-p.uv.y)).a-.38);
 }
 void cutoutShadowPS(ShadowPoint p){
     if(factors.z<0)discard;

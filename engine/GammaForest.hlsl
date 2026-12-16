@@ -121,12 +121,17 @@ void shadowCS(uint3 id:SV_DispatchThreadID){
 Texture2D<float> nearCanopy : register(t15);
 
 float3 sunProjection(float3 d,bool detail){
-    float3 x=normalize(float3(sun.z,0,-sun.x)),y=cross(sun,x);
-    float2 origin=float2(dot(camera.xzy,x),dot(camera.xzy,y));
+    // Cached depth is always sampled in the basis in which it was drawn.
+    bool cached=!detail&&broadLight.w>0;
+    float3 axis=cached?broadLight.xyz:sun;
+    float3 eye=cached?broadEye.xyz:camera.xzy;
+    d+=camera.xzy-eye;
+    float3 x=normalize(float3(axis.z,0,-axis.x)),y=cross(axis,x);
+    float2 origin=float2(dot(eye,x),dot(eye,y));
     float pitch=detail?24./1024.:.25;
     float2 snapped=round(origin/pitch)*pitch;
     return float3((float2(dot(d,x),dot(d,y))+origin-snapped)/(detail?12.:160.),
-                  .5+dot(d,sun)/(detail?384.:768.));
+                  .5+dot(d,axis)/(detail?384.:768.));
 }
 float3 lightSpace(float3 d){
     if(clockAir.z==1){

@@ -243,7 +243,8 @@ struct Renderer {
     ComPtr<ID3D11Texture2D> color,depth;
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11DepthStencilView> zview;
-    ComPtr<ID3D11DepthStencilState> zstate;
+    ComPtr<ID3D11DepthStencilState> zstate,readOnlyDepth;
+    bool earlyDepth=GetEnvironmentVariableW(L"GAMMA_SKIP_PREPASS",nullptr,0)==0;
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11VertexShader> skyVS,landVS;
     ComPtr<ID3D11PixelShader> skyPS,landPS;
@@ -305,6 +306,9 @@ struct Renderer {
         D3D11_DEPTH_STENCIL_DESC ds{};
         ds.DepthEnable=TRUE;ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;ds.DepthFunc=D3D11_COMPARISON_GREATER_EQUAL;
         dx(device->CreateDepthStencilState(&ds,&zstate));
+        ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+        ds.DepthFunc=D3D11_COMPARISON_EQUAL;
+        dx(device->CreateDepthStencilState(&ds,&readOnlyDepth));
         D3D11_RASTERIZER_DESC rs{};
         rs.FillMode=D3D11_FILL_SOLID;rs.CullMode=D3D11_CULL_NONE;rs.DepthClipEnable=TRUE;
         dx(device->CreateRasterizerState(&rs,&raster));
@@ -445,7 +449,7 @@ struct Renderer {
         // Keep shadow cameras, simulation and streamed visibility stable.
         weather.temporalView(view,context.Get(),constants.Get(),forestReady||scene.textures.wind||scene.poseCount>0||scene.skin.count>0,scene.lodRevision);
         if(weather.measure)context->End(weather.mirrorStart.Get());
-        weather.reflectScene(context.Get(),scene,view,constants.Get());
+        weather.reflectScene(context.Get(),scene,view,constants.Get(),earlyDepth?readOnlyDepth.Get():nullptr,zstate.Get());
         if(weather.measure)context->End(weather.mirrorEnd.Get());
         weather.viewport(context.Get(),width,height);
         context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
@@ -454,8 +458,6 @@ struct Renderer {
             context->PSSetShaderResources(24,1,weather.mirrorZ.GetAddressOf());
         }
         context->ClearDepthStencilView(zview.Get(),D3D11_CLEAR_DEPTH,0,0);
-        context->VSSetShader(skyVS.Get(),nullptr,0);context->PSSetShader(skyPS.Get(),nullptr,0);
-        context->Draw(3,0);
         ID3D11RenderTargetView* targets[]={target.Get(),view.plantMotion>0?weather.motionTarget.Get():nullptr,
             weather.surfaceTarget.Get()};
         const UINT targetCount=targets[2]?3u:targets[1]?2u:1u;
@@ -463,6 +465,14 @@ struct Renderer {
             const float zero[4]{};
             context->ClearRenderTargetView(targets[1],zero);
             context->VSSetShaderResources(26,1,weather.oldGrassRead.GetAddressOf());
+        }
+        // Match the main pass projection, wind, skin, jitter and alpha.
+        // Only the front layer needs the full material and light evaluation.
+        const bool prepass=earlyDepth&&!scene.regions.empty()&&view.viewport[2]==0;
+        if(prepass){
+            context->OMSetRenderTargets(0,nullptr,zview.Get());
+            scene.drawGroups(context.Get(),StaticScene::Early,false,false,nullptr,true);
+            context->OMSetRenderTargets(targetCount,targets,zview.Get());
         }
         // Only pixels with opaque depth read the surface target. Sky never
         // contributes a blocker, so this attachment needs no full-frame clear.
@@ -475,13 +485,20 @@ struct Renderer {
             views[0]=views[1]=nullptr;
             context->VSSetShaderResources(0,2,views);
         }
+        if(prepass)context->OMSetDepthStencilState(readOnlyDepth.Get(),0);
         scene.draw(context.Get(),view,false);
+        if(prepass)context->OMSetDepthStencilState(zstate.Get(),0);
         scene.finishGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),cull);
         if(forestReady){
             forest->prepare(context.Get(),stream,heights.Get(),constants.Get(),width,height,lists,cull);
             context->OMSetRenderTargets(targetCount,targets,zview.Get());
             forest->draw(context.Get());
         }
+        // Reversed Z leaves uncovered sky at zero. Shade it only after
+        // opaque geometry has filled depth, without touching its MRTs.
+        context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
+        context->VSSetShader(skyVS.Get(),nullptr,0);context->PSSetShader(skyPS.Get(),nullptr,0);
+        context->Draw(3,0);
         weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0&&!weather.contactDebug(),cam.materialMode==9);
         scene.finishMovement();
         if(swap)dx(swap->Present(1,0));

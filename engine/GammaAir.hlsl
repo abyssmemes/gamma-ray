@@ -80,6 +80,19 @@ float airEnd(float2 pixel){
     if(z>0&&camera.z>0&&dir.y<0)span=min(span,camera.z/-dir.y);
     return min(150,span*length(dir));
 }
+// Height haze beyond the near volume. Integrate the exponential height
+// profile over a segment, including nearly horizontal rays. A single
+// slow weather band replaces the per-step eddies and canopy sampling.
+float2 distantMist(float3 origin,float3 ray,float span){
+    float start=clamp((fogLayer.z-origin.y)/fogLayer.w,-8,1);
+    float stop=clamp((fogLayer.z-origin.y-ray.y*span)/fogLayer.w,-8,1);
+    float integral=abs(stop-start)<.001?exp(.5*(stop+start)):(exp(stop)-exp(start))/(stop-start);
+    float3 centre=origin+ray*(.5*span);
+    float bank=noise((centre.xz-driftTime()*breeze.xy*.16)*.086);
+    float height=centre.y-fogLayer.z;
+    float layer=exp2(-abs(height+.72-1.48*(bank-.5))*2.5)*(.17+2.6*smoothstep(.28,.73,bank));
+    return float2(max(.025,integral)*(.5+.64*bank),water.z*layer);
+}
 // Two wind speeds separate slow pools of air from finer filaments. The
 // density field is continuous over world coordinates and chunk boundaries.
 float2 mistDensity(float3 world){
@@ -155,13 +168,16 @@ float4 localMedia(float3 ray,float end){
 }
 float4 airPS(Sky input):SV_Target{
     if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
-    float2 pixel=input.clip.xy*clockAir.w;
+    float2 pixel=input.clip.xy*(viewport.xy/floor(viewport.xy/clockAir.w));
     float3 ray=normalize(input.ray);
     float end=max(.001,airEnd(pixel));
     float beamDepth=beamLight(ray,end);
     float3 narrow=shaftScattering(beamDepth,ray);
     if(viewport.z==9)return float4(narrow,0);
-    int steps=climate.w<1.5?6:climate.w<2.5?14:28;
+    // Fix the dense integration interval in metres. A remote wall moving
+    // behind the near trees must not move the samples between them.
+    float closeEnd=min(end,24.);
+    int steps=climate.w<1.5?5:climate.w<2.5?9:14;
     float phaseOffset=frac(dot(floor(input.clip.xy),float2(.75487767,.56984029)));
     float phase=pow(saturate(dot(ray,sun)),8);
     float3 fogColour=linearRGB(mistRGB.rgb);
@@ -181,13 +197,13 @@ float4 airPS(Sky input):SV_Target{
         // Exact lengths of adjacent segments, jitter only the evaluation
         // point. More samples in the first metres between the tree trunks.
         float f=(i+1.)/steps;
-        float next=end*f*f;
+        float next=closeEnd*f*f;
         float ds=next-prev;
         float t=prev+ds*(.19+.62*frac(phaseOffset+i*.618034));
         prev=next;
         float3 d=ray*t;
         float2 mist=mistDensity(camera.xzy+d);
-        float local=mist.y*(1-smoothstep(38,90,t));
+        float local=mist.y;
         float clearance=lerp(.08,1,smoothstep(.65,6.4,t));
         float veil=clearance*(1-.48*smoothstep(.04,.38,ray.y));
         float openSky=canopyOpenness(d);
@@ -197,7 +213,8 @@ float4 airPS(Sky input):SV_Target{
         float thick=fogLayer.y*local*3.45;
         float tau=(thin+thick)*ds*veil;
         float trans=exp(-tau);
-        float exposed=exposureAt(d)*lerp(cloudNear,cloudFar,t/end);
+        float transition=smoothstep(16,24,t);
+        float exposed=lerp(exposureAt(d),.74,transition)*lerp(cloudNear,cloudFar,t/end);
         float3 ambient=lerp(lerp(diffuse,overcast,altitude),bankColour,thick/max(.000001,thin+thick));
         float3 source=ambient*(.32+.68*openSky)+
             solarLight*exposed*(.49+.65*saturate(local)+1.7*undergrowth);
@@ -205,6 +222,30 @@ float4 airPS(Sky input):SV_Target{
         light+=through*(1-trans)*source;
         through*=trans;
         optical+=tau;
+    }
+    // Four coarse intervals after 24 m. No PCSS, canopy or fine noise
+    // in this part. Carry through both transmittance and in-scattered
+    // colour, so the distant horizon cannot overwrite the near bank.
+    [branch]if(end>24){
+        float horizon=1-.48*smoothstep(.04,.38,ray.y);
+        [unroll]for(int j=0;j<4;j++){
+            float next=min(end,24.+126.*(j+1)*(j+1)/16.);
+            float ds=next-prev;
+            float t=prev+ds*.5;
+            float2 mist=distantMist(camera.xzy+ray*prev,ray,ds);
+            float height=smoothstep(1.5,6.5,camera.z+t*ray.y-fogLayer.z);
+            float thin=fogLayer.x+fogLayer.y*mist.x*(1+.72*height);
+            float local=mist.y*(1-smoothstep(38,90,t));
+            float thick=fogLayer.y*3.45*local;
+            float tau=(thin+thick)*ds*horizon;
+            float trans=exp(-tau);
+            float3 ambient=lerp(lerp(diffuse,overcast,height),bankColour,thick/max(.000001,thin+thick));
+            float3 source=ambient+solarLight*(.74*cloudFar)*(.49+.65*saturate(local))+
+                gapLight*smoothstep(12,65,t);
+            light+=through*(1-trans)*source;
+            through*=trans;optical+=tau;
+            prev=next;
+        }
     }
     // Small lights have their own bounded intervals. Sampling them on the
     // far terrain grid would miss the lamp when a ray ends at the horizon.
@@ -235,7 +276,8 @@ float4 airPS(Sky input):SV_Target{
     return float4(light,optical);
 }
 float4 resolveAir(float2 uv,float end){
-    float2 coord=uv*viewport.xy/clockAir.w-.5;
+    float2 dims=floor(viewport.xy/clockAir.w);
+    float2 coord=uv*dims-.5;
     int2 cell=int2(floor(coord));
     float2 sub=frac(coord);
     float weights=0;
@@ -243,7 +285,7 @@ float4 resolveAir(float2 uv,float end){
     [unroll]for(int y=0;y<2;y++)[unroll]for(int x=0;x<2;x++){
         int2 pos=clamp(cell+int2(x,y),0,int2(viewport.xy/clockAir.w)-1);
         float4 v=integrated.Load(int3(pos,0));
-        float sampleEnd=airEnd((float2(pos)+.5)*clockAir.w);
+        float sampleEnd=airEnd((float2(pos)+.5)*(viewport.xy/dims));
         float k=(x?sub.x:1-sub.x)*(y?sub.y:1-sub.y);
         float diff=(sampleEnd-end)/max(.24,.065*end);
         k/=1+diff*diff;
@@ -269,9 +311,7 @@ float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
         air.rgb=skyScale.rgb*linearRGB(mistRGB.rgb)*.58*(1-exp(-air.w));
     }
     if(!sky&&dist>150){
-        float a=clamp((fogLayer.z-camera.z-ray.y*150)/fogLayer.w,-8,1);
-        float b=clamp((fogLayer.z-camera.z-ray.y*dist)/fogLayer.w,-8,1);
-        float density=abs(a-b)<.001?exp(a):(exp(a)-exp(b))/(a-b);
+        float density=distantMist(camera.xzy+ray*150,ray,dist-150).x;
         float tail=(dist-150)*(fogLayer.x+fogLayer.y*density);
         rgb=lerp(skyScale.rgb*linearRGB(mistRGB.rgb)*.62,rgb,exp(-tail));
     }
@@ -337,7 +377,11 @@ float3 waterMirror(float3 sky,float3 origin,float3 r,float dist){
     // recovering the path length, otherwise fine twigs get a bright halo.
     float z=mirrorZ.SampleLevel(frameFilter,sampleUV,0);
     float3 skyFill=lerp(sky,linearRGB(mistRGB.rgb)*skyScale.rgb,.105);
-    float3 colour=skyFill*(1-scene.a)+scene.rgb;
+    // Fade distant silhouettes with their reflected depth, not the
+    // distance of the patch of water. Retain the sky underneath.
+    float fade=1-smoothstep(50,92,.15*scene.a/max(z,1e-7));
+    float3 bank=linearRGB(mistRGB.rgb)*skyScale.rgb*.56;
+    float3 colour=skyFill*(1-scene.a)+scene.rgb*fade+bank*scene.a*(1-fade);
     float forward=max(.01,dot(mirrored,forwardAxis.xyz));
     float travel=max(0,(.15*scene.a/max(z,1e-7)-base.w)/forward);
     float path=lerp(14,min(travel,150),scene.a);
@@ -357,8 +401,8 @@ float3 reflectedWater(float3 ray,float dist){
     float nearWeight=climate.w>=2?1-smoothstep(5.6,7.85,length(xz-camera.xy)):0;
     float2 rings=0;
     [branch]if(nearWeight>0)rings=impactSlopes(xz)*nearWeight*1.93;
-    [branch]if(nearWeight<1&&rates.x+rates.y>0)
-        rings+=(1-nearWeight)*(1.35*ringWave(xz*.97)+.58*ringWave(xz*1.63+8));
+    [branch]if(nearWeight<1&&dist<20&&rates.x+rates.y>0)
+        rings+=(1-nearWeight)*(1-smoothstep(10,20,dist))*(1.35*ringWave(xz*.97)+.58*ringWave(xz*1.63+8));
     // Fine capillary waves stretch reflections across the channel. Fade
     // detail before its wavelength falls below the pixel footprint.
     float ripple=sin(43*windUV.y+2.5*crest+3.1*crossWave);
@@ -368,7 +412,21 @@ float3 reflectedWater(float3 ray,float dist){
     float3 n=normalize(float3(wave.x,1,wave.y));
     float3 r=reflect(ray,n);
     float3 colour=skyRadiance(r,0);
-    [branch]if(climate.w>=3)colour=waterMirror(colour,origin,r,dist);
+    [branch]if(climate.w>=3){
+        // The unresolved bank reflects its low haze. A direct copy of
+        // bright horizon radiance would produce a luminous waterline.
+        float3 farWater=linearRGB(mistRGB.rgb)*skyScale.rgb*.46+.018*colour;
+        [branch]if(dist>21){
+            // One undistorted lookup keeps the shoreline attached even
+            // when the detailed reflection ray has faded out.
+            float4 clipPos=project(origin);
+            float4 bank=mirrorColour.SampleLevel(frameFilter,clipPos.xy/clipPos.w*float2(.5,-.5)+.5,0);
+            float reach=1-smoothstep(38,76,dist);
+            farWater=lerp(farWater,bank.rgb+farWater*(1-bank.a),.82*reach);
+        }
+        [branch]if(dist<38)colour=lerp(waterMirror(colour,origin,r,dist),farWater,smoothstep(21,38,dist));
+        else colour=farWater;
+    }
     else colour=lerp(colour,linearRGB(mistRGB.rgb)*skyScale.rgb,.30)*.83;
     float travel=dist*.038;
     int steps=(climate.w==0||climate.w>=3)?0:climate.w<2?9:18;

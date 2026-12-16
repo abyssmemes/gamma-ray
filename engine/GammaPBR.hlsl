@@ -83,6 +83,17 @@ float3 wetEnvironment(float3 env,float3 bounce,float3 p,float3 ray,float film,fl
     float coverage=film*(1-rough)*smoothstep(.65,.96,up)*(1-smoothstep(.32,.9,h));
     return lerp(env,lerp(fallback,reflection,visible),coverage);
 }
+// The far bank contributes a small, blurred footprint to the water.
+// Skip normal reconstruction, PCSS and wet microdetail there. The two
+// materials use the same alpha test, world lighting and cloud shadow.
+float3 bankLighting(SurfacePixel p,float3 albedo,float3 glow,float3 n,bool thin){
+    float3 uvz=sunProjection(p.delta,false);
+    float shadow=focus.w>0?canopyZ.SampleCmpLevelZero(shadowFilter,uvz.xy*float2(.5,-.5)+.5,uvz.z+.00028):1;
+    float diffuse=thin?.24+.76*abs(dot(n,sun)):saturate(dot(n,sun));
+    float3 direct=sunlight()*cloudTransmission(p.delta)*shadow*diffuse;
+    float3 sky=solar.w*float3(.38,.47,.56)*(.67+.33*n.y);
+    return (sky+direct+lampDiffuse(p.delta,n,thin))*albedo*(1-.18*climate.y)+glow;
+}
 float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     motion=any(abs(p.motion)>2)?0xc0000000u:packPlantMotion(p.motion,response.w>0?1u:(response.x>0||response.y>0)?2u:3u);
@@ -131,6 +142,14 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     }else if(dot(geometric,eyeRay)>0){
         geometric=-geometric;
         n=-n;
+    }
+    float range2=dot(eyeRay,eyeRay);
+    float cheap=viewport.w>0?smoothstep(8*8,15*15,range2):smoothstep(24*24,40*40,range2);
+    if(viewport.z!=0||forwardAxis.w>0||any(glow>0))cheap=0;
+    float3 farLight=0;
+    [branch]if(cheap>0){
+        farLight=bankLighting(p,albedo,glow,thinSurface?n:geometric,thinSurface);
+        if(cheap>=1)return float4(farLight,1);
     }
     // A normal map describes microrelief, not a surface that holds a puddle.
     // Water darkens a draining surface without polishing away its roughness.
@@ -271,7 +290,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
         float3 thin=(irradiance+bounce+window+lampDiffuse(p.delta,n,true))*albedo+reflectedLight+glow;
         if(forwardAxis.w>0)thin=displayRGB(thin);
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
-        return surfaceData(thin,geometric,p.delta,(diffuseEnv+bounce+window)*albedo,albedo,true,surface);
+        return surfaceData(lerp(thin,farLight,cheap),geometric,p.delta,(diffuseEnv+bounce+window)*albedo,albedo,true,surface);
     }
     float3 h=(v+l)*rsqrt(max(1e-8,dot(v+l,v+l)));
     float nl=saturate(dot(n,l)),nv=max(.001,saturate(dot(n,v))),nh=saturate(dot(n,h));
@@ -350,5 +369,5 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     if(forwardAxis.w>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
     float3 environment=occlusion*(bounce*albedo+diffuseSky*sqrt(access));
-    return surfaceData(color,geometric,p.delta,environment,albedo*occlusion*(1-metal),false,surface);
+    return surfaceData(lerp(color,farLight,cheap),geometric,p.delta,environment,albedo*occlusion*(1-metal),false,surface);
 }

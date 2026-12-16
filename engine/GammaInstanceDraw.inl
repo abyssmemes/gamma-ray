@@ -13,6 +13,10 @@ template<class Compile>void initGroups(ID3D11Device* dev,Compile compile,const D
     dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.shadow));
     code=compile("cutoutShadowPS","ps_5_0");
     dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.mask));
+    code=compile("instanceDepthVS","vs_5_0");
+    dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.depthVS));
+    code=compile("cutoutDepthPS","ps_5_0");
+    dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.depthMask));
     code=compile("depthCS","cs_5_0");
     dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.reduce));
     code=compile("instanceCS","cs_5_0");
@@ -122,7 +126,11 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                             // in the full range, without a second instance upload.
                             Vec delta=a.center+mirrorEye*(-1.f);
                             delta.y=-delta.y;
-                            if(!trimMirror||(a.center.y+a.radius.y>=0&&view.sees(delta,a.radius))){
+                            // Mirrored geometry has no contribution beyond
+                            // the shader's depth fade. Test the nearest face.
+                            float nearZ=delta.dot(view.forward)-std::abs(view.forward.x)*a.radius.x-
+                                std::abs(view.forward.y)*a.radius.y-std::abs(view.forward.z)*a.radius.z;
+                            if(nearZ<92&&(!trimMirror||(a.center.y+a.radius.y>=0&&view.sees(delta,a.radius)))){
                                 if(ranges.mirrorCount!=span.count)
                                     std::swap(record,records[span.first+ranges.mirrorCount]);
                                 ++ranges.mirrorCount;
@@ -189,7 +197,7 @@ struct ShadowVolume {
     }
 };
 void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirrored=false,
-                const ShadowVolume* volume=nullptr){
+                const ShadowVolume* volume=nullptr,bool depthOnly=false){
     const bool light=pass==Light&&!mirrored;
     ctx->VSSetConstantBuffers(5,1,gpu.poses.GetAddressOf());
     if(skin.count){
@@ -197,26 +205,40 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
         ctx->VSSetShaderResources(35,1,skin.weights.GetAddressOf());
     }
     ctx->IASetInputLayout(gpu.layout.Get());
-    ctx->VSSetShader(light?gpu.shadow.Get():gpu.vs.Get(),nullptr,0);
+    ctx->VSSetShader(light?gpu.shadow.Get():depthOnly?gpu.depthVS.Get():gpu.vs.Get(),nullptr,0);
     ctx->PSSetShader(light?nullptr:mappedPS.Get(),nullptr,0);
     ctx->PSSetSamplers(1,1,textures.sampler.GetAddressOf());
     ctx->VSSetConstantBuffers(1,1,textures.constants.GetAddressOf());
     ctx->PSSetConstantBuffers(1,1,textures.constants.GetAddressOf());
+    ComPtr<ID3D11Buffer> savedIB;
+    UINT savedOffset=0;DXGI_FORMAT savedFormat=DXGI_FORMAT_UNKNOWN;
+    bool changedIB=false;
     UINT strides[]={sizeof(Mapped),indirect?32u:64u},offsets[2]{},last=UINT_MAX;
     for(auto* c:selection){
         const auto& set=sets[c->index.key];
         auto span=set.pass[pass];
         if(mirrored)span.count=set.mirrorCount;
         if(!span.count)continue;
+        const bool indexed=!indirect&&c->reuseBytes&&
+            (!skin.count||placements[skin.placement].mesh!=c->index.key);
+        if(indexed){
+            if(!changedIB)ctx->IAGetIndexBuffer(&savedIB,&savedFormat,&savedOffset);
+            changedIB=true;
+            ctx->IASetIndexBuffer(c->reuse.Get(),c->index.count[0]<=65535?DXGI_FORMAT_R16_UINT:DXGI_FORMAT_R32_UINT,0);
+        }
         auto draw=[&](UINT count,UINT first){
-            if(!volume){ctx->DrawInstanced(count,span.count,first,span.first);return;}
+            auto emit=[&](UINT n,UINT start){
+                if(indexed)ctx->DrawIndexedInstanced(count,n,first,0,start);
+                else ctx->DrawInstanced(count,n,first,start);
+            };
+            if(!volume){emit(span.count,span.first);return;}
             UINT begin=span.first;
             const UINT end=begin+span.count;
             while(begin<end){
                 while(begin<end&&!volume->intersects(records[begin]))++begin;
                 UINT stop=begin;
                 while(stop<end&&volume->intersects(records[stop]))++stop;
-                if(stop>begin)ctx->DrawInstanced(count,stop-begin,first,begin);
+                if(stop>begin)emit(stop-begin,begin);
                 begin=stop;
             }
         };
@@ -233,11 +255,13 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
             if(volume&&volume->local&&(flags&192))continue; // no frozen leaves or cutouts
             const bool alpha=(flags&64)!=0;
             if(light)ctx->PSSetShader(alpha?gpu.mask.Get():nullptr,nullptr,0);
+            if(depthOnly)ctx->PSSetShader((mirrored||alpha)?gpu.depthMask.Get():nullptr,nullptr,0);
             if(last!=r.material)textures.bind(ctx,last=r.material);
             if(indirect)ctx->DrawInstancedIndirect(gpu.commands.Get(),(span.arg+j)*16);
             else draw(r.count,r.first);
         }
     }
+    if(changedIB)ctx->IASetIndexBuffer(savedIB.Get(),savedFormat,savedOffset);
     ID3D11ShaderResourceView* none[3]{};
     ID3D11Buffer* empty[2]{};
     if(skin.count){

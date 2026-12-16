@@ -290,9 +290,10 @@ float4 speckPS(AirPixel p):SV_Target{
     // Scene fog was resolved before drawing transparent particles. Apply
     // only the fraction in front of this particle, not the whole column.
     if(climate.w>0){
-        int2 cell=int2(p.clip.xy/clockAir.w);
+        float2 dims=floor(viewport.xy/clockAir.w);
+        int2 cell=min(int2(dims)-1,int2(p.clip.xy*dims/viewport.xy));
         float4 air=integrated.Load(int3(cell,0));
-        float end=airEnd((float2(cell)+.5)*clockAir.w);
+        float end=airEnd((float2(cell)+.5)*(viewport.xy/dims));
         float ratio=saturate(length(p.delta)/max(.1,end));
         float trans=exp(-air.w*ratio);
         float weight=air.w<.001?ratio:(1-trans)/max(.0001,1-exp(-air.w));

@@ -44,13 +44,19 @@ struct Forest {
     ComPtr<ID3D11VertexShader> geometry[3];
     ComPtr<ID3D11PixelShader> material;
     UINT published=0,prepared=0,dispatches=0,shadowRevision=0;
+    // Reuse the distant cascade for at most 50 ms. Near-contact shadows
+    // still follow every frame. The cache stores its own projection basis.
+    Vec broadOrigin{},broadAxis{};
+    float broadStamp=-1;
+    UINT broadVersion=0,broadDetail=0,broadBuilds=0;
+    UINT64 broadMaterials=0;
     std::vector<UINT> owners;
     void release(){
         map={};blocks={};casters={};
         for(auto& group:instances)group={};
         depth.Reset();args.Reset();lightDepth.Reset();lightTarget.Reset();lightFilter.Reset();
         nearDepth.Reset();nearTarget.Reset();
-        published=prepared=shadowRevision=0;
+        published=prepared=shadowRevision=0;broadStamp=-1;
         std::vector<UINT>().swap(owners);
     }
     void allocate(ID3D11Device* dev,ID3D11Texture2D* z,UINT w,UINT h){
@@ -173,9 +179,22 @@ struct Forest {
             else scene.draw(ctx,view,true);
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
         };
-        draw(0,shadowSize,lightTarget.Get(),nullptr);
         const bool detail=data.climate.w>=2;
         const Vec eye{view.camX,view.alt,view.camZ};
+        const Vec axis{data.sunDir.x,data.sunDir.y,data.sunDir.z};
+        Vec turn=axis+broadAxis*(-1),travel=eye+broadOrigin*(-1);
+        const bool redraw=!detail||broadStamp<0||view.time<broadStamp||view.time-broadStamp>=.05f||
+            turn.dot(turn)>1.5e-3f*1.5e-3f||travel.dot(travel)>.25f*.25f||
+            data.clock.y>0||data.pulse.w>0||broadVersion!=weather.revision||
+            broadDetail!=scene.detailChanges||broadMaterials!=scene.textures.bytesRead;
+        if(redraw){
+            broadOrigin=eye;broadAxis=axis;broadStamp=view.time;
+            broadVersion=weather.revision;broadDetail=scene.detailChanges;
+            broadMaterials=scene.textures.bytesRead;++broadBuilds;
+        }
+        data.broadLight={broadAxis.x,broadAxis.y,broadAxis.z,1};
+        data.broadEye={broadOrigin.x,broadOrigin.y,broadOrigin.z,0};
+        if(redraw)draw(0,shadowSize,lightTarget.Get(),nullptr);
         if(detail){
             StaticScene::ShadowVolume close{eye,{data.sunDir.x,data.sunDir.y,data.sunDir.z},17.1f,-192,192};
             draw(2,nearSize,nearTarget.Get(),&close);

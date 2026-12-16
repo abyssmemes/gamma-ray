@@ -14,7 +14,8 @@ struct StaticScene {
         long long offset=0;
         float distance=0;
         int current=-1,wanted=-1;
-        ComPtr<ID3D11Buffer> mesh;
+        ComPtr<ID3D11Buffer> mesh,reuse;
+        UINT reuseBytes=0;
         std::unique_ptr<Run[]> runs;
         UINT runCount=0,stride=sizeof(Vertex);
         UINT bytes(int level)const{return index.count[level]*stride;}
@@ -26,7 +27,25 @@ struct StaticScene {
         bool valid=false;
         std::unique_ptr<unsigned char[]> vertices;
         std::unique_ptr<Run[]> runs;
-        UINT materials=0,runCount=0;
+        UINT materials=0,runCount=0,reuseBytes=0;
+        // Optional cache for direct GRM3 draws. Preserve original vertex
+        // indices for animation and indirect submission. Hash hits always
+        // require a byte-exact match including UVs and wind pivots.
+        static void indexRows(Transfer& t,UINT n){
+            auto* rows=reinterpret_cast<const Mapped*>(t.vertices.get());
+            auto* dst=t.vertices.get()+n*sizeof(Mapped);
+            UINT table[4096]{},hits=0;
+            for(UINT i=0;i<n;i++){
+                UINT bits[3];memcpy(bits,&rows[i].v.p,sizeof bits);
+                UINT hash=bits[0]*747796405u+bits[1]*2891336453u+bits[2]*277803737u;
+                UINT& entry=table[hash>>20];
+                if(entry&&!memcmp(&rows[entry-1],rows+i,sizeof(Mapped)))++hits;
+                else entry=i+1;
+                if(n<=65535)reinterpret_cast<unsigned short*>(dst)[i]=static_cast<unsigned short>(entry-1);
+                else reinterpret_cast<UINT*>(dst)[i]=entry-1;
+            }
+            if(hits<n/5)t.reuseBytes=0;
+        }
         static void read(void* raw,const std::atomic<bool>& cancelled){
             auto& t=*static_cast<Transfer*>(raw);
             if(cancelled.load())return;
@@ -60,6 +79,7 @@ struct StaticScene {
                     t.runs[index-1].count+=3;
                 }
             }
+            if(t.reuseBytes)indexRows(t,n);
             t.valid=true;
         }
     } transfer;
@@ -164,6 +184,10 @@ struct StaticScene {
     }
     void release(Cell& c){
         if(c.current<0)return;
+        if(c.reuseBytes){
+            c.reuse.Reset();check(groupOwner.release({0,c.reuseBytes}),"index cache release");
+            c.reuseBytes=0;
+        }
         c.mesh.Reset();
         c.runs.reset();
         check(owner.release({sizeof(Run)*c.runCount,c.bytes(c.current)}),"scene eviction");
@@ -219,6 +243,13 @@ struct StaticScene {
             release(c);
             c.runs=std::move(transfer.runs);c.runCount=transfer.runCount;
             c.mesh=buffer;c.current=level;++uploads;
+            if(transfer.reuseBytes&&groupOwner.ensure({0,transfer.reuseBytes})){
+                d.ByteWidth=transfer.reuseBytes;d.BindFlags=D3D11_BIND_INDEX_BUFFER;
+                data.pSysMem=transfer.vertices.get()+c.bytes(0);
+                dx(device->CreateBuffer(&d,&data,&c.reuse));
+                c.reuseBytes=d.ByteWidth;
+                check(groupOwner.commit({0,c.reuseBytes}),"index cache allocation");
+            }
             if(!regions.empty())resolveGroups();
         }else ++discarded;
         transfer.vertices.reset();transfer.runs.reset();owner.cancel();
@@ -244,10 +275,14 @@ struct StaticScene {
             }
             auto& c=*candidate;
             UINT size=c.bytes(c.wanted);
-            check(owner.ensure({size+sizeof(Run)*transfer.materials,size}),"scene staging budget");
+            const UINT n=c.index.count[0];
+            transfer.reuseBytes=!regions.empty()&&n>=768?n*(n<=65535?2u:4u):0;
+            const auto reserve=size+sizeof(Run)*transfer.materials;
+            if(transfer.reuseBytes&&!owner.ensure({reserve+transfer.reuseBytes,size}))transfer.reuseBytes=0;
+            check(owner.ensure({reserve,size}),"scene staging budget");
             transfer.cell=&c;transfer.level=c.wanted;transfer.valid=false;
             // fread fills every byte. Avoid zeroing a multi-MiB page on the render thread.
-            transfer.vertices.reset(new unsigned char[size]);
+            transfer.vertices.reset(new unsigned char[size+transfer.reuseBytes]);
             batch=std::make_unique<GammaTasks::Batch>();
             check(batch->add(Transfer::read,&transfer)&&reader.submit(*batch),"scene submission");
         }while(sync);
