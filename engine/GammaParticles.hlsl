@@ -180,7 +180,13 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
         axis=float2(cos(angle),sin(angle));
         width=(.038+.036*seed)*(.29+.71*abs(cos(angle*1.7)));
         height=.057+.062*seed;
-        alpha*=.94;
+        // Post-TAA leaves can cross an entire patch of sky in a frame.
+        // Fade by projected size (also covers zoom), and soften the edge
+        // by the projected shutter travel without changing the trajectory.
+        float span=height/max(.001,z*upAxis.w);
+        alpha*=.94*(1-smoothstep(.045,.14,span));
+        float3 transverse=s.v-d*(dot(s.v,forwardAxis.xyz)/z);
+        o.defocus=saturate(.004*length(transverse)/max(width,.01)+smoothstep(.04,.13,span)*.4);
     }else if(kind==6){
         width=max(.006+.003*seed,z*.0021);height=width*.74;
         if(s.v.y>0)alpha*=smoothstep(0,.42,lampRGB[0].w);
@@ -260,7 +266,7 @@ float4 speckPS(AirPixel p):SV_Target{
     }else if(kind==2){
         float vein=abs(q.x+.13*sin(q.y*3));
         float edge=1-q.y*q.y-vein*(1.25+.21*sin(15*q.y));
-        float pixel=max(.001,fwidth(edge));
+        float pixel=max(.001,fwidth(edge)+p.defocus);
         a*=saturate(.5+edge/pixel);
         float ridge=1-smoothstep(.018,.054+fwidth(vein),vein);
         float veinMap=abs(frac(q.y*3.6-vein*1.75+seed)-.5);

@@ -53,6 +53,11 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11ShaderResourceView> wetRead;
     ComPtr<ID3D11UnorderedAccessView> wetWrite;
     ComPtr<ID3D11ComputeShader> wetStep;
+#ifdef GAMMA_MARSH_DEMO
+    bool isolateAir=false;
+#else
+    static constexpr bool isolateAir=false;
+#endif
     bool temporalRequested=false,temporalActive=false,historyValid=false,reedsDemo=false,deckDemo=false;
     UINT sampleIndex=0,historyStamp=0;
     float lastFlash=0,lastExposure=0;
@@ -77,7 +82,9 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11Buffer> oldGrass;
     ComPtr<ID3D11Resource> resolved;
     ComPtr<ID3D11Texture2D> history;
-    ComPtr<ID3D11ShaderResourceView> historyRead;
+    ComPtr<ID3D11ShaderResourceView> historyRead,priorAirRead;
+    ComPtr<ID3D11RenderTargetView> priorAir;
+    UINT airScale=0,airReuses=0;
     ComPtr<ID3D11PixelShader> temporal;
     struct Row {float x,y,z,w;};
     Row previousWind{};
@@ -204,7 +211,7 @@ struct Weather:WeatherProfile {
     ~Weather(){
         lut.Reset();
         clouds={};wetRead.Reset();wetWrite.Reset();
-        resolved.Reset();historyRead.Reset();history.Reset();priorSurface.Reset();priorSurfaceRead.Reset();
+        resolved.Reset();historyRead.Reset();history.Reset();priorAir.Reset();priorAirRead.Reset();airScale=0;priorSurface.Reset();priorSurfaceRead.Reset();
         previousContact.Reset();previousContactRead.Reset();
         surfaceTarget.Reset();surfaceRead.Reset();contactTarget.Reset();contactRead.Reset();
         motionTarget.Reset();motionRead.Reset();oldGrassRead.Reset();oldGrass.Reset();
@@ -737,12 +744,13 @@ struct Weather:WeatherProfile {
         check(owner.commit(cost),"plant motion allocation");
         previousGrassEnabled=false;
     }
-    UINT historyBytes()const{return width*height*12;}
+    UINT historyBytes()const{return width*height*12+(width/2)*(height/2)*8;}
     void temporalView(View& v,ID3D11DeviceContext* ctx,ID3D11Buffer* view,bool vegetation,UINT lod){
         const GammaMemory::Amount cost{0,historyBytes()};
         const bool requested=temporalRequested&&useTAA&&data.climate.w>=3;
         if(history&&!requested){
             historyRead.Reset();history.Reset();priorSurfaceRead.Reset();priorSurface.Reset();
+            priorAir.Reset();priorAirRead.Reset();airScale=0;
             check(owner.release(cost),"temporal memory release");
         }
         if(!requested||!trackPlants||!vegetation)motionResources(ctx,false);
@@ -761,6 +769,12 @@ struct Weather:WeatherProfile {
             dx(device->CreateTexture2D(&d,nullptr,&previous));
             dx(device->CreateRenderTargetView(previous.Get(),nullptr,&priorSurface));
             dx(device->CreateShaderResourceView(previous.Get(),nullptr,&priorSurfaceRead));
+            d.Width=width/2;d.Height=height/2;
+            d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            ComPtr<ID3D11Texture2D> mist;
+            dx(device->CreateTexture2D(&d,nullptr,&mist));
+            dx(device->CreateRenderTargetView(mist.Get(),nullptr,&priorAir));
+            dx(device->CreateShaderResourceView(mist.Get(),nullptr,&priorAirRead));
             check(owner.commit(cost),"temporal memory allocation");
         }
         if(trackPlants&&vegetation)motionResources(ctx,true);
@@ -785,7 +799,11 @@ struct Weather:WeatherProfile {
             v.jitter[3]=std::clamp(1.f-1.f/(1.f+std::min(sampleIndex,8u)),.5f,.88f);
         }
         previousWind=data.wind;
-        v.jitter[2]=1;
+        // Mark temporal fog before particle simulation consumes the pulse.
+        // 0 = spatial, 1 = TAA, 2 = TAA with a compatible mist history.
+        const bool reusable=continuous&&airScale==scale&&data.clock.y==0&&
+            data.airMin.w==0&&data.pulse.w==0;
+        v.jitter[2]=reusable?2.f:1.f;
         lastExposure=data.grade.x;lastLod=lod;
         hadSurface=surfaceRead!=nullptr;historyStamp=historyRevision;historyValid=true;lastFlash=data.marsh.y;historyView=v;
         ctx->UpdateSubresource(view,0,nullptr,&v,0,0);
@@ -924,6 +942,7 @@ struct Weather:WeatherProfile {
         if(previousGrassEnabled)ctx->CopyResource(oldGrass.Get(),grass.Get());
         if(measure)ctx->End(timing[2].Get());
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        const bool transientAir=data.pulse.w>0||data.airMin.w>0;
         if(slots&&show)simulateParticles(ctx,view);
         if(measure)ctx->End(movementEnd.Get());
         if(slots&&show)drawRipples(ctx);
@@ -931,6 +950,7 @@ struct Weather:WeatherProfile {
         ctx->VSSetShader(sky,nullptr,0);
         ctx->PSSetShaderResources(2,1,depth.GetAddressOf());
         ctx->PSSetSamplers(2,1,filter.GetAddressOf());
+        airScale=0;
         if((show||sunShaftView)&&data.climate.w>0){
             viewport(ctx,width/scale,height/scale);
             // The lens only needs this half-resolution target after TAA.
@@ -939,11 +959,27 @@ struct Weather:WeatherProfile {
             ctx->OMSetRenderTargets(1,(smooth?lensScratch:air).GetAddressOf(),nullptr);
             ctx->PSSetShader(integrate.Get(),nullptr,0);ctx->Draw(3,0);
             if(smooth){
+                // Ping-pong only the filtered volume. The spatial pass never
+                // convolves last frame's light a second time.
+                const bool reuse=temporalActive&&historyView.jitter[2]>1;
+                if(temporalActive){
+                    air.Swap(priorAir);volume.Swap(priorAirRead);
+                    if(!transientAir)airScale=scale;
+                }
                 ctx->OMSetRenderTargets(1,air.GetAddressOf(),nullptr);
+                if(reuse){
+                    ctx->PSSetShaderResources(40,1,priorAirRead.GetAddressOf());
+                    ctx->PSSetShaderResources(25,1,historyRead.GetAddressOf());
+                    ++airReuses;
+                }
                 ctx->PSSetShaderResources(12,1,lensRead.GetAddressOf());
                 ctx->PSSetShader(smoothAir.Get(),nullptr,0);ctx->Draw(3,0);
                 ID3D11ShaderResourceView* empty=nullptr;
                 ctx->PSSetShaderResources(12,1,&empty);
+                if(reuse){
+                    ctx->PSSetShaderResources(40,1,&empty);
+                    ctx->PSSetShaderResources(25,1,&empty);
+                }
             }
         }
         viewport(ctx,width,height);
@@ -992,7 +1028,7 @@ struct Weather:WeatherProfile {
         if(measure)ctx->End(timing[3].Get());
         focused=show&&data.optics.y>.01f&&!showPlantMotion;
         if(focused)focusScene(ctx);
-        if(slots&&show){
+        if(slots&&show&&!isolateAir){
             ID3D11ShaderResourceView* inputs[]={points.Get(),roof.Get()};
             ctx->PSSetShaderResources(12,1,volume.GetAddressOf());
             ctx->VSSetShaderResources(13,2,inputs);

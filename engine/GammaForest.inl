@@ -63,6 +63,11 @@ struct Forest {
     } previousKey{};
     bool cacheEnabled=true,haveKey=false,haveDepth=false;
     UINT cacheHits=0,cacheWrites=0;
+#ifdef GAMMA_MARSH_DEMO
+    unsigned holdCascades=0;
+#else
+    static constexpr unsigned holdCascades=0;
+#endif
     std::vector<UINT> owners;
     void release(){
         map={};blocks={};casters={};
@@ -207,15 +212,15 @@ struct Forest {
             turn.dot(turn)>1.5e-3f*1.5e-3f||travel.dot(travel)>.25f*.25f||
             data.clock.y>0||data.pulse.w>0||broadVersion!=weather.revision||
             broadDetail!=scene.detailChanges||broadMaterials!=scene.textures.bytesRead;
-        if(redraw){
+        if(redraw&&!holdCascades){
             broadOrigin=eye;broadAxis=axis;broadStamp=view.time;
             broadVersion=weather.revision;broadDetail=scene.detailChanges;
             broadMaterials=scene.textures.bytesRead;++broadBuilds;
         }
         data.broadLight={broadAxis.x,broadAxis.y,broadAxis.z,1};
         data.broadEye={broadOrigin.x,broadOrigin.y,broadOrigin.z,0};
-        if(redraw)draw(0,shadowSize,lightTarget.Get(),nullptr);
-        if(detail){
+        if(redraw&&!holdCascades)draw(0,shadowSize,lightTarget.Get(),nullptr);
+        if(detail&&holdCascades<2){
             StaticScene::ShadowVolume close{eye,{data.sunDir.x,data.sunDir.y,data.sunDir.z},17.1f,-192,192};
             // Keep the normal single pass while travelling or advancing
             // solar time. Split only after two identical projections.

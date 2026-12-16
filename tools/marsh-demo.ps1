@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck)
+param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -58,6 +58,25 @@ try {
             Write-Host "$($result.width)x$size, limiter $($result.limiterFps) FPS"
             $result.shots | Format-Table name,fps,gpuMs,p95GpuMs,samples
         }
+    }
+    if($WindCheck){
+        $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")
+        $info.UseShellExecute=$false
+        $info.WindowStyle='Hidden'
+        $info.Environment['GAMMA_WIND_LIGHT']='1'
+        $proc=[Diagnostics.Process]::Start($info)
+        if(!$proc.WaitForExit(120000)){$proc.Kill();throw 'Wind light check timed out'}
+        if($proc.ExitCode){
+            if(Test-Path "$out/horizon-error.log"){Get-Content "$out/horizon-error.log"}
+            throw "Wind light check failed with code $($proc.ExitCode)"
+        }
+        foreach($file in 'wind-light.json','wind-light.bmp','wind-leaves.bmp','wind-live.pgm','wind-fixedFar.pgm','wind-fixedBoth.pgm','wind-particles.pgm'){
+            Move-Item -LiteralPath "$out/$file" -Destination "$build/$file" -Force
+        }
+        $result=Get-Content "$build/wind-light.json" -Raw |ConvertFrom-Json
+        $result.views |Format-Table mode,updates,rms,peak,onRefresh,between
+        if(!$result.resetChecks -or $result.walkFrames -ne 24 -or $result.views.Count -ne 4){throw 'Incomplete wind check'}
+        if($result.views[0].onRefresh -gt .37 -or $result.views[3].rms -gt .7){throw 'Wind light regression'}
     }
     if($StabilityCheck){
         $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Marsh.exe","--benchmark --1440p")

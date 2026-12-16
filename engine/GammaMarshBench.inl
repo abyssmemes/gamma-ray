@@ -1,3 +1,101 @@
+// Keep branches, fog and water moving. Hold distant shadows, then both
+// cascades. Only the last capture includes post-TAA airborne particles.
+static void inspectWindLight(Renderer& r){
+    auto& f=*r.forest;
+    auto& w=r.weather;
+    w.effectLevel=2;
+    Camera eye;
+    eye.x=-75.88;eye.z=-782.8;eye.y=1.78f;eye.yaw=-.035f;eye.pitch=-.10f;
+    r.update(eye,true);
+    std::string report="{\"views\":[";
+    const char* names[]={"live","fixedFar","fixedBoth","particles"};
+    for(unsigned mode=0;mode<4;++mode){
+        w.isolateAir=mode!=3;
+        tour=MarshTour{};tour.enabled=tour.showcase=true;tour.hour=9.6f;
+        w.historyValid=w.mirrorValid=false;w.reset=true;w.wetStamp=-1;
+        f.broadStamp=-1;f.holdCascades=0;
+        constexpr UINT block=16,frames=40;
+        const UINT nx=r.width/block,ny=r.height/block;
+        std::vector<float> prev(nx*ny),cur(nx*ny);
+        std::vector<float> energy(nx*ny);
+        double total[3]{},peaks[3]{},clipped=0;
+        const UINT priorUses=w.airReuses;
+        unsigned peakX=0,peakY=0,peakFrame=0;
+        unsigned counts[3]{},updates=0;
+        for(int i=-32;i<=int(frames);++i){
+            if(i==0)f.holdCascades=mode%3;
+            const auto builds=f.broadBuilds;
+            r.render(eye,15+i/90.f);
+            if(i<0)continue;
+            const bool rebuilt=f.broadBuilds!=builds;
+            if(i&&rebuilt)++updates;
+            auto img=r.pixels(true);
+            if(i==0&&!mode)r.snapshot("wind-light.bmp");
+            if(mode==3&&i==7)r.snapshot("wind-leaves.bmp");
+            for(UINT y=0;y<ny;++y)for(UINT x=0;x<nx;++x){
+                unsigned luma=0;
+                for(UINT j=0;j<block;++j)for(UINT k=0;k<block;++k){
+                    const UINT c=img[(y*block+j)*r.width+x*block+k];
+                    luma+=54*(c&255)+183*((c>>8)&255)+19*((c>>16)&255);
+                }
+                const auto id=y*nx+x;
+                cur[id]=float(luma)/(256*block*block);
+                if(!i||y<ny/4||y>ny*3/4)continue;
+                double delta=cur[id]-prev[id];
+                if(std::abs(delta)>peaks[0]){peakX=x;peakY=y;peakFrame=i;}
+                clipped+=std::min(4.,delta*delta);
+                energy[id]+=float(delta*delta);
+                for(unsigned group:{0u,rebuilt?1u:2u}){
+                    total[group]+=delta*delta;
+                    peaks[group]=std::max(peaks[group],std::abs(delta));
+                    ++counts[group];
+                }
+            }
+            cur.swap(prev);
+        }
+        FILE* map=nullptr;
+        auto file=std::string("wind-")+names[mode]+".pgm";
+        check(!fopen_s(&map,file.c_str(),"wb"),"wind map");
+        fprintf(map,"P5\n%u %u\n255\n",nx,ny);
+        for(float e:energy)fputc(int(std::min(255.f,100.f*std::sqrt(e/frames))),map);
+        fclose(map);
+        auto rms=[&](unsigned group){return std::to_string(std::sqrt(total[group]/std::max(1u,counts[group])));};
+        check(w.temporalActive&&w.historyView.jitter[3]>.85f&&(mode%3==0?updates>0:updates==0),"wind shadow controls");
+        check(w.airReuses-priorUses>=frames,"mist history was not used");
+        if(mode)report+=",";
+        report+="{\"mode\":\""+std::string(names[mode])+"\",\"updates\":"+std::to_string(updates)+
+            ",\"rms\":"+rms(0)+",\"peak\":"+std::to_string(peaks[0])+
+            ",\"peakX\":"+std::to_string(peakX*block)+",\"peakY\":"+std::to_string(peakY*block)+",\"peakFrame\":"+std::to_string(peakFrame)+
+            ",\"limited\":"+std::to_string(std::sqrt(clipped/counts[0]))+",\"onRefresh\":"+rms(1)+",\"between\":"+rms(2)+"}";
+    }
+    f.holdCascades=0;
+    tour.showcase=false;
+    auto step=[&](int frame){
+        r.update(eye,true);r.render(eye,16+frame/90.f);
+    };
+    step(0);
+    const UINT start=w.airReuses;
+    for(int i=1;i<=24;++i){
+        eye.z+=.018;eye.yaw+=.0012f;
+        step(i);
+    }
+    check(w.airReuses==start+24,"short walk lost history");
+    const auto walking=w.airReuses;
+    eye.yaw+=1.3f;step(25);
+    eye.lens=.39f;step(26);
+    w.effectLevel=0;step(27);
+    check(w.airReuses==walking,"stale history after turn, zoom or grid change");
+    step(28);
+    check(w.airReuses==walking+1,"mist history did not resume");
+    w.temporalRequested=false;step(29);
+    check(!w.priorAirRead&&!w.priorAir&&!w.airScale,"mist history leaked after TAA off");
+    report+="],\"walkFrames\":24,\"resetChecks\":true}\n";
+    FILE* out=nullptr;
+    check(!fopen_s(&out,"wind-light.json","wb"),"wind output");
+    const auto n=fwrite(report.data(),1,report.size(),out);
+    check(!fclose(out)&&n==report.size(),"wind flush");
+}
+
 // A frozen world must remain stable across an entire eight-phase TAA cycle.
 // Measure adjacent-frame changes in smooth areas and across the whole frame.
 static void inspectMarshStability(Renderer& r){
@@ -69,6 +167,7 @@ static void inspectMarshStability(Renderer& r){
 // Fixed-time DX11 comparison. Submit the whole sequence before reading
 // timestamps. No Present, frame cap, encoding or per-frame readback.
 static void inspectMarshPerformance(Renderer& r){
+    if(GetEnvironmentVariableW(L"GAMMA_WIND_LIGHT",nullptr,0)){inspectWindLight(r);return;}
     if(GetEnvironmentVariableW(L"GAMMA_STABILITY_CHECK",nullptr,0)){inspectMarshStability(r);return;}
     auto& w=r.weather;
     auto ctx=r.context.Get();

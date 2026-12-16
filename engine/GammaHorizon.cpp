@@ -243,8 +243,8 @@ struct Renderer {
     // Preserve the existing streaming headroom after widening scene and
     // reflection to FP16 and adding the packed HDR composite.
     // Full-res HDR + composite (12), GTAO (8), TAA (12), motion (4)
-    // and three half-res buffers (5). Include two tiled visibility grids.
-    const UINT hdrExtra=Forest::cacheBytes+Weather::wetBytes+28*sizeof(Weather::Row)+CloudLayer::bytes+width*height*41+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    // and four half-res buffers (7), including the previous mist. Include two tiled visibility grids.
+    const UINT hdrExtra=Forest::cacheBytes+Weather::wetBytes+28*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     GpuBudget effects;
     MarshHud hud;

@@ -296,6 +296,36 @@ float4 airPS(Sky input):SV_Target{
     }
     return float4(light,optical);
 }
+Texture2D<float4> previousHDR:register(t25);
+Texture2D<float4> previousAir:register(t40);
+// Reproject the scattering layer rather than a moving leaf behind it.
+// Use the actual surface to reject occlusions. The prior light is never
+// allowed to replace current optical depth or trail a camera cut.
+float4 filterAirHistory(float4 current,float3 ray,float stop,float2 dims,float2 pixel){
+    [branch]if(jitter.z<1.5||current.w<.001)return current;
+    float3 direction=normalize(ray-rightAxis.xyz*(rightAxis.w*jitter.x)-upAxis.xyz*(upAxis.w*jitter.y));
+    float3 anchor=direction*min(stop,7.)+eyeStep.xyz;
+    float z=dot(anchor,oldForward.xyz);
+    float2 pos=.5+float2(.5,-.5)*float2(dot(anchor,oldRight.xyz)/oldRight.w,dot(anchor,oldUp.xyz)/oldUp.w)/max(.001,z);
+    float2 grid=pos*dims;
+    float motion=length(pixel-grid);
+    [branch]if(z<=0||motion>4||any(grid<.5)||any(grid>dims-.5))return current;
+    float4 prior=previousAir.SampleLevel(frameFilter,grid/floor(viewport.xy*.5),0);
+    [branch]if(prior.w<=0)return current;
+    float depth=abs(previousHDR.Load(int3(int2(pos*viewport.xy),0)).a);
+    float expected=dot(direction*stop+eyeStep.xyz,oldForward.xyz);
+    float oldDistance=min(150,.15/max(.00001,depth)*stop/max(.001,expected));
+    float edge=abs(oldDistance-stop)/max(.22,stop);
+    float density=abs(current.w-prior.w)/max(.025,current.w);
+    float trust=(1-smoothstep(.035,.14,edge))*(1-smoothstep(.08,.30,density))*
+                (1-smoothstep(.35,4,motion));
+    // A short time constant smooths the 50 ms distant cascade. Bound
+    // the old radiance to keep new light and moving shadows responsive.
+    float3 limit=.0025+.28*current.rgb;
+    float keep=min(jitter.w,exp(-max(.001,clockAir.x)*22))*trust;
+    current.rgb+=clamp(prior.rgb-current.rgb,-limit,limit)*keep;
+    return current;
+}
 // A single small bilateral pass over the fog grid, before upsampling.
 // Keep foreground silhouettes separate from bright air behind them.
 float4 smoothAirPS(Sky input):SV_Target{
@@ -317,7 +347,7 @@ float4 smoothAirPS(Sky input):SV_Target{
         float weight=exp2(-.49*r2)*saturate(1-error*error);
         sum+=tap*weight;total+=weight;
     }
-    return sum/total;
+    return filterAirHistory(sum/total,input.ray,stop,dims,input.clip.xy);
 }
 float4 resolveAir(float2 uv,float end){
     float2 dims=floor(viewport.xy/clockAir.w);
@@ -711,7 +741,6 @@ ContactLight groundTruthAO(int2 pixel,float3 dir,float z,float3 view,uint surfac
 }
 // Store fourth-root radiance so the small colour transfer in deep shade
 // survives the 8-bit intermediate without quantising final scene lighting.
-Texture2D<float4> previousHDR:register(t25);
 Texture2D<uint> oldSurface:register(t36);
 Texture2D<uint> plantMotion:register(t27);
 Texture2D<float4> oldContact:register(t37);
