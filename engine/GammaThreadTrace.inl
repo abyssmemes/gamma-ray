@@ -10,7 +10,8 @@
 namespace GammaThreadTrace {
 static thread_local const char* current=nullptr;
 static thread_local bool measuring=false;
-static thread_local bool inHandler=false,insidePart=false;
+static thread_local bool inHandler=false;
+static thread_local Part currentPart=Part::Count;
 void mark(const char* name){
     if(measuring&&!current)current=name;
 }
@@ -112,7 +113,8 @@ struct Trace {
                 fprintf(handlers,"%u,%s,%s,%lld,1,%lld\n",tick,c.inner?"section":"frame",c.label,us(c.duration),us(c.duration));
             }
             if(mainCount>capacity)fprintf(handlers,"%u,overflow,missing,0,0,0\n",tick);
-            const char* names[]={"spawn","event","update","release","dispose"};
+            const char* names[]={"spawn","event","update","release","dispose",
+                "entity","decode","create","init","callback","ownership","load","reload","restore","binder"};
             static_assert(_countof(names)==unsigned(Part::Count),"Missing part label");
             for(unsigned i=0;i<_countof(names);++i){
                 const auto& p=parts[i];
@@ -127,10 +129,20 @@ struct Trace {
 };
 static Trace& trace(){static Trace instance;return instance;}
 long long beginSection(){return enabled()?stamp():0;}
-// Only the outermost operation owns the time, including reentrant callbacks.
-long long beginPart(){
-    if(!inHandler||insidePart)return 0;
-    insidePart=true;
+// Only enter a child of the currently measured operation. Reentrant calls
+// outside this tree stay charged to the callback that invoked them.
+static Part parentOf(Part which){
+    switch(which){
+    case Part::Entity: case Part::Decode: case Part::Create: case Part::Init:
+    case Part::Callback: case Part::Ownership: return Part::Spawn;
+    case Part::Load: return Part::Create;
+    case Part::Reload: case Part::Restore: case Part::Binder: return Part::Init;
+    default: return Part::Count;
+    }
+}
+long long beginPart(Part which){
+    if(!inHandler||currentPart!=parentOf(which))return 0;
+    currentPart=which;
     return stamp();
 }
 void finishPart(Part which,long long start){
@@ -139,7 +151,7 @@ void finishPart(Part which,long long start){
     p.elapsed+=elapsed;
     ++p.calls;
     if(elapsed>p.peak)p.peak=elapsed;
-    insidePart=false;
+    currentPart=parentOf(which);
 }
 void section(const char* label,long long start){
     if(start&&GetCurrentThreadId()==trace().mainId)trace().record(label,stamp()-start,true);

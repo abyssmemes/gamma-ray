@@ -47,6 +47,12 @@ function frameSection(label,pattern){
 function partScope(name){
   return 'GammaThreadTrace::PartScope gammaPart(GammaThreadTrace::Part::'+name+');';
 }
+function measureBlock(name,pattern){
+  return [pattern,s=>'{ '+partScope(name)+'\n        '+s+'\n    }'];
+}
+function measureValue(name,pattern){
+  return [pattern,s=>'[&](){ '+partScope(name)+' return '+s+'; }()'];
+}
 function patch(name,edits) {
   const source=join(dir,name).replaceAll('\\','/');
   let src=git('show',revision+':'+source).toString('latin1');
@@ -165,6 +171,26 @@ patch('../xrGame/alife_storage_manager.cpp',[
     '            xr_strcpy(m_save_name,save);\n            return;\n        }\n        xr_strcpy(g_last_saved_game,save_name);'],
   [/g_ScriptVars\.load\s*\(source\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaSave::read(source,gammaValid);']
 ]);
+// Keep the original return value, short circuit and order of all callbacks.
+patch('IGame_ObjectPool.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaFrameProfile.h"'],
+  measureBlock('Load',/O->cNameSect_set\s*\(name\);\s*O->Load\s*\(name\);/)
+]);
+patch('../xrGame/GameObject.cpp',[
+  [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+  measureBlock('Reload',/reload\s*\(\*cNameSect\(\)\);\s*CScriptBinder::reload\s*\(\*cNameSect\(\)\);\s*reinit\s*\(\);\s*CScriptBinder::reinit\s*\(\);/),
+  measureBlock('Restore',/net_Load\s*\(ireader\);/),
+  measureBlock('Binder',/return\s*\(CScriptBinder::net_Spawn\(DC\)\);/)
+]);
+const spawnEdits=[
+  [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
+  measureValue('Entity',/F_entity_Create\s*\(\*s_name\)/),
+  measureBlock('Decode',/E->Spawn_Read\s*\(P\);\s*if \(E->s_flags.is\(M_SPAWN_UPDATE\)\)\s*E->UPDATE_Read\s*\(P\);/),
+  measureValue('Create',/Objects.Create\s*\(\*E->s_name\)/),
+  measureValue('Init',/O->net_Spawn\s*\(E\)/),
+  measureBlock('Callback',/client_spawn_manager\(\).callback\(O\);/),
+  measureBlock('Ownership',/cl_Process_Event\(E->ID_Parent, GE_OWNERSHIP_TAKE, GEN\);/)
+];
 // Replayed client construction and flock direction use independent streams.
 // Nested scopes restore their caller's sequence, including early returns.
 for(const [path,method,key,stream] of [
@@ -173,6 +199,7 @@ for(const [path,method,key,stream] of [
 ]){
   const up=path.startsWith('ai/')?'../../':'';
   patch('../xrGame/'+path,[
+    ...(path==='Level_network_spawn.cpp'?spawnEdits:[]),
     [/#include "pch_script.h"/,s=>s+'\n#include "'+up+'GammaRegistry.h"\n#include "'+up+'../xrEngine/GammaReplayClock.h"'],
     [method,s=>s+'\n    GammaReplayClock::Scope gammaStream(Device.dwFrame,'+stream+
       ',GammaReplayClock::active()?GammaRegistry::identity('+key+'):0);']

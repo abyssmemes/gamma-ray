@@ -23,6 +23,9 @@ export function frameDetail(all,batches,main,heap){
   const frames=new Map(all.map(r=>[r.tick,r]));
   const groups={frame:new Map(),section:new Map()};
   const parents=new Map([['spawn','events'],['event','events'],['update','objects'],['release','objects'],['dispose','objects']]);
+  for(const name of ['entity','decode','create','init','callback','ownership'])parents.set(name,'spawn');
+  parents.set('load','create');
+  for(const name of ['reload','restore','binder'])parents.set(name,'init');
   const parts=new Map();
   const costs=new Map(),gc=new Map();
   const header='tick,kind,name,elapsed_us';
@@ -37,13 +40,17 @@ export function frameDetail(all,batches,main,heap){
     if(kind==='part'){
       assert(extended&&parents.has(name)&&!pair.parts.has(name),'Invalid or duplicate frame part');
       assert(calls>0&&peak<=us&&us/calls<peak+1,'Inconsistent frame part timing');
-      pair.parts.set(name,us);
+      const sample={us,calls,peak};
+      pair.parts.set(name,sample);
       if(!parts.has(name))parts.set(name,{calls:0,peak:0,values:[]});
       const item=parts.get(name);
       item.calls+=calls;
       item.peak=Math.max(item.peak,peak);
       item.values.push(us);
-      if(!row.part||row.part.us<us)row.part={name,us,calls,peak};
+      if(parents.has(parents.get(name))){
+        row.spawn??={};
+        row.spawn[name]=sample;
+      }else if(!row.part||row.part.us<us)row.part={name,us,calls,peak};
       return;
     }
     assert((kind==='frame'||kind==='section')&&calls===1&&peak===us,'Invalid main handler');
@@ -65,13 +72,23 @@ export function frameDetail(all,batches,main,heap){
     gc.set(row.tick,row.gc);
   });
   const step=all[0]?.gc?.step;
+  let spawnPeak;
   for(const row of all){
     const cost=costs.get(row.tick);
     assert(row.handler&&cost.frame<=row.move&&cost.section<=cost.frame,'FrameMove coverage mismatch');
-    for(const [name,us] of cost.parts){
+    const remaining=new Map([['events',cost.events],['objects',cost.objects]]);
+    for(const [name,sample] of cost.parts)remaining.set(name,sample.us);
+    for(const [name,{us,peak}] of cost.parts){
       const parent=parents.get(name);
-      cost[parent]-=us;
-      assert(cost[parent]>=0,'Frame part outside '+parent);
+      assert(remaining.get(parent)>=us,'Frame part outside '+parent);
+      if(parents.has(parent))assert(peak<=cost.parts.get(parent).peak,'Peak outside '+parent);
+      remaining.set(parent,remaining.get(parent)-us);
+    }
+    const spawn=cost.parts.get('spawn');
+    if(spawn&&(!spawnPeak||spawn.us>spawnPeak.us)){
+      spawnPeak={tick:row.tick,frameUs:row.total,...spawn,phases:row.spawn};
+      if(row.spawn)spawnPeak.unattributedUs=Object.fromEntries(
+        ['spawn','create','init'].filter(k=>remaining.has(k)).map(k=>[k,remaining.get(k)]));
     }
     assert(row.gc&&row.gc.step===step,'Missing or changed Lua step');
   }
@@ -80,7 +97,7 @@ export function frameDetail(all,batches,main,heap){
   const completed=samples.filter(r=>r.cycle);
   const partStats=Object.fromEntries([...parts].map(([name,{calls,peak,values}])=>
     [name,{calls,peakUs:peak,frames:values.length,frameUs:summary(values)}]));
-  return {handlers:describe(groups.frame),sections:describe(groups.section),parts:partStats,lua:{
+  return {handlers:describe(groups.frame),sections:describe(groups.section),parts:partStats,spawnPeak,lua:{
     step,cycles:completed.length,us:summary(samples.map(r=>r.us)),
     cycleUs:completed.length?summary(completed.map(r=>r.us)):null,
     initialKiB:samples[0].before,lastKiB:samples.at(-1).after,

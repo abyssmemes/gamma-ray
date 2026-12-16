@@ -74,6 +74,21 @@ test('Attribute frame totals and individual peaks without double-counting the pa
   assert.equal(r.detail.parts.spawn.calls,4);
   assert.equal(r.detail.parts.spawn.peakUs,44);
 });
+test('Break down spawn costs without adding grandchildren twice or relying on CSV order',()=>{
+  const parts=nested+'\n1,part,load,8,2,6\n1,part,init,30,2,20\n1,part,binder,15,2,9\n1,part,create,25,2,17';
+  const r=threadReport(named,frames.replace('2200','60000'),walk,gcJobs,parts,heap);
+  assert.equal(r.stalls[0].part.us,55);
+  assert.deepEqual(r.stalls[0].spawn.load,{us:8,calls:2,peak:6});
+  assert.equal(r.detail.parts.binder.peakUs,9);
+  const peak=threadReport(named,frames,walk,gcJobs,parts,heap).detail.spawnPeak;
+  assert.equal(peak.tick,1);
+  assert.equal(peak.us,55);
+  assert.deepEqual(peak.unattributedUs,{spawn:0,create:17,init:15});
+  for(const bad of [parts+'\n1,part,entity,1,1,1',parts.replace('init,30','reload,30'),
+    parts.replace('load,8,2,6','load,20,2,18'),parts+'\n1,part,restore,16,1,16',
+    nested+'\n1,part,load,0,1,0'])
+    assert.throws(()=>threadReport(named,frames,walk,gcJobs,bad,heap));
+});
 test('Reject inconsistent parts, even if they fit within the overall frame',()=>{
   for(const bad of [nested.replace('spawn,55','spawn,56'),nested.replace('update,12','update,12,1'),
     nested.replace('55,4,44','55,0,44'),nested.replace('55,4,44','55,4,56'),nested.replace('55,4,44','55,4,12'),
