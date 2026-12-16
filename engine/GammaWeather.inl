@@ -38,6 +38,7 @@ struct WeatherProfile {
 };
 static int weatherChoice=0;
 static bool airBurst=false,autoExposure=false,showMist=true,showMirror=true;
+static bool hybridReflection=true;
 static bool useTAA=true,showPlantMotion=false;
 static UINT historyRevision=0;
 static int contactView=0; // lit, previous filter, visibility, bounced light
@@ -84,7 +85,7 @@ struct Weather:WeatherProfile {
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
         Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh,optics;
         Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation,broadLight,broadEye;
-        Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms];} data{};
+        Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms],reflectionControl;} data{};
     bool airDemo=false,dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
     // The simulation may restore an absolute hour and phase before drawing.
@@ -155,9 +156,9 @@ struct Weather:WeatherProfile {
         // Store signed offsets from the analytical identity. Hardware
         // trilinear weight precision must not shift a neutral grade.
         for(UINT i=0;i<n*n*n;i++){
-            UINT cell=i;
-            for(UINT k=0;k<3;k++,cell/=n){
-                float base=std::round((cell%n)*65535.f/(n-1));
+            UINT entry=i;
+            for(UINT k=0;k<3;k++,entry/=n){
+                float base=std::round((entry%n)*65535.f/(n-1));
                 const float delta=(float(pixels[i*4+k])-base)*(32767.f/65535.f);
                 pixels[i*4+k]=static_cast<unsigned short>(static_cast<short>(std::round(delta)));
             }
@@ -624,6 +625,7 @@ struct Weather:WeatherProfile {
         const auto old=data.cover;
         prepare(v);
         refreshLut(ctx,v.time);
+        data.reflectionControl={showMirror&&hybridReflection&&data.climate.w>=3?1.f:0.f,0,0,0};
         data.simulation.z=float(lutSize);data.simulation.w=lutStrength;
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}

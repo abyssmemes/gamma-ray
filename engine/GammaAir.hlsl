@@ -390,6 +390,49 @@ float3 waterMirror(float3 sky,float3 origin,float3 r,float dist){
     float path=lerp(14,min(travel,150),scene.a);
     return mirrorAir(colour,origin,r,path);
 }
+// Bounded local ray march. Only use solid hits which approach from the
+// visible side. Never feed last frame's reflection or the submerged bed back.
+float4 traceLocal(float3 origin,float3 dir,float bias){
+    float travel=bias,prev=0;
+    int count=simulation.y>=2?5:8;
+    [loop]for(int i=0;i<count;i++){
+        float3 p=origin+dir*travel;
+        float4 cp=project(p);
+        if(cp.w<.15)break;
+        float2 uv=cp.xy/cp.w*float2(.5,-.5)+.5;
+        float2 border=min(uv,1-uv);
+        if(any(border<=0))break;
+        float z=sceneZ.Load(int3(int2(uv*viewport.xy),0));
+        float gap=cp.w-.15/max(z,1e-7);
+        if(gap>0){
+            if(i==0||gap>travel-prev+.065)return 0;
+            float2 found=uv;
+            float lo=prev,hi=travel;
+            [unroll]for(int j=0;j<3;j++){
+                float mid=.5*(lo+hi);
+                float4 q=project(origin+dir*mid);
+                float2 t=q.xy/q.w*float2(.5,-.5)+.5;
+                float depth=sceneZ.Load(int3(int2(t*viewport.xy),0));
+                if(q.w*depth>.15){hi=mid;found=t;}else lo=mid;
+            }
+            float3 hit=origin+dir*hi;
+            float viewZ=dot(hit,forwardAxis.xyz);
+            float real=.15/max(1e-7,sceneZ.Load(int3(int2(found*viewport.xy),0)));
+            float err=abs(viewZ-real);
+            float confidence=(1-smoothstep(.015,.045+.025*hi,err))*smoothstep(.005,.065,min(border.x,border.y));
+            confidence*=smoothstep(.006,.055,camera.z+hit.y)*(1-smoothstep(3,6,hi));
+            return float4(sceneColour.SampleLevel(frameFilter,found,0).rgb,confidence);
+        }
+        prev=travel;travel*=1.76;
+    }
+    return 0;
+}
+// Existing GRI lobes supply low-frequency radiance beyond the screen.
+float3 localEnvironment(float3 origin,float3 dir,float3 fallback){
+    float skyAccess=1;
+    float3 low=probeBounce(origin,dir,skyAccess);
+    return fallback*skyAccess+low*(1-skyAccess);
+}
 float3 reflectedWater(float3 ray,float dist){
     float3 origin=ray*dist;
     float2 xz=origin.xz+camera.xy;
@@ -427,8 +470,14 @@ float3 reflectedWater(float3 ray,float dist){
             float reach=1-smoothstep(38,76,dist);
             farWater=lerp(farWater,bank.rgb+farWater*(1-bank.a),.82*reach);
         }
+        bool hybrid=reflectionControl.x>0&&dist<10&&r.y>0;
+        [branch]if(hybrid)colour=lerp(colour,localEnvironment(origin,r,colour),1-smoothstep(7,10,dist));
         [branch]if(dist<38)colour=lerp(waterMirror(colour,origin,r,dist),farWater,smoothstep(21,38,dist));
         else colour=farWater;
+        [branch]if(hybrid){
+            float4 hit=traceLocal(origin,r,.068);
+            colour=lerp(colour,hit.rgb,.68*hit.a*(1-smoothstep(7,10,dist)));
+        }
     }
     else colour=lerp(colour,linearRGB(mistRGB.rgb)*skyScale.rgb,.30)*.83;
     float travel=dist*.038;
@@ -527,7 +576,7 @@ float3 ambientShare(uint packed){
     return float3((packed>>16)&31u,(packed>>21)&31u,(packed>>26)&31u)/31;
 }
 float3 diffuseTint(float alpha){
-    uint v=f32tof16(alpha)-0x400u;
+    uint v=f32tof16(abs(alpha))-0x400u;
     float3 r=float3(v&31u,(v>>5)&31u,(v>>10)&15u)/float3(31,31,15);
     return r*r;
 }
@@ -754,6 +803,14 @@ float4 composePS(Sky input):SV_Target{
             uint surface=contactSurface.Load(int3(p,0));
             contact=filterContacts(p,z,input.ray,surface);
             c=max(0,c-rawSurface.rgb*ambientShare(surface)*(1-contact.a))+contact.rgb;
+            [branch]if(rawSurface.a<0&&d<12){
+                float3 n=contactNormal(surface);
+                float3 reflected=reflect(ray,n);
+                float4 hit=traceLocal(pos+.028*n,reflected,.065);
+                float3 coarse=localEnvironment(pos,reflected,c);
+                float strength=(1-smoothstep(7,12,d))*(.042+.29*pow(1-saturate(dot(-ray,n)),4));
+                c=lerp(c,lerp(coarse,hit.rgb,hit.a),strength);
+            }
         }
         if(shaft.z==2)return float4(contact.aaa,1);
         if(shaft.z==3)return float4(displayRGB(96*contact.rgb),1);

@@ -108,7 +108,7 @@ cbuffer Weather : register(b3){
     float4 optics;      // focal plane in metres, blur in pixels, sheltered wetness, volumetric clouds
     float4 airMin,airMax,airShape[12],airMedium[12],wetWindow,simulation;
     float4 broadLight,broadEye;
-    float4 roomMin[8],roomMax[8];
+    float4 roomMin[8],roomMax[8],reflectionControl;
 };
 #define sun daylight.xyz
 Texture2D<float4> mirrorColour:register(t13);

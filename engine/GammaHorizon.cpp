@@ -633,7 +633,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(tour.enabled&&key=='T')tour.clock=(tour.clock+1)%5;
         if(tour.enabled&&key=='R'){
             const float sensitivity=walker.sensitivity;walker=WalkController{};walker.sensitivity=sensitivity;
-            cam=Camera{};tour=MarshTour{};tour.enabled=true;airEvent=-1;airClear=true;airBurst=false;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=true;}
+            cam=Camera{};tour=MarshTour{};tour.enabled=true;airEvent=-1;airClear=true;airBurst=false;autoExposure=false;LampShadows::enabled=true;showMist=showMirror=hybridReflection=true;}
         if(key=='B')airBurst=true;
         if(key=='U')airEvent=LocalAir::Smoke;
         if(key=='Z')airEvent=LocalAir::Dust;
@@ -649,6 +649,7 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
         if(key=='R'&&tour.enabled){useTAA=true;showPlantMotion=false;}
         if(key=='R'||key=='G'||key=='P'||key=='V'||key=='L'||key=='J')++historyRevision;
         if(key=='L')LampShadows::enabled=!LampShadows::enabled;
+        if(key==VK_F7){hybridReflection=!hybridReflection;++historyRevision;}
         if(key==VK_F6){adaptiveEffects=!adaptiveEffects;++historyRevision;}
         if(key=='H')autoExposure=!autoExposure;
         if(key=='M')cam.materialMode=(cam.materialMode+1)%(Camera::wetMode+1);
@@ -1582,6 +1583,13 @@ static void inspectMirror(Renderer& r,float time){
     }
     check(drawn&&drawn<total,"no reflection frustum rejection");
     check(full==r.pixels(true),"mirror culling changed the marsh");
+    hybridReflection=false;r.render(cam,time,true);
+    const auto planar=r.pixels(true);
+    UINT altered=0;
+    for(size_t j=0;j<full.size();++j)altered+=planar[j]!=full[j];
+    check(altered>100,"hybrid reflections inactive");
+    hybridReflection=true;r.render(cam,time,true);
+    check(full==r.pixels(true),"hybrid switch left stale output");
     r.render(cam,time,false);
 }
 // Freeze simulation while panning by a fraction of a pixel per frame.

@@ -103,17 +103,32 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     float3 glow=emission.rgb;
     if(factors.z>0){
         base=baseOcclusion.Sample(tiled,uv);
-        packed=normalSurface.Sample(tiled,uv);
         if(emission.w>0)glow*=radianceMap.Sample(tiled,uv).rgb;
     }
     float3 albedo=p.albedo*base.rgb;
     bool cutout=factors.z>1.5;
     if(factors.z<0)discard;
     if(cutout)clip(base.a-.38);
+    float3 geometric=normalize(p.normal);
+    bool thinSurface=cutout||response.x>0;
+    float3 eyeRay=p.delta;
+    if(viewport.w>0)eyeRay.y+=2*camera.z;
+    float range2=dot(eyeRay,eyeRay);
+    float cheap=viewport.w>0?smoothstep(8*8,15*15,range2):smoothstep(24*24,40*40,range2);
+    if(viewport.z!=0||forwardAxis.w>0||any(glow>0))cheap=0;
+    float3 farLight=0;
+    // Evaluate gradients before the divergent return. Distant geometry and
+    // clipped transparent texels do not fetch roughness/normal textures.
+    float2 uvDx=ddx(uv),uvDy=ddy(uv);
+    [branch]if(cheap>0){
+        float3 face=dot(geometric,eyeRay)>0?-geometric:geometric;
+        farLight=bankLighting(p,albedo,glow,face,thinSurface);
+        if(cheap>=1)return float4(farLight,1);
+    }
+    [branch]if(factors.z>0)packed=normalSurface.SampleGrad(tiled,uv,uvDx,uvDy);
     float occlusion=cutout?1:base.a;
     float dryRough=clamp(factors.x*packed.b,.055,1);
     float metal=saturate(factors.y*packed.a);
-    float3 geometric=normalize(p.normal);
     float2 reliefNormal=packed.rg*2-1;
     float2 footprintUV=fwidth(p.uv);
     if(response.w>0&&response.z==0&&climate.w>=2){
@@ -125,9 +140,6 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
         reliefNormal.x+=rib+fibres;
     }
     float3 n=mappedNormal(geometric,p.delta,p.uv,reliefNormal);
-    bool thinSurface=cutout||response.x>0;
-    float3 eyeRay=p.delta;
-    if(viewport.w>0)eyeRay.y+=2*camera.z;
     // The Marsh bulb follows the same dusk fade as its point light.
     if(marsh.x>0&&any(glow>0)){
         float bulb=cycle.z>0?saturate(lampRGB[0].w):0;
@@ -142,14 +154,6 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     }else if(dot(geometric,eyeRay)>0){
         geometric=-geometric;
         n=-n;
-    }
-    float range2=dot(eyeRay,eyeRay);
-    float cheap=viewport.w>0?smoothstep(8*8,15*15,range2):smoothstep(24*24,40*40,range2);
-    if(viewport.z!=0||forwardAxis.w>0||any(glow>0))cheap=0;
-    float3 farLight=0;
-    [branch]if(cheap>0){
-        farLight=bankLighting(p,albedo,glow,thinSurface?n:geometric,thinSurface);
-        if(cheap>=1)return float4(farLight,1);
     }
     // A normal map describes microrelief, not a surface that holds a puddle.
     // Water darkens a draining surface without polishing away its roughness.
@@ -369,5 +373,10 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     if(forwardAxis.w>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
     float3 environment=occlusion*(bounce*albedo+diffuseSky*sqrt(access));
-    return surfaceData(lerp(color,farLight,cheap),geometric,p.delta,environment,albedo*occlusion*(1-metal),false,surface);
+    float4 result=surfaceData(lerp(color,farLight,cheap),geometric,p.delta,environment,albedo*occlusion*(1-metal),false,surface);
+    // Main HDR alpha stores an unsigned half payload. Reserve the sign bit
+    // for wet receivers, preserving the mirror's positive coverage.
+    if(shaft.w>0&&viewport.w==0&&reflectionControl.x>0&&!clay&&dist<12&&rough<.56&&response.z==0&&
+        (film>.14||(waterLoad>.48&&rough<.36)))result.a=-result.a;
+    return result;
 }
