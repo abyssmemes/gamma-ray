@@ -1,0 +1,57 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+
+// Stable settings indices shared by the pause screen, config and headless tests.
+namespace GammaVideo {
+enum Option { Resolution,Fullscreen,Limit,Vsync,Dynamic,Effects,Reflections,Clouds,
+              Shadows,Contacts,Taa,Autofocus,Volume,Count };
+inline constexpr unsigned heights[]={720,810,900,1080,1440};
+inline constexpr unsigned caps[]={30,60,75,90,100,120,144};
+inline constexpr int maxima[]={4,1,6,1,1,3,2,1,1,1,1,1,10};
+inline constexpr const wchar_t* keys[]={L"Resolution",L"Fullscreen",L"Limit",L"Vsync",L"Dynamic",
+    L"Effects",L"Reflections",L"Clouds",L"Shadows",L"Contacts",L"TAA",L"Autofocus",L"Volume"};
+struct Settings {
+    int v[Count]={3,0,6,1,0,1,2,1,1,1,1,1,7};
+    void set(int key,int value){
+        if(key>=0&&key<Count&&value>=0&&value<=maxima[key])v[key]=value;
+    }
+    void rows(unsigned n){
+        for(int i=0;i<=maxima[Resolution];++i)if(heights[i]==n)v[Resolution]=i;
+    }
+    unsigned height()const{return heights[v[Resolution]];}
+    unsigned cap()const{return caps[v[Limit]];}
+    void change(int key,int direction){
+        if(key==Volume)v[key]=std::clamp(v[key]+direction,0,maxima[key]);
+        else v[key]=(v[key]+direction+maxima[key]+1)%(maxima[key]+1);
+    }
+    void maximum(){
+        v[Effects]=1;v[Dynamic]=0;v[Reflections]=2;
+        v[Clouds]=v[Shadows]=v[Contacts]=v[Taa]=v[Autofocus]=1;
+    }
+};
+
+// Adapt only to fresh GPU timestamps. A slow recovery and deadband prevent
+// repeated temporal resets. Steps preserve exact 16:9 and even dimensions.
+struct Scale {
+    unsigned percent=100,slow=0,fast=0,skip=0;
+    float average=0;
+    unsigned rows(unsigned output)const{
+        return percent==100?output:std::max(540u,(output*percent/100+9)/18*18);
+    }
+    bool observe(float ms,unsigned cap){
+        if(!std::isfinite(ms)||ms<=0||ms>200||!cap)return false;
+        if(skip){--skip;return false;}
+        const float target=1000.f/std::min(cap,110u);
+        average=average>0?.87f*average+.13f*ms:ms;
+        slow=average>target*1.07f?slow+1:0;
+        fast=average<target*.79f?fast+1:0;
+        unsigned before=percent;
+        if(slow>=24&&percent>70)percent-=5;
+        if(fast>=110&&percent<100)percent+=5;
+        if(before==percent)return false;
+        slow=fast=0;average=0;skip=24;
+        return true;
+    }
+};
+}

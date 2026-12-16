@@ -9,7 +9,16 @@ cbuffer View : register(b0) {
     float4 oldRight,oldUp,oldForward,eyeStep; // oldForward.w = previous time, eyeStep.w = plant velocity
     float4 oldBreeze;
     float4 mirrorRight,mirrorUp,mirrorForward,mirrorStep;
+    float4 frame; // allocated scene, then presentation size
 };
+// Never let bilinear taps cross into inactive rows of a scaled render.
+float2 frameUV(float2 uv){
+    return clamp(uv*viewport.xy,.5,viewport.xy-.5)/max(viewport.xy,frame.xy);
+}
+float2 halfUV(float2 uv){
+    return clamp(uv*viewport.xy,1,viewport.xy-1)/max(viewport.xy,frame.xy);
+}
+float2 displaySize(){return max(viewport.xy,frame.zw);}
 struct SampleData { float3 fine; float3 coarse; };
 struct PatchData { float2 origin; float size; uint address; };
 StructuredBuffer<SampleData> terrain : register(t0);
@@ -507,8 +516,9 @@ Texture2D<float4> hudStrip:register(t39);
 float4 hudPS(Sky i):SV_Target{
     uint w,h;
     hudStrip.GetDimensions(w,h);
-    int margin=int(22*max(.9,viewport.y/1080.)+.5);
-    int y=i.clip.y<viewport.y*.5?margin:int(viewport.y)-margin-int(h);
+    float rows=displaySize().y;
+    int margin=int(22*max(.9,rows/1080.)+.5);
+    int y=i.clip.y<rows*.5?margin:int(rows)-margin-int(h);
     return hudStrip.Load(int3(int2(i.clip.xy)-int2(margin,y),0));
 }
 float4 skyPS(Sky i):SV_Target{

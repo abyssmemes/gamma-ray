@@ -3,6 +3,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include "GammaVideo.h"
 #ifdef GAMMA_MARSH_DEMO
 #include <xaudio2.h>
 #pragma comment(lib,"xaudio2.lib")
@@ -25,6 +27,9 @@
 #pragma comment(lib,"d3d11.lib")
 #pragma comment(lib,"d3dcompiler.lib")
 
+#ifdef GAMMA_MARSH_DEMO
+#include "GammaPause.inl"
+#endif
 namespace GammaHorizon {
 using Microsoft::WRL::ComPtr;
 static const char* const shaderSections[]={
@@ -60,6 +65,7 @@ struct View {
     Vec mirrorUp{};float mirrorTy=0;
     Vec mirrorForward{};float mirrorJx=0;
     Vec mirrorStep{};float mirrorJy=0;
+    float frame[4]{}; // allocated texture and display dimensions
     // Guard band for waves and small turns between mirror updates.
     // Culling and drawing must use the same expanded frustum.
     View mirrorFrustum()const{
@@ -243,11 +249,18 @@ struct Stream {
 #include "GammaGpuBudget.inl"
 #include "GammaHud.inl"
 #ifdef GAMMA_MARSH_DEMO
+static GammaVideo::Menu menu;
+#endif
+#ifdef GAMMA_MARSH_DEMO
 #include "GammaDrawStats.inl"
 #endif
 struct Renderer {
     const UINT width,height;
-    explicit Renderer(UINT rows):width(rows*16/9),height(rows){}
+    UINT outputWidth,outputHeight,frameCap=144,quality=0;
+    bool vsync=true,dynamic=false;
+    GammaVideo::Scale scale;
+    explicit Renderer(UINT rows,UINT capacity=0):width(std::max(rows,capacity)*16/9),
+        height(std::max(rows,capacity)),outputWidth(rows*16/9),outputHeight(rows){}
     static constexpr UINT indices=cells*cells*6;
     static constexpr GammaMemory::Amount payload{sizeof(Job)*Stream::chunk+sizeof(Stream::Ground)*Stream::maxGround,
         sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
@@ -320,7 +333,7 @@ struct Renderer {
     void init(HWND window,bool withScene){
         D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
         DXGI_SWAP_CHAIN_DESC chain{};
-        chain.BufferDesc.Width=width;chain.BufferDesc.Height=height;
+        chain.BufferDesc.Width=outputWidth;chain.BufferDesc.Height=outputHeight;
         chain.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         chain.BufferCount=2;chain.OutputWindow=window;chain.Windowed=TRUE;
         chain.SampleDesc.Count=1;chain.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -376,11 +389,12 @@ struct Renderer {
         forest=std::make_unique<Forest>();
         forest->init(device.Get(),compile);
         weather.init(device.Get(),depth.Get(),target.Get(),compile);
+        weather.displayW=outputWidth;weather.displayH=outputHeight;
         target=weather.raw;
         if(window&&tour.enabled){
             ps("hudPS",&hud.shader);
-            hud.status.init(device.Get(),550,height);
-            hud.keys.init(device.Get(),1360,height);
+            hud.status.init(device.Get(),550,outputHeight);
+            hud.keys.init(device.Get(),1360,outputHeight);
         }
         if(withScene){
             budget.resize({40*1024*1024+(probes.file?Probes::cost.ram:0),
@@ -472,11 +486,21 @@ struct Renderer {
         renderView(cam,cam.view(time,float(width)/height,stream.centerX,stream.centerZ),cull);
     }
     void renderView(const Camera& cam,View view,bool cull){
-        effects.begin(device.Get(),context.Get(),swap&&adaptiveEffects&&!weather.measure&&
-            !cam.debug&&!cam.materialMode&&!contactView&&useTAA);
-        if(!weather.measure)weather.effectLevel=effects.policy.level;
+        const bool regular=swap&&!weather.measure&&!cam.debug&&!cam.materialMode&&contactView<2&&!showPlantMotion;
+        const UINT seen=effects.samples;
+        effects.begin(device.Get(),context.Get(),regular&&(dynamic||(adaptiveEffects&&useTAA&&!contactView)));
+        if(regular&&dynamic&&effects.samples!=seen)scale.observe(effects.lastMs,frameCap);
+        if(!weather.measure)weather.effectLevel=adaptiveEffects?effects.policy.level:quality;
+        const UINT rows=regular&&dynamic?scale.rows(outputHeight):outputHeight;
+        if(weather.drawH!=rows){
+            weather.historyValid=weather.mirrorValid=false;
+            weather.drawH=rows;weather.drawW=rows*16/9;
+            scene.needsDispatch=true;forest->prepared=0;
+        }
         vegetation(cam.forest);
-        view.viewport[0]=float(width);view.viewport[1]=float(height);
+        view.viewport[0]=float(weather.drawW);view.viewport[1]=float(weather.drawH);
+        view.frame[0]=float(width);view.frame[1]=float(height);
+        view.frame[2]=float(outputWidth);view.frame[3]=float(outputHeight);
         view.viewport[2]=cam.materialMode==Camera::clayMode?-1.f:float(cam.materialMode);
         view.culling=cull?1.f:0.f;view.foliage=forestReady?1.f:0.f;
         prepare(cam,view,cull);
@@ -500,7 +524,7 @@ struct Renderer {
         if(weather.measure)context->End(weather.mirrorStart.Get());
         weather.reflectScene(context.Get(),scene,view,constants.Get(),earlyDepth?readOnlyDepth.Get():nullptr,zstate.Get());
         if(weather.measure)context->End(weather.mirrorEnd.Get());
-        weather.viewport(context.Get(),width,height);
+        weather.viewport(context.Get(),weather.drawW,weather.drawH);
         context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
         if(weather.data.climate.w>=3){
             context->PSSetShaderResources(13,1,weather.mirror.GetAddressOf());
@@ -568,7 +592,7 @@ struct Renderer {
 #ifdef GAMMA_MARSH_DEMO
         if(captureHud){snapshot("walk-hud.bmp");captureHud=false;}
 #endif
-        if(swap)dx(swap->Present(1,0));
+        if(swap)dx(swap->Present(vsync?1:0,0));
     }
 
     std::vector<UINT> pixels(bool rgb=false){
@@ -643,8 +667,100 @@ static void toggleDisplay(HWND window){
     SetWindowPos(window,nullptr,target.left,target.top,target.right-target.left,target.bottom-target.top,
         SWP_FRAMECHANGED|SWP_NOZORDER|SWP_NOACTIVATE);
 }
+#ifdef GAMMA_MARSH_DEMO
+static void openPause(){
+    using namespace GammaVideo;
+    Settings live=menu.current;
+    live.v[Fullscreen]=borderless;
+    live.v[Effects]=adaptiveEffects?0:std::max(1,live.v[Effects]);
+    live.v[Reflections]=!showMirror?0:hybridReflection?2:1;
+    live.v[Clouds]=CloudLayer::enabled;live.v[Shadows]=LampShadows::enabled;
+    live.v[Contacts]=contactView!=1;live.v[Taa]=useTAA;
+    live.v[Autofocus]=walkAutoFocus;live.v[Volume]=soundMuted?0:soundLevel;
+    menu.open(live);
+    mouseLook.release();SetCursor(LoadCursor(nullptr,IDC_ARROW));
+}
+static void applyVideo(Renderer& r,HWND window,const GammaVideo::Settings& s){
+    using namespace GammaVideo;
+    if(borderless!=bool(s.v[Fullscreen]))toggleDisplay(window);
+    r.frameCap=s.cap();r.vsync=s.v[Vsync]!=0;
+    r.dynamic=s.v[Dynamic]!=0;r.scale={};
+    adaptiveEffects=s.v[Effects]==0;
+    r.quality=unsigned(std::max(0,s.v[Effects]-1));r.effects.policy={};
+    for(auto& q:r.effects.ring)q.pending=false;
+    showMirror=s.v[Reflections]>0;hybridReflection=s.v[Reflections]==2;
+    CloudLayer::enabled=s.v[Clouds]!=0;LampShadows::enabled=s.v[Shadows]!=0;
+    contactView=s.v[Contacts]?0:1;useTAA=s.v[Taa]!=0;
+    showPlantMotion=false;walkAutoFocus=s.v[Autofocus]!=0;
+    tour.focusMix=0;tour.lampFocus=false;
+    soundLevel=s.v[Volume];soundMuted=!soundLevel;
+    ++historyRevision;
+    r.weather.historyValid=r.weather.mirrorValid=r.weather.tracking=false;
+    r.hud.lastChoice=-1;r.hud.reset();
+}
+static bool changeDisplay(Renderer& r,UINT rows){
+    if(rows==r.outputHeight)return true;
+    if(rows>r.height)return false;
+    auto ctx=r.context.Get();
+    ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    r.weather.finalView.Reset();r.color.Reset();
+    HRESULT result=r.swap->ResizeBuffers(0,rows*16/9,rows,DXGI_FORMAT_UNKNOWN,0);
+    // A failed resize leaves the existing swap chain usable.
+    dx(r.swap->GetBuffer(0,IID_PPV_ARGS(&r.color)));
+    dx(r.device->CreateRenderTargetView(r.color.Get(),nullptr,&r.weather.finalView));
+    if(FAILED(result))return false;
+    r.outputWidth=r.weather.displayW=rows*16/9;
+    r.outputHeight=r.weather.displayH=rows;
+    r.hud.status.init(r.device.Get(),550,rows);
+    r.hud.keys.init(r.device.Get(),1360,rows);
+    return true;
+}
+static void pauseFrame(Renderer& r,HWND window){
+    using namespace GammaVideo;
+    if(menu.finish){DestroyWindow(window);return;}
+    if(menu.commit){
+        menu.commit=false;
+        if(changeDisplay(r,menu.draft.height())){
+            applyVideo(r,window,menu.draft);
+            menu.current=menu.draft;menu.notice=!menu.save();
+            menu.page=Menu::Pause;menu.selected=0;
+        }else menu.notice=true;
+        menu.dirty=true;
+    }
+    if(menu.restore){
+        menu.release();mouseLook.capture(window);
+        return;
+    }
+    if(menu.dirty){
+        menu.draw(r.outputWidth,r.outputHeight);
+        r.context->OMSetRenderTargets(0,nullptr,nullptr);
+        r.context->UpdateSubresource(r.color.Get(),0,nullptr,menu.pixels.data(),r.outputWidth*4,0);
+        dx(r.swap->Present(1,0));
+    }
+    MsgWaitForMultipleObjects(0,nullptr,FALSE,100,QS_ALLINPUT);
+}
+#endif
 static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
 #ifdef GAMMA_MARSH_DEMO
+    if(menu.page!=GammaVideo::Menu::Closed){
+        if(msg==WM_SETCURSOR&&LOWORD(lp)==HTCLIENT){SetCursor(LoadCursor(nullptr,IDC_ARROW));return TRUE;}
+        if(msg==WM_ACTIVATE||msg==WM_PAINT||msg==WM_SIZE)menu.dirty=true;
+        if(msg==WM_KEYDOWN){
+            if(!(lp&(1<<30))||key==VK_UP||key==VK_DOWN||key==VK_LEFT||key==VK_RIGHT)
+                menu.key(UINT(key));
+            return 0;
+        }
+        if(msg==WM_MOUSEMOVE||msg==WM_LBUTTONDOWN||msg==WM_RBUTTONDOWN){
+            RECT rc{};GetClientRect(wnd,&rc);
+            if(rc.right&&rc.bottom)menu.pointer(short(LOWORD(lp))*1280/rc.right,short(HIWORD(lp))*720/rc.bottom,
+                msg!=WM_MOUSEMOVE,msg==WM_RBUTTONDOWN);
+            return 0;
+        }
+        if(msg!=WM_DESTROY)return DefWindowProcW(wnd,msg,key,lp);
+    }
+    if(msg==WM_KEYDOWN&&key==VK_ESCAPE&&!(lp&(1<<30))&&tour.enabled){
+        openPause();return 0;
+    }
     if(msg==WM_KEYDOWN&&(key==VK_OEM_4||key==VK_OEM_6)){
         soundLevel=std::clamp(soundLevel+(key==VK_OEM_4?-1:1),0,10);
         soundMuted=false;
@@ -761,12 +877,17 @@ static void updateCaption(HWND wnd,Renderer& r,double fps){
     if(tour.enabled)_snwprintf_s(text,_countof(text),_TRUNCATE,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   Shift/X бег   Ctrl присесть   Tab мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc выход",
         minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"фонарь":walkAutoFocus?L"авто (F2)":L"выкл (F2)",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
     wchar_t caption[640];
-    _snwprintf_s(caption,_countof(caption),_TRUNCATE,L"%u×%u  |  %.1f FPS  |  max %u  |  F6 %s%u  |  F11  |  %s",r.width,r.height,
-        fps,GammaFramePacer::maximum,adaptiveEffects?L"Auto ":L"Fixed ",r.effects.policy.level,text);
+    _snwprintf_s(caption,_countof(caption),_TRUNCATE,L"%u×%u  |  %.1f FPS  |  max %u  |  F6 %s%u  |  F11  |  %s",r.outputWidth,r.outputHeight,
+        fps,r.frameCap,adaptiveEffects?L"Auto ":L"Fixed ",r.effects.policy.level,text);
 #ifdef GAMMA_MARSH_DEMO
     wchar_t soundLabel[52];
     swprintf_s(soundLabel,L"   F10 звук %d%%  [ ]",soundMuted?0:soundLevel*10);
     wcscat_s(caption,soundReady?soundLabel:L"   Нет аудио");
+    if(r.dynamic){
+        wchar_t scaleLabel[48];
+        swprintf_s(scaleLabel,L"   DRS %u×%u",r.weather.drawW,r.weather.drawH);
+        wcscat_s(caption,scaleLabel);
+    }
 #endif
     SetWindowTextW(wnd,caption);
 }
@@ -2287,22 +2408,35 @@ static int run(bool probe,bool airTest,bool film){
     benchmark=argc>=2&&!wcscmp(args[1],L"--benchmark");
 #endif
     // Keep captures and the fixed-coordinate regression gallery at 810p.
+    bool forcedResolution=false;
     UINT rows=!probe&&GetSystemMetrics(SM_CXSCREEN)>=1920&&GetSystemMetrics(SM_CYSCREEN)>=1080?1080:810;
     if((!probe||benchmark)&&argc>1){
-        for(UINT height:{810u,1080u,1440u}){
+        for(UINT height:GammaVideo::heights){
             auto option=L"--"+std::to_wstring(height)+L"p";
-            if(option==args[argc-1]){rows=height;--argc;break;}
+            if(option==args[argc-1]){rows=height;forcedResolution=true;--argc;break;}
         }
     }
-    Renderer r(rows);
+    UINT reserve=rows;
+#ifdef GAMMA_MARSH_DEMO
+    const bool interactive=!probe&&!film&&!GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0);
+    if(interactive){
+        menu.current.rows(rows);
+        menu.current.v[GammaVideo::Fullscreen]=int(rows)==GetSystemMetrics(SM_CYSCREEN)&&int(rows*16/9)==GetSystemMetrics(SM_CXSCREEN);
+        menu.load();
+        if(forcedResolution)menu.current.rows(rows);
+        rows=menu.current.height();
+        reserve=1440;
+    }
+#endif
+    Renderer r(rows,reserve);
     if(!probe){
         WNDCLASSW c{};
         c.lpfnWndProc=proc;c.hInstance=GetModuleHandleW(nullptr);
         c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.lpszClassName=L"GammaRayHorizon";
         check(RegisterClassW(&c)!=0,"window class");
         int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);
-        RECT rect{0,0,LONG(r.width),LONG(rows)};AdjustWindowRect(&rect,windowStyle,FALSE);
-        borderless=w==int(r.width)&&h==int(rows);
+        RECT rect{0,0,LONG(r.outputWidth),LONG(rows)};AdjustWindowRect(&rect,windowStyle,FALSE);
+        borderless=w==int(r.outputWidth)&&h==int(rows);
         if(borderless)rect={0,0,w,h};
         else if(rect.right-rect.left>w||rect.bottom-rect.top>h){
             int scale=std::min(w*9/160,h*9/90);
@@ -2425,6 +2559,9 @@ static int run(bool probe,bool airTest,bool film){
     if(probe){inspect(r);return 0;}
     if(tour.enabled){
         walkAutoFocus=true;
+#ifdef GAMMA_MARSH_DEMO
+        if(interactive)applyVideo(r,wnd,menu.current);
+#endif
         r.render(cam,0);
 #ifdef GAMMA_MARSH_DEMO
         if(GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0)){
@@ -2503,19 +2640,28 @@ static int run(bool probe,bool airTest,bool film){
     using Clock=std::chrono::steady_clock;
     GammaFramePacer limiter;
     unsigned frames=0;
-    auto last=Clock::now(),start=last,title=last;
+    auto last=Clock::now(),title=last;
+    double elapsed=0;
     for(;;){
         MSG msg;
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
             if(msg.message==WM_QUIT)return 0;
             TranslateMessage(&msg);DispatchMessageW(&msg);
         }
+#ifdef GAMMA_MARSH_DEMO
+        if(menu.page!=GammaVideo::Menu::Closed){
+            sound.pause(true);
+            pauseFrame(r,wnd);
+            last=title=Clock::now();frames=0;r.hud.reset();
+            continue;
+        }
+#endif
         if(IsIconic(wnd)||GetForegroundWindow()!=wnd){
 #ifdef GAMMA_MARSH_DEMO
             sound.pause(true);
 #endif
             Sleep(50);last=title=Clock::now();frames=0;r.hud.reset();continue;}
-        limiter.wait();
+        limiter.wait(r.frameCap);
         const auto now=Clock::now();
         float dt=std::min(.05f,std::chrono::duration<float>(now-last).count());
         if(!tour.enabled)cam.move(dt);
@@ -2526,7 +2672,8 @@ static int run(bool probe,bool airTest,bool film){
         cam.x=std::clamp(cam.x,r.stream.centerX-120.,r.stream.centerX+120.);
         cam.z=std::clamp(cam.z,r.stream.centerZ-120.,r.stream.centerZ+120.);
         if(!tour.enabled)r.stream.support(cam);
-        r.render(tour.enabled?eye:cam,std::chrono::duration<float>(now-start).count());
+        elapsed+=dt;
+        r.render(tour.enabled?eye:cam,float(elapsed));
 #ifdef GAMMA_MARSH_DEMO
         sound.update(eye,walker,r.weather.data,dt);
 #endif

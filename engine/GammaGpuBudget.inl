@@ -20,6 +20,7 @@ struct GpuBudget {
     Timing ring[8];
     UINT slot=0,samples=0;
     bool recording=false;
+    float lastMs=0;
     EffectPolicy policy{};
     void begin(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool active){
         recording=false;
@@ -44,7 +45,8 @@ struct GpuBudget {
                ctx->GetData(q.end.Get(),&end,sizeof end,flags)!=S_OK||
                ctx->GetData(q.start.Get(),&start,sizeof start,flags)!=S_OK)return;
             if(!clock.Disjoint&&clock.Frequency&&end>start){
-                policy.observe(float((end-start)*1000./clock.Frequency));
+                lastMs=float((end-start)*1000./clock.Frequency);
+                policy.observe(lastMs);
                 ++samples;
             }
         }

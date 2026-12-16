@@ -13,14 +13,16 @@ struct MarshHud {
         float scale=1;
         ComPtr<ID3D11Texture2D> texture;
         ComPtr<ID3D11ShaderResourceView> view;
-        ~Strip(){
+        ~Strip(){clear();}
+        void clear(){
             if(dc)DeleteDC(dc);
             if(font)DeleteObject(font);
+            dc=nullptr;dib=nullptr;font=nullptr;pixels=nullptr;texture.Reset();view.Reset();used=0;
             if(dib)DeleteObject(dib);
         }
         int px(int x)const{return int(x*scale+.5f);}
         void init(ID3D11Device* dev,int span,UINT rows){
-            scale=std::max(.9f,rows/1080.f);
+            clear();scale=std::max(.9f,rows/1080.f);
             width=px(span);height=px(42);
             dc=CreateCompatibleDC(nullptr);
             check(dc!=nullptr,"HUD device context");
@@ -174,10 +176,10 @@ struct MarshHud {
         ctx->VSSetShader(sky,nullptr,0);ctx->PSSetShader(shader.Get(),nullptr,0);
         int margin=status.px(22);
         status.draw(ctx,margin,margin);
-        if(mode==0)keys.draw(ctx,margin,int(weather.height)-margin-keys.height);
+        if(mode==0)keys.draw(ctx,margin,int(weather.displayH)-margin-keys.height);
         ID3D11ShaderResourceView* none=nullptr;
         ctx->PSSetShaderResources(39,1,&none);
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);
-        weather.viewport(ctx,weather.width,weather.height);
+        weather.viewport(ctx,weather.drawW,weather.drawH);
     }
 };

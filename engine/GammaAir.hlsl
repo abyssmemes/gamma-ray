@@ -352,7 +352,7 @@ float4 filterAirHistory(float4 current,float3 ray,float stop,float2 dims,float2 
     float2 grid=pos*dims;
     float motion=length(pixel-grid);
     [branch]if(z<=0||motion>4||any(grid<.5)||any(grid>dims-.5))return current;
-    float4 prior=previousAir.SampleLevel(frameFilter,grid/floor(viewport.xy*.5),0);
+    float4 prior=previousAir.SampleLevel(frameFilter,halfUV(grid/floor(viewport.xy*.5)),0);
     [branch]if(prior.w<=0)return current;
     float depth=abs(previousHDR.Load(int3(int2(pos*viewport.xy),0)).a);
     float expected=dot(direction*stop+eyeStep.xyz,oldForward.xyz);
@@ -519,8 +519,8 @@ float3 waterMirror(float3 sky,float3 origin,float3 r){
     // One thin reed in the contact estimate must not swing an entire
     // reflected wave between near and far depths as the grid moves.
     float2 spread=float2(.83,-.62)/viewport.xy;
-    float contactZ=.5*(mirrorZ.SampleLevel(frameFilter,uv-spread,0)+
-                        mirrorZ.SampleLevel(frameFilter,uv+spread,0));
+    float contactZ=.5*(mirrorZ.SampleLevel(frameFilter,halfUV(uv-spread),0)+
+                        mirrorZ.SampleLevel(frameFilter,halfUV(uv+spread),0));
     float fraction=saturate(1-base.w*contactZ/.15);
     float2 sampleUV=lerp(uv,vanishing,fraction);
     float valid=mirrorCoverage(sampleUV)*smoothstep(.01,.10,min(base.w,direction.w));
@@ -530,14 +530,14 @@ float3 waterMirror(float3 sky,float3 origin,float3 r){
     float radius=.79+fraction*(.19+.45*saturate(water.w*length(breeze.xy)*.58));
     float2 a=float2(.94,.54)*radius/viewport.xy;
     float2 b=float2(-.54,.94)*radius/viewport.xy;
-    float4 scene=.25*(mirrorColour.SampleLevel(frameFilter,sampleUV-a,0)+
-                      mirrorColour.SampleLevel(frameFilter,sampleUV+a,0)+
-                      mirrorColour.SampleLevel(frameFilter,sampleUV-b,0)+
-                      mirrorColour.SampleLevel(frameFilter,sampleUV+b,0));
-    float z=.25*(mirrorZ.SampleLevel(frameFilter,sampleUV-a,0)+
-                 mirrorZ.SampleLevel(frameFilter,sampleUV+a,0)+
-                 mirrorZ.SampleLevel(frameFilter,sampleUV-b,0)+
-                 mirrorZ.SampleLevel(frameFilter,sampleUV+b,0));
+    float4 scene=.25*(mirrorColour.SampleLevel(frameFilter,halfUV(sampleUV-a),0)+
+                      mirrorColour.SampleLevel(frameFilter,halfUV(sampleUV+a),0)+
+                      mirrorColour.SampleLevel(frameFilter,halfUV(sampleUV-b),0)+
+                      mirrorColour.SampleLevel(frameFilter,halfUV(sampleUV+b),0));
+    float z=.25*(mirrorZ.SampleLevel(frameFilter,halfUV(sampleUV-a),0)+
+                 mirrorZ.SampleLevel(frameFilter,halfUV(sampleUV+a),0)+
+                 mirrorZ.SampleLevel(frameFilter,halfUV(sampleUV-b),0)+
+                 mirrorZ.SampleLevel(frameFilter,halfUV(sampleUV+b),0));
     scene*=valid;
     z*=valid;
     float3 skyFill=lerp(sky,linearRGB(mistRGB.rgb)*skyScale.rgb,.105);
@@ -582,7 +582,7 @@ float4 traceLocal(float3 origin,float3 dir,float bias){
             float err=abs(viewZ-real);
             float confidence=(1-smoothstep(.015,.045+.025*hi,err))*smoothstep(.005,.065,min(border.x,border.y));
             confidence*=smoothstep(.006,.055,camera.z+hit.y)*(1-smoothstep(3,6,hi));
-            return float4(sceneColour.SampleLevel(frameFilter,found,0).rgb,confidence);
+            return float4(sceneColour.SampleLevel(frameFilter,frameUV(found),0).rgb,confidence);
         }
         prev=travel;travel*=1.76;
     }
@@ -657,7 +657,7 @@ float3 reflectedWater(float3 ray,float dist){
             // when the detailed reflection ray has faded out.
             float4 clipPos=mirrorProject(origin);
             float2 bankUV=clipPos.xy/max(.001,clipPos.w)*float2(.5,-.5)+.5;
-            float4 bank=mirrorColour.SampleLevel(frameFilter,bankUV,0);
+            float4 bank=mirrorColour.SampleLevel(frameFilter,halfUV(bankUV),0);
             float reach=mirrorCoverage(bankUV)*(1-smoothstep(38,76,dist));
             farWater=lerp(farWater,bank.rgb+farWater*(1-bank.a),.82*reach);
         }
@@ -682,7 +682,7 @@ float3 reflectedWater(float3 ray,float dist){
         float z=sceneZ.Load(int3(int2(uv*viewport.xy),0));
         float gap=clipPos.w-.15/max(1e-7,z);
         if(gap>0&&gap<.17+travel*.39){
-            float3 reflected=sceneColour.SampleLevel(frameFilter,uv,0).rgb;
+            float3 reflected=sceneColour.SampleLevel(frameFilter,frameUV(uv),0).rgb;
             colour=lerp(reflected,linearRGB(mistRGB.rgb)*skyScale.rgb,1-exp(-travel*fogLayer.y));
             break;
         }
@@ -979,10 +979,10 @@ float4 composePS(Sky input):SV_Target{
     if(dot(normal,ray)>0)normal=-normal;
     if(climate.w>=2&&jitter.z==0){
         // Mild spatial edge filter to soften sub-pixel foliage and wire silhouettes.
-        float3 a=sceneColour.SampleLevel(frameFilter,uv+texel*float2(-.62,-.62),0).rgb;
-        float3 b=sceneColour.SampleLevel(frameFilter,uv+texel*float2(.62,-.62),0).rgb;
-        float3 e=sceneColour.SampleLevel(frameFilter,uv+texel*float2(-.62,.62),0).rgb;
-        float3 f=sceneColour.SampleLevel(frameFilter,uv+texel*float2(.62,.62),0).rgb;
+        float3 a=sceneColour.SampleLevel(frameFilter,frameUV(uv+texel*float2(-.62,-.62)),0).rgb;
+        float3 b=sceneColour.SampleLevel(frameFilter,frameUV(uv+texel*float2(.62,-.62)),0).rgb;
+        float3 e=sceneColour.SampleLevel(frameFilter,frameUV(uv+texel*float2(-.62,.62)),0).rgb;
+        float3 f=sceneColour.SampleLevel(frameFilter,frameUV(uv+texel*float2(.62,.62)),0).rgb;
         float3 avg=.25*(a+b+e+f);
         float contrast=length(sqrt(max(c,0))-sqrt(max(avg,0)));
         c=lerp(c,avg,.48*smoothstep(.045,.22,contrast));
@@ -1027,11 +1027,11 @@ float3 historyColour(float2 uv){
     float2 offset=f*(.5+f*(2-1.5*f))/centre;
     float2 mid=(base+offset)/viewport.xy;
     float2 a=(base-1)/viewport.xy,b=(base+2)/viewport.xy;
-    float3 c=previousHDR.SampleLevel(frameFilter,mid,0).rgb*centre.x*centre.y;
-    c+=previousHDR.SampleLevel(frameFilter,float2(a.x,mid.y),0).rgb*left.x*centre.y;
-    c+=previousHDR.SampleLevel(frameFilter,float2(b.x,mid.y),0).rgb*right.x*centre.y;
-    c+=previousHDR.SampleLevel(frameFilter,float2(mid.x,a.y),0).rgb*centre.x*left.y;
-    c+=previousHDR.SampleLevel(frameFilter,float2(mid.x,b.y),0).rgb*centre.x*right.y;
+    float3 c=previousHDR.SampleLevel(frameFilter,frameUV(mid),0).rgb*centre.x*centre.y;
+    c+=previousHDR.SampleLevel(frameFilter,frameUV(float2(a.x,mid.y)),0).rgb*left.x*centre.y;
+    c+=previousHDR.SampleLevel(frameFilter,frameUV(float2(b.x,mid.y)),0).rgb*right.x*centre.y;
+    c+=previousHDR.SampleLevel(frameFilter,frameUV(float2(mid.x,a.y)),0).rgb*centre.x*left.y;
+    c+=previousHDR.SampleLevel(frameFilter,frameUV(float2(mid.x,b.y)),0).rgb*centre.x*right.y;
     return c/(1-(left.x+right.x)*(left.y+right.y));
 }
 float4 temporalPS(Sky input):SV_Target{
@@ -1059,7 +1059,7 @@ float4 temporalPS(Sky input):SV_Target{
     [branch]if(pond&&climate.w>=3&&dot(eyeStep.xyz,eyeStep.xyz)>1e-8){
         float4 plane=mirrorProject(dir*(.15/max(z,1e-7)));
         float2 at=plane.xy/max(.001,plane.w)*float2(.5,-.5)+.5;
-        float reflectedZ=mirrorZ.SampleLevel(frameFilter,at,0);
+        float reflectedZ=mirrorZ.SampleLevel(frameFilter,halfUV(at),0);
         float ratio=saturate(plane.w*reflectedZ/.15);
         float strength=.86*mirrorCoverage(at)*smoothstep(.04,.23,ratio);
         reprojectionZ*=lerp(1,ratio,strength);
@@ -1098,7 +1098,7 @@ float4 temporalPS(Sky input):SV_Target{
     hi=min(hi,max(mean+extent,current));
 
     float3 old=historyColour(pos);
-    float4 depths=previousHDR.GatherAlpha(frameFilter,pos);
+    float4 depths=previousHDR.GatherAlpha(frameFilter,frameUV(pos));
     float expected=depth/forward;
     // The history stores the water plane even when its colour follows
     // the reflected object. Test the old ray against that same plane.
@@ -1148,7 +1148,7 @@ groupshared uint luminanceBins[128];
 [numthreads(16,16,1)]
 void adaptCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
     uint w,h;
-    sceneColour.GetDimensions(w,h);
+    w=uint(viewport.x);h=uint(viewport.y);
     if(i<128)luminanceBins[i]=0;
     GroupMemoryBarrierWithGroupSync();
     [unroll]for(uint k=0;k<4;k++){
@@ -1253,7 +1253,7 @@ float signedBlur(float d){
 float4 lensPrefilterPS(Sky input):SV_Target{
     if(lensSettings().y<.01)return 0;
     float2 uv=input.clip.xy*2/viewport.xy;
-    return float4(sceneColour.SampleLevel(frameFilter,uv,0).rgb,signedBlur(focusDepth(uv)));
+    return float4(sceneColour.SampleLevel(frameFilter,frameUV(uv),0).rgb,signedBlur(focusDepth(uv)));
 }
 float4 lensPS(Sky input):SV_Target{
     float2 uv=input.clip.xy/viewport.xy;
@@ -1268,7 +1268,7 @@ float4 lensPS(Sky input):SV_Target{
         float a=i*2.399963;
         float distance=sqrt((i+.5)/taps)*radius;
         float2 tap=uv+float2(cos(a),sin(a))*distance/viewport.xy;
-        float4 source=mirrorColour.SampleLevel(frameFilter,tap,0);
+        float4 source=mirrorColour.SampleLevel(frameFilter,halfUV(tap),0);
         // A nearer, sharp silhouette must not smear onto a distant layer.
         float w=coc>0?smoothstep(.05,.95,source.a/max(1,distance)):1;
         sum+=source.rgb*w;
@@ -1279,12 +1279,14 @@ float4 lensPS(Sky input):SV_Target{
 Texture3D<float4> displayLut:register(t38);
 float4 developPS(Sky input):SV_Target{
     float2 texel=1/viewport.xy;
-    float2 uv=input.clip.xy*texel;
-    float3 c=sceneColour.Load(int3(int2(input.clip.xy),0)).rgb;
+    float2 uv=input.clip.xy/displaySize();
+    int2 sourcePixel=int2(uv*viewport.xy);
+    float3 c=all(displaySize()==viewport.xy)?sceneColour.Load(int3(sourcePixel,0)).rgb:
+        sceneColour.SampleLevel(frameFilter,frameUV(uv),0).rgb;
     // Diagnostic only, after history and metering. Show physical plant
     // displacement per frame, independent of eye translation and jitter.
     [branch]if(eyeStep.w>1){
-        uint packed=plantMotion.Load(int3(int2(input.clip.xy),0));
+        uint packed=plantMotion.Load(int3(sourcePixel,0));
         float amount=length(unpackPlantMotion(packed));
         float intensity=amount/(amount+.005);
         float luma=dot(c,float3(.2126,.7152,.0722));
@@ -1295,10 +1297,10 @@ float4 developPS(Sky input):SV_Target{
     // After the depth-aware resolve, isolate single-pixel outliers on
     // subpixel branches. Keep continuous silhouettes and bright highlights.
     if(climate.w>=2){
-        float3 north=sceneColour.SampleLevel(frameFilter,uv-float2(0,texel.y),0).rgb;
-        float3 south=sceneColour.SampleLevel(frameFilter,uv+float2(0,texel.y),0).rgb;
-        float3 east=sceneColour.SampleLevel(frameFilter,uv+float2(texel.x,0),0).rgb;
-        float3 west=sceneColour.SampleLevel(frameFilter,uv-float2(texel.x,0),0).rgb;
+        float3 north=sceneColour.SampleLevel(frameFilter,frameUV(uv-float2(0,texel.y)),0).rgb;
+        float3 south=sceneColour.SampleLevel(frameFilter,frameUV(uv+float2(0,texel.y)),0).rgb;
+        float3 east=sceneColour.SampleLevel(frameFilter,frameUV(uv+float2(texel.x,0)),0).rgb;
+        float3 west=sceneColour.SampleLevel(frameFilter,frameUV(uv-float2(texel.x,0)),0).rgb;
         float3 low=min(min(north,south),min(east,west));
         float3 high=max(max(north,south),max(east,west));
         if(jitter.z>0){
@@ -1319,7 +1321,7 @@ float4 developPS(Sky input):SV_Target{
         [unroll]for(int i=0;i<8;i++){
             float a=i*2.39996;
             float2 shift=float2(cos(a),sin(a))*(1.5+i*1.36);
-            float3 sampleRgb=sceneColour.SampleLevel(frameFilter,uv+texel*shift,0).rgb;
+            float3 sampleRgb=sceneColour.SampleLevel(frameFilter,frameUV(uv+texel*shift),0).rgb;
             float energy=dot(sampleRgb,float3(.2126,.7152,.0722));
             bloom+=sampleRgb*saturate(1-.53/max(energy,.001));
         }

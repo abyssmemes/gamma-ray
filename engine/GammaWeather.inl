@@ -115,6 +115,7 @@ struct Weather:WeatherProfile {
     int chosen=-1;
     bool reset=true,measure=false,metered=false;
     float lastTime=-1,lastPoll=-1;
+    UINT drawW=0,drawH=0,displayW=0,displayH=0;
     UINT width=0,height=0,slots=0,scale=3,revision=0;
     static constexpr UINT capacity=32768;
     static constexpr UINT rippleSide=1024,hitCount=capacity/16*11;
@@ -376,7 +377,7 @@ struct Weather:WeatherProfile {
         slots=q?4096u<<q:0;
         if(!(values[Rain]+values[Drizzle]+values[Leaves]+values[Dust]+values[Pollen])&&
             !((values[FrontSeconds]||dayDemo)&&values[RainPeak]))slots=0;
-        scale=q==3?(height>1080?3:2)+(effectLevel==2?1:0):q==2?3:5;
+        scale=q==3?(drawH>1080?3:2)+(effectLevel==2?1:0):q==2?3:5;
         auto snap=[](float x){return std::round(x*.25f)*4;};
         data.clock={std::clamp(v.time-lastTime,0.f,.05f),reset?1.f:0.f,0,float(scale)};
         data.cover={snap(v.camX),snap(v.alt),snap(v.camZ),32};
@@ -399,7 +400,7 @@ struct Weather:WeatherProfile {
     template<class Compile>void init(ID3D11Device* dev,ID3D11Texture2D* z,ID3D11RenderTargetView* out,Compile compile){
         clouds.init(dev,compile,measure);
         finalView=out;
-        D3D11_TEXTURE2D_DESC d{};z->GetDesc(&d);width=d.Width;height=d.Height;
+        D3D11_TEXTURE2D_DESC d{};z->GetDesc(&d);width=drawW=displayW=d.Width;height=drawH=displayH=d.Height;
         // Full-res RGBA16F scene, R11G11B10F composite. Half-res fog,
         // reflection (coverage in alpha) and reflected depth.
         const GammaMemory::Amount bytes{0,width*height*(8+4)+(width/2)*(height/2)*(8+8+4)+
@@ -730,7 +731,7 @@ struct Weather:WeatherProfile {
             return;
         }
         mirrorValid=false;
-        viewport(ctx,width/2,height/2);
+        viewport(ctx,drawW/2,drawH/2);
         ctx->OMSetRenderTargets(1,reflection.GetAddressOf(),mirrorDepth.Get());
         const float transparent[4]{};
         ctx->ClearRenderTargetView(reflection.Get(),transparent);
@@ -821,7 +822,7 @@ struct Weather:WeatherProfile {
         else{
             constexpr float pattern[8][2]={{1,-3},{-3,5},{5,1},{-7,-5},{-1,3},{3,-7},{-5,-1},{7,7}};
             const auto& p=pattern[sampleIndex++%8];
-            v.jitter[0]=p[0]/(8*float(width));v.jitter[1]=p[1]/(8*float(height));
+            v.jitter[0]=p[0]/(8*float(drawW));v.jitter[1]=p[1]/(8*float(drawH));
             v.oldRight=prev.right;v.oldUp=prev.up;v.oldForward=prev.forward;
             v.oldTx=prev.tx;v.oldTy=prev.ty;
             v.oldTime=prev.time;
@@ -902,11 +903,11 @@ struct Weather:WeatherProfile {
     void focusScene(ID3D11DeviceContext* ctx){
         if(cacheMirror)ensureScratch(ctx);
         if(!lensScratch)mirrorValid=false;
-        viewport(ctx,width/2,height/2);
+        viewport(ctx,drawW/2,drawH/2);
         ctx->OMSetRenderTargets(1,(lensScratch?lensScratch:reflection).GetAddressOf(),nullptr);
         ctx->PSSetShaderResources(11,1,(temporalActive?source:radiance).GetAddressOf());
         ctx->PSSetShader(lensPrefilter.Get(),nullptr,0);ctx->Draw(3,0);
-        viewport(ctx,width,height);
+        viewport(ctx,drawW,drawH);
         ctx->OMSetRenderTargets(1,(temporalActive?lit:raw).GetAddressOf(),nullptr);
         ctx->PSSetShaderResources(13,1,(lensRead?lensRead:mirror).GetAddressOf());
         ctx->PSSetShader(lens.Get(),nullptr,0);ctx->Draw(3,0);
@@ -937,6 +938,7 @@ struct Weather:WeatherProfile {
     void output(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky){
         ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
         meter(ctx,autoExposure);
+        viewport(ctx,displayW,displayH);
         ctx->VSSetShader(sky,nullptr,0);
         ctx->PSSetShaderResources(17,1,eyeRead.GetAddressOf());
         ctx->PSSetShaderResources(38,1,lut.GetAddressOf());
@@ -1002,7 +1004,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetSamplers(2,1,filter.GetAddressOf());
         airScale=0;
         if((show||sunShaftView)&&data.climate.w>0){
-            viewport(ctx,width/scale,height/scale);
+            viewport(ctx,drawW/scale,drawH/scale);
             // The lens only needs this half-resolution target after TAA.
             if(data.climate.w>=3)ensureScratch(ctx);
             const bool smooth=lensScratch&&data.climate.w>=3;
@@ -1032,7 +1034,7 @@ struct Weather:WeatherProfile {
                 }
             }
         }
-        viewport(ctx,width,height);
+        viewport(ctx,drawW,drawH);
         if(measure)ctx->End(volumeEnd.Get());
         // Diagnostic channels are display values already.
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -1042,7 +1044,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(28,1,surfaceRead.GetAddressOf());
         if(contactTarget){
             if(halfContacts){
-                viewport(ctx,width/2,height/2);
+                viewport(ctx,drawW/2,drawH/2);
                 if(temporalActive){
                     ctx->PSSetShaderResources(25,1,historyRead.GetAddressOf());
                     ctx->PSSetShaderResources(27,1,motionRead.GetAddressOf());
@@ -1053,7 +1055,7 @@ struct Weather:WeatherProfile {
             ctx->OMSetRenderTargets(1,contactTarget.GetAddressOf(),nullptr);
             ctx->PSSetShader(contacts.Get(),nullptr,0);ctx->Draw(3,0);
             if(halfContacts){
-                viewport(ctx,width,height);
+                viewport(ctx,drawW,drawH);
                 ID3D11ShaderResourceView* clear[2]{};
                 ctx->PSSetShaderResources(25,1,clear);
                 ctx->PSSetShaderResources(27,1,clear);

@@ -90,7 +90,7 @@ function patch(name,edits) {
   put(name,Buffer.from(src,'latin1'));
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
-for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h','GammaFramePacer.h'])put(file,readFileSync('engine/'+file));
+for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h','GammaFramePacer.h','GammaVideo.h'])put(file,readFileSync('engine/'+file));
 put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));

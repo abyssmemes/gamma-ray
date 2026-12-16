@@ -66,7 +66,7 @@ float3 wetEnvironment(float3 env,float3 bounce,float3 p,float3 ray,float film,fl
     float slope=mirrorSlope(dir);
     float travel=0;
     [unroll]for(int stepIndex=0;stepIndex<2;stepIndex++){
-        float depth=mirrorZ.SampleLevel(frameFilter,uv,0);
+        float depth=mirrorZ.SampleLevel(frameFilter,halfUV(uv),0);
         travel=(.15/max(depth,1e-6)-start.w)/max(.08,slope);
         float4 hit=mirrorProject(mirrored+dir*clamp(travel,0,32));
         uv=hit.xy/max(.15,hit.w)*float2(.5,-.5)+.5;
@@ -74,8 +74,8 @@ float3 wetEnvironment(float3 env,float3 bounce,float3 p,float3 ray,float film,fl
     float2 edge=min(uv,1-uv);
     float visible=smoothstep(.002,.10,min(edge.x,edge.y))*smoothstep(.08,.4,slope);
     visible*=smoothstep(.03,.46,travel)*(1-smoothstep(18,32,travel));
-    float4 colour=mirrorColour.SampleLevel(frameFilter,uv,0);
-    float depth=mirrorZ.SampleLevel(frameFilter,uv,0);
+    float4 colour=mirrorColour.SampleLevel(frameFilter,halfUV(uv),0);
+    float depth=mirrorZ.SampleLevel(frameFilter,halfUV(uv),0);
     float error=abs((start.w+travel*slope)*depth-.15);
     visible*=1-smoothstep(.008,.055,error);
     float3 fallback=env+.42*bounce;

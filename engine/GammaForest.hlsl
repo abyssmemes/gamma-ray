@@ -51,7 +51,8 @@ bool visibleVolume(float3 center,float3 halfBox,int maxSpan){
     int budget=64;
     [loop]for(int j=firstBin.y;j<=lastBin.y;++j)
         [loop]for(int i=firstBin.x;i<=lastBin.x;++i){
-            if(minZ[j*(last.x+1)+i]>nearest)continue;
+            int stride=(int(max(frame.x,viewport.x))+7)/8;
+            if(minZ[j*stride+i]>nearest)continue;
             int2 origin=int2(i,j)*8;
             int2 aPx=max(origin,firstPx),bPx=min(origin+7,lastPx);
             int2 span=bPx-aPx+1;
