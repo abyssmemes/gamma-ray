@@ -305,7 +305,7 @@ struct Renderer {
         forest=std::make_unique<Forest>();
         forest->init(device.Get(),compile);
         if(withScene){
-            budget.resize({24*1024*1024,248*1024*1024});
+            budget.resize({40*1024*1024,264*1024*1024});
             scene.init(device.Get(),compile);
         }
         stream.init();
@@ -330,9 +330,9 @@ struct Renderer {
         context->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
     }
     void update(const Camera& cam,bool sync,bool start=false){
-        const auto revision=scene.uploads+scene.drops;
+        const auto revision=scene.uploads+scene.drops+scene.sceneVersion;
         scene.update(device.Get(),cam,sync&&!start);
-        if(revision!=scene.uploads+scene.drops)forest->prepared=0;
+        if(revision!=scene.uploads+scene.drops+scene.sceneVersion)forest->prepared=0;
         auto upload=[&](unsigned slot,const Page& page){
             D3D11_BOX box{UINT(slot*sizeof(Page)),0,0,UINT((slot+1)*sizeof(Page)),1,1};
             context->UpdateSubresource(pages.Get(),0,&box,&page,0,0);
@@ -415,6 +415,7 @@ struct Renderer {
             context->VSSetShaderResources(0,2,views);
         }
         scene.draw(context.Get(),view,false);
+        scene.finishGroups(context.Get(),constants.Get(),target.Get(),zview.Get(),cull);
         if(forestReady){
             forest->prepare(context.Get(),stream,heights.Get(),constants.Get(),width,height,lists,cull);
             context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
@@ -423,18 +424,19 @@ struct Renderer {
         if(swap)dx(swap->Present(1,0));
     }
 
-    std::vector<float> depths(){
+    std::vector<UINT> pixels(bool rgb=false){
+        auto* src=rgb?color.Get():depth.Get();
         D3D11_TEXTURE2D_DESC desc;
-        depth->GetDesc(&desc);
+        src->GetDesc(&desc);
         desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> dest;
         dx(device->CreateTexture2D(&desc,nullptr,&dest));
-        context->CopyResource(dest.Get(),depth.Get());
-        std::vector<float> values(width*height);
+        context->CopyResource(dest.Get(),src);
+        std::vector<UINT> values(width*height);
         D3D11_MAPPED_SUBRESOURCE m{};
         dx(context->Map(dest.Get(),0,D3D11_MAP_READ,0,&m));
         for(unsigned j=0;j<height;++j)
-            memcpy(values.data()+j*width,static_cast<char*>(m.pData)+j*m.RowPitch,width*sizeof(float));
+            memcpy(values.data()+j*width,static_cast<char*>(m.pData)+j*m.RowPitch,width*sizeof(UINT));
         context->Unmap(dest.Get(),0);
         return values;
     }
@@ -498,6 +500,9 @@ static void inspect(Renderer& renderer){
     auto& scene=renderer.scene;
     renderer.render(cam,0);
     const auto groups=scene.visible,triangles=scene.triangles,proxies=scene.proxies;
+    const auto meshBytes=scene.owner.snapshot().live.video,expanded=scene.expanded;
+    const auto draws=scene.drawCount;
+    UINT tested=0,hidden=0;
     auto& textures=scene.textures;
     const auto loaded=textures.resident();
     const auto read=textures.bytesRead;
@@ -522,7 +527,10 @@ static void inspect(Renderer& renderer){
     auto reference=[&](){
         const auto view=cam.view(0,float(renderer.width)/renderer.height,s.centerX,s.centerZ);
         renderer.renderView(cam,view,true);
-        const auto culled=renderer.depths();
+        const auto culled=renderer.pixels();
+        const auto rgb=renderer.pixels(true);
+        tested+=scene.lateCount;
+        hidden+=scene.hiddenCount(renderer.device.Get(),renderer.context.Get());
         auto used=renderer.forest->counts(renderer.device.Get(),renderer.context.Get());
         renderer.renderView(cam,view,false);
         auto all=renderer.forest->counts(renderer.device.Get(),renderer.context.Get());
@@ -531,7 +539,8 @@ static void inspect(Renderer& renderer){
             check(used[i]<=all[i],"culling gained trees");
             drawn+=used[i];available+=all[i];
         }
-        check(culled==renderer.depths(),"culling changed GPU depth");
+        check(culled==renderer.pixels(),"culling changed GPU depth");
+        check(rgb==renderer.pixels(true),"culling changed GPU colour");
     };
     reference();
     cam.yaw+=3.14159265f;
@@ -577,7 +586,27 @@ static void inspect(Renderer& renderer){
     if(!scene.cells.empty()){
         auto device=renderer.device.Get();
         // Exercise both sides of the hysteresis band on small author fixtures.
-        if(scene.cells.size()<=8)for(auto& group:scene.cells){
+        if(!scene.regions.empty()&&scene.regions.size()<=64&&scene.cells.size()<=64){
+            for(auto& g:scene.regions){
+                if(!g.hasFar()||g.current!=0||g.distance>350)continue;
+                unsigned long long total=0;
+                for(auto& mesh:scene.cells)total+=mesh.bytes(0);
+                if(total>scene.limit)break;
+                Camera move=cam;
+                move.z=(g.index.lo.z+g.index.hi.z)*.5;
+                move.x=g.index.hi.x+512;
+                scene.update(device,move,false);
+                check(g.wanted==1&&(g.current==0||g.current==1),"missing group during transition");
+                scene.update(device,move,true);
+                check(g.current==1,"group proxy missing");
+                move.x=g.index.hi.x+416;
+                scene.update(device,move,true);
+                check(g.current==1,"group proxy hysteresis");
+                scene.update(device,cam,true);
+                check(g.current==0,"group detail not restored");
+                lodSwap=true;break;
+            }
+        }else if(scene.regions.empty()&&scene.cells.size()<=8)for(auto& group:scene.cells){
             const auto& e=group.index;
             if(group.current!=0||!e.count[1]||group.distance>350)continue;
             auto move=cam;
@@ -616,13 +645,16 @@ static void inspect(Renderer& renderer){
         "\"cacheBytes\":%llu,\"payloadBytes\":%llu,\"bufferBytes\":%llu,"
         "\"firstTrees\":[%u,%u,%u],\"drawn3\":%u,\"candidates3\":%u,"
         "\"sceneGroups\":%u,\"sceneTriangles\":%u,\"sceneProxies\":%u,\"sceneBytes\":%llu,"
+        "\"firstMeshBytes\":%llu,\"expandedBytes\":%llu,\"drawBatches\":%u,"
+        "\"placements\":%u,\"depthCandidates3\":%u,\"depthHidden3\":%u,"
         "\"sceneUploads\":%u,\"sceneDrops\":%u,\"sceneDiscarded\":%u,\"lodSwap\":%s,"
         "\"materials\":%u,\"firstTextureBytes\":%u,\"firstTextureRead\":%llu,\"flyTextureBytes\":%u,"
         "\"maxTextureRead\":%u,\"mipSwap\":%s}\n",
         extent,unsigned(count),inView,seen,unsigned(s.draw.size()),seamCount,s.reused,s.evicted,s.uploads-initial,
         s.workers.size(),s.source.requests,s.source.reads,s.source.cacheBytes(),stats.total.live.ram,stats.total.live.video,
         first[0],first[1],first[2],drawn,available,groups,triangles,proxies,
-        scene.owner.snapshot().live.video,scene.uploads,scene.drops,scene.discarded,lodSwap?"true":"false",
+        scene.owner.snapshot().live.video,meshBytes,expanded,draws,UINT(scene.placements.size()),tested,hidden,
+        scene.uploads,scene.drops,scene.discarded,lodSwap?"true":"false",
         UINT(textures.all.size()),loaded,read,distant,textures.peakRead,mipSwap?"true":"false");
     check(fclose(report)==0,"report flush");
 }
@@ -656,7 +688,7 @@ static int run(bool probe){
         }
         r.init(wnd,objects!=nullptr);
         if(terrain)r.stream.source.open(terrain,r.owner);
-        if(objects)r.scene.open(objects,r.device.Get());
+        if(objects)r.scene.open(objects,r.device.Get(),r.depth.Get());
     }
     catch(...){LocalFree(args);throw;}
     LocalFree(args);

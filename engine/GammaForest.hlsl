@@ -25,9 +25,7 @@ void depthCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_Gr
     if(lane==0)cellZ[group.y*((w+7)/8)+group.x]=block[0];
 }
 
-bool visibleTree(float3 root,float height){
-    float3 center=root+float3(0,height*.5,0);
-    float3 halfBox=height*float3(.245,.54,.245);
+bool visibleVolume(float3 center,float3 halfBox,int maxSpan){
     float z=dot(center,forwardAxis.xyz);
     float dz=dot(halfBox,abs(forwardAxis.xyz));
     if(z+dz<.15)return false;
@@ -42,7 +40,7 @@ bool visibleTree(float3 root,float height){
     int2 size=int2(viewport.xy),last=(size-1)/8;
     int2 firstBin=clamp(int2(floor(((lo*.5+.5)*size-1)/8)),0,last);
     int2 lastBin=clamp(int2(floor(((hi*.5+.5)*size+1)/8)),0,last);
-    if(any(lastBin-firstBin>7))return true;
+    if(any(lastBin-firstBin>maxSpan))return true;
     float nearest=.15/(z-dz)+.0000001;
     [loop]for(int j=firstBin.y;j<=lastBin.y;++j)
         [loop]for(int i=firstBin.x;i<=lastBin.x;++i)
@@ -50,6 +48,9 @@ bool visibleTree(float3 root,float height){
     return false;
 }
 
+bool visibleTree(float3 root,float height){
+    return visibleVolume(root+float3(0,height*.5,0),height*float3(.245,.54,.245),7);
+}
 float3 groundSample(uint slot,uint2 ij,float2 origin,float stepM){
     SampleData s=terrain[slot*1089+ij.y*33+ij.x];
     float2 a=abs(origin+ij*stepM-camera.xy-focus.xy);

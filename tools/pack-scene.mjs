@@ -1,4 +1,5 @@
-// GRM1 / GRM2. Bake opaque geometry into independently readable cells.
+// GRM1 / GRM2 cells and GRM3 shared meshes with independent distance groups.
+import {instancePlan,emitInstances} from './horizon-instances.mjs';
 import {Materials,property} from './materials.mjs';
 import {openSync,closeSync,readFileSync,writeSync,unlinkSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
@@ -130,8 +131,8 @@ function bake(list,cell,item,materials){
 }
 export function packScene(file,output){
   const scene=JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''));
-  requireValue([1,2].includes(scene.version)&&Array.isArray(scene.objects)&&scene.objects.length,'Expected v1 or v2 scene with objects');
-  const materials=scene.version===2?new Materials():null;
+  requireValue([1,2,3].includes(scene.version)&&Array.isArray(scene.objects)&&scene.objects.length,'Expected v1, v2 or v3 scene with objects');
+  const materials=scene.version>=2?new Materials():null;
   const cells=new Map(),models=new Map();
   function load(name){
     requireValue(typeof name==='string'&&/\.obj$/i.test(name),'Expected OBJ file');
@@ -151,7 +152,8 @@ export function packScene(file,output){
     cells.get(key).push(item);
   }
   // Bake just one group at a time. The directory is published last.
-  const index=Buffer.alloc(8+cells.size*36);
+  const plan=scene.version===3?instancePlan(file,cells,load):null;
+  const index=Buffer.alloc(plan?16+(plan.meshes.length+cells.size)*36+plan.placements*24:8+cells.size*36);
   index.write(materials?'GRM2':'GRM1');index.writeUInt32LE(cells.size,4);
   let offset=8,triangles=0,proxies=0,cursor=index.length,complete=false;
   const fd=openSync(output,'wx');
@@ -169,6 +171,13 @@ export function packScene(file,output){
     cursor+=block.length;
   }
   try{
+    if(plan){
+      const result=emitInstances(plan,index,load,(list,bounds,item)=>bake(list,bounds,item,materials),append);
+      materials.write(append);
+      requireValue(writeSync(fd,index,0,index.length,0)===index.length,'Partial directory write');
+      complete=true;
+      return result;
+    }
     for(const [key,items] of [...cells].sort(([a],[b])=>a-b)){
       const cell={min:Array(3).fill(Infinity),max:Array(3).fill(-Infinity)};
       const near=[],far=[];

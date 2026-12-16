@@ -1,0 +1,202 @@
+// Included inside StaticScene. Depth comes from this frame's terrain and
+// nearby opaque meshes. Only the probe maps the indirect commands on CPU.
+template<class Compile>void initGroups(ID3D11Device* dev,Compile compile,const D3D11_INPUT_ELEMENT_DESC* base){
+    auto code=compile("instanceVS","vs_5_0");
+    dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.vs));
+    D3D11_INPUT_ELEMENT_DESC elems[6]{};
+    std::copy_n(base,4,elems);
+    elems[4]={"INSTANCE",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,0,D3D11_INPUT_PER_INSTANCE_DATA,1};
+    elems[5]={"INSTANCE",1,DXGI_FORMAT_R32G32_FLOAT,1,16,D3D11_INPUT_PER_INSTANCE_DATA,1};
+    dx(dev->CreateInputLayout(elems,6,code->GetBufferPointer(),code->GetBufferSize(),&gpu.layout));
+    code=compile("instanceShadowVS","vs_5_0");
+    dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.shadow));
+    code=compile("depthCS","cs_5_0");
+    dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.reduce));
+    code=compile("instanceCS","cs_5_0");
+    dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.filter));
+}
+UINT imageWidth=0,imageHeight=0;
+bool needsDispatch=true;
+void allocateGroups(ID3D11Device* dev,ID3D11Texture2D* depth,UINT n,UINT runs){
+    D3D11_TEXTURE2D_DESC image{};depth->GetDesc(&image);
+    imageWidth=image.Width;imageHeight=image.Height;
+    const UINT bins=((imageWidth+7)/8)*((imageHeight+7)/8);
+    const GammaMemory::Amount amount{0,n*(2*sizeof(Instance)+32)+runs*sizeof(Command)+bins*4+16};
+    check(groupOwner.ensure(amount),"instance buffer budget");
+    auto buffer=[&](ID3D11Buffer** out,UINT size,UINT flags,UINT misc,UINT stride=0){
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth=size;d.BindFlags=flags;d.MiscFlags=misc;d.StructureByteStride=stride;
+        dx(dev->CreateBuffer(&d,nullptr,out));
+    };
+    constexpr UINT raw=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    constexpr UINT vb=D3D11_BIND_VERTEX_BUFFER,rw=D3D11_BIND_UNORDERED_ACCESS,srv=D3D11_BIND_SHADER_RESOURCE;
+    buffer(&gpu.source,n*2*UINT(sizeof(Instance)),vb|srv,raw);
+    buffer(&gpu.output,n*32,vb|rw,raw);
+    buffer(&gpu.commands,runs*16,rw,raw|D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
+    buffer(&gpu.minima,bins*4,rw|srv,D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,4);
+    buffer(&gpu.params,16,D3D11_BIND_CONSTANT_BUFFER,0);
+    D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+    s.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;s.Format=DXGI_FORMAT_R32_TYPELESS;
+    s.BufferEx.NumElements=n*32;s.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
+    dx(dev->CreateShaderResourceView(gpu.source.Get(),&s,&gpu.sourceView));
+    s={};s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;s.Buffer.NumElements=bins;
+    dx(dev->CreateShaderResourceView(gpu.minima.Get(),&s,&gpu.minView));
+    s={};s.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;s.Format=DXGI_FORMAT_R32_FLOAT;
+    s.Texture2D.MipLevels=1;
+    dx(dev->CreateShaderResourceView(depth,&s,&gpu.depth));
+    D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
+    u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=bins;
+    dx(dev->CreateUnorderedAccessView(gpu.minima.Get(),&u,&gpu.minWrite));
+    u.Format=DXGI_FORMAT_R32_TYPELESS;u.Buffer.Flags=D3D11_BUFFER_UAV_FLAG_RAW;
+    u.Buffer.NumElements=n*8;
+    dx(dev->CreateUnorderedAccessView(gpu.output.Get(),&u,&gpu.outWrite));
+    u.Buffer.NumElements=runs*4;
+    dx(dev->CreateUnorderedAccessView(gpu.commands.Get(),&u,&gpu.commandWrite));
+    check(groupOwner.commit(amount),"instance buffers");
+}
+void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
+    if(plannedView==revision&&plannedVersion==sceneVersion)return;
+    plannedView=revision;plannedVersion=sceneVersion;needsDispatch=true;
+    for(auto& set:sets)for(auto& span:set.pass)span={};
+    for(auto* c:selection)c->distance=1e9f;
+    const Vec eye{view.camX,view.alt,view.camZ};
+    visible=triangles=proxies=commandCount=drawCount=0;expanded=0;
+    // First count by mesh and pass. Prefix ranges avoid sorting placements.
+    auto collect=[&](bool write){
+        for(auto* group:nearby){
+            bool inView=false;
+            visit(*group,group->current,[&](const Placement& p){
+                auto& c=cells[p.mesh];
+                auto a=makeInstance(c.index,p);
+                auto& ranges=sets[p.mesh];
+                const float distance=distanceTo({0,{},a.center+a.radius*(-1),a.center+a.radius},eye);
+                auto add=[&](unsigned pass){
+                    auto& span=ranges.pass[pass];
+                    if(write){
+                        a.start=span.first;a.runs=c.runCount;a.arg=span.arg;
+                        records[span.first+span.count]=a;
+                    }
+                    ++span.count;
+                };
+                if(distance<=416)add(Light);
+                if(!write)expanded+=c.bytes(0);
+                const bool inside=view.sees(a.center+eye*(-1),a.radius);
+                if(view.culling>0&&!inside)return;
+                inView=true;
+                // Freeze texture selection when the probe disables geometry rejection.
+                if(inside)c.distance=std::min(distance,c.distance);
+                add(distance<56?Early:Late);
+                if(!write)triangles+=c.index.count[0]/3;
+            });
+            if(!write&&inView){++visible;proxies+=group->current==1;}
+        }
+    };
+    collect(false);
+    UINT cursor=0;
+    for(int pass:{Late,Early,Light}){
+        for(auto* c:selection){
+            auto& span=sets[c->index.key].pass[pass];
+            if(!span.count)continue;
+            span.first=cursor;cursor+=span.count;
+            if(pass!=Light)drawCount+=c->runCount;
+            if(pass==Late){
+                span.arg=commandCount;
+                for(UINT j=0;j<c->runCount;++j){
+                    auto& r=c->runs[j];
+                    commands[commandCount++]={r.count,0,r.first,span.first};
+                }
+            }
+            span.count=0;
+        }
+        if(pass==Late)lateCount=cursor;
+    }
+    collect(true);
+    if(cursor){
+        D3D11_BOX box{0,0,0,cursor*UINT(sizeof(Instance)),1,1};
+        ctx->UpdateSubresource(gpu.source.Get(),0,&box,records.data(),0,0);
+    }
+}
+void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false){
+    const bool light=pass==Light;
+    ctx->IASetInputLayout(gpu.layout.Get());
+    ctx->VSSetShader(light?gpu.shadow.Get():gpu.vs.Get(),nullptr,0);
+    ctx->PSSetShader(light?nullptr:mappedPS.Get(),nullptr,0);
+    if(!light){
+        ctx->PSSetSamplers(1,1,textures.sampler.GetAddressOf());
+        ctx->PSSetConstantBuffers(1,1,textures.constants.GetAddressOf());
+    }
+    UINT strides[]={sizeof(Mapped),indirect?32u:64u},offsets[2]{},last=UINT_MAX;
+    for(auto* c:selection){
+        const auto& span=sets[c->index.key].pass[pass];
+        if(!span.count)continue;
+        ID3D11Buffer* vb[]={c->mesh.Get(),indirect?gpu.output.Get():gpu.source.Get()};
+        ctx->IASetVertexBuffers(0,2,vb,strides,offsets);
+        if(light)ctx->DrawInstanced(c->index.count[0],span.count,0,span.first);
+        else for(UINT j=0;j<c->runCount;++j){
+            const auto& r=c->runs[j];
+            if(last!=r.material)textures.bind(ctx,last=r.material);
+            if(indirect)ctx->DrawInstancedIndirect(gpu.commands.Get(),(span.arg+j)*16);
+            else ctx->DrawInstanced(r.count,span.count,r.first,span.first);
+        }
+    }
+    ID3D11ShaderResourceView* none[3]{};
+    ctx->PSSetShaderResources(7,3,none);
+    ID3D11Buffer* empty[2]{};
+    ctx->IASetVertexBuffers(0,2,empty,strides,offsets);ctx->IASetInputLayout(nullptr);
+}
+void finishGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTargetView* target,
+                  ID3D11DepthStencilView* depth,bool cull){
+    if(regions.empty()||!lateCount)return;
+    if(cull&&needsDispatch){
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->CSSetConstantBuffers(0,1,&view);
+        ctx->CSSetShader(gpu.reduce.Get(),nullptr,0);
+        ctx->CSSetShaderResources(2,1,gpu.depth.GetAddressOf());
+        ctx->CSSetUnorderedAccessViews(0,1,gpu.minWrite.GetAddressOf(),nullptr);
+        ctx->Dispatch((imageWidth+7)/8,(imageHeight+7)/8,1);
+        ID3D11UnorderedAccessView* empty[2]{};
+        ID3D11ShaderResourceView* none[2]{};
+        ctx->CSSetUnorderedAccessViews(0,1,empty,nullptr);
+        ctx->CSSetShaderResources(2,1,none);
+        D3D11_BOX box{0,0,0,16*commandCount,1,1};
+        ctx->UpdateSubresource(gpu.commands.Get(),0,&box,commands.data(),0,0);
+        UINT params[4]={lateCount};
+        ctx->UpdateSubresource(gpu.params.Get(),0,nullptr,params,0,0);
+        ctx->CSSetConstantBuffers(2,1,gpu.params.GetAddressOf());
+        ctx->CSSetShader(gpu.filter.Get(),nullptr,0);
+        ctx->CSSetShaderResources(3,1,gpu.minView.GetAddressOf());
+        ctx->CSSetShaderResources(10,1,gpu.sourceView.GetAddressOf());
+        ID3D11UnorderedAccessView* out[]={gpu.outWrite.Get(),gpu.commandWrite.Get()};
+        ctx->CSSetUnorderedAccessViews(4,2,out,nullptr);
+        ctx->Dispatch((lateCount+63)/64,1,1);
+        ctx->CSSetUnorderedAccessViews(4,2,empty,nullptr);
+        ctx->CSSetShaderResources(3,1,none);ctx->CSSetShaderResources(10,1,none);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        ctx->OMSetRenderTargets(1,&target,depth);
+        needsDispatch=false;
+    }
+    drawGroups(ctx,Late,cull);
+}
+UINT hiddenCount(ID3D11Device* dev,ID3D11DeviceContext* ctx){
+    if(!commandCount)return 0;
+    D3D11_BUFFER_DESC d{};
+    d.ByteWidth=commandCount*16;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> temp;
+    dx(dev->CreateBuffer(&d,nullptr,&temp));
+    D3D11_BOX range{0,0,0,d.ByteWidth,1,1};
+    ctx->CopySubresourceRegion(temp.Get(),0,0,0,0,gpu.commands.Get(),0,&range);
+    D3D11_MAPPED_SUBRESOURCE data{};
+    dx(ctx->Map(temp.Get(),0,D3D11_MAP_READ,0,&data));
+    auto args=static_cast<const Command*>(data.pData);
+    UINT kept=0;
+    bool valid=true;
+    for(auto* c:selection){
+        const auto& span=sets[c->index.key].pass[Late];
+        if(!span.count)continue;
+        UINT n=args[span.arg].count;kept+=n;
+        for(UINT j=0;j<c->runCount;++j)valid&=args[span.arg+j].count==n&&n<=span.count;
+    }
+    ctx->Unmap(temp.Get(),0);
+    check(valid&&kept<=lateCount,"instance counter mismatch");
+    return lateCount-kept;
+}

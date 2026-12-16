@@ -70,16 +70,58 @@ sealed class GammaProject {
         p.folder=Path.GetDirectoryName(path);
         return p;
     }
+    static void CheckBounds(BinaryReader r){
+        float x=r.ReadSingle(),y=r.ReadSingle(),z=r.ReadSingle();
+        float a=r.ReadSingle(),b=r.ReadSingle(),c=r.ReadSingle();
+        if(!(x>=-10000&&x<=a&&a<=10000&&y>=-10000&&y<=b&&b<=10000&&z>=-10000&&z<=c&&c<=10000))
+            throw new InvalidDataException("Некорректные границы GRM3.");
+    }
+    static long ReadGroups(BinaryReader r,int meshes,out string label){
+        int groups=r.ReadInt32(),placements=r.ReadInt32();
+        if(groups<1||groups>4096||placements<groups||placements>65536)
+            throw new InvalidDataException("Некорректное число экземпляров или участков.");
+        long bytes=16+36L*(groups+meshes)+24L*placements;
+        int runs=0,remaining=placements,previous=-1,proxies=0;
+        var sources=new HashSet<int>();
+        for(int i=0;i<meshes;i++){
+            int key=r.ReadInt32(),vertices=r.ReadInt32(),batches=r.ReadInt32();
+            runs+=batches;
+            if(key!=i||vertices<3||vertices>196608||vertices%3!=0||batches<1||batches>4096||
+                batches>vertices/3||runs>65536)throw new InvalidDataException("Повреждён каталог моделей GRM3.");
+            CheckBounds(r);bytes+=32L*vertices;
+        }
+        for(int i=0;i<groups;i++){
+            int key=r.ReadInt32(),n=r.ReadInt32(),far=r.ReadInt32();
+            if(key<=previous||key>=4096||n<1||n>remaining||far< -1||far>=meshes)
+                throw new InvalidDataException("Повреждён участок GRM3.");
+            CheckBounds(r);
+            previous=key;remaining-=n;
+            if(far>=0)proxies++;
+            for(int j=0;j<n;j++){
+                int model=r.ReadInt32();
+                float x=r.ReadSingle(),y=r.ReadSingle(),z=r.ReadSingle(),a=r.ReadSingle(),b=r.ReadSingle();
+                double scale=Math.Sqrt(a*a+b*b);
+                if(model<0||model>=meshes||!(Math.Abs(x)<=8192&&Math.Abs(y)<=10000&&Math.Abs(z)<=8192&&
+                    scale>=.00009&&scale<=1000.01))throw new InvalidDataException("Проверьте размещение объекта GRM3.");
+                sources.Add(model);
+            }
+        }
+        if(remaining!=0)throw new InvalidDataException("Число объектов GRM3 не совпадает с каталогом.");
+        label="   ·   моделей "+sources.Count+"   ·   объектов "+placements+"   ·   HLOD "+proxies+"/"+groups;
+        return bytes;
+    }
     internal static string DescribeScene(string path){
         if(!path.EndsWith(".grm",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Нужна сцена GRM.");
         using(var r=new BinaryReader(File.OpenRead(path))){
             uint magic=r.ReadUInt32();
-            bool mapped=magic==0x324d5247;
-            if(!mapped&&magic!=0x314d5247)throw new InvalidDataException("Нужна сцена GRM1 или GRM2.");
+            bool shared=magic==0x334d5247,mapped=magic==0x324d5247||shared;
+            if(!mapped&&magic!=0x314d5247)throw new InvalidDataException("Нужна сцена GRM1, GRM2 или GRM3.");
             int count=r.ReadInt32(),previous=-1;
             if(count<1||count>4096)throw new InvalidDataException("Некорректное число участков.");
             long size=8+36*count,triangles=0;
-            for(int i=0;i<count;++i){
+            string label="";
+            if(shared)size=ReadGroups(r,count,out label);
+            else for(int i=0;i<count;++i){
                 int key=r.ReadInt32(),near=r.ReadInt32(),far=r.ReadInt32();
                 if(key<=previous||key>=4096||near<3||near>196608||near%3!=0||far<0||far>=near||far%3!=0)
                     throw new InvalidDataException("Повреждён каталог GRM.");
@@ -119,7 +161,8 @@ sealed class GammaProject {
                 info="   ·   материалов "+materials+"   ·   карты "+(bytes/1048576.0).ToString("0.##")+" МиБ";
             }
             if(size!=r.BaseStream.Length)throw new InvalidDataException("Некорректная длина GRM.");
-            return Path.GetFileName(path)+"   ·   участков "+count+"   ·   треугольников "+triangles+info;
+            if(!shared)label="   ·   участков "+count+"   ·   треугольников "+triangles;
+            return Path.GetFileName(path)+label+info;
         }
     }
     internal void Save(string title,string labels,string height,bool showForest,string objects){

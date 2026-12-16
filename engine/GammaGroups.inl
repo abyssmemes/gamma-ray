@@ -1,0 +1,172 @@
+// Included inside StaticScene. In GRM3 cells[] holds unique geometry resources.
+// Regions own placements, never mesh buffers. A resource stays pinned while
+// any selected region still draws it, including a pending near/far handoff.
+struct Placement {UINT mesh;Vec origin;float c,s;};
+static_assert(sizeof(Placement)==24,"GRM3 placement");
+struct Region {
+    Entry index{}; // spatial key, number of placements, optional far mesh ID, bounds
+    UINT first=0;
+    int current=-1,wanted=-1;
+    float distance=0;
+    bool hasFar()const{return index.count[1]!=UINT_MAX;}
+};
+static Vec transform(Vec v,const Placement& t,float scale){
+    return {t.c*v.x+t.s*v.z,v.y*scale,-t.s*v.x+t.c*v.z};
+}
+struct Instance {
+    Vec origin;float scale;
+    float c,s;UINT start,runs;
+    Vec center;UINT arg;
+    Vec radius;UINT unused;
+};
+struct RangeDraw {UINT first=0,count=0,arg=0;};
+struct DrawSet {RangeDraw pass[3];UINT mark=0;bool keep=false;};
+struct Command {UINT vertices,count,first,base;};
+static_assert(sizeof(Instance)==64&&sizeof(Command)==16,"indirect layout");
+enum {Early=0,Late=1,Light=2};
+std::vector<Placement> placements;
+std::vector<Region> regions;
+std::vector<Region*> nearby;
+std::vector<DrawSet> sets;
+std::vector<Instance> records;
+std::vector<Command> commands;
+GammaMemory::Owner groupOwner;
+UINT stamp=0,sceneVersion=0,plannedView=0,plannedVersion=0,lateCount=0,commandCount=0,drawCount=0;
+unsigned long long expanded=0;
+struct Resources {
+    ComPtr<ID3D11Buffer> source,output,commands,minima,params;
+    ComPtr<ID3D11ShaderResourceView> sourceView,depth,minView;
+    ComPtr<ID3D11UnorderedAccessView> outWrite,commandWrite,minWrite;
+    ComPtr<ID3D11VertexShader> vs,shadow;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11ComputeShader> reduce,filter;
+} gpu;
+static bool ordered(const Entry& e){
+    return finite(e.lo)&&finite(e.hi)&&e.lo.x<=e.hi.x&&e.lo.y<=e.hi.y&&e.lo.z<=e.hi.z;
+}
+static float distanceTo(const Entry& e,Vec eye){
+    auto gap=[](float v,float a,float b){return std::max(0.f,std::max(a-v,v-b));};
+    const Vec d{gap(eye.x,e.lo.x,e.hi.x),gap(eye.y,e.lo.y,e.hi.y),gap(eye.z,e.lo.z,e.hi.z)};
+    return std::sqrt(d.dot(d));
+}
+static Instance makeInstance(const Entry& e,const Placement& t){
+    const float scale=std::sqrt(t.c*t.c+t.s*t.s);
+    const Vec center=transform((e.lo+e.hi)*.5f,t,scale)+t.origin;
+    const Vec h=(e.hi+e.lo*(-1.f))*.5f;
+    const float a=std::abs(t.c),b=std::abs(t.s);
+    const Vec radius{a*h.x+b*h.z+.025f,scale*h.y+.025f,b*h.x+a*h.z+.025f};
+    return {t.origin,scale,t.c,t.s,0,0,center,0,radius,0};
+}
+template<class Fn> void visit(const Region& group,int level,Fn fn){
+    if(level==1){fn(Placement{group.index.count[1],{},1,0});return;}
+    if(level==0)for(UINT i=0;i<group.index.count[0];++i)fn(placements[group.first+i]);
+}
+void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,ID3D11Device* device,ID3D11Texture2D* depth){
+    UINT sizes[2]{};
+    check(fread(sizes,sizeof sizes,1,file)==1&&sizes[0]&&sizes[0]<=4096&&sizes[1]>=sizes[0]&&sizes[1]<=65536,"GRM3 counts");
+    const UINT groups=sizes[0],items=sizes[1];
+    long long offset=16+(meshCount+groups)*sizeof(Entry)+items*sizeof(Placement);
+    UINT totalRuns=0;
+    for(UINT i=0;i<meshCount;++i){
+        auto& c=cells[i];auto& e=c.index;
+        check(fread(&e,sizeof e,1,file)==1&&e.key==i&&e.count[0]&&e.count[0]<=maxVertices&&!(e.count[0]%3)&&
+            e.count[1]&&e.count[1]<=4096&&e.count[1]<=e.count[0]/3&&ordered(e),"GRM3 mesh directory");
+        for(Vec v:{e.lo,e.hi})check(std::abs(v.x)<=10000&&std::abs(v.y)<=10000&&std::abs(v.z)<=10000,"GRM3 mesh bounds");
+        totalRuns+=e.count[1];
+        c.stride=sizeof(Mapped);c.offset=offset;offset+=c.bytes(0);
+    }
+    check(totalRuns<=65536&&offset<length,"GRM3 directory size");
+    const GammaMemory::Amount data{
+        groups*(sizeof(Region)+sizeof(Region*))+items*(sizeof(Placement)+2*sizeof(Instance))+
+        meshCount*sizeof(DrawSet)+totalRuns*sizeof(Command),0};
+    check(groupOwner.ensure(data),"GRM3 directory budget");
+    regions.resize(groups);nearby.reserve(groups);placements.resize(items);
+    sets.resize(meshCount);records.resize(2*items);commands.resize(totalRuns);
+    check(groupOwner.commit(data),"GRM3 directory accounting");
+    UINT used=0;
+    int previous=-1;
+    for(auto& g:regions){
+        auto& e=g.index;
+        check(fread(&e,sizeof e,1,file)==1&&e.key<4096&&int(e.key)>previous&&e.count[0]&&
+            e.count[0]<=items-used&&(!g.hasFar()||e.count[1]<meshCount)&&ordered(e),"GRM3 group");
+        previous=int(e.key);g.first=used;
+        check(fread(&placements[used],sizeof(Placement),e.count[0],file)==e.count[0],"GRM3 placements");
+        used+=e.count[0];
+        const float x=float(e.key%64)*256-8192,z=float(e.key/64)*256-8192;
+        // Derive conservative streaming bounds from the actual transformations.
+        e.lo={1e6f,1e6f,1e6f};e.hi=e.lo*(-1);
+        auto expand=[&](const Placement& p){
+            check(p.mesh<meshCount&&finite(p.origin)&&finite({p.c,p.s,0}),"GRM3 transform");
+            const auto a=makeInstance(cells[p.mesh].index,p);
+            check(a.scale>=.00009f&&a.scale<=1000.01f&&finite(a.center)&&finite(a.radius),"GRM3 scale");
+            auto l=a.center+a.radius*(-1),h=a.center+a.radius;
+            check(l.x>=x-520&&h.x<=x+776&&l.z>=z-520&&h.z<=z+776&&l.y>=-10001&&h.y<=10001,"GRM3 instance bounds");
+            e.lo={std::min(e.lo.x,l.x),std::min(e.lo.y,l.y),std::min(e.lo.z,l.z)};
+            e.hi={std::max(e.hi.x,h.x),std::max(e.hi.y,h.y),std::max(e.hi.z,h.z)};
+        };
+        visit(g,0,expand);
+        if(g.hasFar())visit(g,1,expand);
+    }
+    check(used==items,"GRM3 placement count");
+    textures.open(path,offset,length,device);
+    transfer.materials=UINT(textures.all.size());
+    allocateGroups(device,depth,items,totalRuns);
+}
+bool pin(Region& g,int level,UINT& available){
+    ++stamp;
+    unsigned long long extra=0;
+    visit(g,level,[&](const Placement& p){
+        auto& set=sets[p.mesh];
+        if(set.mark!=stamp&&!set.keep)extra+=cells[p.mesh].bytes(0);
+        set.mark=stamp;
+    });
+    if(extra>available)return false;
+    available-=UINT(extra);
+    visit(g,level,[&](const Placement& p){
+        auto& set=sets[p.mesh];auto& c=cells[p.mesh];
+        if(!set.keep){set.keep=true;selection.push_back(&c);}
+        c.wanted=0;
+    });
+    return true;
+}
+void resolveGroups(){
+    for(auto* g:nearby){
+        if(g->wanted<0||g->current==g->wanted)continue;
+        bool ready=true;
+        visit(*g,g->wanted,[&](const Placement& p){if(cells[p.mesh].current<0)ready=false;});
+        if(ready){g->current=g->wanted;++sceneVersion;}
+    }
+}
+void planGroups(int x,int z){
+    ++sceneVersion;
+    nearby.clear();skipped=0;
+    for(auto& set:sets){set.keep=false;set.mark=0;}
+    stamp=0;
+    for(auto& c:cells)c.wanted=-1;
+    for(auto& g:regions){
+        g.distance=distanceTo(g.index,{float(x),g.index.lo.y,float(z)});
+        if(g.distance>(g.current<0?1920:2048)){g.wanted=g.current=-1;continue;}
+        nearby.push_back(&g);
+    }
+    std::sort(nearby.begin(),nearby.end(),[](auto* a,auto* b){
+        return a->distance!=b->distance?a->distance<b->distance:a->index.key<b->index.key;
+    });
+    UINT available=limit;
+    for(auto* g:nearby){
+        int level=g->hasFar()&&g->distance>(g->current==0?448:384)?1:0;
+        if(!pin(*g,level,available)){
+            if(level==0&&g->hasFar()&&pin(*g,1,available))level=1;
+            else{g->wanted=g->current=-1;++skipped;continue;}
+        }
+        g->wanted=level;
+    }
+    resolveGroups();
+    for(auto* g:nearby)if(g->current>=0&&g->wanted!=g->current&&!pin(*g,g->current,available))g->current=-1;
+    for(auto& c:cells)if(c.wanted<0)release(c);
+}
+void trimGroups(){
+    resolveGroups();
+    for(auto& set:sets)set.keep=false;
+    for(auto* g:nearby)visit(*g,g->current,[&](const Placement& p){sets[p.mesh].keep=true;});
+    for(auto* c:selection)if(!sets[c->index.key].keep){c->wanted=-1;release(*c);}
+}

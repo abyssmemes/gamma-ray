@@ -123,7 +123,7 @@ sealed class Inspector : StudioWindow {
         });
         save=Studio.Action(this,"Сохранить",368,455,140,()=>Save(false));
         run=Studio.Action(this,"▶   Запустить    F5",518,455,212,()=>Save(true),true);
-        status=Studio.Text(this,"В Horizon нажмите M для просмотра каналов материалов GRM2 и детализации текстур.",30,516,695,49,10,Studio.Faint);
+        status=Studio.Text(this,"В Horizon нажмите M для просмотра каналов материалов и детализации текстур.",30,516,695,49,10,Studio.Faint);
         KeyDown+=(s,e)=>{
             if(e.KeyCode==Keys.F5)run.PerformClick();
             if(e.Control&&e.KeyCode==Keys.S){e.SuppressKeyPress=true;save.PerformClick();}
@@ -349,6 +349,22 @@ sealed class ProjectManager : StudioWindow {
         Check(b.forest,"Forest default for older projects");
         var objects=Path.Combine(dir,"Старая башня.grm");
         var materials=Path.Combine(dir,"Карты.grm");
+        var grouped=Path.Combine(dir,"Посёлок.grm");
+        using(var writer=new BinaryWriter(File.Create(grouped))){
+            writer.Write(0x334d5247);writer.Write(1);writer.Write(1);writer.Write(2);
+            writer.Write(0);writer.Write(3);writer.Write(1);writer.Write(new byte[24]);
+            writer.Write(2080);writer.Write(2);writer.Write(-1);writer.Write(new byte[24]);
+            for(int i=0;i<2;i++){
+                writer.Write(0);writer.Write((float)i);writer.Write(0f);writer.Write(0f);writer.Write(1f);writer.Write(0f);
+            }
+            writer.Write(new byte[96]);writer.Write(1);writer.Write(new byte[32]);
+        }
+        Check(GammaProject.DescribeScene(grouped).Contains("объектов 2"),"GRM3 instance count");
+        using(var writer=new BinaryWriter(File.OpenWrite(grouped))){
+            writer.BaseStream.Position=88;writer.Write(1);
+        }
+        try{GammaProject.DescribeScene(grouped);throw new Exception("Accepted invalid mesh ID");}
+        catch(InvalidDataException){}
         using(var writer=new BinaryWriter(File.Create(materials))){
             writer.Write(0x324d5247);writer.Write(1);writer.Write(2080);writer.Write(3);writer.Write(0);
             foreach(float v in new float[]{0,0,0,1,1,1})writer.Write(v);

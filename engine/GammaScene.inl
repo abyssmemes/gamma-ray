@@ -83,7 +83,9 @@ struct StaticScene {
     int centerX=INT_MAX,centerZ=INT_MAX;
     UINT uploads=0,drops=0,discarded=0,visible=0,triangles=0,proxies=0,skipped=0;
     bool settled=false;
-    explicit StaticScene(GammaMemory::Ledger& budget):owner(budget,3),textures(budget){}
+    #include "GammaGroups.inl"
+    #include "GammaInstanceDraw.inl"
+    explicit StaticScene(GammaMemory::Ledger& budget):owner(budget,3),textures(budget),groupOwner(budget,5){}
     ~StaticScene(){
         reader.close();
         if(transfer.file)fclose(transfer.file);
@@ -92,6 +94,13 @@ struct StaticScene {
         std::vector<Cell*>().swap(selection);
         auto usage=owner.snapshot();
         if(!usage.empty())owner.release(usage.live);
+        gpu={};
+        std::vector<Instance>().swap(records);std::vector<Command>().swap(commands);
+        std::vector<Region>().swap(regions);std::vector<Region*>().swap(nearby);
+        std::vector<Placement>().swap(placements);std::vector<DrawSet>().swap(sets);
+        groupOwner.cancel();
+        const auto extra=groupOwner.snapshot();
+        if(!extra.empty())groupOwner.release(extra.live);
     }
     template<class Compile>void init(ID3D11Device* device,Compile compile){
         auto code=compile("buildingVS","vs_5_0");
@@ -111,17 +120,26 @@ struct StaticScene {
         dx(device->CreateInputLayout(attributes,4,code->GetBufferPointer(),code->GetBufferSize(),&mappedLayout));
         code=compile("mappedPS","ps_5_0");
         dx(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mappedPS));
+        initGroups(device,compile,attributes);
     }
-    void open(const wchar_t* path,ID3D11Device* device){
+    void open(const wchar_t* path,ID3D11Device* device,ID3D11Texture2D* depth){
         check(!_wfopen_s(&transfer.file,path,L"rb"),"cannot open GRM scene");
         FILE* file=transfer.file;
         UINT head[2]{};
-        check(fread(head,sizeof(head),1,file)==1&&(head[0]==0x314d5247||head[0]==0x324d5247)&&head[1]&&head[1]<=4096,"GRM header");
+        check(fread(head,sizeof(head),1,file)==1&&(head[0]==0x314d5247||head[0]==0x324d5247||head[0]==0x334d5247)&&head[1]&&head[1]<=4096,"GRM header");
         const bool mapped=head[0]==0x324d5247;
         GammaMemory::Amount directory{head[1]*(sizeof(Cell)+sizeof(Cell*)),0};
         check(owner.ensure(directory),"scene directory budget");
         cells.resize(head[1]);selection.reserve(head[1]);
         check(owner.commit(directory),"scene directory accounting");
+        if(head[0]==0x334d5247){
+            check(!_fseeki64(file,0,SEEK_END),"GRM3 seek");
+            const auto length=_ftelli64(file);
+            check(!_fseeki64(file,8,SEEK_SET),"GRM3 header");
+            readGroups(path,file,head[1],length,device,depth);
+            check(reader.open(1),"GRM3 reader");
+            return;
+        }
         long long offset=8+head[1]*sizeof(Entry);
         int previous=-1;
         for(auto& c:cells){
@@ -156,6 +174,7 @@ struct StaticScene {
         if(x==centerX&&z==centerZ)return;
         centerX=x;centerZ=z;settled=false;
         selection.clear();
+        if(!regions.empty()){planGroups(x,z);return;}
         for(auto& c:cells){
             const auto& e=c.index;
             float dx=std::max(0.f,std::max(e.lo.x-x,x-e.hi.x));
@@ -181,9 +200,10 @@ struct StaticScene {
         }
     }
     void publish(ID3D11Device* device){
-        check(reader.wait()&&transfer.valid,"GRM1 page data");
+        check(reader.wait()&&transfer.valid,"GRM page data");
         batch.reset();
         auto& c=*transfer.cell;
+        check(regions.empty()||transfer.runCount==c.index.count[1],"GRM3 material batches");
         const int level=transfer.level;
         // A replan while reading may now require other pages to shrink first.
         const UINT previous=c.current<0?0:c.bytes(c.current);
@@ -197,6 +217,7 @@ struct StaticScene {
             release(c);
             c.runs=std::move(transfer.runs);c.runCount=transfer.runCount;
             c.mesh=buffer;c.current=level;++uploads;
+            if(!regions.empty())resolveGroups();
         }else ++discarded;
         transfer.vertices.reset();transfer.runs.reset();owner.cancel();
     }
@@ -215,7 +236,10 @@ struct StaticScene {
                 if(c->current==0){candidate=c;break;}
                 if(!candidate)candidate=c;
             }
-            if(!candidate){settled=true;return;}
+            if(!candidate){
+                if(!regions.empty())trimGroups();
+                settled=true;return;
+            }
             auto& c=*candidate;
             UINT size=c.bytes(c.wanted);
             check(owner.ensure({size+sizeof(Run)*transfer.materials,size}),"scene staging budget");
@@ -234,6 +258,16 @@ struct StaticScene {
     UINT lastView=0,lastMesh=0;
     void streamTextures(ID3D11Device* dev,ID3D11DeviceContext* ctx,const View& view,bool sync,UINT revision){
         if(!transfer.materials)return;
+        if(!regions.empty()){
+            prepareGroups(ctx,view,revision);
+            if(textures.settled&&!textures.aging&&lastView==revision&&lastMesh==sceneVersion)return;
+            lastView=revision;lastMesh=sceneVersion;
+            textures.begin();
+            for(auto* c:selection)if(c->distance<1e9f)
+                for(UINT i=0;i<c->runCount;++i)textures.request(c->runs[i].material,c->distance);
+            textures.update(dev,ctx,sync);
+            return;
+        }
         if(textures.settled&&!textures.aging&&lastView==revision&&lastMesh==uploads+drops)return;
         lastView=revision;lastMesh=uploads+drops;
         textures.begin();
@@ -249,6 +283,7 @@ struct StaticScene {
     }
     void draw(ID3D11DeviceContext* ctx,const View& view,bool light){
         if(cells.empty())return;
+        if(!regions.empty()){drawGroups(ctx,light?Light:Early);return;}
         if(!light)visible=triangles=proxies=0;
         const bool mapped=transfer.materials&&!light;
         ctx->IASetInputLayout(mapped?mappedLayout.Get():layout.Get());

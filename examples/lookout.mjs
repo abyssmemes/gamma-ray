@@ -122,7 +122,22 @@ const objects=[[-56,80.3,-746],[-194,14.55,-544],[360,83.7,-100],[-600,155.8,40]
   .map((position,i)=>({mesh:'lookout.obj',proxy:'silhouette.obj',position,yaw:19+i*34}));
 write('cabin.obj',tower(false,true));write('cabin-far.obj',tower(true,true));
 objects.push({mesh:'cabin.obj',proxy:'cabin-far.obj',position:[-81,75.6,-765],yaw:-19});
-write('scene.json',JSON.stringify({version:2,objects},null,2));
-const file=join(dir,'materials.grm');
+const village=process.argv.includes('--village');
+if(village){
+  // Repeated cabins without artist proxies exercise automated distance groups.
+  const sites=[
+    [-109,59.7,-706],[-118,54.8,-685],[-114,51.7,-654],[-128,44.6,-638],[-142,38.5,-617],
+    [-101,56.3,-648],[-92,55.4,-619],[-84,59.5,-631],[-48,72.9,-690],[-69,64.2,-655],
+    [-74,59.7,-621],[-160,24.1,-560],[-110,44,-590],[-126,33,-560],[-95,21.5,-450],
+    [-443,7.9,-244],[-560,46.9,-202],[-600,66.5,-165],[-627,83.1,-141],[-848,127.8,-278],
+    [-920,142.8,-318],[210,121.2,-370],[90,42.7,-265],[100,117.1,-552],[125,131.9,-651],
+    [133,147.6,-712],[84,118.4,-677],[195,194,-767],[16,108.9,-832],[-27,93,-871],
+    [-109,70.2,-948],[96,107,-1300],[-86,26.6,-1380],[-166,46.2,-1110],[410,349.4,-1100],
+    [-120,111.2,490],[477,36.9,140],[583,181,-152],
+  ];
+  sites.forEach((position,i)=>objects.push({mesh:'cabin.obj',position,yaw:i*39,scale:.9+(i%4)*.08}));
+}
+write('scene.json',JSON.stringify({version:village?3:2,objects},null,2));
+const file=join(dir,village?'village.grm':'materials.grm');
 packScene(join(dir,'scene.json'),file);
 console.log(file);
