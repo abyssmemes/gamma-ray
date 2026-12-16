@@ -94,7 +94,10 @@ struct Weather:WeatherProfile {
         Row crowns[8],grassGrid,grassBody,grassTravel,skyWindow,skyTint;
         Row skyScale,cycle,lampPos[4],lampRGB[4];float localShadow[4];Row marsh,optics;
         Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation,broadLight,broadEye;
-        Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms],reflectionControl;} data{};
+        Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms],reflectionControl;
+        GammaContact::Stamp footsteps[GammaContact::Trail::capacity];} data{};
+    GammaContact::Trail trail;
+    GammaContact::Gait gait;
     bool airDemo=false,dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
     // The simulation may restore an absolute hour and phase before drawing.
@@ -106,7 +109,7 @@ struct Weather:WeatherProfile {
         simulationSeconds=seconds;
         simulationHour=std::fmod(std::fmod(localHour,24.f)+24.f,24.f);
     }
-    static constexpr UINT grassSide=64,grassBytes=grassSide*grassSide*32;
+    static constexpr UINT grassSide=64,grassStride=48,grassBytes=grassSide*grassSide*grassStride;
     bool contactDemo=false;
     float grassTime=-1;
     Row previousGrass{};
@@ -124,7 +127,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11ShaderResourceView> rippleField;
     ComPtr<ID3D11RenderTargetView> rippleTarget;
     ComPtr<ID3D11BlendState> addSlopes;
-    ComPtr<ID3D11VertexShader> ringVS;
+    ComPtr<ID3D11VertexShader> ringVS,footVS;
     ComPtr<ID3D11PixelShader> ringPS;
     float lastRain=-10;
     GammaMemory::Owner owner;
@@ -444,7 +447,7 @@ struct Weather:WeatherProfile {
         dx(dev->CreateShaderResourceView(particles.Get(),&s,&points));
         D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=capacity;
         dx(dev->CreateUnorderedAccessView(particles.Get(),&u,&edit));
-        b.ByteWidth=grassBytes;
+        b.ByteWidth=grassBytes;b.StructureByteStride=grassStride;
         u.Buffer.NumElements=s.Buffer.NumElements=grassSide*grassSide;
         dx(dev->CreateBuffer(&b,nullptr,&grass));
         dx(dev->CreateUnorderedAccessView(grass.Get(),&u,&grassWrite));
@@ -489,6 +492,8 @@ struct Weather:WeatherProfile {
         ps("ringPS",&ringPS);
         code=compile("ringVS","vs_5_0");
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ringVS));
+        code=compile("footVS","vs_5_0");
+        dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&footVS));
         code=compile("moveAir","cs_5_0");
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&advance));
         code=compile("autofocusCS","cs_5_0");
@@ -651,7 +656,7 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(34,1,wetRead.GetAddressOf());
     }
     void begin(ID3D11DeviceContext* ctx,const View& v,ID3D11Buffer* view,bool walk,Stream& stream,StaticScene& scene,
-               ID3D11ShaderResourceView* heights,UINT indices,UINT version,const Vec* feet=nullptr){
+               ID3D11ShaderResourceView* heights,UINT indices,UINT version,const Vec* feet=nullptr,float rise=0,float crouch=0){
         const auto old=data.cover;
         prepare(v);
         refreshLut(ctx,v.time);
@@ -664,6 +669,23 @@ struct Weather:WeatherProfile {
         data.reflectionControl={showMirror&&hybridReflection&&data.climate.w>=3?1.f:0.f,
             float(compareDusk),twilight,twilight*smooth(altitude/.065f)};
         data.simulation.z=float(lutSize);data.simulation.w=lutStrength;
+        const Vec foot=feet?*feet:Vec{v.camX,v.alt-1.78f,v.camZ};
+        float ground=0;
+        bool supported=walk&&data.climate.w>=2&&stream.groundHeight(foot.x,foot.z,ground);
+        const bool deck=tour.enabled&&MarshTour::onDeck(foot.x,foot.z);
+        trail.advance(v.time,foot.x,foot.y,foot.z,deck?0.f:ground,supported);
+        if(feet&&walk){
+            using Gait=GammaContact::Gait;
+            const auto step=gait.advance(foot.x,foot.z,rise>0,crouch,data.clock.x);
+            if(step!=Gait::None&&supported&&showMist&&!deck&&!trail.wet){
+                const float amount=Gait::dust(step,data.climate.y,data.rates.x+data.rates.y,crouch);
+                if(amount>0){
+                    localAir.spawn(foot+Vec{0,.09f,0},LocalAir::Dust,amount);
+                    localAir.publish(data,v,true);
+                }
+            }
+        }else gait={};
+        memcpy(data.footsteps,trail.rings,sizeof trail.rings);
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}
         updateGrass(ctx,v,view,scene.textures.grass||scene.textures.wind,walk,feet);
@@ -971,7 +993,7 @@ struct Weather:WeatherProfile {
     void drawRipples(ID3D11DeviceContext* ctx){
         ID3D11ShaderResourceView* none=nullptr;
         if(data.rates.x+data.rates.y>0)lastRain=lastTime;
-        if(data.climate.w<2||lastTime-lastRain>.84f)return;
+        if(data.climate.w<2||(lastTime-lastRain>.84f&&lastTime>trail.end))return;
         const float zero[4]{};
         ctx->ClearRenderTargetView(rippleTarget.Get(),zero);
         ctx->OMSetRenderTargets(1,rippleTarget.GetAddressOf(),nullptr);
@@ -980,7 +1002,11 @@ struct Weather:WeatherProfile {
         ctx->VSSetShader(ringVS.Get(),nullptr,0);
         ctx->PSSetShader(ringPS.Get(),nullptr,0);
         ctx->OMSetBlendState(addSlopes.Get(),nullptr,UINT_MAX);
-        ctx->DrawInstanced(6,slots/16*11,0,0);
+        if(lastTime-lastRain<=.84f)ctx->DrawInstanced(6,slots/16*11,0,0);
+        if(lastTime<=trail.end){
+            ctx->VSSetShader(footVS.Get(),nullptr,0);
+            ctx->DrawInstanced(6,GammaContact::Trail::capacity,0,0);
+        }
         ctx->OMSetBlendState(nullptr,nullptr,UINT_MAX);
         ctx->VSSetShaderResources(21,1,&none);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -997,7 +1023,7 @@ struct Weather:WeatherProfile {
         const bool transientAir=data.pulse.w>0||data.airMin.w>0;
         if(slots&&show)simulateParticles(ctx,view);
         if(measure)ctx->End(movementEnd.Get());
-        if(slots&&show)drawRipples(ctx);
+        if(show&&(slots||lastTime<=trail.end))drawRipples(ctx);
         if(measure)ctx->End(rippleEnd.Get());
         ctx->VSSetShader(sky,nullptr,0);
         ctx->PSSetShaderResources(2,1,depth.GetAddressOf());

@@ -12,10 +12,9 @@ struct RingPixel {
     float2 radial:TEXCOORD0;
     nointerpolation float2 ageStrength:TEXCOORD1;
 };
-RingPixel ringVS(uint v:SV_VertexID,uint id:SV_InstanceID){
+RingPixel ringVertex(uint v,float4 hit){
     RingPixel o=(RingPixel)0;
     o.clip=float4(-3,-3,0,1);
-    float4 hit=recentHits[id];
     float age=camera.w-hit.z;
     float2 centre=hit.xy-rippleCentre();
     if(hit.w<=0||age<0||age>=.84||any(abs(centre)>8.5))return o;
@@ -25,6 +24,8 @@ RingPixel ringVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     o.ageStrength=float2(age,hit.w);
     return o;
 }
+RingPixel ringVS(uint v:SV_VertexID,uint id:SV_InstanceID){return ringVertex(v,recentHits[id]);}
+RingPixel footVS(uint v:SV_VertexID,uint id:SV_InstanceID){return ringVertex(v,footsteps[id]);}
 float2 ringPS(RingPixel i):SV_Target{
     float t=i.ageStrength.x;
     float r=length(i.radial);

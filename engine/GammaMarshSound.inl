@@ -14,9 +14,9 @@ struct MarshSound {
     std::vector<short> bank[Count];
     ComPtr<IXAudio2> device;
     IXAudio2MasteringVoice* master=nullptr;
-    bool com=false,paused=false,active=false,havePosition=false,airborne=false;
+    bool com=false,paused=false,active=false,havePosition=false;
     UINT seed=0x19770426,foot=0,events[Count]{};
-    float lastX=0,lastZ=0,distance=0,waitCrow=5,waitDrip=.42f,waitGrowl=18,waitThunder=-1;
+    float lastX=0,lastZ=0,waitCrow=5,waitDrip=.42f,waitGrowl=18,waitThunder=-1;
     float gust=0,rain=0,night=0;
     bool lit=false;
     // World coordinates in the deck's authored frame (examples/marsh.mjs).
@@ -109,10 +109,7 @@ struct MarshSound {
             break;
         }
     }
-    static bool deck(float u,float v){
-        float centre=-1.45f-.055f*(v-2)+.1f*std::sin(1.7f*v);
-        return v>.17f&&v<6.7f&&std::abs(u-centre)<.82f;
-    }
+    GammaContact::Gait gait;
     static float windAt(const Weather::Data& d,float px,float pz){
         // Same moving gust crests as windField in GammaHorizon.hlsl.
         float speed=range(d.wind.x,d.wind.y);
@@ -135,28 +132,23 @@ struct MarshSound {
         float moved=range(x-lastX,z-lastZ);
         bool cut=!havePosition||moved>.45f;
         lastX=x;lastZ=z;havePosition=true;
-        if(cut){moved=distance=0;airborne=false;}
+        if(cut)moved=0;
         float speed=moved/std::max(.001f,dt);
         float fast=unit((speed-1.6f)*.55f);
         bool jumping=body.rise>0;
-        bool landing=airborne&&!jumping;
-        airborne=jumping;
+        const auto contact=gait.advance(px,pz,jumping,body.crouch,dt);
+        bool landing=contact==GammaContact::Gait::Landing;
         float wet=unit(d.climate.y);
-        float brush=deck(x,z)?0:unit((std::abs(x)-1.45f)*.86f+.24f)*unit((z+4)*.5f);
-        if(!jumping){
-            distance+=moved;
-            float stride=.70f+.27f*fast-.19f*body.crouch;
-            if(landing||distance>=stride){
-                distance=landing?0:distance-stride;
+        float brush=MarshTour::deck(x,z)?0:unit((std::abs(x)-1.45f)*.86f+.24f)*unit((z+4)*.5f);
+        if(contact!=GammaContact::Gait::None){
                 float side=(++foot%2?.14f:-.14f);
-                bool planks=deck(x+side*std::cos(yaw),z-side*std::sin(yaw));
+                bool planks=MarshTour::deck(x+side*std::cos(yaw),z-side*std::sin(yaw));
                 float volume=(landing?.61f:.38f+.11f*fast)*(1-.46f*body.crouch);
                 float pitch=(landing?.77f:.94f+.10f*fast)+random()*.09f;
                 UINT base=planks?Wood:wet>.68f?Mud:Dry;
                 shot(base+UINT(random()*4),volume,pitch,side,0);
                 if(brush>.12f&&!planks)shot(Brush,.28f*brush,pitch*.9f,-side,0);
-            }
-        }else distance=0;
+        }
         float follow=1-std::exp(-4*dt);
         gust+=(windAt(d,px,pz)-gust)*follow;
         rain+=(unit(d.rates.x)-rain)*follow;

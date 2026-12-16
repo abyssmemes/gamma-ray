@@ -12,7 +12,9 @@ float3 rotatePlacement(float3 p,PlacementInput t){
 }
 // Two damped springs per 25 cm patch. Each thread owns its wrapped cell,
 // including when the window moves. No neighbour reads until the VS pass.
-struct GrassState {float4 pose;float4 velocity;}; // wind XY, contact ZW
+// Woody growth has a separate, slower restoring spring. Its horizontal
+// displacement and velocity share the same 16 m toroidal patch grid.
+struct GrassState {float4 pose;float4 velocity;float4 limb;};
 RWStructuredBuffer<GrassState> grassWrite:register(u0);
 StructuredBuffer<GrassState> grassRead:register(t18);
 StructuredBuffer<GrassState> previousGrass:register(t26);
@@ -46,9 +48,10 @@ void grassCS(uint3 id:SV_DispatchThreadID){
     bool nearView=r2<7.5*7.5&&(r2<3*3||marginOutsideView(d,false)<2.5);
     float2 delta=p-grassBody.xz;
     bool recovering=dot(s.pose.zw,s.pose.zw)+.01*dot(s.velocity.zw,s.velocity.zw)>1e-7;
+    bool returning=dot(s.limb.xy,s.limb.xy)+.01*dot(s.limb.zw,s.limb.zw)>1e-8;
     if(!nearView){
         s.pose.xy=0;s.velocity.xy=float2(1000,0); // initialise from wind on re-entry
-        if(!recovering){s.pose.zw=0;s.velocity.zw=0;grassWrite[address]=s;return;}
+        if(!recovering&&!returning){grassWrite[address]=s;return;}
     }
     float2 wind=0;
     if(nearView){
@@ -64,7 +67,7 @@ void grassCS(uint3 id:SV_DispatchThreadID){
             s.velocity.xy+=dt*(64*(wind-s.pose.xy)-9*s.velocity.xy);
             s.pose.xy+=dt*s.velocity.xy;
         }
-        if(recovering||dot(delta,delta)<6){
+        if(recovering||returning||dot(delta,delta)<6){
             // Sweep the moving body. Release behind the heel instead of
             // reversing the stalk as soon as the centre passes over it.
             float2 gap=delta+travel*(.75-.25*i);
@@ -78,6 +81,10 @@ void grassCS(uint3 id:SV_DispatchThreadID){
             float k=touching?26:8;
             s.velocity.zw+=dt*(k*k*(push-s.pose.zw)-(touching?40:8)*s.velocity.zw);
             s.pose.zw+=dt*s.velocity.zw;
+            float2 wanted=push*.30;
+            s.limb.zw+=dt*((touching?138:57)*(wanted-s.limb.xy)-10*s.limb.zw);
+            s.limb.xy+=dt*s.limb.zw;
+            s.limb.xy*=min(1,.20*rsqrt(max(1e-8,dot(s.limb.xy,s.limb.xy))));
         }
     }
     grassWrite[address]=s;
@@ -92,6 +99,16 @@ float4 sampleGrass(float2 p,bool prior){
     float4 a=lerp(poseAt(c,prior),poseAt(c+int2(1,0),prior),f.x);
     float4 b=lerp(poseAt(c+int2(0,1),prior),poseAt(c+1,prior),f.x);
     return lerp(a,b,f.y);
+}
+float2 limbAt(int2 cell,bool prior){
+    uint k=grassIndex(cell);
+    return prior?previousGrass[k].limb.xy:grassRead[k].limb.xy;
+}
+float2 sampleLimb(float2 p,bool prior){
+    int2 c=int2(floor(p*4));
+    float2 f=frac(p*4);
+    return lerp(lerp(limbAt(c,prior),limbAt(c+int2(1,0),prior),f.x),
+                lerp(limbAt(c+int2(0,1),prior),limbAt(c+1,prior),f.x),f.y);
 }
 float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
     float3 world=rotatePlacement(v.position,t)+t.originScale.xyz;
@@ -145,16 +162,15 @@ float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
             }
         }
 #ifndef GAMMA_RIGID_TIPS
-        // Flexible tips only. Keep the trunk and branch origins fixed.
-        // The local spring field is shared with the grass. The old field
-        // drives motion vectors for the displaced leaves.
-        [branch]if(woody&&factors.z>1.5&&grassGrid.w>0&&range2<14*14){
+        // Wood and leaves follow one spring. Lock the central trunk,
+        // then increase the response towards the outer branch tips.
+        [branch]if(woody&&grassGrid.w>0&&range2<14*14){
             float3 rel=world-grassBody.xyz+(prior?eyeStep.xyz:0);
             float height=smoothstep(.12,.65,rel.y)*(1-smoothstep(1.65,2.15,rel.y));
-            float tip=smoothstep(.17,.72,length(world.xz-t.originScale.xz));
+            float tip=smoothstep(.48,1.14,length(world.xz-t.originScale.xz))*smoothstep(.18,.65,h);
             if(height*tip>0&&dot(rel.xz,rel.xz)<9){
-                float2 push=sampleGrass(world.xz,prior).zw;
-                float2 flexTip=push*(.34*height*tip*(1-smoothstep(2,3,length(rel.xz))));
+                float2 push=sampleLimb(world.xz,prior);
+                float2 flexTip=push*(height*tip*(1-smoothstep(2,3,length(rel.xz))));
                 world.xz+=flexTip;
                 world.y-=.38*dot(flexTip,flexTip);
                 tilt+=flexTip*.56;

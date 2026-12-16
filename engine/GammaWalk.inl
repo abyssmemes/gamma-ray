@@ -43,7 +43,7 @@ struct WalkController {
         Camera eye=body;
         eye.x+=ahead*lean*.26f;eye.z-=turn*lean*.26f;
         world.walk(eye,body.x,body.z);
-        eye.hasBody=true;
+        eye.hasBody=true;eye.rise=rise;eye.crouch=crouch;
         eye.bodyAnchor={float(body.x),body.y-1.78f+rise,float(body.z)};
         eye.y=body.y+rise-.56f*crouch-.048f*lean*lean-settle;
         eye.roll=-lean*.125f;

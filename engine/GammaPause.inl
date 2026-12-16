@@ -2,11 +2,23 @@
 // and the GPU frame timer stay idle until the player resumes.
 namespace GammaVideo {
 struct Menu {
-    enum Page { Closed, Pause, Options } page=Closed;
+    enum Page { Closed, Pause, Options, Confirm } page=Closed;
     enum { Maximum=Count,Apply,Cancel };
     Settings current,draft;
     bool dirty=true,commit=false,finish=false,restore=false,notice=false;
-    int selected=0;
+    int selected=0,seconds=0;
+    ULONGLONG deadline=0;
+    bool rollback=false;
+    void preview(ULONGLONG now){
+        page=Confirm;seconds=15;deadline=now+15000;
+        selected=0;commit=rollback=false;dirty=true;
+    }
+    void tick(ULONGLONG now){
+        if(page!=Confirm)return;
+        if(now>=deadline){rollback=true;commit=false;return;}
+        int remaining=int((deadline-now+999)/1000);
+        if(remaining!=seconds){seconds=remaining;dirty=true;}
+    }
     unsigned screenW=0,screenH=0;
     std::wstring path;
     void load(){
@@ -28,6 +40,10 @@ struct Menu {
         current=draft=live;selected=0;page=Pause;notice=false;dirty=true;
     }
     int hit(int x,int y)const{
+        if(page==Confirm){
+            if(y<384||y>=442)return -1;
+            return x>=94&&x<344?0:x>=362&&x<612?1:-1;
+        }
         if(page==Pause){
             if(x<94||x>=574||y<304||y>=508||(y-304)%68>=58)return -1;
             return (y-304)/68;
@@ -45,6 +61,7 @@ struct Menu {
     }
     void action(int dir=1){
         dirty=true;
+        if(page==Confirm){commit=selected==0;rollback=!commit;return;}
         if(page==Pause){
             if(selected==0)restore=true;
             if(selected==1){draft=current;page=Options;selected=0;notice=false;}
@@ -56,6 +73,12 @@ struct Menu {
     }
     void key(UINT code){
         dirty=true;
+        if(page==Confirm){
+            if(code==VK_ESCAPE){rollback=true;commit=false;}
+            if(code==VK_RETURN||code==VK_SPACE)action();
+            if(code==VK_LEFT||code==VK_RIGHT||code==VK_TAB)selected=1-selected;
+            return;
+        }
         if(code==VK_ESCAPE){
             if(page==Options){page=Pause;selected=1;}else restore=true;
         }else if(code==VK_RETURN||code==VK_SPACE)action();
@@ -144,7 +167,15 @@ struct Menu {
         label(134,42,L"GAMMA-RAY    /    ТОПЬ",18,mint,700);
         label(1194,42,L"ПАУЗА",16,sub,600,TA_RIGHT);
         box(86,85,1108,1,muted);
-        if(page==Pause){
+        if(page==Confirm){
+            label(94,172,L"Сохранить режим экрана?",42,white,700);
+            label(94,246,value(Resolution)+L"    /    "+value(Fullscreen),24,mint);
+            label(94,301,L"Прежний режим вернётся через "+std::to_wstring(seconds)+L" с",20,sub);
+            box(94,349,518,3,muted);box(94,349,518*seconds/15,3,mint);
+            button(0,94,384,250,58,L"Сохранить");
+            button(1,362,384,250,58,L"Вернуть");
+            label(94,626,L"Esc   Вернуть прежний режим",17,sub);
+        }else if(page==Pause){
             label(91,161,L"Топь",80,white,700);
             label(96,252,L"Технологическая демонстрация",20,sub);
             button(0,94,304,480,58,L"Продолжить");
@@ -184,7 +215,7 @@ struct Menu {
         dirty=false;
     }
     void release(){
-        page=Closed;restore=commit=finish=false;
+        page=Closed;restore=commit=finish=rollback=false;
         std::vector<UINT>().swap(pixels);std::vector<UINT>().swap(background);
         screenW=screenH=0;
     }

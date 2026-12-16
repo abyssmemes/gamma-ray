@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include "GammaVideo.h"
+#include "GammaWaterTrail.h"
 #ifdef GAMMA_MARSH_DEMO
 #include <xaudio2.h>
 #pragma comment(lib,"xaudio2.lib")
@@ -90,6 +91,7 @@ struct Camera {
     float roll=0;
     Vec bodyAnchor{};
     bool hasBody=false;
+    float rise=0,crouch=0;
     static constexpr unsigned clayMode=11,probeMode=12,skyAccessMode=13,wetMode=14;
     unsigned materialMode=0;
     void move(float dt,float tourSpeed=0){
@@ -156,14 +158,20 @@ struct Stream {
         jobs=std::make_unique<Job[]>(chunk);
         check(workers.open(std::min(4u,GammaTasks::Batch::automatic())),"terrain workers");
     }
-    void support(Camera& cam)const{
-        const int x=int(cam.x+halfExtent)/leaf*leaf-halfExtent;
-        const int z=int(cam.z+halfExtent)/leaf*leaf-halfExtent;
+    bool groundHeight(double px,double pz,float& height)const{
+        const int x=int(px+halfExtent)/leaf*leaf-halfExtent;
+        const int z=int(pz+halfExtent)/leaf*leaf-halfExtent;
         const auto it=current.find({x,z,leaf});
-        check(it!=current.end()&&groundSlot[it->second]>=0,"missing ground");
+        if(it==current.end()||groundSlot[it->second]<0)return false;
         const auto& g=ground[groundSlot[it->second]];
         auto sample=[&](int a,int b){return g.y[((b-z)/cell)*side+(a-x)/cell];};
-        const float floorY=std::max(0.f,surface(sample,cam.x,cam.z))+1.78f;
+        height=surface(sample,px,pz);
+        return true;
+    }
+    void support(Camera& cam)const{
+        float base=0;
+        check(groundHeight(cam.x,cam.z,base),"missing ground");
+        const float floorY=std::max(0.f,base)+1.78f;
         cam.y=cam.fly?std::clamp(cam.y,floorY,12000.f):floorY;
     }
     void plan(int x,int z){
@@ -270,7 +278,7 @@ struct Renderer {
     // reflection to FP16 and adding the packed HDR composite.
     // Full-res HDR + composite (12), GTAO (8), TAA (12), motion (4)
     // and four half-res buffers (7), including the previous mist. Include two tiled visibility grids.
-    const UINT hdrExtra=Forest::cacheBytes+Weather::wetBytes+29*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    const UINT hdrExtra=Forest::cacheBytes+Weather::wetBytes+(29+GammaContact::Trail::capacity)*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     GpuBudget effects;
     MarshHud hud;
@@ -507,7 +515,7 @@ struct Renderer {
         scene.streamTextures(device.Get(),context.Get(),view,!swap,lists);
         context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
         weather.begin(context.Get(),view,constants.Get(),!cam.fly,stream,scene,heights.Get(),indices,
-            stream.changes+scene.uploads+scene.drops+scene.sceneVersion,cam.hasBody?&cam.bodyAnchor:nullptr);
+            stream.changes+scene.uploads+scene.drops+scene.sceneVersion,cam.hasBody?&cam.bodyAnchor:nullptr,cam.rise,cam.crouch);
         if(scene.textures.wind&&weather.data.climate.w>0){
             scene.needsDispatch=true;
             if(forestReady)forest->prepared=0;
@@ -718,13 +726,29 @@ static bool changeDisplay(Renderer& r,UINT rows){
 static void pauseFrame(Renderer& r,HWND window){
     using namespace GammaVideo;
     if(menu.finish){DestroyWindow(window);return;}
+    menu.tick(GetTickCount64());
+    if(menu.rollback){
+        menu.rollback=menu.commit=false;
+        menu.notice=!changeDisplay(r,menu.current.height());
+        if(menu.notice)menu.current.rows(r.outputHeight);
+        if(borderless!=bool(menu.current.v[Fullscreen]))toggleDisplay(window);
+        menu.draft=menu.current;
+        menu.page=Menu::Options;menu.selected=Resolution;menu.dirty=true;
+    }
     if(menu.commit){
         menu.commit=false;
-        if(changeDisplay(r,menu.draft.height())){
+        const bool preview=menu.page!=Menu::Confirm&&
+            (menu.draft.height()!=r.outputHeight||bool(menu.draft.v[Fullscreen])!=borderless);
+        if(!changeDisplay(r,menu.draft.height()))menu.notice=true;
+        else if(preview){
+            if(borderless!=bool(menu.draft.v[Fullscreen]))toggleDisplay(window);
+            menu.draft.v[Fullscreen]=borderless;
+            menu.preview(GetTickCount64());
+        }else{
             applyVideo(r,window,menu.draft);
             menu.current=menu.draft;menu.notice=!menu.save();
             menu.page=Menu::Pause;menu.selected=0;
-        }else menu.notice=true;
+        }
         menu.dirty=true;
     }
     if(menu.restore){
@@ -1123,7 +1147,7 @@ static void inspectGrass(Renderer& r){
         dx(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped));
         // World position (-73.75, -780), one cell to the right of the feet.
         constexpr UINT probeIndex=((-295)&63)+64*((-3120)&63);
-        float amount=static_cast<float*>(mapped.pData)[probeIndex*8+2];
+        float amount=static_cast<float*>(mapped.pData)[probeIndex*(Weather::grassStride/sizeof(float))+2];
         ctx->Unmap(staging.Get(),0);
         return amount;
     };

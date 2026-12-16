@@ -34,6 +34,14 @@ struct MarshTour {
         return mix[0]+.92f*mix[1]+.78f*mix[2]+1.55f*mix[3]+.35f*mix[4]+2.47f*mix[5];
     }
     static constexpr const wchar_t* names[]={L"Профиль",L"Ясно",L"Морось",L"Дождь",L"Туман",L"Гроза"};
+    static bool deck(float u,float v){
+        float centre=-1.45f-.055f*(v-2)+.1f*std::sin(1.7f*v);
+        return v>.17f&&v<6.7f&&std::abs(u-centre)<.82f;
+    }
+    static bool onDeck(float x,float z){
+        const float c=std::cos(.14f),s=std::sin(.14f);
+        return deck((x+74)*c-(z+780)*s,(x+74)*s+(z+780)*c);
+    }
     static bool inside(double x,double z){
         if(z>=-6.2&&z<=.32&&std::abs(x)<=3.38)return true;
         return z>=.30&&z<=2.14&&x>=-1.74&&x<=-1.05;
