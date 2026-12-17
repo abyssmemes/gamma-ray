@@ -1181,6 +1181,18 @@ TemporalInputs upscalePS(Sky input){
     }
     return o;
 }
+float4 historyDepths(float2 pos){
+    // Gather returns even zero-weight neighbours. At a scaled right/bottom
+    // edge those neighbours can belong to an old, larger viewport.
+    float2 pixel=pos*viewport.xy;
+    [branch]if(all(pixel<viewport.xy-.51))
+        return previousHDR.GatherAlpha(frameFilter,frameUV(pos));
+    int2 a=int2(floor(pixel-.5));
+    int2 last=int2(viewport.xy)-1,b=clamp(a+1,0,last);
+    a=clamp(a,0,last);
+    return float4(previousHDR.Load(int3(a.x,b.y,0)).a,previousHDR.Load(int3(b,0)).a,
+                  previousHDR.Load(int3(b.x,a.y,0)).a,previousHDR.Load(int3(a,0)).a);
+}
 float4 temporalPS(Sky input):SV_Target{
     int2 pixel=int2(input.clip.xy);
     float2 uv=input.clip.xy/viewport.xy;
@@ -1245,7 +1257,7 @@ float4 temporalPS(Sky input):SV_Target{
     hi=min(hi,max(mean+extent,current));
 
     float3 old=historyColour(pos);
-    float4 depths=previousHDR.GatherAlpha(frameFilter,frameUV(pos));
+    float4 depths=historyDepths(pos);
     float expected=depth/forward;
     // The history stores the water plane even when its colour follows
     // the reflected object. Test the old ray against that same plane.

@@ -524,7 +524,6 @@ struct Renderer {
     }
     void renderView(const Camera& cam,View view,bool cull){
         const bool regular=swap&&!weather.measure&&!cam.debug&&!cam.materialMode&&contactView<2&&!showPlantMotion;
-        if(!weather.measure)weather.effectLevel=adaptiveEffects?effects.policy.level:quality;
         if(native&&regular&&Gamma12::Upscale::requested()&&!weather.upscaleFailed){
             weather.refresh(view.time);
             if(useTAA&&weather.temporalRequested&&weather.values[Weather::Quality]>=3)
@@ -541,12 +540,14 @@ struct Renderer {
         const UINT seen=effects.samples;
         const bool rescale=regular&&dynamic&&!upscale;
         effects.begin(device.Get(),context.Get(),rescale||(regular&&adaptiveEffects&&useTAA&&!contactView));
+        if(!weather.measure)weather.effectLevel=adaptiveEffects?effects.policy.level:quality;
         if(rescale&&effects.samples!=seen)scale.observe(effects.lastMs,frameCap);
         const UINT rows=upscale?weather.upscale->h:rescale?scale.rows(outputHeight):outputHeight;
-        if(weather.drawH!=rows){
-            weather.historyValid=weather.mirrorValid=false;
-            weather.drawH=rows;weather.drawW=rows*16/9;
+        if(weather.resizeView(rows)){
             scene.needsDispatch=true;forest->prepared=0;
+            // Timestamps in the ring describe the old workload. Discard
+            // them without stalling the queue or losing the active query.
+            effects.discardPending();
         }
         vegetation(cam.forest);
         view.viewport[0]=float(weather.drawW);view.viewport[1]=float(weather.drawH);
@@ -621,7 +622,7 @@ struct Renderer {
         const bool compact=prepass&&earlyCull&&cull&&scene.earlyCount;
         if(view.jitter[2]!=0||previousJitter){scene.needsDispatch=true;if(forestReady)forest->prepared=0;}
         previousJitter=view.jitter[2]!=0;
-        if(compact)scene.filterGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),true);
+        if(compact)scene.filterGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),true,weather.drawW,weather.drawH);
         if(prepass)context->OMSetDepthStencilState(readOnlyDepth.Get(),0);
 #ifdef GAMMA_MARSH_DEMO
         if(prepass&&materialStats.pending)materialStats.replay(context.Get(),scene,readOnlyDepth.Get(),compact);
@@ -630,11 +631,11 @@ struct Renderer {
         else scene.draw(context.Get(),view,false);
         if(prepass)context->OMSetDepthStencilState(zstate.Get(),0);
         if(scene.lateCount){
-            if(cull&&!compact)scene.filterGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),false);
+            if(cull&&!compact)scene.filterGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),false,weather.drawW,weather.drawH);
             scene.drawGroups(context.Get(),StaticScene::Late,cull);
         }
         if(forestReady){
-            forest->prepare(context.Get(),stream,heights.Get(),constants.Get(),width,height,lists,cull);
+            forest->prepare(context.Get(),stream,heights.Get(),constants.Get(),weather.drawW,weather.drawH,lists,cull);
             context->OMSetRenderTargets(targetCount,targets,zview.Get());
             forest->draw(context.Get());
         }
@@ -766,7 +767,7 @@ static void applyVideo(Renderer& r,HWND window,const GammaVideo::Settings& s){
     r.dynamic=s.v[Dynamic]!=0;r.scale={};
     adaptiveEffects=s.v[Effects]==0;
     r.quality=unsigned(std::max(0,s.v[Effects]-1));r.effects.policy={};
-    for(auto& q:r.effects.ring)q.pending=false;
+    r.effects.discardPending();
     showMirror=s.v[Reflections]>0;hybridReflection=s.v[Reflections]==2;
     CloudLayer::enabled=s.v[Clouds]!=0;LampShadows::enabled=s.v[Shadows]!=0;
     contactView=s.v[Contacts]?0:1;useTAA=s.v[Taa]!=0;

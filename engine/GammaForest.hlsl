@@ -16,7 +16,11 @@ groupshared float block[64];
 void depthCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
     uint w,h;
     sceneZ.GetDimensions(w,h);
-    block[lane]=sceneZ.Load(int3(min(id.xy,uint2(w,h)-1),0));
+    // Keep the allocation stride for both visibility consumers. Partial
+    // tiles must replicate the last live texel, never stale pixels outside
+    // the current viewport after a change of resolution.
+    uint2 activeSize=clamp(uint2(viewport.xy),uint2(1,1),uint2(w,h));
+    block[lane]=sceneZ.Load(int3(min(id.xy,activeSize-1),0));
     GroupMemoryBarrierWithGroupSync();
     [unroll]for(uint offset=32;offset>0;offset>>=1){
         if(lane<offset)block[lane]=min(block[lane],block[lane+offset]);

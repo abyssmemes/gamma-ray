@@ -22,11 +22,15 @@ struct GpuBudget {
     bool recording=false;
     float lastMs=0;
     EffectPolicy policy{};
+    void discardPending(){
+        for(auto& q:ring)q.pending=false;
+        policy.heavy=policy.light=0;policy.average=0;
+    }
     void begin(ID3D11Device* dev,ID3D11DeviceContext* ctx,bool active){
         recording=false;
         if(!active){
             policy={};
-            for(auto& q:ring)q.pending=false;
+            discardPending();
             return;
         }
         auto& q=ring[slot];

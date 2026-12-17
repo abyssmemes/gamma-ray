@@ -186,6 +186,14 @@ struct Weather:WeatherProfile {
     bool reset=true,measure=false,metered=false;
     float lastTime=-1,lastPoll=-1;
     UINT drawW=0,drawH=0,displayW=0,displayH=0;
+    bool resizeView(UINT rows){
+        if(drawH==rows)return false;
+        check(rows&&rows<=height&&rows*16/9<=width,"internal resolution exceeds capacity");
+        drawH=rows;drawW=rows*16/9;
+        historyValid=mirrorValid=false;
+        airScale=mirrorAge=0;
+        return true;
+    }
     UINT width=0,height=0,slots=0,scale=3,revision=0;
     static constexpr UINT capacity=32768;
     static constexpr UINT rippleSide=1024,hitCount=capacity/16*11;

@@ -364,7 +364,7 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
 }
 UINT dispatchedCandidates=0;
 void filterGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTargetView* const* targets,
-                  UINT targetCount,ID3D11DepthStencilView* depth,bool includeEarly){
+                  UINT targetCount,ID3D11DepthStencilView* depth,bool includeEarly,UINT drawW,UINT drawH){
     const UINT candidates=lateCount+(includeEarly?earlyCount:0);
     if(!candidates)return;
     if(needsDispatch||dispatchedCandidates!=candidates){
@@ -374,7 +374,8 @@ void filterGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTarget
         ctx->CSSetShader(gpu.reduce.Get(),nullptr,0);
         ctx->CSSetShaderResources(2,1,gpu.depth.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(0,1,gpu.minWrite.GetAddressOf(),nullptr);
-        ctx->Dispatch((imageWidth+7)/8,(imageHeight+7)/8,1);
+        check(drawW<=imageWidth&&drawH<=imageHeight,"instance depth viewport");
+        ctx->Dispatch((drawW+7)/8,(drawH+7)/8,1);
         ID3D11UnorderedAccessView* empty[2]{};
         ID3D11ShaderResourceView* none[2]{};
         ctx->CSSetUnorderedAccessViews(0,1,empty,nullptr);
