@@ -4,6 +4,7 @@
 #include "GameMtlLib.h"
 #include "Environment.h"
 #include <mutex>
+#include "GammaLightsR4.inl"
 namespace GammaAirApi {
 using namespace GammaAirHost;
 static std::mutex guard;
@@ -17,6 +18,7 @@ static const char* material(unsigned id){
 }
 static void reset(){
     std::lock_guard<std::mutex> lock(guard);
+    GammaLightsR4::clear();
     world=Runtime{};active=false;gust=-1;
 }
 void loading(const void* data,unsigned bytes){
@@ -63,7 +65,9 @@ static void tick(IGame_Level& level){
         if(!pending.empty()&&!world.air.restore(pending,world.revision,0))
             Msg("! Gamma: ignored incompatible air state");
         pending.clear();active=true;
+        GammaLightsR4::open();
     }
+    GammaLightsR4::update(Device.vCameraPosition);
     auto& env=g_pGamePersistent->Environment();
     auto& weather=*env.CurrentEnv;
     Fvector wind;wind.setHP(-weather.wind_direction,0).mul(weather.wind_velocity);

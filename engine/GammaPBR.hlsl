@@ -49,9 +49,7 @@ float3 mappedNormal(float3 normal,float3 dx,float3 dy,float2 a,float2 b,float2 x
     bitangent*=sign(dot(bitangent,v));
     return normalize(t*xy.x+bitangent*xy.y+normal*sqrt(saturate(1-dot(xy,xy))));
 }
-float3 fresnelSchlick(float3 f0,float cosTheta){
-    return f0+(1-f0)*pow(1-saturate(cosTheta),5);
-}
+#include "GammaSpecular.hlsl"
 // When several microfacet directions fall inside one pixel, broaden a
 // cosine-power highlight and lower its peak by its change in solid angle.
 float filteredHighlight(float cosine,float power,float variance){
@@ -336,21 +334,19 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     float3 h=(v+l)*rsqrt(max(1e-8,dot(v+l,v+l)));
     float nl=saturate(dot(n,l)),nv=max(.001,saturate(dot(n,v))),nh=saturate(dot(n,h));
     float3 f0=lerp(.04,albedo,metal);
-    float3 f=fresnelSchlick(f0,dot(v,h));
+    float3 f=gammaFresnel(f0,dot(v,h));
     // GGX normal distribution and height-correlated Smith visibility.
     // A cloud-softened sun subtends a wider solid angle than a point source.
     // Broaden its specular lobe without increasing total specular energy.
     float3 nx=ddx(n),ny=ddy(n);
     float variance=climate.w>=2?min(.055,.12*(dot(nx,nx)+dot(ny,ny))):0;
     float a2=min(1,rough*rough*rough*rough+.053*climate.z*climate.z+variance);
-    float den=nh*nh*(a2-1)+1;
-    float distribution=a2/max(1e-10,3.14159265*den*den);
-    float visibility=.5/max(.00001,nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2));
+    float specularGGX=gammaGGX(nh,nl,nv,a2);
     float3 diffuse=(1-metal)*(1-f)*albedo/3.14159265;
     float shade=visibleSun;
     float cloud=cloudTransmission(p.delta);
     float facing=smoothstep(0,.16,dot(n,v));
-    float3 direct=(diffuse+distribution*visibility*f*facing)*nl*4.1*sunlight()*shade*cloud;
+    float3 direct=(diffuse+specularGGX*f*facing)*nl*4.1*sunlight()*shade*cloud;
     float3 ambient=solar.w*float3(.46,.56,.69)*(.59+.41*n.y);
     // The wide horizon opening also illuminates diffuse relief in shade.
     // Evaluate it with the normal, independent of the camera direction.

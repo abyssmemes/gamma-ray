@@ -29,6 +29,12 @@ export function patchAir(patch,r4){
     [/for\(int i = 0; i < l_cartridge.param_s.buckShot; \+\+i\)/,s=>
       'if(strstr(Core.Params,"-gamma_scatter"))GammaAirApi::fire(P,D);\n    '+s]
   ]);
+  // The initial radius is 8 m. Applying the active-light dead band
+  // to an unregistered lamp or an omni face quantises authoring data.
+  patch('../Layers/xrRender/light.cpp',[
+    [/_max\s*\(range\*0\.1f,EPS_L\);/,s=>
+      '(!flags.bActive&&(flags.type==POINT||flags.type==OMNIPART))?EPS_L:'+s]
+  ]);
   patch(r4+'r4_rendertarget.cpp',[
     [/CRenderTarget::~CRenderTarget\s*\(\s*\)\s*\{/,s=>s+'\n    extern void GammaReleaseVolume();GammaReleaseVolume();']
   ]);

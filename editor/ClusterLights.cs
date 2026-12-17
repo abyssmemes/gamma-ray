@@ -115,9 +115,21 @@ sealed class ClusterLights : StudioWindow {
         Studio.Action(this,"Дублировать",170,485,145,()=>{
             if(grid.CurrentRow!=null)Add(Values(grid.CurrentRow));
         });
-        Studio.Action(this,"Удалить",325,485,114,()=>{
+        Studio.Action(this,"Удалить",325,485,100,()=>{
             if(grid.CurrentRow==null)return;
             grid.Rows.RemoveAt(grid.CurrentRow.Index);dirty=true;RefreshStatus();
+        });
+        Studio.Action(this,"В R4…",435,485,92,()=>{
+            if(!grid.EndEdit())throw new InvalidDataException("Завершите ввод значения.");
+            var values=grid.Rows.Cast<DataGridViewRow>().Select(Values).ToList();
+            string dir=Studio.PickFolder(this,"Папка уровня R4 для gamma.lights",Path.GetDirectoryName(path));
+            if(dir==null)return;
+            string target=Path.Combine(dir,"gamma.lights");
+            var output=LightDocument.Read(target);
+            if(File.Exists(target)&&MessageBox.Show(this,"Заменить источники в "+target+"?","Gamma-Ray",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+            output.rows.Clear();output.rows.AddRange(values);output.Save(target);
+            status.Text="Экспортировано в "+target;
         });
         CancelButton=Studio.Action(this,"Закрыть",535,485,120,Close);
         Studio.Action(this,"Сохранить",666,485,192,()=>{

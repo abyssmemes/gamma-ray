@@ -56,10 +56,14 @@ static void fieldTest(ID3D11Device* dev,ID3D11DeviceContext* ctx){
     ctx->ClearState();
     printf("R4 near field: lit %.5f, shadow %.5f, rain, cloud, closed room and state restoration OK\n",lit,shade);
 }
-static std::string bodyForInclude;
+static std::string bodyForInclude,shaderPath;
 struct includer {
     HRESULT Open(D3D_INCLUDE_TYPE,LPCSTR name,LPCVOID,LPCVOID* bytes,UINT* size){
-        if(strcmp(name,"combine_1.ps")&&strcmp(name,"water.ps"))return E_FAIL;
+        if(!strncmp(name,"accum_",6)){
+            std::ifstream file(shaderPath+name,std::ios::binary);
+            if(!file)return E_FAIL;
+            bodyForInclude.assign(std::istreambuf_iterator<char>(file),{});
+        }else if(strcmp(name,"combine_1.ps")&&strcmp(name,"water.ps"))return E_FAIL;
         *bytes=bodyForInclude.data();*size=UINT(bodyForInclude.size());return S_OK;
     }
     void Close(LPCVOID){}
@@ -68,7 +72,7 @@ struct includer {
 static ComPtr<ID3DBlob> compile(const std::string& source,const char* file,const char* target,bool msaa=false){
     ComPtr<ID3DBlob> code,error;
     const D3D_SHADER_MACRO macros[]={{"SM_5","1"},{"GBUFFER_OPTIMIZATION","1"},
-        {"G_SSR_QUALITY","2"},{"SSAO_QUALITY","1"},{"MSAA_SAMPLES","4"},{"ISAMPLE","0"},{msaa?"USE_MSAA":nullptr,"1"},{nullptr,nullptr}};
+        {"SUN_QUALITY","2"},{"SMAP_size","2048"},{"G_SSR_QUALITY","2"},{"SSAO_QUALITY","1"},{"MSAA_SAMPLES","4"},{"ISAMPLE","0"},{msaa?"USE_MSAA":nullptr,"1"},{nullptr,nullptr}};
     auto hr=D3DCompile(source.data(),source.size(),file,macros,D3D_COMPILE_STANDARD_FILE_INCLUDE,"main",target,
         D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_PACK_MATRIX_ROW_MAJOR,0,&code,&error);
     if(FAILED(hr)){
@@ -78,7 +82,12 @@ static ComPtr<ID3DBlob> compile(const std::string& source,const char* file,const
     return code;
 }
 int main(int argc,char** argv){
-    assert(argc==2||argc==3);
+    assert(argc>=2);
+    shaderPath=argv[1];shaderPath.resize(shaderPath.find_last_of("/\\")+1);
+    auto requested=[&](const char* what){
+        for(int i=2;i<argc;i++)if(!strcmp(what,argv[i]))return true;
+        return false;
+    };
     std::ifstream stream(argv[1],std::ios::binary);
     std::string body(std::istreambuf_iterator<char>(stream),{});
     bodyForInclude=body;
@@ -104,7 +113,24 @@ int main(int argc,char** argv){
         assert(SUCCEEDED(reflect->GetResourceBindingDescByName("gammaVolumeGrid",&grid))&&grid.BindPoint==45);
         printf("Actual R4 combine compiled, MSAA %d, %zu bytes\n",msaa,code->GetBufferSize());
     }
-    if(argc==3){
+    if(requested("light")){
+        for(std::string name:{"accum_sun","accum_sun_near","accum_sun_near_minmax","accum_sun_near_nominmax","accum_sun_far","accum_omni_normal",
+            "accum_omni_transluent","accum_omni_unshadowed","accum_spot_normal","accum_spot_fullsize","accum_spot_unshadowed"}){
+            for(bool msaa:{false,true}){
+                auto id=name;
+                id.insert(name.find("accum_sun_near_")==0?14:name.size(),msaa?"_msaa":"_nomsaa");
+                std::ifstream wrapper(shaderPath+id+".ps",std::ios::binary);
+                std::string original(std::istreambuf_iterator<char>(wrapper),{});
+                assert(prepare((const DWORD*)original.data(),UINT(original.size()),expanded));
+                assert(expanded.find("light.rgb=gammaSurface")!=std::string::npos);
+                auto code=compile(expanded,argv[1],"ps_5_0",msaa);
+                ComPtr<ID3D11PixelShader> light;
+                assert(SUCCEEDED(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&light)));
+            }
+            printf("%s with and without MSAA OK\n",name.c_str());
+        }
+    }
+    if(requested("water")){
         std::string path=argv[1];path.resize(path.find_last_of("/\\")+1);
         std::ifstream water(path+"water.ps",std::ios::binary);
         bodyForInclude.assign(std::istreambuf_iterator<char>(water),{});
@@ -222,6 +248,32 @@ void main(uint id:SV_DispatchThreadID){
     for(int i=2;i<4;i++)assert(std::abs(values[i]-std::exp(-.64f*2/3))<.00001f);
     ctx->Unmap(read.Get(),0);
     puts("R4 local media: wall, missed ray, clipped sphere and inside camera OK");
+    const char surfaceSource[]=
+#include "GammaSurfaceR4.inc"
+    ;
+    auto materialKernel=compile(std::string(surfaceSource)+R"(
+RWStructuredBuffer<float> results:register(u0);
+[numthreads(8,1,1)]
+void main(uint id:SV_DispatchThreadID){
+    float3 axis=float3(0,0,-1);
+    float3 light=id==6?-axis:axis;
+    results[id]=gammaSurface(.12,.25,.45,-axis,axis,light,id==0?0:1,
+        id==4?0:1,id==3?1:0,id==5?0:1,id==2?.05:0).x;
+}
+)","Direct","cs_5_0");
+    cs.Reset();
+    assert(SUCCEEDED(dev->CreateComputeShader(materialKernel->GetBufferPointer(),materialKernel->GetBufferSize(),nullptr,&cs)));
+    ctx->CSSetShader(cs.Get(),nullptr,0);
+    ctx->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
+    ctx->Dispatch(1,1,1);ctx->CSSetUnorderedAccessViews(0,1,&none,nullptr);
+    ctx->CopyResource(read.Get(),output.Get());
+    assert(SUCCEEDED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map)));
+    values=(const float*)map.pData;
+    for(int i=0;i<8;i++)assert(std::isfinite(values[i])&&values[i]>=0);
+    assert(values[1]>values[0]&&values[1]>values[2]&&values[0]==values[4]);
+    assert(values[3]==.12f&&values[5]==values[6]);
+    printf("GGX dry %.4f wet %.4f roughened %.4f foliage %.4f\n",values[0],values[1],values[2],values[3]);
+    ctx->Unmap(read.Get(),0);
     const char waterSource[]=
 #include "GammaWaterR4.inc"
     ;

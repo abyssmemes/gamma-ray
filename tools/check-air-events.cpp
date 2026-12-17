@@ -1,6 +1,7 @@
 #include "../engine/GammaHorizon.cpp"
 #include <cassert>
 #include "../engine/GammaAirRuntime.h"
+#include "../engine/GammaLightsR4.h"
 using namespace GammaHorizon;
 using Cause=LocalAir::Cause;
 static float mass(const LocalAir& air,LocalAir::Kind kind,int room=-1){
@@ -58,6 +59,27 @@ static void hostTest(){
 }
 int wmain()try{
     hostTest();
+    {
+        using namespace GammaLighting;
+        Grid grid;
+        const char lamps[]="0 1 1 5 .5 1 1 1\r\n";
+        assert(parseR4(grid,lamps,sizeof(lamps)-1)&&grid.count==1);
+        const char invalid[]="0 1 1 5 .5 1 1 99999\n";
+        assert(!parseR4(grid,invalid,sizeof(invalid)-1)&&grid.count==1);
+        for(unsigned i=1;i<64;i++)assert(grid.add({float(i),0,0,4,1,1,1,1}));
+        auto start=Selection{}.next(grid,0,0,0);
+        assert(start.active.has(63)&&start.shadow.bits[0]==30&&!start.shadow.bits[1]);
+        auto moved=start.next(grid,62,0,0);
+        assert(moved.shadow.bits[1]&&moved.shadow.has(62)&&!moved.shadow.has(0));
+        auto edge=moved.next(grid,218,0,0);
+        assert(edge.active.has(63)&&!edge.shadow.has(63)&&!edge.active.has(0));
+        assert(!Selection{}.next(grid,218,0,0).active.has(63));
+        assert(!edge.next(grid,250,0,0).active.has(63));
+        assert(std::abs(encodeChannel(1)-1)<1e-6f&&encodeChannel(0)==0);
+        for(float x:{.001f,.18f,4.f,4096.f})
+            assert(std::abs(std::pow(encodeChannel(x),2.2f)/x-1)<.00001f);
+        puts("R4: light import, shadow priorities, both masks and residency hysteresis OK");
+    }
     for(int rate:{30,60,144}){
         LocalAir air;
         int hits=0;
