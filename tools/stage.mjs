@@ -670,6 +670,7 @@ patch('Rain.cpp',['snd_Wind','snd_Ambient','snd_RainOnMask'].map(sound=>[
   calls=>'if ('+sound+'._feedback()) {\n                '+calls+'\n            }'
 ]));
 put('GammaReplayClock.h',readFileSync('engine/GammaReplayClock.h'));
+put('../xrPhysics/GammaPhysicsIsland.inl',readFileSync('engine/GammaPhysicsIsland.inl'));
 put('../xrPhysics/GammaPhysicsDetail.inl',readFileSync('engine/GammaPhysicsDetail.inl'));
 for(const path of ['../xrPhysics/','../3rd party/ode/ode/src/'])
   put(path+'GammaPhysicsDetail.h',readFileSync('engine/GammaPhysicsDetail.h'));
