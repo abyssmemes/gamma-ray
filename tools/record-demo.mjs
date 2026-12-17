@@ -12,7 +12,7 @@ const root=resolve(folder),dest=resolve(file);
 const exe=join(root,existsSync(join(root,'Vault.exe'))?'Vault.exe':'Marsh.exe');
 const ffmpeg=resolve(process.env.GAMMA_FFMPEG||'.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');
 if(water&&!existsSync(join(root,'Vault.exe')))throw Error('The water take requires Vault.exe');
-const fps=water?60:24,seconds=water?8:180,frames=scout?180:seconds*fps;
+const fps=water?60:24,seconds=option==='--neon'?28:water?8:180,frames=scout?180:seconds*fps;
 for(const p of [ffmpeg,exe,join(root,'marsh.sfx')])if(!existsSync(p))throw Error('Missing '+p);
 if(existsSync(dest))throw Error('Output already exists: '+dest);
 mkdirSync(dirname(dest),{recursive:true});

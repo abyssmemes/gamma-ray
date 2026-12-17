@@ -56,8 +56,20 @@ try {
     }
     if($FocusCheck){
         Invoke-VaultCheck '--verify' -Focus
-        foreach($file in 'autofocus.csv','autofocus-sign.bmp','autofocus-sign-off.bmp','autofocus-sign-zoom.bmp','autofocus-sign-zoom-off.bmp'){
+        foreach($file in 'autofocus.csv','walk-focus.csv','autofocus-sign.bmp','autofocus-sign-off.bmp','autofocus-sign-zoom.bmp','autofocus-sign-zoom-off.bmp'){
             Move-Item -LiteralPath "$out/$file" -Destination "$build/$file" -Force
+        }
+        $walk=Import-Csv "$build/walk-focus.csv"
+        $depths=2.34,2.25,3.04,4.04,3.67,0
+        if($walk.Count -ne $depths.Count){throw 'Incomplete walk focus test'}
+        for($i=0;$i -lt $walk.Count;$i++){
+            $s=$walk[$i]
+            $expected=$depths[$i]
+            if([Math]::Abs([double]$s.metres-$expected) -gt .2 -or
+                ($expected -gt 0 -and [double]$s.radius -lt 6) -or
+                ($expected -eq 0 -and [double]$s.radius -gt .15)){
+                throw "Walk focus check failed at $($s.seconds)s"
+            }
         }
         $rows=Import-Csv "$build/autofocus.csv"
         $rows|Format-Table

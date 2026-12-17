@@ -197,6 +197,22 @@ static void inspectAutofocus(Renderer& r){
         fflush(log);
     }
     check(!fclose(log),"focus report flush");
+    if(underground){
+        check(!fopen_s(&log,"walk-focus.csv","wb"),"walk focus report");
+        fprintf(log,"seconds,metres,radius\n");
+        w.neonTake=true;
+        for(float seconds:{0.f,3.f,10.f,15.8f,21.6f,27.9f}){
+            Camera eye;
+            MarshTour::walkBay(eye,seconds);
+            r.update(eye,true);
+            for(int i=0;i<48;i++)r.render(eye,time+=1.f/30);
+            check(w.tracking,"missing autofocus on walk");
+            auto lens=read();
+            fprintf(log,"%.1f,%.4f,%.4f\n",seconds,lens.x>0?1/lens.x:0,lens.y);
+        }
+        w.neonTake=false;
+        check(!fclose(log),"walk focus report flush");
+    }
 }
 
 // Move through a frozen scene so wind and airborne particles do not mask

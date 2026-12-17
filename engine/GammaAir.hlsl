@@ -1753,15 +1753,17 @@ void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
     state.z=target;
     state.w=min(1,state.w+dt);
     if(state.w>=(target>0?.06:.095)){
+        // Keep the same subject detection and dwell time for slow camera moves.
+        float drive=dt*saturate(-optics.y);
         float strength=target>0?1-smoothstep(marsh.x<0?3.8+3.2*zoom:2.4,range,d):0;
         if(target>0){
             if(state.y<.1)state.x=target;
             else if(abs(state.x-target)>.012*target)
-                state.x=lerp(state.x,target,1-exp(-18*dt));
+                state.x=lerp(state.x,target,1-exp(-18*drive));
         }
         // Keep the last plane while opening back out to a wide view.
         float maxRadius=clamp((marsh.x<0?16+6*zoom:13)*viewport.y/1440.,5,22);
-        state.y=lerp(state.y,strength*maxRadius,1-exp(-12*dt));
+        state.y=lerp(state.y,strength*maxRadius,1-exp(-12*drive));
         if(state.y<.1&&strength==0)state.xy=0;
     }
     [unroll]for(uint channel=0;channel<4;channel++)nextLens[uint2(channel,0)]=state[channel];

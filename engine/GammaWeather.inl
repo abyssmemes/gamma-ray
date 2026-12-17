@@ -497,7 +497,8 @@ struct Weather:WeatherProfile {
             }
         }
         if(walkAutoFocus&&tour.enabled&&!tour.showcase&&!tour.lampFocus&&tour.focusMix==0)
-            data.optics.y=-1;
+            // Negative selects live depth. Its magnitude sets the lens drive speed.
+            data.optics.y=neonTake?-.35f:-1.f;
         if(!showMist)data.fog.x=data.fog.y=0;
         int q=values[Quality];
         slots=q?4096u<<q:0;

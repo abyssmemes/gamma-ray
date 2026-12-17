@@ -48,6 +48,37 @@ struct MarshTour {
     float retained=-1,wetTime=-1,sheltered=-1;
     bool showcase=false,scout=false,lampFocus=false;
     float focusMix=0;
+    static constexpr int bayDuration=28;
+    static void walkBay(Camera& eye,float seconds){
+        // Hold a steady first view during the pre-roll. Only steer the
+        // camera here. The live depth meter owns the lens throughout.
+        auto ease=[](float t){
+            t=std::clamp(t,0.f,1.f);
+            return t*t*t*(10+t*(-15+6*t));
+        };
+        const float progress=std::clamp(seconds/bayDuration,0.f,1.f);
+        const float travel=progress*progress*(3-2*progress);
+        const float x=-.54f+.86f*travel,z=10.4f+4.96f*travel;
+        eye.forest=false;eye.x=x-74;eye.z=z-780;
+        eye.y=1.29f+.23f*travel;
+        eye.hasBody=true;eye.bodyAnchor={float(eye.x),0,float(eye.z)};
+
+        // Local sightlines in the pump house. Interpolate the bearings,
+        // not the world points, to avoid a whip as a near object passes.
+        auto look=[&](float u,float h,float v,float blend){
+            float dx=u-x,dz=v-z;
+            eye.yaw+=blend*(std::atan2(dx,dz)-eye.yaw);
+            eye.pitch+=blend*(std::atan2(h-eye.y,std::hypot(dx,dz))-eye.pitch);
+        };
+        eye.yaw=eye.pitch=0;
+        look(-1.64f,.62f,12.72f,1);                    // blue colony
+        look(1.16f,1.06f,14.52f,ease((seconds-3.2f)/6.6f)); // wet railing
+        look(2.27f,2.59f,16.65f,ease((seconds-11.1f)/4.3f)); // caged lamp
+        look(-.34f,2.87f,17.93f,ease((seconds-16.f)/5.3f));  // neon and wire
+        look(0,1.52f,30.4f,ease((seconds-22.55f)/4.9f));     // far doorway
+        eye.lens=.55f+.075f*ease((seconds-3)/6)-.114f*ease((seconds-14)/6)
+            +.104f*ease((seconds-22.55f)/4.9f);
+    }
     static constexpr int frontPeriod=36;
     bool fastFront=false,holdSun=false;
     int sunset=0;
