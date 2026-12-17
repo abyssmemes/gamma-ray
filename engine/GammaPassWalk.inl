@@ -2,6 +2,7 @@
 #include "../xrCDB/GammaContact.h"
 #include "GameMtlLib.h"
 #include "GammaNavigation.inl"
+#include "GammaRouteGuide.inl"
 #include "GammaJourney.inl"
 #include "GammaCourier.inl"
 #include "GammaSave.h"
@@ -311,9 +312,18 @@ struct Walk {
             const char* label=s<444?"ZATON":s<618?"NORTH RIDGE":s<888?"SOUTH SLOPE":s<1048?"RAIL CROSSING":"YANOV";
             char text[140];
             float dist=std::hypot(p.x+30,p.z+1060);
-            sprintf_s(text," %s    /    YANOV   %.0f m",label,dist);
+            const char* destination="YANOV";
+            Fvector target{};
+            const bool guided=GammaNavigation::guide().target(base,p,target,label,destination,dist);
+            if(guided){
+                dx=target.x-p.x;dz=target.z-p.z;
+                angle=atan2f(dir.z*dx-dir.x*dz,dir.x*dx+dir.z*dz);
+            }
+            if(guided&&dist<=0.f)sprintf_s(text," %s",label);
+            else sprintf_s(text," %s    /    %s   %.0f m",label,destination,dist);
             d->AddRectFilled(ImVec2(x-152,18),ImVec2(x+152,64),IM_COL32(17,23,23,210),5);
             d->AddText(ImVec2(x-143,33),IM_COL32(230,222,193,255),text);
+            if(guided&&dist<=0.f)return;
             const float a=sinf(angle),b=-cosf(angle);
             ImVec2 head(x+125,41);
             d->AddTriangleFilled(ImVec2(head.x+12*a,head.y+12*b),ImVec2(head.x-7*a+7*b,head.y-7*b-7*a),
@@ -379,8 +389,13 @@ static Walk& walk(){static Walk w;return w;}
 }
 // net_Stop removes live objects. Stop outstanding navigation jobs before
 // that starts. Walk::reset remains the idempotent destructor fallback.
+namespace GammaZoneTour {static void closeTransit();}
 void GammaCloseNavigation(IGame_Level* owner){
-    if(GammaPassWalk::walk().level==owner)GammaNavSession::world().close();
+    GammaZoneTour::closeTransit();
+    if(GammaPassWalk::walk().level==owner){
+        GammaNavigation::guide().reset();
+        GammaNavSession::world().close();
+    }
 }
 void GammaReleaseCourier(IGame_Level* owner){
     if(GammaResidents::scene().level==owner)GammaResidents::scene().clear();

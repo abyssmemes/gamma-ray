@@ -355,6 +355,8 @@ put('../xrGame/GammaAtlasObjects.inl',readFileSync('engine/GammaAtlasObjects.inl
 patch('../xrGame/HUDManager.cpp',[
   [/void\s+CHUDManager::RenderUI\(\)\s*\{/,s=>s+'\n    if(strstr(Core.Params,"-gamma_zone_tour"))return;']
 ]);
+put('GammaRouteGuide.inl',readFileSync('engine/GammaRouteGuide.inl'));
+put('GammaTransit.inl',readFileSync('engine/GammaTransit.inl'));
 put('GammaZoneTour.inl',readFileSync('engine/GammaZoneTour.inl'));
 patch('../Layers/xrRender/r__screenshot.cpp',[
   [/ID3DBlob\* saved = 0;\s*CHK_DX\(D3DX11SaveTextureToMemory\(HW.pContext, pSrcTexture, D3DX11_IFF_JPG/,s=>

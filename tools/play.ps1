@@ -18,6 +18,9 @@ param(
     [ValidateSet('Minimum','Low','Default','High','Extreme')][string]$Preset,
     [ValidateSet(720,1080,1440)][int]$Height=720,
     [switch]$TrailCheck,
+    [switch]$ThroughCheck,
+    [switch]$ThroughMovie,
+    [switch]$JupiterCheck,
     [switch]$TrailMovie,
     [switch]$Yanov,
     [switch]$Population,
@@ -83,6 +86,12 @@ if($Preset -and !($ZoneTiming -or $ZoneTour -or $Movie)){throw 'Preset requires 
 if($ZoneTiming){
     if($Movie -or $TrailMovie -or $TrailCheck -or $Capture){throw 'Timing must run without capture or trail controls'}
     $ZoneTour=$true
+}
+if($ThroughMovie){$ThroughCheck=$true}
+if($ThroughCheck -or $JupiterCheck){
+    if($ZoneTour -or $Movie -or $TrailMovie -or $Capture -or $Reverse -or ($ThroughCheck -and $JupiterCheck)){throw 'Run the continuous route separately'}
+    $TrailCheck=$true
+    if($ThroughMovie){$Capture=$true}
 }
 if($TrailMovie){$TrailCheck=$true;$Capture=$true}
 if($TrailCheck){$Unified=$true;$Smoke=$true}
@@ -247,6 +256,9 @@ if($Unified){$arguments+=' -gamma_unified'}
 if($HorizonR4){$arguments+=' -gamma_scatter'}
 if($Movie){$arguments+=' -gamma_movie'}
 if($TrailMovie){$arguments+=' -gamma_trail_film'}
+if($ThroughMovie){$arguments+=' -gamma_through_movie'}
+if($ThroughCheck -or $JupiterCheck){$arguments+=' -gamma_through'}
+if($JupiterCheck){$arguments+=' -gamma_jupiter_check'}
 if($TrailCheck){$arguments+=' -gamma_zone_tour -gamma_trail_check'}
 if($ZoneTour){$arguments+=' -gamma_zone_tour'}
 if($ZoneTiming){$arguments+=' -gamma_zone_timing'}
@@ -337,9 +349,10 @@ if($Smoke){
 Write-Host "Gamma-Ray PID $($process.Id). Logs in $work\mfs_userdata\logs"
 Write-Host "Frame trace $work\gamma-frames.csv"
 if($Smoke){
+    $timeout=if($ThroughCheck){600}else{[Math]::Max(300,30*$NavCycles)}
     while(!$process.WaitForExit(1500)){
         $process.Refresh()
-        if($process.MainWindowTitle -match 'Fatal error|BugTrap' -or ([datetime]::UtcNow-$started).TotalSeconds -gt [Math]::Max(300,30*$NavCycles)){
+        if($process.MainWindowTitle -match 'Fatal error|BugTrap' -or ([datetime]::UtcNow-$started).TotalSeconds -gt $timeout){
             $reason=if($process.MainWindowTitle -match 'Fatal error|BugTrap'){'engine error'}else{'timeout'}
             if(!$process.HasExited){$process.Kill()}
             throw "Zaton smoke test failed ($reason). Check $work\mfs_userdata\logs"
@@ -357,6 +370,12 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($ThroughCheck -or $JupiterCheck){
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
+        $middle=Get-Item "$work/gamma-transit.csv"
+        if($middle.LastWriteTimeUtc -lt $started -or !(Select-String -LiteralPath $log.FullName -SimpleMatch 'Gamma transit: arrived')){throw 'Jupiter transit stalled'}
+        if($JupiterCheck){Write-Host 'Jupiter linked';return}
+    }
     if($TrailCheck){
         $walk=Get-Item "$work/gamma-crossing.csv"
         if($walk.LastWriteTimeUtc -lt $started){throw 'Missing crossing'}
@@ -373,9 +392,20 @@ if($Smoke){
         Copy-Item -LiteralPath $walk.FullName,$trace.FullName -Destination $folder
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
         Copy-Item -LiteralPath $log.FullName -Destination "$folder/engine.log"
-        if($TrailMovie){
+        if($ThroughCheck){
+            foreach($name in 'pass','transit'){
+                $file=Get-Item "$work/gamma-$name.csv"
+                if($file.LastWriteTimeUtc -lt $started){throw "Stale $name"}
+                Copy-Item -LiteralPath $file.FullName -Destination $folder
+            }
+            $report=node "$PSScriptRoot/verify-through.mjs" $folder
+            if($LASTEXITCODE){throw 'Continuous walk failed'}
+            Set-Content -LiteralPath "$folder/route.json" -Value $report -Encoding utf8
+            Write-Host $report
+        }
+        if($TrailMovie -or $ThroughMovie){
             $count=(Select-String -LiteralPath $log.FullName -Pattern 'Gamma crossing: movie (\d+) frames').Matches[0].Groups[1].Value -as [int]
-            if($count -lt 1900){throw "Short recording $count"}
+            if($count -lt 1900 -or ($ThroughMovie -and ($count -lt 4000 -or $count -ge 9000))){throw "Short or truncated recording $count"}
             $inputPath="$work/mfs_userdata/screenshots"
             for($i=1000;$i -lt 1000+$count;$i++){
                 $jpg=Get-Item -LiteralPath ("$inputPath/gr-zone-{0:D4}.jpg" -f $i)

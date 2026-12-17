@@ -1,8 +1,10 @@
 // Diagnostic camera cuts only. Do not use these placements for travel.
+#include "GammaTransit.inl"
 namespace GammaZoneTour {
 static bool enabled(){return strstr(Core.Params,"-gamma_zone_tour")!=nullptr;}
 static bool done=false;
 static int shot=-1;
+static unsigned filmLength=0;
 static void walk(CObject* actor){
     static unsigned tick=0,stall=0;
     static int progress=-1;
@@ -20,8 +22,10 @@ static void walk(CObject* actor){
         log=_fsopen("gamma-crossing.csv","w",_SH_DENYWR);
         R_ASSERT(log);
         fprintf(log,"tick,actor,row,total,x,y,z,lateral,dy,package,material\n");
-        auto pose=actor->XFORM();pose.c=point(0);pose.c.y+=.13f;
-        actor->ForceTransform(pose);
+        if(!strstr(Core.Params,"-gamma_through")){
+            auto pose=actor->XFORM();pose.c=point(0);pose.c.y+=.13f;
+            actor->ForceTransform(pose);
+        }
         CDB::COLLIDER clearance;clearance.ray_options(0);
         unsigned blocked=0;
         for(int i=0;i<rows;++i)for(float h:{.35f,1.0f,1.62f}){
@@ -64,7 +68,7 @@ static void walk(CObject* actor){
     if(record&&tick>=40&&captures<1950&&point(0).z-p.z>=captures*.5f)shot=1000+captures++;
     if((row==rows&&p.z<point(rows).z-1.5f&&owner==2)||++stall>210||tick>22000){
         if(moving)g_pGameLevel->IR_OnKeyboardRelease(DIK_W);
-        if(record)Msg("* Gamma crossing: movie %d frames",captures);
+        if(record||filmLength)Msg("* Gamma crossing: movie %d frames",record?captures:int(filmLength));
         Msg("* Gamma crossing: walk %d/%d frames %u at %.2f %.2f %.2f",row,rows,tick,p.x,p.y,p.z);
         Device.time_factor(1.f);fclose(log);done=true;return;
     }
@@ -79,6 +83,30 @@ static void walk(CObject* actor){
 }
 static void step(CObject* actor){
     if(done)return;
+    if(strstr(Core.Params,"-gamma_through_movie")){
+        auto& frames=filmLength;
+        static Fvector previous=actor->Position();
+        static float length=0;
+        const auto p=actor->Position();
+        if(!frames){
+            Console->Execute("hud_weapon off");Console->Execute("hud_draw off");Console->Execute("hud_info off");
+        }
+        length+=previous.distance_to(p);previous=p;
+        if(length>=frames*.56f&&frames<9000)shot=1000+frames++;
+    }
+    if(strstr(Core.Params,"-gamma_through")){
+        static bool arrived=false;
+        if(!arrived){
+            const bool middleOnly=strstr(Core.Params,"-gamma_jupiter_check")!=nullptr;
+            if(!activeTransit)activeTransit=std::make_unique<Transit>();
+            const auto status=activeTransit->step(actor,middleOnly);
+            if(!status)return;
+            activeTransit->stop(status==1?"arrived":"failed");
+            closeTransit();
+            if(status<0||middleOnly){done=true;return;}
+            arrived=true;
+        }
+    }
     if(strstr(Core.Params,"-gamma_trail_check")){walk(actor);return;}
     static unsigned tick=0;
     static CObject* original=actor;
