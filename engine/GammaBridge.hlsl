@@ -85,6 +85,12 @@ Targets PS(V v){
             asphalt=lerp(gravel,asphalt,.25+.75*approach);
             base=lerp(asphalt,lerp(gravel,meadow,smoothstep(3.05,4.9,edge)),smoothstep(2.76,3.29,edge));
         }
+        if(v.mat==9){
+            float side=abs(v.weights.x);
+            float mud=smoothstep(2.2,4.8,side+.85*(marbling-.5));
+            float damp=.5+.5*sin(v.world.z*.025+v.world.x*.035);
+            base=lerp(gravel,meadow,mud)*lerp(1,.62,damp*marbling);
+        }
         if(v.mat==7){
             base=lerp(float3(.53,.435,.22),float3(.347,.393,.175),wet);
             base*=(.36+.72*v.weights.y)*(.64+.7*marbling);

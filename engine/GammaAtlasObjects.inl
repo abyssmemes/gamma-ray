@@ -19,7 +19,11 @@ static bool GammaStillOffline(const GammaResidents::Record& row){
     const auto& graph=ai().game_graph();
     if(!graph.valid_vertex_id(obj->m_tGraphID))return false;
     const auto region=graph.vertex(obj->m_tGraphID)->level_id();
-    return !xr_strcmp(*graph.header().level(region).name(),"jupiter");
+    if(!g_pGameLevel)return false;
+    auto* w=GammaAtlas::current(g_pGameLevel->ObjectSpace.GetStaticModel());
+    if(!w)return false;
+    const auto zone=w->find(*graph.header().level(region).name());
+    return zone>0&&zone<w->count;
 }
 
 // Main thread, after the network update. Never move an offline server object
@@ -47,13 +51,14 @@ static void GammaAtlasRefresh(CLevel& level){
         if(!obj||obj->ID_Parent!=u16(-1)||!graph.valid_vertex_id(obj->m_tGraphID))continue;
         const auto id=graph.vertex(obj->m_tGraphID)->level_id();
         const auto& name=graph.header().level(id).name();
-        const bool south=0==xr_strcmp(*name,"jupiter");
-        if(!south&&xr_strcmp(*name,"zaton"))continue;
+        const auto zone=world->find(*name);
+        if(zone>=world->count)continue;
+        const bool south=zone!=0;
         auto* live=level.Objects.net_Find(obj->ID);
         auto p=live?live->Position():obj->o_Position;
         if(!_valid(p))continue;
-        if(south&&!live)p=world->global(p);
-        GammaAtlas::Placement entry{p,obj->ID,south,live!=nullptr,{}};
+        if(south&&!live)p=world->zones[zone].global(p);
+        GammaAtlas::Placement entry{p,obj->ID,south,live!=nullptr,{},zone};
         if(obj->s_name.size())strncpy_s(entry.section,*obj->s_name,_TRUNCATE);
         entries.push_back(entry);
         if(yanov&&south&&!live&&!obj->m_bOnline){

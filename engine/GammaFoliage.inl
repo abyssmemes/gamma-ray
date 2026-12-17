@@ -1,69 +1,136 @@
 namespace GammaAtlasR4 {
-static CDetailManager* other=nullptr;
-static bool south=false;
-static float detailShift=0;
-static float boundary=0;
-static unsigned outside[2]{};
-static unsigned visited=0;
-
-void mountDetails(CRender& r){
-    if(!active)return;
-    const auto* w=GammaAtlas::current(g_pGameLevel->ObjectSpace.GetStaticModel());
-    if(!w)return;
-    boundary=(w->zaton.min.z+w->jupiter.max.z)*.5f;
-    detailShift=w->offset.z;
-    for(unsigned region=0;region<2;region++){
-        float maximum=-1;
-        for(unsigned i=region?active:0;i<(region?r.Sectors.size():active);i++){
-            float size=static_cast<CSector*>(r.Sectors[i])->root()->vis.box.getvolume();
-            if(size>maximum){maximum=size;outside[region]=i;}
+static CDetailManager* foliage[GammaAtlas::capacity]{};
+static unsigned outside[GammaAtlas::capacity]{};
+static unsigned visited=0,detailZone=0;
+static unsigned cameraZone(){
+    return atlas?atlas->region(Device.vCameraPosition):0;
+}
+// Instance native vegetation only while the source level resources exist.
+// Materials, index buffers, tree wind and slide windows stay shared with R4.
+template<class Base> struct Planted final : Base {
+    void place(dxRender_Visual* resource,Fvector foot){
+        this->Copy(resource);
+        auto& vis=this->vis;
+        Fvector shift;shift.sub(foot,this->xform.c);
+        shift.y=foot.y-vis.box.min.y-.18f;
+        this->xform.c.add(shift);
+        vis.box.min.add(shift);vis.box.max.add(shift);vis.sphere.P.add(shift);
+    }
+};
+static void plantTrail(){
+    if(!atlas||!canopy.empty()||atlas->count<5)return;
+    auto* strip=GammaSpatial::part(g_pGameLevel->ObjectSpace.GetStaticModel(),5);
+    if(!strip)return;
+    std::vector<dxRender_Visual*> trees,bushes;
+    for(auto* v:resident[1]->visuals){
+        if(v->Type!=MT_TREE_PM&&v->Type!=MT_TREE_ST)continue;
+        const auto& box=v->vis.box;
+        float h=box.max.y-box.min.y;
+        if(h>6&&h<21)trees.push_back(v);
+        else if(h>1&&h<3.6f)bushes.push_back(v);
+    }
+    if(trees.empty())return;
+    const auto* pts=strip->model.get_verts();
+    const int rows=int(strip->model.get_verts_count()/65);
+    unsigned seed=949;
+    auto roll=[&](){seed=seed*1664525+1013904223;return seed>>8;};
+    for(int r=2;r<rows-1;r+=2){
+        for(int sign:{-1,1})for(int bank=0;bank<3;++bank){
+            const int idx=r*65+32+sign*(2+bank*9+int(roll()%9));
+            Fvector p;p.lerp(pts[idx],pts[idx+65],float(roll()%100)/100.f);
+            if(_abs(p.x-pts[r*65+32].x)<5)continue;
+            const bool fen=sinf(p.z*.027f+p.x*.053f)>.33f;
+            if(fen&&roll()%4)continue;
+            auto& pool=!bushes.empty()&&(fen||roll()%3==0)?bushes:trees;
+            auto* v=pool[roll()%pool.size()];
+            if(v->Type==MT_TREE_PM){
+                auto* plant=xr_new<Planted<FTreeVisual_PM>>();plant->place(v,p);canopy.push_back(plant);
+            }else{
+                auto* plant=xr_new<Planted<FTreeVisual_ST>>();plant->place(v,p);canopy.push_back(plant);
+            }
         }
     }
-    if(!FS.exist("$game_levels$","jupiter\\level.details"))return;
-    other=xr_new<CDetailManager>();
-    other->Load();
-    Msg("* Gamma atlas: foliage %u %u exterior %u %u",unsigned(r.Details->objects.size()),unsigned(other->objects.size()),outside[0],outside[1]);
+    Msg("* Gamma trail: %u native vegetation instances",unsigned(canopy.size()));
+}
+void mountDetails(CRender& r){
+    if(!active||!atlas||!r.Details)return;
+    foliage[0]=r.Details;detailZone=0;
+    plantTrail();
+    for(unsigned region=0;region<atlas->count;region++){
+        const auto& zone=atlas->zones[region];
+        float maximum=-1;
+        for(unsigned i=zone.sectorBase;i<zone.sectorBase+zone.sectors;i++){
+            auto* root=static_cast<CSector*>(r.Sectors[i])->root();
+            if(!root)continue;
+            float size=root->vis.box.getvolume();
+            if(size>maximum){maximum=size;outside[region]=i;}
+        }
+        if(!region||region>=GammaAtlas::Underpass)continue;
+        string_path path;sprintf_s(path,"%s\\level.details",zone.name);
+        if(!FS.exist("$game_levels$",path))continue;
+        foliage[region]=xr_new<CDetailManager>();
+        foliage[region]->Load();
+    }
+    if(foliage[1])Msg("* Gamma atlas: foliage %u %u exterior %u %u",unsigned(r.Details->objects.size()),unsigned(foliage[1]->objects.size()),outside[0],outside[1]);
 }
 void selectDetails(CRender& r){
-    if(!other||!r.Details)return;
-    const bool next=Device.vCameraPosition.z<boundary;
-    if(next==south)return;
-    r.Details->WaitAsync();
-    std::swap(r.Details,other);
-    south=next;
-    Msg("* Gamma atlas: details %s",south?"Jupiter":"Zaton");
+    if(!atlas||!r.Details)return;
+    const unsigned zone=cameraZone();
+    if(stream)stream->update(*atlas,zone);
+    const unsigned next=foliage[zone]?zone:0;
+    if(next==detailZone)return;
+    r.Details->WaitAsync();r.Details=foliage[next];detailZone=next;
+    Msg("* Gamma atlas: details %s",next==0?"Zaton":next==1?"Jupiter":atlas->zones[next].name);
 }
 void unloadDetails(CRender& r){
-    if(other){
-        r.Details->WaitAsync();other->WaitAsync();
-        other->Unload();xr_delete(other);
+    if(foliage[0]){
+        if(r.Details)r.Details->WaitAsync();
+        r.Details=foliage[0];foliage[0]=nullptr;
+        for(auto*& item:foliage)if(item){
+            item->WaitAsync();item->Unload();xr_delete(item);
+        }
     }
-    south=false;visited=0;
+    detailZone=0;visited=0;
 }
 bool sunRegion(unsigned sector){
-    return !active||(sector>=active)==(Device.vCameraPosition.z<boundary);
+    if(!atlas)return true;
+    const auto& zone=atlas->zones[cameraZone()];
+    return sector>=zone.sectorBase&&sector<zone.sectorBase+zone.sectors;
 }
 void visible(CRender& r){
-    if(!active||!r.pLastSector)return;
-    const unsigned region=Device.vCameraPosition.z<boundary;
+    if(!atlas||!r.pLastSector)return;
+    const unsigned region=cameraZone();
     if(!(visited&(1u<<region))){
         unsigned id=r.translateSector(r.pLastSector);
-        if((id>=active)==bool(region)){
+        if(sunRegion(id)){
             visited|=1u<<region;
             Msg("* Gamma atlas: camera %u sector %u",region,id);
         }
     }
-    // Outdoor roots are neighbours, even though neither source has a portal
-    // to the other. Keep indoor visibility on the original portal traversal.
-    if(r.pLastSector!=r.Sectors[outside[region]])return;
-    auto* neighbour=static_cast<CSector*>(r.Sectors[outside[1-region]])->root();
-    u32 mask=r.ViewBase.getMask();
-    if(r.ViewBase.testAABB(&neighbour->vis.box.min.x,mask)){
+    if(region>=GammaAtlas::Underpass||r.pLastSector!=r.Sectors[outside[region]])return;
+    if(!canopy.empty()&&Device.vCameraPosition.z<-1350&&Device.vCameraPosition.z>-3150){
         r.set_Frustum(&r.ViewBase);
-        r.add_Geometry(neighbour);
+        for(auto* plant:canopy){
+            const auto& bounds=plant->vis.box;
+            u32 mask=r.ViewBase.getMask();
+            if(r.ViewBase.testAABB(&bounds.min.x,mask))r.add_Geometry(plant);
+        }
+    }
+    for(unsigned i=0;i<atlas->count&&i<GammaAtlas::Underpass;++i){
+        if(i==region)continue;
+        auto* neighbour=static_cast<CSector*>(r.Sectors[outside[i]])->root();
+        u32 mask=r.ViewBase.getMask();
+        if(neighbour&&r.ViewBase.testAABB(&neighbour->vis.box.min.x,mask)){
+            r.set_Frustum(&r.ViewBase);r.add_Geometry(neighbour);
+        }
     }
 }
 }
-float GammaDetailShift(CDetailManager* current){
-    return current==GammaAtlasR4::other?GammaAtlasR4::detailShift:0;
+float GammaDetailShift(CDetailManager* current,LPCSTR& level){
+    using namespace GammaAtlasR4;
+    if(atlas)for(unsigned i=1;i<atlas->count;++i)if(current==foliage[i]){
+        level=atlas->zones[i].name;
+        return atlas->zones[i].offset.z;
+    }
+    return 0;
 }

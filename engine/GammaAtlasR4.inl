@@ -3,7 +3,16 @@
 #include "../xrRender/FLOD.h"
 extern "C" __declspec(dllimport) void GammaIdentifyGpu(ID3D11Device*);
 
+#include <set>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#include "../../xrEngine/GammaBatch.h"
+#include "../../xrEngine/GammaRegionPlan.h"
+#include "../../xrEngine/GammaHeadroom.h"
 namespace GammaAtlasR4 {
+using Microsoft::WRL::ComPtr;
+#include "../../xrEngine/GammaMemoryMonitor.inl"
+#include "GammaMapStream.inl"
 // Level-local indices are used throughout AXR's native visual loader. Give
 // each load its own tables, including stable SWI addresses for tree models.
 struct Resources {
@@ -25,11 +34,13 @@ struct Resources {
         for(auto* buffers:{&ib,&fastIB})for(auto*& v:*buffers)_RELEASE(v);
     }
 };
-static Resources* resident=nullptr;
-static const GammaAtlas::World* loading=nullptr;
+static Resources* resident[GammaAtlas::capacity]{};
+static const GammaAtlas::Region* loading=nullptr;
+static const GammaAtlas::World* atlas=nullptr;
+static unsigned mounting=0;
 struct Range {unsigned vb,first,count;};
 static std::vector<Range> trees;
-static unsigned counts[2][12]{};
+static unsigned counts[GammaAtlas::capacity][12]{};
 static unsigned active=0;
 static void inspect(IReader* visuals){
     for(unsigned i=0;;i++){
@@ -66,7 +77,7 @@ template<class Base> struct Tree final : Base {
     }
 };
 static dxRender_Visual* create(CRender& r,unsigned type){
-    if(type<12)++counts[loading?1:0][type];
+    if(type<12)++counts[mounting][type];
     if(loading&&type==MT_TREE_ST)return xr_new<Tree<FTreeVisual_ST>>();
     if(loading&&type==MT_TREE_PM)return xr_new<Tree<FTreeVisual_PM>>();
     return r.Models->Instance_Create(type);
@@ -92,64 +103,86 @@ static void shaders(CRender& r,IReader* file){
         auto split=entry.find('/');
         R_ASSERT(split!=std::string::npos);
         std::string textures=entry.substr(split+1);
-        if(GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel())&&textures.find("terrain\\terrain_jupiter,")==0)
+        if(mounting==1&&GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel())&&textures.find("terrain\\terrain_jupiter,")==0)
             GammaCutR4::shaders.push_back(i);
         for(size_t start=0;start<textures.size();){
-            if(textures.compare(start,5,"lmap#")==0){
-                textures.insert(start,"jupiter\\");++mapped;
+            const bool unique=textures.compare(start,5,"lmap#")==0;
+            if(unique){
+                textures.insert(start,std::string(loading->name)+"\\");++mapped;
             }
             auto comma=textures.find(',',start);
+            if(stream){
+                auto id=textures.substr(start,comma-start);
+                if(unique||id==std::string("terrain\\terrain_")+loading->name)stream->remember(id,mounting);
+            }
             if(comma==std::string::npos)break;
             start=comma+1;
         }
         r.Shaders[i]=dxRenderDeviceRender::Instance().Resources->Create(entry.substr(0,split).c_str(),textures.c_str());
     }
     shader->close();
-    Msg("* Gamma atlas: Jupiter shaders %u lightmap refs %u",count,mapped);
+    Msg("* Gamma atlas: %s shaders %u lightmap refs %u",loading->name,count,mapped);
 }
+static std::vector<dxRender_Visual*> canopy;
 static void release(){
-    xr_delete(resident);
+    xr_delete(stream);
+    for(auto*& item:canopy){item->Release();xr_delete(item);}
+    canopy.clear();
+    for(auto*& item:resident)xr_delete(item);
+    atlas=nullptr;mounting=0;
     active=0;
     for(auto& row:counts)for(auto& value:row)value=0;
 }
 static void report(CRender& r,int i){
     const auto* c=counts[i];
     Msg("* Gamma atlas: %s visuals %u meshes %u trees %u lod %u groups %u portals %u sectors %u",
-        i?"Jupiter":"Zaton",unsigned(r.Visuals.size()),c[0]+c[2],c[7]+c[11],c[6],c[1],
+        i>1?atlas->zones[i].name:i?"Jupiter":"Zaton",unsigned(r.Visuals.size()),c[0]+c[2],c[7]+c[11],c[6],c[1],
         unsigned(r.Portals.size()),unsigned(r.Sectors.size()));
 }
 template<class Loader> void mount(CRender& r,Loader load){
     const auto* w=GammaAtlas::current(g_pGameLevel->ObjectSpace.GetStaticModel());
     if(!w)return;
-    R_ASSERT(!resident&&r.Sectors.size()==w->sectorBase);
+    R_ASSERT(!atlas&&r.Sectors.size()==w->sectorBase);
+    atlas=w;
+    if(w->count==GammaAtlas::capacity){
+        stream=xr_new<MapStream>();
+        if(!(HW.pDevice->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED))stream->worker.open(1);
+    }
     if(strstr(Core.Params,"-gamma_cycles "))GammaIdentifyGpu(HW.pDevice);
-    IReader* file=FS.r_open("$game_levels$","jupiter\\level");
-    auto* geom=FS.rs_open("$game_levels$","jupiter\\level.geom");
-    auto* fast=FS.rs_open("$game_levels$","jupiter\\level.geomx");
-    R_ASSERT(file&&geom&&fast);
     report(r,0);
-    resident=xr_new<Resources>();
-    resident->exchange(r);
+    for(mounting=1;mounting<w->count;++mounting){
+    loading=&w->zones[mounting];
+    R_ASSERT(r.Sectors.size()==loading->sectorBase);
+    string_path path;
+    auto level=[&](const char* suffix){sprintf_s(path,"%s\\level%s",loading->name,suffix);return path;};
+    IReader* file=FS.r_open("$game_levels$",level(""));
+    auto* geom=FS.rs_open("$game_levels$",level(".geom"));
+    auto* fast=FS.rs_open("$game_levels$",level(".geomx"));
+    R_ASSERT(file&&geom&&fast);
+    auto*& store=resident[mounting];
+    store=xr_new<Resources>();
+    store->exchange(r);
     decltype(r.Portals) portals;portals.swap(r.Portals);
     decltype(r.Sectors) sectors;sectors.swap(r.Sectors);
     xr_delete(r.rmPortals);
-    loading=w;
     shaders(r,file);
-    if(GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))GammaCutR4::scan(file,w->offset.z);
+    if(mounting==1&&GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))GammaCutR4::scan(file,w->offset.z);
     auto* visuals=file->open_chunk(fsL_VISUALS);
     inspect(visuals);
     load(file,geom,fast,visuals);
-    if(GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel())){
+    if(mounting==1&&GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel())){
         GammaCutR4::finish(true);GammaCutR4::fixed.clear();
     }
     visuals->close();FS.r_close(geom);FS.r_close(fast);FS.r_close(file);
     loading=nullptr;
     trees.clear();
-    report(r,1);
-    R_ASSERT(r.Sectors.size()==w->sectors);
-    resident->exchange(r);
+    report(r,mounting);
+    R_ASSERT(r.Sectors.size()==w->zones[mounting].sectors);
+    store->exchange(r);
     sectors.insert(sectors.end(),r.Sectors.begin(),r.Sectors.end());sectors.swap(r.Sectors);
     portals.insert(portals.end(),r.Portals.begin(),r.Portals.end());portals.swap(r.Portals);
+    }
+    mounting=0;
     // CSector, CPortal and the hierarchy now hold stable pointers. Only the
     // portal hit IDs must be reissued in the combined address space.
     CDB::Collector collector;

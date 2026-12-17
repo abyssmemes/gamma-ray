@@ -5,6 +5,7 @@
 #include <share.h>
 #include "GammaAtlasWalk.inl"
 #include "GammaPassWalk.inl"
+#include "GammaZoneTour.inl"
 #include "GammaSeam.inl"
 
 namespace GammaWorld {
@@ -163,7 +164,8 @@ static void onFrame(bool smoke) {
     const char* world=pApp->Levels[pApp->Level_Current].folder;
     if(!world || (_stricmp(world,"zaton\\") && _stricmp(world,"zaton"))) return;
     if(auto* actor=g_pGameLevel->CurrentEntity()){
-        if(GammaPassWalk::enabled()){
+        if(smoke&&GammaZoneTour::enabled())GammaZoneTour::step(actor);
+        else if(GammaPassWalk::enabled()){
             auto& pass=GammaPassWalk::walk();
             pass.update(actor,smoke);
             pass.syncContacts();
@@ -175,6 +177,7 @@ static void onFrame(bool smoke) {
     }
 }
 static bool shouldStop(unsigned samples) {
+    if(GammaZoneTour::enabled())return GammaZoneTour::done||samples>=12500;
     if(GammaPassWalk::enabled())return GammaPassWalk::walk().done||samples>=17500;
     if(GammaAtlasWalk::enabled())return GammaAtlasWalk::tour().done||samples>=12000;
     if(GammaTerrain::enabled())return GammaTerrain::walk().done||samples>=14000;

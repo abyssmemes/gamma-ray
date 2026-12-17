@@ -62,7 +62,12 @@ static bool prepare(const DWORD* input,UINT length,std::string& result){
             float a=saturate(dot(ray,-L_sun_dir_w));
             float phase=.46+.37*a*a+1.23*pow(a,12);
             float3 light=(layer.x+L_sun_color.rgb*phase*layer.y)/max(.015,layer.z);
-            mix=float4(I.color.rgb*light,saturate(layer.z)*smoothstep(.005,.14,ray.y));
+            float3 diffuse=max(0.0,mix.rgb);
+            float3 shaped=I.color.rgb*light;
+            // The native weather profile already includes a sky colour.
+            // Retain diffuse skylight under dense clouds at low sun elevation.
+            float amount=saturate(layer.z)*smoothstep(.005,.14,ray.y);
+            mix=float4(lerp(diffuse,shaped,.46),min(.58,lerp(saturate(mix.a),amount,.74)));
         }
 )");
         wrapper.replace(signature,strlen("main(v2p I )"),"main(v2p I,float4 gammaPixel:SV_Position)");

@@ -161,6 +161,7 @@ struct Walk {
 static Walk& walk(){static Walk w;return w;}
 }
 void GammaCaptureSeam(){
+    GammaZoneTour::capture();
     if(GammaPassWalk::enabled()&&GammaPassWalk::walk().capture&&strstr(Core.Params,"-gamma_capture")){
         GammaPassWalk::walk().capture=false;
         Render->Screenshot(IRender_interface::SM_NORMAL,"yanov");

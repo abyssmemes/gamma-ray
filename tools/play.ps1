@@ -10,6 +10,11 @@ param(
     [switch]$Terrain,
     [switch]$Jupiter,
     [switch]$Atlas,
+    [switch]$Unified,
+    [switch]$HorizonR4,
+    [switch]$Movie,
+    [switch]$ZoneTour,
+    [switch]$TrailCheck,
     [switch]$Yanov,
     [switch]$Population,
     [switch]$ZoneIndex,
@@ -70,6 +75,10 @@ if($NavCycles){
     if(!$PSBoundParameters.ContainsKey('NavWorkers')){$NavWorkers='4'}
     if($NavWorkers -in '0','auto'){throw '-NavCycles needs an explicit nonzero worker count'}
 }
+if($TrailCheck){$Unified=$true;$Smoke=$true}
+if($Movie){$ZoneTour=$true}
+if($ZoneTour){$Unified=$true;$Smoke=$true;$Capture=$true}
+if($Unified){$Yanov=$true}
 if($Population){$Yanov=$true}
 if($ZoneIndex){$Atlas=$true}
 if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
@@ -163,6 +172,10 @@ foreach($dir in 'levels','localization','resources','patches','mp','gamedata'){
 }
 Copy-Item -LiteralPath "$data\fsgame.ltx" -Destination "$work\fsgame.ltx"
 if($Yanov){Copy-Item -LiteralPath "$root/worlds/yanov.route" -Destination "$work/yanov.route"}
+if($Unified){
+    node "$root/tools/zone-build.mjs" "$root/.build/cop/gamma-regions.csv" "$work/gamma-zones.gru"
+    if($LASTEXITCODE){throw 'Run -ZoneIndex -Smoke first or inspect the survey'}
+}
 $cfg=if($Smoke){'gamma-smoke.ltx'}else{'user.ltx'}
 if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
     @('renderer renderer_r4','rs_fullscreen off','vid_mode 1280x720','snd_volume_music 0','snd_volume_eff 0','rs_v_sync off','keypress_on_start 0') |
@@ -217,6 +230,11 @@ if($Seam){$arguments+=' -gamma_seam'}
 if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
+if($Unified){$arguments+=' -gamma_unified'}
+if($HorizonR4){$arguments+=' -gamma_scatter'}
+if($Movie){$arguments+=' -gamma_movie'}
+if($TrailCheck){$arguments+=' -gamma_zone_tour -gamma_trail_check'}
+if($ZoneTour){$arguments+=' -gamma_zone_tour'}
 if($Yanov){$arguments+=' -gamma_yanov'}
 if($Population){$arguments+=' -gamma_population'}
 if($ZoneIndex){$arguments+=' -gamma_zone_index'}
@@ -323,6 +341,48 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($TrailCheck){
+        $walk=Get-Item "$work/gamma-crossing.csv"
+        if($walk.LastWriteTimeUtc -lt $started){throw 'Missing crossing'}
+        $samples=Import-Csv -LiteralPath $walk.FullName
+        $samples[-1]|Format-List
+        if([int]$samples[-1].row -ne [int]$samples[-1].total -or $samples[-1].package -ne '2'){throw 'Trail stalled before Pripyat'}
+        $last=$null
+        foreach($entry in $samples){
+            if($last -and ($last.actor -ne $entry.actor -or [Math]::Abs([double]$entry.z-[double]$last.z) -gt 1)){throw 'Unexpected crossing discontinuity'}
+            $last=$entry
+        }
+        return
+    }
+    if($ZoneTour){
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
+        $marks=@(Select-String -LiteralPath $log.FullName -Pattern 'Gamma tour:'|ForEach-Object {$_.Line})
+        $marks|Write-Host
+        $path="$work/mfs_userdata/screenshots"
+        $shots=if($Movie){432}else{6}
+        $mode=if($HorizonR4){'horizon'}else{'base'}
+        $out="$root/.build/zone-tours/$mode-$($started.ToString('yyyyMMdd-HHmmss'))"
+        $null=New-Item -ItemType Directory -Force $out
+        Copy-Item -LiteralPath $log.FullName -Destination "$out/engine.log"
+        Copy-Item -LiteralPath $trace.FullName -Destination "$out/frames.csv"
+        foreach($i in 0..($shots-1)){
+            $f=Get-Item -LiteralPath ("$path/gr-zone-{0:D4}.jpg" -f $i)
+            if($f.LastWriteTimeUtc -lt $started){throw 'Stale tour capture'}
+            Copy-Item -LiteralPath $f.FullName -Destination $out
+        }
+        Write-Host "Tour output $out"
+        if($marks.Count -ne 6){throw 'Incomplete zone tour'}
+        for($i=0;$i -lt 6;$i++){
+            if($marks[$i] -notmatch 'actor (\d+) zone (\d+) package (-?\d+) expected (-?\d+).*error ([\d.]+)'){throw 'Missing contact'}
+            if(!$i){$actor=$Matches[1]}
+            if($Matches[1] -ne $actor -or [int]$Matches[2] -ne $i -or $Matches[3] -ne $Matches[4] -or [double]$Matches[5] -gt .65){throw "Contact failed $i"}
+        }
+        if($Movie){
+            & "$root/.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe" -v error -framerate 24 -i "$out/gr-zone-%04d.jpg" -an -c:v libx264 -crf 17 -pix_fmt yuv420p -movflags +faststart "$out/zones.mp4"
+            if($LASTEXITCODE){throw 'Tour encoding'}
+        }
+        return
+    }
     if($worldRuns){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1

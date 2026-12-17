@@ -2,6 +2,10 @@
 #include "../../xrCDB/GammaLand.h"
 #include "../../xrCDB/GammaPass.h"
 #include <d3dcompiler.h>
+#include <dxgi1_4.h>
+#include "../../xrEngine/GammaBatch.h"
+#include "../../xrEngine/GammaRegionPlan.h"
+#include "../../xrEngine/GammaHeadroom.h"
 #include <wrl/client.h>
 namespace GammaCutR4 { extern std::vector<Fvector> fragments; }
 namespace GammaDraw {
@@ -68,7 +72,10 @@ static void passGeometry(const GammaPass::Road& road,const GammaSpatial::Part& p
     for(size_t j=0;j<f.size();j+=3)append(f[j],f[j+1],f[j+2],-1);
     bounds.grow(.6f);
 }
+#include "../../xrEngine/GammaMemoryMonitor.inl"
+#include "GammaTrailR4.inl"
 struct Bridge {
+    Trail trail;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
@@ -166,6 +173,7 @@ struct Bridge {
         return SUCCEEDED(dev->CreateQuery(&q,coverage.GetAddressOf()));
     }
     void render(const CDB::MODEL* model){
+        trail.service(model);
         auto* immediate=HW.pContext;
         if(sampled&&!confirmed){
             UINT64 pixels=0;
@@ -204,6 +212,7 @@ struct Bridge {
             ctx->IASetVertexBuffers(0,1,vb[i].GetAddressOf(),&stride,&offset);
             ctx->Draw(count[i],0);++submitted;
         }
+        trail.draw(ctx.Get(),f);
         if(measure)ctx->End(coverage.Get());
         ComPtr<ID3D11CommandList> list;
         if(FAILED(ctx->FinishCommandList(FALSE,list.GetAddressOf())))return;

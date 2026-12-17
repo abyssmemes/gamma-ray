@@ -352,11 +352,20 @@ patch('IGame_Level.cpp',[...airWorld,
 ]);
 put('../xrGame/GammaZoneIndex.inl',readFileSync('engine/GammaZoneIndex.inl'));
 put('../xrGame/GammaAtlasObjects.inl',readFileSync('engine/GammaAtlasObjects.inl'));
+patch('../xrGame/HUDManager.cpp',[
+  [/void\s+CHUDManager::RenderUI\(\)\s*\{/,s=>s+'\n    if(strstr(Core.Params,"-gamma_zone_tour"))return;']
+]);
+put('GammaZoneTour.inl',readFileSync('engine/GammaZoneTour.inl'));
+patch('../Layers/xrRender/r__screenshot.cpp',[
+  [/ID3DBlob\* saved = 0;\s*CHK_DX\(D3DX11SaveTextureToMemory\(HW.pContext, pSrcTexture, D3DX11_IFF_JPG/,s=>
+    'if(name&&strstr(Core.Params,"-gamma_zone_tour")&&!strncmp(name,"gr-zone-",8)&&strlen(name)==16&&strspn(name+8,"0123456789")==4&&!strcmp(name+12,".jpg"))xr_sprintf(buf,sizeof(buf),"%s",name);\n                    '+s]
+]);
 put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
 put('GammaTerrainWalk.inl',readFileSync('engine/GammaTerrainWalk.inl'));
 put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
 put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
 put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
+put('../xrCDB/GammaCauseway.inl',readFileSync('engine/GammaCauseway.inl'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
 put('../xrCDB/GammaSpatialRelease.inl',readFileSync('engine/GammaSpatialRelease.inl'));
 patch('../xrCDB/ISpatial.h',[
@@ -416,6 +425,8 @@ patch('../xrGame/Actor_Network.cpp',[
     }
     `+s]
 ]);
+put(r4+'GammaMapStream.inl',readFileSync('engine/GammaMapStream.inl'));
+put(r4+'GammaTrailR4.inl',readFileSync('engine/GammaTrailR4.inl'));
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
 put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
 put(r4+'GammaAtlasR4.inl',readFileSync('engine/GammaAtlasR4.inl'));
@@ -441,13 +452,15 @@ patch('../Layers/xrRender/Light_DB.cpp',[
   [/R_ASSERT2\(sun_original && sun_adapted,"Where is sun\?"\);/,s=>s+'\n#include "GammaLights.inl"']
 ]);
 patch('../Layers/xrRender/DetailManager.cpp',[
-  [/if \(!FS.exist\("\$level\$","level.details"\)\)/,()=>String.raw`float shift=0;
+  [/if \(!FS.exist\("\$level\$","level.details"\)\)/,()=>String.raw`float shift=0;LPCSTR gammaLevel=nullptr;
 #if RENDER==R_R4
-    extern float GammaDetailShift(CDetailManager*);
-    shift=GammaDetailShift(this);
+    extern float GammaDetailShift(CDetailManager*,LPCSTR&);
+    shift=GammaDetailShift(this,gammaLevel);
 #endif
     auto path=shift?"$game_levels$":"$level$";
-    auto name=shift?"jupiter\\level.details":"level.details";
+    string_path gammaDetail;
+    if(gammaLevel)sprintf_s(gammaDetail,"%s\\level.details",gammaLevel);
+    auto name=gammaLevel?gammaDetail:"level.details";
     if (!FS.exist(path,name))`],
   [/FS.update_path\s*\(fn,"\$level\$","level.details"\);/,()=>'FS.update_path(fn,path,name);'],
   [/dtFS->r_chunk_safe\s*\(0,&dtH,sizeof\(dtH\)\);/,s=>s+'\n    dtH.offs_z-=int(shift/dm_slot_size);']
@@ -510,7 +523,7 @@ patch('../Layers/xrRenderDX10/dx10ResourceManager_Resources.cpp',[
 ]);
 patch('../Layers/xrRenderDX10/dx10Texture.cpp',[
   [/if \(FS.exist\(fn,"\$level\$",\s*fname,\s*".dds"\)\)/,s=>
-    'if(!strncmp(fname,"jupiter\\\\lmap#",13)&&FS.exist(fn,"$game_levels$",fname,".dds"))goto _DDS;\n    '+s]
+    'if(strstr(Core.Params,"-gamma_atlas")&&(!strcmp(fname,"terrain\\\\terrain_jupiter")||!strcmp(fname,"terrain\\\\terrain_pripyat"))){string_path scoped;xr_sprintf(scoped,sizeof(scoped),"%s\\\\%s",fname+16,fname);if(FS.exist(fn,"$game_levels$",scoped,".dds"))goto _DDS;}\n    if((!strncmp(fname,"jupiter\\\\lmap#",13)||!strncmp(fname,"pripyat\\\\lmap#",13)||!strncmp(fname,"labx8\\\\lmap#",11)||!strncmp(fname,"jupiter_underground\\\\lmap#",25))&&FS.exist(fn,"$game_levels$",fname,".dds"))goto _DDS;\n    '+s]
 ]);
 put(r4+'GammaPortals.inl',readFileSync('engine/GammaPortals.inl'));
 put(r4+'GammaBridge.inc',bridgeShaders());

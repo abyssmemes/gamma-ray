@@ -1,7 +1,10 @@
 #if RENDER==R_R4
 if(g_pGameLevel){
     if(const auto* w=GammaAtlas::current(g_pGameLevel->ObjectSpace.GetStaticModel())){
-        auto* file=FS.r_open("$game_levels$","jupiter\\level");
+        for(unsigned i=1;i<w->count;++i){
+        const auto& zone=w->zones[i];
+        string_path name;sprintf_s(name,"%s\\level",zone.name);
+        auto* file=FS.r_open("$game_levels$",name);
         auto* chunk=file?file->open_chunk(fsL_LIGHT_DYNAMIC):nullptr;
         unsigned added=0;
         if(chunk){
@@ -15,7 +18,7 @@ if(g_pGameLevel){
                 point->flags.bStatic=true;
                 point->set_type(IRender_Light::POINT);
                 point->set_shadow(true);
-                point->set_position(w->global(src.position));
+                point->set_position(zone.global(src.position));
                 point->set_rotation(Fvector{0,0,-1},Fvector{1,0,0});
                 point->set_range(src.range);
                 point->set_color(src.diffuse);
@@ -25,7 +28,8 @@ if(g_pGameLevel){
             chunk->close();
         }
         if(file)FS.r_close(file);
-        Msg("* Gamma atlas: Jupiter point lights %u",added);
+        Msg("* Gamma atlas: %s point lights %u",i==1?"Jupiter":zone.name,added);
+        }
     }
 }
 #endif
