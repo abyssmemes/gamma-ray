@@ -14,7 +14,11 @@ param(
     [switch]$HorizonR4,
     [switch]$Movie,
     [switch]$ZoneTour,
+    [switch]$ZoneTiming,
+    [ValidateSet('Minimum','Low','Default','High','Extreme')][string]$Preset,
+    [ValidateSet(720,1080,1440)][int]$Height=720,
     [switch]$TrailCheck,
+    [switch]$TrailMovie,
     [switch]$Yanov,
     [switch]$Population,
     [switch]$ZoneIndex,
@@ -75,9 +79,16 @@ if($NavCycles){
     if(!$PSBoundParameters.ContainsKey('NavWorkers')){$NavWorkers='4'}
     if($NavWorkers -in '0','auto'){throw '-NavCycles needs an explicit nonzero worker count'}
 }
+if($Preset -and !$ZoneTiming){throw 'Preset requires -ZoneTiming'}
+if($ZoneTiming){
+    if($Movie -or $TrailMovie -or $TrailCheck -or $Capture){throw 'Timing must run without capture or trail controls'}
+    $ZoneTour=$true
+}
+if($TrailMovie){$TrailCheck=$true;$Capture=$true}
 if($TrailCheck){$Unified=$true;$Smoke=$true}
 if($Movie){$ZoneTour=$true}
-if($ZoneTour){$Unified=$true;$Smoke=$true;$Capture=$true}
+if($ZoneTour){$Unified=$true;$Smoke=$true;$Capture=!$ZoneTiming}
+if($PSBoundParameters.ContainsKey('Height') -and !$Smoke){throw 'Height requires a diagnostic session'}
 if($Unified){$Yanov=$true}
 if($Population){$Yanov=$true}
 if($ZoneIndex){$Atlas=$true}
@@ -178,7 +189,9 @@ if($Unified){
 }
 $cfg=if($Smoke){'gamma-smoke.ltx'}else{'user.ltx'}
 if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
-    @('renderer renderer_r4','rs_fullscreen off','vid_mode 1280x720','snd_volume_music 0','snd_volume_eff 0','rs_v_sync off','keypress_on_start 0') |
+    $display=@('renderer renderer_r4')
+    if($Preset){$display+="_preset $Preset"}
+    $display+@('rs_fullscreen off',"vid_mode $([int]($Height*16/9))x$Height",'snd_volume_music 0','snd_volume_eff 0','rs_v_sync off','keypress_on_start 0') |
         Set-Content -Encoding ascii -LiteralPath "$work\mfs_userdata\$cfg"
 }
 if($Terrain){
@@ -233,8 +246,10 @@ if($Atlas){$arguments+=' -gamma_atlas'}
 if($Unified){$arguments+=' -gamma_unified'}
 if($HorizonR4){$arguments+=' -gamma_scatter'}
 if($Movie){$arguments+=' -gamma_movie'}
+if($TrailMovie){$arguments+=' -gamma_trail_film'}
 if($TrailCheck){$arguments+=' -gamma_zone_tour -gamma_trail_check'}
 if($ZoneTour){$arguments+=' -gamma_zone_tour'}
+if($ZoneTiming){$arguments+=' -gamma_zone_timing'}
 if($Yanov){$arguments+=' -gamma_yanov'}
 if($Population){$arguments+=' -gamma_population'}
 if($ZoneIndex){$arguments+=' -gamma_zone_index'}
@@ -295,6 +310,7 @@ if($CreateShortcut){
     if($Jupiter){$name='Gamma-Ray - Zaton to Jupiter'}
     if($Atlas){$name='Gamma-Ray - Atlas'}
     if($Yanov){$name='Gamma-Ray - Yanov Pass'}
+    if($Unified){$name='Gamma-Ray - Zone R4'}
     if($FromBlender){$name+=' (Blender)'}
     $path="$root\out\$name.lnk"
     $shell=New-Object -ComObject WScript.Shell
@@ -352,6 +368,23 @@ if($Smoke){
             if($last -and ($last.actor -ne $entry.actor -or [Math]::Abs([double]$entry.z-[double]$last.z) -gt 1)){throw 'Unexpected crossing discontinuity'}
             $last=$entry
         }
+        $folder="$root/.build/zone-tours/trail-$($started.ToString('yyyyMMdd-HHmmss'))"
+        $null=New-Item -ItemType Directory -Path $folder
+        Copy-Item -LiteralPath $walk.FullName,$trace.FullName -Destination $folder
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
+        Copy-Item -LiteralPath $log.FullName -Destination "$folder/engine.log"
+        if($TrailMovie){
+            $count=(Select-String -LiteralPath $log.FullName -Pattern 'Gamma crossing: movie (\d+) frames').Matches[0].Groups[1].Value -as [int]
+            if($count -lt 1900){throw "Short recording $count"}
+            $inputPath="$work/mfs_userdata/screenshots"
+            for($i=1000;$i -lt 1000+$count;$i++){
+                $jpg=Get-Item -LiteralPath ("$inputPath/gr-zone-{0:D4}.jpg" -f $i)
+                if($jpg.LastWriteTimeUtc -lt $started){throw "Stale crossing photo $i"}
+            }
+            & "$root/.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe" -v error -framerate 24 -start_number 1000 -i "$inputPath/gr-zone-%04d.jpg" -frames:v $count -an -c:v libx264 -crf 17 -preset fast -pix_fmt yuv420p -movflags +faststart "$folder/crossing.mp4"
+            if($LASTEXITCODE){throw 'Crossing encoding'}
+        }
+        Write-Host "Trail output $folder"
         return
     }
     if($ZoneTour){
@@ -365,10 +398,18 @@ if($Smoke){
         $null=New-Item -ItemType Directory -Force $out
         Copy-Item -LiteralPath $log.FullName -Destination "$out/engine.log"
         Copy-Item -LiteralPath $trace.FullName -Destination "$out/frames.csv"
-        foreach($i in 0..($shots-1)){
-            $f=Get-Item -LiteralPath ("$path/gr-zone-{0:D4}.jpg" -f $i)
-            if($f.LastWriteTimeUtc -lt $started){throw 'Stale tour capture'}
-            Copy-Item -LiteralPath $f.FullName -Destination $out
+        if($ZoneTiming){
+            $times=Get-Item "$work/gamma-timing.csv"
+            if($times.LastWriteTimeUtc -lt $started){throw 'Stale timing'}
+            Copy-Item -LiteralPath $times.FullName -Destination "$out/timing.csv"
+            Copy-Item -LiteralPath "$work/mfs_userdata/$cfg" -Destination "$out/graphics.ltx"
+            if($Preset -and !(Select-String -LiteralPath "$out/graphics.ltx" -Pattern "^_preset $Preset\s*$")){throw 'Quality preset mismatch'}
+        }else{
+            foreach($i in 0..($shots-1)){
+                $f=Get-Item -LiteralPath ("$path/gr-zone-{0:D4}.jpg" -f $i)
+                if($f.LastWriteTimeUtc -lt $started){throw 'Stale tour capture'}
+                Copy-Item -LiteralPath $f.FullName -Destination $out
+            }
         }
         Write-Host "Tour output $out"
         if($marks.Count -ne 6){throw 'Incomplete zone tour'}
@@ -376,6 +417,33 @@ if($Smoke){
             if($marks[$i] -notmatch 'actor (\d+) zone (\d+) package (-?\d+) expected (-?\d+).*error ([\d.]+)'){throw 'Missing contact'}
             if(!$i){$actor=$Matches[1]}
             if($Matches[1] -ne $actor -or [int]$Matches[2] -ne $i -or $Matches[3] -ne $Matches[4] -or [double]$Matches[5] -gt .65){throw "Contact failed $i"}
+        }
+        if($ZoneTiming){
+            $samples=Import-Csv -LiteralPath "$out/timing.csv"
+            if($samples.Count -ne 1440){throw 'Incomplete timing trace'}
+            $report=foreach($i in 0..5){
+                $zone=@($samples | Where-Object {[int]$_.zone -eq $i})
+                if($zone.Count -ne 240){throw "Missing samples $i"}
+                $us=for($k=0;$k -lt $zone.Count;++$k){
+                    $entry=$zone[$k]
+                    if([int]$entry.height -ne $Height -or [int]$entry.width -ne ($Height*16/9)){throw "Actual resolution $($entry.width)x$($entry.height)"}
+                    if([int]$entry.frame -ne ($k+1) -or [int]$entry.us -le 0){throw 'Invalid interval'}
+                    [int]$entry.us
+                }
+                $us=@($us|Sort-Object)
+                [pscustomobject]@{
+                    Region=@('Zaton','Jupiter','Pripyat','Underpass','X8','Causeway')[$i]
+                    Mode="$($entry.width)x$Height"
+                    Preset=if($Preset){$Preset}else{'Startup'}
+                    FPS=[math]::Round(1e6/($us|Measure-Object -Average).Average,1)
+                    P95ms=[math]::Round($us[227]/1000,2)
+                    P99ms=[math]::Round($us[237]/1000,2)
+                    Over16ms=@($us|Where-Object {$_ -gt 16667}).Count
+                    VRAMMiB=if([long]$entry.budget_bytes){[math]::Round([long]$entry.vram_bytes/1MB)}else{$null}
+                }
+            }
+            $report|Export-Csv -LiteralPath "$out/summary.csv" -NoTypeInformation
+            $report|Format-Table
         }
         if($Movie){
             & "$root/.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe" -v error -framerate 24 -i "$out/gr-zone-%04d.jpg" -an -c:v libx264 -crf 17 -pix_fmt yuv420p -movflags +faststart "$out/zones.mp4"
@@ -549,6 +617,7 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -File -Filter '*.log' |
             Where-Object LastWriteTimeUtc -ge $started | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if(!$log -or $pass.LastWriteTimeUtc -lt $started){throw 'Missing fresh Yanov trace or log'}
+        if($Population -and !(Select-String -LiteralPath $log.FullName -SimpleMatch 'Gamma population: route ready')){throw 'Population inactive'}
         $mode=if($Reverse){'Reverse'}else{'Forward'}
         node "$PSScriptRoot/verify-pass.mjs" $pass.FullName $log.FullName $trace.FullName "$work/yanov.route" $mode
         if($LASTEXITCODE){throw 'Yanov walk failed'}

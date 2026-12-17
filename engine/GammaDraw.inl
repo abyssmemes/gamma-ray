@@ -172,7 +172,7 @@ struct Bridge {
         D3D11_QUERY_DESC q{D3D11_QUERY_OCCLUSION,0};
         return SUCCEEDED(dev->CreateQuery(&q,coverage.GetAddressOf()));
     }
-    void render(const CDB::MODEL* model){
+    void render(const CDB::MODEL* model,ID3D11RenderTargetView* color,ID3D11RenderTargetView* position,ID3D11DepthStencilView* z){
         trail.service(model);
         auto* immediate=HW.pContext;
         if(sampled&&!confirmed){
@@ -185,18 +185,16 @@ struct Bridge {
                 }
             }
         }
-        ComPtr<ID3D11RenderTargetView> a,b;
-        ComPtr<ID3D11DepthStencilView> z;
-        ID3D11RenderTargetView* targets[2]{};
-        immediate->OMGetRenderTargets(2,targets,z.GetAddressOf());
-        a.Attach(targets[0]);b.Attach(targets[1]);
-        if(!a||!b||!z)return;
+        // An empty native sector can leave the occlusion pass bound until the
+        // next RCache draw. Bind the actual scene MRTs even on an empty road.
+        ID3D11RenderTargetView* targets[2]{position,color};
+        if(!position||!color||!z)return;
         D3D11_VIEWPORT viewport{};UINT num=1;
         immediate->RSGetViewports(&num,&viewport);
         if(!num)return;
         Frame frame{Device.mFullTransform,Device.mView};
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
-        ctx->OMSetRenderTargets(2,targets,z.Get());ctx->OMSetDepthStencilState(depth.Get(),1);
+        ctx->OMSetRenderTargets(2,targets,z);ctx->OMSetDepthStencilState(depth.Get(),1);
         ctx->RSSetViewports(1,&viewport);ctx->RSSetState(raster.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->IASetInputLayout(layout.Get());
         ctx->VSSetShader(vs.Get(),nullptr,0);ctx->VSSetConstantBuffers(0,1,constants.GetAddressOf());
@@ -223,7 +221,7 @@ struct Bridge {
 };
 static Bridge* active=nullptr;
 static bool failed=false;
-static void render(){
+static void render(ID3D11RenderTargetView* color,ID3D11RenderTargetView* position,ID3D11DepthStencilView* z){
     if(!g_pGameLevel||failed||(!strstr(Core.Params,"-gamma_seam")&&!strstr(Core.Params,"-gamma_land")&&!strstr(Core.Params,"-gamma_yanov")))return;
     auto* model=g_pGameLevel->ObjectSpace.GetStaticModel();
     if(!GammaSpatial::part(model,0))return;
@@ -235,7 +233,7 @@ static void render(){
             failed=true;return;
         }
     }
-    active->render(model);
+    active->render(model,color,position,z);
 }
 }
 void GammaReleaseBridge(){delete GammaDraw::active;GammaDraw::active=nullptr;GammaDraw::failed=false;}

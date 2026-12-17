@@ -2,6 +2,8 @@ import {plan} from './zone-plan.mjs';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
+const recipe=JSON.parse(readFileSync(new URL('../worlds/cop-zones.json',import.meta.url),'utf8'));
+
 // Stable region IDs are shared with xrCDB. Subsurface spaces are parked
 // below the outdoor terrain so a vertical ray never hits a second sky.
 export function compile(text){
@@ -10,7 +12,14 @@ export function compile(text){
   if(corridor.source!=='ai-fringe'||!corridor.tiles)throw Error('Missing navigable shores');
   const records=['GRU 1'];
   const ids=['zaton','jupiter','pripyat','jupiter_underground','labx8'];
-  const shifts={jupiter_underground:[320,-160,-2208],labx8:[0,-112,zones.pripyat.origin[2]]};
+  const shifts={};
+  for(const id of recipe.interior){
+    const {relativeTo,offset}=recipe.interiorPlacement[id];
+    if(!recipe.surface.includes(relativeTo)||offset.length!==3||!offset.every(Number.isFinite))
+      throw Error('Bad interior placement '+id);
+    shifts[id]=offset.map((v,i)=>v+zones[relativeTo].origin[i]);
+    if(Math.hypot(...shifts[id])>=8192)throw Error('Interior origin out of range');
+  }
   const boxes=[];
   for(const name of ids){
     const z=zones[name],o=shifts[name]??z.origin;

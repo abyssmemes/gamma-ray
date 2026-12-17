@@ -7,6 +7,8 @@ static void walk(CObject* actor){
     static unsigned tick=0,stall=0;
     static int progress=-1;
     static bool moving=false;
+    static int captures=0;
+    const bool record=strstr(Core.Params,"-gamma_trail_film")!=nullptr;
     auto* base=g_pGameLevel->ObjectSpace.GetStaticModel();
     const auto* strip=GammaSpatial::part(base,5);
     R_ASSERT(strip);
@@ -33,7 +35,11 @@ static void walk(CObject* actor){
             }
         }
         Msg("* Gamma crossing: blocked probes %u",blocked);
-        Device.time_factor(3.f);
+        if(record){
+            Console->Execute("hud_weapon off");Console->Execute("hud_draw off");
+            Console->Execute("hud_info off");
+        }
+        Device.time_factor(record?2.f:3.f);
         return;
     }
     const auto p=actor->Position();
@@ -53,8 +59,12 @@ static void walk(CObject* actor){
     }
     fprintf(log,"%u,%u,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d\n",tick,unsigned(actor->ID()),row,rows,p.x,p.y,p.z,p.x-point(row).x,p.y-point(row).y,owner,mat);
     if(tick%30==0)fflush(log);
-    if((row==rows&&p.z<point(rows).z-1.5f&&owner==2)||++stall>210||tick>12000){
+    // Sample at uniform travel distances so slow disk writes cannot
+    // speed the film up. Use only native frames, with no skipped waypoints.
+    if(record&&tick>=40&&captures<1950&&point(0).z-p.z>=captures*.5f)shot=1000+captures++;
+    if((row==rows&&p.z<point(rows).z-1.5f&&owner==2)||++stall>210||tick>22000){
         if(moving)g_pGameLevel->IR_OnKeyboardRelease(DIK_W);
+        if(record)Msg("* Gamma crossing: movie %d frames",captures);
         Msg("* Gamma crossing: walk %d/%d frames %u at %.2f %.2f %.2f",row,rows,tick,p.x,p.y,p.z);
         Device.time_factor(1.f);fclose(log);done=true;return;
     }
@@ -73,12 +83,31 @@ static void step(CObject* actor){
     static unsigned tick=0;
     static CObject* original=actor;
     const bool film=strstr(Core.Params,"-gamma_movie")!=nullptr;
-    const unsigned warm=55,duration=film?72:1,period=warm+duration+1;
+    const bool timing=strstr(Core.Params,"-gamma_zone_timing")!=nullptr;
+    const unsigned warm=timing?90:55,duration=timing?240:film?72:1,period=warm+duration+1;
     const unsigned id=tick/period,frame=tick%period;
     if(id>GammaAtlas::capacity){done=true;return;}
     auto* base=g_pGameLevel->ObjectSpace.GetStaticModel();
     const auto* atlas=GammaAtlas::current(base);
     R_ASSERT2(atlas&&atlas->count==GammaAtlas::capacity&&actor==original,"Invalid survey session");
+    if(timing){
+        // Measure between consecutive main-loop samples. Include pacing,
+        // rendering, presentation and the wait for the second thread.
+        static FILE* csv=nullptr;
+        static LARGE_INTEGER frequency{},previous{};
+        if(!tick){
+            csv=_fsopen("gamma-timing.csv","w",_SH_DENYWR);
+            R_ASSERT(csv&&QueryPerformanceFrequency(&frequency));
+            fprintf(csv,"zone,frame,width,height,us,vram_bytes,budget_bytes\n");
+        }
+        static unsigned long long used=0,budget=0;
+        if(frame==warm-1&&!GammaVideoMemory(used,budget))used=budget=0;
+        LARGE_INTEGER now;QueryPerformanceCounter(&now);
+        if(frame>warm)fprintf(csv,"%u,%u,%u,%u,%lld,%llu,%llu\n",id,frame-warm,Device.dwWidth,Device.dwHeight,
+            (now.QuadPart-previous.QuadPart)*1000000/frequency.QuadPart,used,budget);
+        previous=now;
+        if(id==GammaAtlas::capacity&&frame==period-1){fclose(csv);csv=nullptr;}
+    }
     const bool trail=id==GammaAtlas::capacity;
     const auto& zone=atlas->zones[trail?1:id];
     static Fvector feet;
@@ -166,6 +195,9 @@ static void step(CObject* actor){
                 lamp=Render->light_create();
                 lamp->set_type(IRender_Light::POINT);
                 lamp->set_shadow(true);
+                lamp->set_volumetric(true);
+                lamp->set_volumetric_quality(.5f);
+                lamp->set_volumetric_intensity(.18f);
                 lamp->set_range(16.f);
                 lamp->set_color(3.2f,3.25f,3.5f);
             }
@@ -178,7 +210,7 @@ static void step(CObject* actor){
         }
     }
     const float yaw[]={-2.64f,2.6f,-.7f,3.13f,1.2f};
-    const float t=film?std::clamp((float(frame)-warm)/(duration-1),0.f,1.f):.5f;
+    const float t=film||timing?std::clamp((float(frame)-warm)/(duration-1),0.f,1.f):.5f;
     const float a=(id>=3?heading:yaw[id])+.85f*(t-.5f);
     Device.vCameraPosition=feet;Device.vCameraPosition.y+=1.6f;
     Device.vCameraDirection.set(sinf(a),-.065f,cosf(a)).normalize();

@@ -177,7 +177,7 @@ static void onFrame(bool smoke) {
     }
 }
 static bool shouldStop(unsigned samples) {
-    if(GammaZoneTour::enabled())return GammaZoneTour::done||samples>=12500;
+    if(GammaZoneTour::enabled())return GammaZoneTour::done||samples>=22500;
     if(GammaPassWalk::enabled())return GammaPassWalk::walk().done||samples>=17500;
     if(GammaAtlasWalk::enabled())return GammaAtlasWalk::tour().done||samples>=12000;
     if(GammaTerrain::enabled())return GammaTerrain::walk().done||samples>=14000;

@@ -7,6 +7,10 @@
 
 #include "../xrEngine/xrLevel.h"
 #include "GammaZoneIndex.inl"
+#include "../xrEngine/GammaAirApi.h"
+#include "Actor.h"
+#include "Torch.h"
+#include "inventory.h"
 
 // A server slot can disappear, be reused or turn into a native client
 // between snapshots. Recheck only the small active set before posing.
@@ -34,6 +38,11 @@ static void GammaAtlasRefresh(CLevel& level){
     const auto* world=GammaAtlas::current(base);
     if(!world)return;
     if(strstr(Core.Params,"-gamma_zone_index"))GammaZoneIndex::survey();
+    if(world->count==GammaAtlas::capacity&&strstr(Core.Params,"-gamma_scatter")){
+        auto* actor=smart_cast<CActor*>(level.CurrentViewEntity());
+        auto* torch=actor?smart_cast<CTorch*>(actor->inventory().ItemFromSlot(TORCH_SLOT)):nullptr;
+        GammaAirApi::torch(torch&&torch->torch_active());
+    }
     if(strstr(Core.Params,"-gamma_smoke")&&strstr(Core.Params,"-gamma_gate_")){
         GammaRegistry::gateScript();
         GammaRegistry::replayFrame();

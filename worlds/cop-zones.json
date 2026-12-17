@@ -4,6 +4,10 @@
   "interior": ["jupiter_underground", "labx8"],
   "surfaceGaps": [32, 448],
   "grid": 16,
+  "interiorPlacement": {
+    "jupiter_underground": {"relativeTo":"jupiter", "offset":[320,-160,-928]},
+    "labx8": {"relativeTo":"pripyat", "offset":[0,-112,0]}
+  },
   "links": [
     {"from":"zaton", "to":"jupiter", "kind":"surface", "existing":"yanov.route"},
     {"from":"jupiter", "to":"pripyat", "kind":"surface"},

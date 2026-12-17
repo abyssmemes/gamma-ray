@@ -148,7 +148,7 @@ template<class Loader> void mount(CRender& r,Loader load){
         stream=xr_new<MapStream>();
         if(!(HW.pDevice->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED))stream->worker.open(1);
     }
-    if(strstr(Core.Params,"-gamma_cycles "))GammaIdentifyGpu(HW.pDevice);
+    if(strstr(Core.Params,"-gamma_cycles ")||strstr(Core.Params,"-gamma_zone_timing"))GammaIdentifyGpu(HW.pDevice);
     report(r,0);
     for(mounting=1;mounting<w->count;++mounting){
     loading=&w->zones[mounting];

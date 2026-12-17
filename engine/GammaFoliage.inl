@@ -11,7 +11,8 @@ template<class Base> struct Planted final : Base {
     void place(dxRender_Visual* resource,Fvector foot){
         this->Copy(resource);
         auto& vis=this->vis;
-        Fvector shift;shift.sub(foot,this->xform.c);
+        Fvector center;center.lerp(vis.box.min,vis.box.max,.5f);
+        Fvector shift;shift.sub(foot,center);
         shift.y=foot.y-vis.box.min.y-.18f;
         this->xform.c.add(shift);
         vis.box.min.add(shift);vis.box.max.add(shift);vis.sphere.P.add(shift);
@@ -43,6 +44,15 @@ static void plantTrail(){
             if(fen&&roll()%4)continue;
             auto& pool=!bushes.empty()&&(fen||roll()%3==0)?bushes:trees;
             auto* v=pool[roll()%pool.size()];
+            // A compound bush may have its pivot well outside its canopy.
+            // Keep its entire footprint clear of the bending walking corridor.
+            const auto& box=v->vis.box;
+            const float rx=.5f*(box.max.x-box.min.x),rz=.5f*(box.max.z-box.min.z);
+            bool clear=true;
+            const int span=int(ceilf(rz))+1;
+            for(int j=std::max(0,r-span);j<=std::min(rows-1,r+span);++j)
+                if(_abs(pts[j*65+32].x-p.x)<rx+2.6f){clear=false;break;}
+            if(!clear)continue;
             if(v->Type==MT_TREE_PM){
                 auto* plant=xr_new<Planted<FTreeVisual_PM>>();plant->place(v,p);canopy.push_back(plant);
             }else{
@@ -51,6 +61,9 @@ static void plantTrail(){
         }
     }
     Msg("* Gamma trail: %u native vegetation instances",unsigned(canopy.size()));
+}
+bool sheltered(){
+    return atlas&&cameraZone()>=GammaAtlas::Underpass;
 }
 void mountDetails(CRender& r){
     if(!active||!atlas||!r.Details)return;

@@ -54,7 +54,24 @@ inline bool inject(std::string& text){
        text.find("SSFX_HEIGHT_FOG")==std::string::npos||
        text.find("ao_debug()")==std::string::npos||text.find("gammaFogLight(")!=std::string::npos)return false;
     text.insert(at,
-        "if(!ao_debug() && fog>0 && P.z>0){\n"
+        // Interior cells have their own vertical datum. Reconstruct local
+        // air from linear surface light instead of evaluating outdoor fog
+        // at a world-space altitude more than 100 m below the marsh.
+        "if(!ao_debug() && gammaLocalCount.w>0 && P.z>0){\n"
+        " float3 fill=float3(.022,.030,.039)*SRGBToLinear(saturate(D.rgb))*saturate(occ.rgb);\n"
+        " float3 localRGB=max(0,L.rgb+hdiffuse.rgb)+fill;\n"
+        // Finite cone, evaluated up to the first visible surface. This is
+        // a diffuse fill and air term for the player's existing torch.
+        " if(gammaLocalCount.w>1.5){\n"
+        "  float d=max(.05,length(P.xyz));float3 ray=P.xyz/d;\n"
+        "  float cone=smoothstep(.78,.98,ray.z)*(.48+.52*smoothstep(.965,.999,ray.z));\n"
+        "  float falloff=1-smoothstep(1,19,d);float wrap=saturate(.12-.88*dot(ray,N.xyz));\n"
+        "  float3 beam=cone*float3(.86,.93,1);\n"
+        "  localRGB+=beam*(SRGBToLinear(saturate(D.rgb))*wrap*falloff*falloff*2.8+.016*(1-exp(-.27*d)));\n"
+        " }\n"
+        " float mist=1-exp(-.014*min(length(P.xyz),90.0));\n"
+        " color=LinearTosRGB(lerp(localRGB,float3(.010,.014,.018),mist));skyblend=0;\n"
+        "}else if(!ao_debug() && fog>0 && P.z>0){\n"
         " float3 gammaExtra=gammaFogLight(P.xyz,fog,m_inv_V[1].xyz,-L_sun_dir_w.y,L_sun_color.rgb,fog_color.rgb);\n"
         " [branch]if(gammaLocalCount.y>0)gammaExtra=gammaVolumeLight(gammaExtra,eye_position.xyz,"
         " mul((float3x3)m_inv_V,P.xyz),L_sun_color.rgb,fog_color.rgb,smp_rtlinear);\n"

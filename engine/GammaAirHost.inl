@@ -11,6 +11,9 @@ static std::mutex guard;
 static Runtime world;
 static LocalAir::Snapshot pending;
 static bool active=false;
+static std::atomic<bool> playerTorch{false};
+void torch(bool enabled){playerTorch.store(enabled,std::memory_order_relaxed);}
+bool hasTorch(){return playerTorch.load(std::memory_order_relaxed);}
 static int gust=-1;
 static Vec point(const Fvector& p){return {p.x,p.y,p.z};}
 static const char* material(unsigned id){
@@ -18,6 +21,7 @@ static const char* material(unsigned id){
 }
 static void reset(){
     std::lock_guard<std::mutex> lock(guard);
+    torch(false);
     GammaLightsR4::clear();
     world=Runtime{};active=false;gust=-1;
 }
@@ -65,7 +69,7 @@ static void tick(IGame_Level& level){
         if(!pending.empty()&&!world.air.restore(pending,world.revision,0))
             Msg("! Gamma: ignored incompatible air state");
         pending.clear();active=true;
-        GammaLightsR4::open();
+        GammaLightsR4::open(level);
     }
     GammaLightsR4::update(Device.vCameraPosition);
     auto& env=g_pGamePersistent->Environment();

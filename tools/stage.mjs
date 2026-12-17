@@ -543,7 +543,7 @@ for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl
 patchAir(patch,r4);
 patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../../xrEngine/IGame_Level.h"\n#include "GammaDraw.inl"'],
-  [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
+  [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render(RImplementation.o.albedo_wo?rt_Accumulator->pRT:rt_Color->pRT,rt_Position->pRT,RImplementation.o.dx10_msaa?rt_MSAADepth->pZRT:HW.pBaseZB);']
 ]);
 put('../Layers/xrRenderDX10/GammaShaderVm.inl',readFileSync('engine/GammaShaderVm.inl'));
 patch('../Layers/xrRenderDX10/dx10ResourceManager_Scripting.cpp',[

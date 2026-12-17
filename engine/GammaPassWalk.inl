@@ -102,7 +102,7 @@ struct Walk {
             worldCheck=resuming||(smoke&&strstr(Core.Params,"-gamma_world_save"));
             gate.enabled=smoke&&strstr(Core.Params,"-gamma_gate_");
             gate.resume=gate.enabled&&strstr(Core.Params,"-gamma_gate_resume");
-            if(navCheck||bodyCheck||worldCheck||gate.enabled||!smoke){
+            if(navCheck||bodyCheck||worldCheck||gate.enabled||!smoke||strstr(Core.Params,"-gamma_population")){
                 const bool ready=GammaNavigation::build(base,*path,navigation);
                 lastTick=Device.dwTimeGlobal;
                 if(!ready){rejected=!smoke;stop("navigation failed");return;}
@@ -124,6 +124,7 @@ struct Walk {
                         rejected=true;stop("district restore failed");return;
                     }
                     lastPopulation=Device.dwTimeGlobal;
+                    Msg("* Gamma population: route ready, %u nodes",unsigned(navigation.nodes.size()));
                 }
                 sessionReady=ready&&!navCheck&&!bodyCheck;
                 if(resuming&&(!GammaSave::loading()||courier.delivered()!=station)){

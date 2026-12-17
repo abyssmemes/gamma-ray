@@ -5,7 +5,8 @@ struct MapStream {
         ref_texture tex;
         std::string name;
         unsigned zone;
-        unsigned retry=0;
+        unsigned retry=0,hold=0;
+        bool unloaded=false;
     };
     std::vector<Image> images;
     std::set<std::string> known;
@@ -66,7 +67,7 @@ struct MapStream {
                 tex->surface_set(request.surface.Get());
                 tex->flags.bLoaded=TRUE;tex->flags.bLoadedAsStaging=FALSE;
                 tex->flags.MemoryUsage=request.bytes;
-                tex->PostLoad();
+                tex->PostLoad();image.unloaded=false;
                 ++published;
             }else{
                 image.retry=frame+120;
@@ -78,10 +79,16 @@ struct MapStream {
         for(size_t i=0;i<images.size();i++){
             auto& image=images[i];
             auto* tex=image.tex._get();
+            // If a shadow or mirror needed an evicted map, keep it warm
+            // across subsequent views rather than forcing synchronous reloads.
+            if(image.unloaded&&tex->flags.bLoaded){
+                image.hold=frame+(pressure==2?150:900);image.unloaded=false;
+            }
             if(!wanted[image.zone]){
+                if(frame<image.hold)continue;
                 if(tex->flags.bLoaded&&Device.dwTimeGlobal-last[image.zone]>(pressure?900u:3500u)&&retired<3){
                     freed+=tex->flags.MemoryUsage;
-                    tex->Unload();++retired;++evicted;
+                    tex->Unload();image.unloaded=true;++retired;++evicted;
                 }
             }else if(!batch&&!tex->flags.bLoaded&&image.retry<=frame&&
                      (pick==images.size()||image.zone==current))pick=i;
