@@ -344,28 +344,8 @@ float2 localOrders(float3 delta,float weight){
     float fade=smoothstep(3,6,min(edge.x,min(edge.y,edge.z)));
     // Filter only centres on the receiver's side. Energy through a portal
     // is already in the neighbour solve, not a free trilinear shortcut.
-    uint mask=uint(airWalls.x);
-    float3 minimumCentre=-1e8,maximumCentre=1e8;
-    [loop]while(mask){
-        uint room=firstbitlow(mask);mask&=mask-1u;
-        float3 low=roomMin[room].xyz/1.5-scatterBase();
-        float3 high=roomMax[room].xyz/1.5-scatterBase();
-        float3 first=ceil(low-.5)+.5,last=ceil(high-.5)-.5;
-        // The interpolation footprint reaches one whole cell away from
-        // the first/last interior centre if a wall sits off the lattice.
-        if(any(grid<first-1)||any(grid>last+1))continue;
-        if(all(grid>=low)&&all(grid<high)){
-            minimumCentre=max(minimumCentre,first);
-            maximumCentre=min(maximumCentre,last);
-        }else{
-            maximumCentre=min(maximumCentre,(grid<low)?first-1:1e8);
-            minimumCentre=max(minimumCentre,(grid>=high)?last+1:-1e8);
-        }
-    }
-    // A narrow gap may have no sample centre. Do not pull illumination
-    // from either neighbouring room or depend on room insertion order.
-    if(any(minimumCentre>maximumCentre))return float2(0,weight*fade);
-    float3 sampleGrid=clamp(grid,minimumCentre,maximumCentre);
+    float3 sampleGrid=grid;
+    if(!roomFootprint(grid,scatterBase(),1.5,sampleGrid))return float2(0,weight*fade);
     float flux=scatterGrid.SampleLevel(frameFilter,sampleGrid/scatterSize,0).w;
     return float2(flux,1)*weight*fade;
 }
@@ -1023,7 +1003,7 @@ float3 bounceLight(int2 pixel,float3 pos,float3 normal,float3 receiver){
     if(cycle.w<=0||climate.w<3||range>16||camera.z+pos.y<=.002)return 0;
     float radius=clamp(.65*viewport.y/(2*upAxis.w*range),3,58);
     float3 sum=0;
-    [unroll]for(int i=0;i<8;i++){
+    [loop]for(int i=0;i<8;i++){
         float a=i*2.39996323;
         int2 q=pixel+int2(round(float2(cos(a),sin(a))*radius*(.22+.11*i)));
         if(any(q<0)||any(q>=int2(viewport.xy)))continue;
@@ -1036,6 +1016,7 @@ float3 bounceLight(int2 pixel,float3 pos,float3 normal,float3 receiver){
         if(r2>.9||other.y+camera.z<.002)continue;
         float facing=saturate(dot(normal,diff)*rsqrt(r2+.002)-.08);
         float3 source=min(sceneColour.Load(int3(q,0)).rgb,.8);
+        if(airWalls.x>0&&facing>0)facing*=roomSegment(camera.xzy+pos,diff);
         sum+=source*facing*(1-smoothstep(.05,.9,r2));
     }
     return sum*(cycle.w*.085*(1-smoothstep(9,16,range)))*saturate(sqrt(max(0,receiver))*3+.12);
@@ -1100,7 +1081,7 @@ ContactLight groundTruthAO(int2 pixel,float3 dir,float z,float3 view,uint surfac
             float openCos=clamp(-slope/projected,-1,1);
             float horizon=openCos;
             int2 hit=pixel;
-            float3 toHit=0;
+            float3 toHit=0,hitOffset=0;
             [unroll]for(int j=0;j<4;j++){
                 float f=j==0?0:(j-.52+.92*frac(stratum+i*.37+side*.51))/3.;
                 int2 off=int2(round(axis*(signSide*(1.5+(maxPixels-1.5)*f*f))));
@@ -1120,7 +1101,7 @@ ContactLight groundTruthAO(int2 pixel,float3 dir,float z,float3 view,uint surfac
                 float weight=front*(1-smoothstep(.04,1,r2/(radius*radius)));
                 float candidate=lerp(openCos,dot(view,toward),weight);
                 if(candidate>horizon){
-                    horizon=candidate;hit=q;toHit=toward;
+                    horizon=candidate;hit=q;toHit=toward;hitOffset=delta;
                 }
             }
             [branch]if(horizon>openCos){
@@ -1135,6 +1116,7 @@ ContactLight groundTruthAO(int2 pixel,float3 dir,float z,float3 view,uint surfac
                     float3 radiance=sceneColour.Load(int3(hit,0)).rgb;
                     // Bound wet highlights and avoid treating a mirror as a lamp.
                     float3 diffuse=min(radiance,.48)*(.42+.58*ambientShare(blocker));
+                    if(airWalls.x>0&&emit>0)emit*=roomSegment(camera.xzy+dir*depth,hitOffset);
                     bounce+=diffuse*(loss*emit);
                 }
             }
@@ -1167,6 +1149,9 @@ float4 integrateContacts(int2 p,float3 ray,float z,uint surface,float4 current){
     uint old=oldSurface.Load(int3(q*2,0));
     if(((surface^old)&0x80000000u)||dot(contactNormal(surface),contactNormal(old))<.86)return current;
     float4 saved=oldContact.Load(int3(q,0));
+    // No portal state is stored alongside history. Retain temporal AO,
+    // but do not reintroduce last frame's illumination through a shut door.
+    if(airWalls.x>0)saved.rgb=current.rgb;
     float4 limit=float4(.045,.045,.045,.12);
     float keep=min(.76,jitter.w)*(1-smoothstep(.07,.28,abs(current.a-saved.a)));
     return lerp(current,clamp(saved,current-limit,current+limit),keep);
@@ -1194,12 +1179,25 @@ float4 readContact(int2 p){
     s.rgb*=s.rgb;
     return s;
 }
+// A denoising footprint is not a light path. Keep RGB on the same
+// side of partitions even for coplanar floors of identical material.
+uint contactRoom(float3 p){
+    uint mask=uint(airWalls.x);
+    [loop]while(mask){
+        uint i=firstbitlow(mask);
+        if(all(p>=roomMin[i].xyz)&&all(p<roomMax[i].xyz))return i+1;
+        mask&=mask-1u;
+    }
+    return 0;
+}
 float4 upsampleContact(int2 p,float z,float3 dir,uint surface){
     float3 n=contactNormal(surface);
     float4 sum=0;
     float weight=0;
     float scale=2*upAxis.w/viewport.y;
     int2 start=(p-1)>>1;
+    float3 world=camera.xzy+dir*(.15/z);
+    uint room=contactRoom(world);
     [unroll]for(int j=0;j<2;j++)[unroll]for(int i=0;i<2;i++){
         int2 cell=clamp(start+int2(i,j),0,int2(viewport.xy)/2-1);
         int2 q=cell*2;
@@ -1213,6 +1211,9 @@ float4 upsampleContact(int2 p,float z,float3 dir,uint surface){
         float w=rcp(1+dot(offset,offset))*align*align*saturate(1-plane*plane);
         w*=1-smoothstep(.016,.048,abs(dz-1));
         if(((surface^other)&0x80000000u)||neighbor<=0||camera.z*z+.15*(dir.y+delta.y)<=.002*z)w=0;
+        [branch]if(airWalls.x>0&&w>0){
+            if(contactRoom(world+delta*(.15/z))!=room)continue;
+        }
         sum+=w*readContact(cell);
         weight+=w;
     }
@@ -1225,6 +1226,8 @@ float4 filterContacts(int2 p,float z,float3 dir,uint surface){
     float total=4;
     float depth=.15/z;
     float scale=2*upAxis.w/viewport.y;
+    float3 world=camera.xzy+dir*depth;
+    uint room=contactRoom(world);
     // Plane distance works at grazing angles where a plain Z threshold
     // would reject other samples belonging to the very same floorboard.
     [unroll]for(int j=-1;j<=1;j++)[unroll]for(int i=-1;i<=1;i++){
@@ -1241,6 +1244,9 @@ float4 filterContacts(int2 p,float z,float3 dir,uint surface){
         float w=(i&&j?1:2)*align*align*align*align*saturate(1-plane*plane);
         w*=1-smoothstep(.015,.043,abs(d-depth)/depth);
         if((surface^other)&0x80000000u)w=0;
+        [branch]if(airWalls.x>0&&w>0){
+            if(contactRoom(world+delta)!=room)continue;
+        }
         result+=w*readContact(q);
         total+=w;
     }

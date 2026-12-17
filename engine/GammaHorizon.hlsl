@@ -268,6 +268,35 @@ float3 probeCell(float3 grid,uint2 meta){
     float3 f=frac(grid);
     return floor(grid)+float3(probeAxis(meta.x,f),probeAxis(meta.x>>16,f.yzx),probeAxis(meta.y,f.zxy));
 }
+// Constrain trilinear footprints to the side of the receiver. Transfer
+// through doors happens on the lighting path, never as a lookup shortcut.
+bool roomFootprint(float3 grid,float3 base,float pitch,inout float3 sampleGrid){
+    uint mask=uint(airWalls.x);
+    float3 minimumCentre=-1e8,maximumCentre=1e8;
+    [loop]while(mask){
+        uint room=firstbitlow(mask);mask&=mask-1u;
+        float3 low=roomMin[room].xyz/pitch-base;
+        float3 high=roomMax[room].xyz/pitch-base;
+        float3 first=ceil(low-.5)+.5,last=ceil(high-.5)-.5;
+        // The interpolation footprint reaches one whole cell away from
+        // the first/last interior centre if a wall sits off the lattice.
+        // Probe normals and baked GRI2 barriers can move the lookup across
+        // the edge while the unshifted receiver still lies outside.
+        if(any(max(grid,sampleGrid)<first-1)||any(min(grid,sampleGrid)>last+1))continue;
+        if(all(grid>=low)&&all(grid<high)){
+            minimumCentre=max(minimumCentre,first);
+            maximumCentre=min(maximumCentre,last);
+        }else{
+            maximumCentre=min(maximumCentre,(grid<low)?first-1:1e8);
+            minimumCentre=max(minimumCentre,(grid>=high)?last+1:-1e8);
+        }
+    }
+    // A narrow gap may have no sample centre. Do not pull illumination
+    // from either neighbouring room or depend on room insertion order.
+    if(any(minimumCentre>maximumCentre))return false;
+    sampleGrid=clamp(sampleGrid,minimumCentre,maximumCentre);
+    return true;
+}
 float3 probeBounce(float3 delta,float3 n,inout float access){
     float fade=1-smoothstep(7,11,length(delta));
     [branch]if(probeBase.w==0||fade<=0)return 0;
@@ -279,6 +308,12 @@ float3 probeBounce(float3 delta,float3 n,inout float access){
     [branch]if(guarded){
         uint2 meta=probeHits[7*probeIndex(uint3(grid))];
         if((meta.x|(meta.y&65535))!=0)grid=probeCell(grid,meta);
+    }
+    [branch]if(airWalls.x>0){
+        float3 sampleGrid=grid+.5;
+        if(!roomFootprint(camera.xzy-probeBase.xyz+delta,probeBase.xyz,1,sampleGrid)||
+            any(sampleGrid<.5)||any(sampleGrid>31.5))return 0;
+        grid=sampleGrid-.5;
     }
     float3 uv=(grid+.5)/32;
     float3 layers=(uv.z+float3(0,2,4)+step(n,0))/6;
@@ -342,37 +377,52 @@ uint2 lightCandidates(float3 world){
     uint4 bits=gridMasks[index>>1];
     return (index&1)!=0?bits.zw:bits.xy;
 }
-float3 nextLight(inout uint2 bits,float3 world,out float3 dir){
+float3 wallTransmission(float3 origin,float3 direction,float3 distances);
+float roomSegment(float3 start,float3 travel){
+    float distanceM=length(travel);
+    if(distanceM<.00001)return 1;
+    return wallTransmission(start,travel/distanceM,distanceM).x;
+}
+float3 nextLightWithDistance(inout uint2 bits,float3 world,out float3 dir,out float3 travel){
     bool upper=bits.x==0;
     uint word=upper?bits.y:bits.x;
     uint id=firstbitlow(word)+(upper?32u:0u);
     if(upper)bits.y&=word-1;else bits.x&=word-1;
     GridPoint lamp=gridLights[id];
     float3 d=lamp.centre.xyz-world;
+    travel=d;
     float r2=dot(d,d);
     dir=d*rsqrt(max(.00001,r2));
     float edge=saturate(1-r2/(lamp.centre.w*lamp.centre.w));
     return lamp.emission.rgb*(lamp.emission.w*edge*edge/(.16+r2));
 }
-float3 lampDiffuseFrom(float3 origin,float3 delta,float3 n,bool thin){
+float3 nextLight(inout uint2 bits,float3 world,out float3 dir){
+    float3 unused;
+    return nextLightWithDistance(bits,world,dir,unused);
+}
+float3 lampDiffuseFrom(float3 origin,float3 delta,float3 n,bool thin,bool portals){
     float3 result=0;
     uint2 bits=lightCandidates(origin+delta);
     [loop]while(any(bits)){
         float3 l;
-        float3 flux=nextLight(bits,origin+delta,l);
+        float3 travel;
+        float3 flux=nextLightWithDistance(bits,origin+delta,l,travel);
+        if(portals&&any(flux>0))flux*=roomSegment(origin+delta,travel);
         float nl=dot(n,l);
         result+=flux*(saturate(nl)+(thin?.36*saturate(-nl):0));
     }
     [loop]for(int i=0;i<int(cycle.z);i++){
         float3 l;
-        float3 flux=lampFlux(i,lampPos[i].xyz-origin-delta,l,false);
+        float3 travel=lampPos[i].xyz-origin-delta;
+        float3 flux=lampFlux(i,travel,l,false);
+        if(portals&&any(flux>0))flux*=roomSegment(origin+delta,travel);
         float nl=dot(n,l);
         result+=flux*(saturate(nl)+(thin?.36*saturate(-nl):0));
     }
     return result;
 }
 float3 lampDiffuse(float3 delta,float3 n,bool thin){
-    return lampDiffuseFrom(camera.xzy,delta,n,thin);
+    return lampDiffuseFrom(camera.xzy,delta,n,thin,false);
 }
 // Travelling gusts in world space. All passes use the simulation clock,
 // including shadow and reflection views and film sub-samples.

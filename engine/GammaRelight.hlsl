@@ -14,7 +14,7 @@ void relightCS(uint3 id:SV_DispatchThreadID){
     [branch]if(probeBase.w==2)blocked=((probeHits[offset-1].y>>16)&255)/255.;
     float access=probeBase.w==2?1-blocked:1-.85*((probeHits[offset+2].x>>24)/255.);
     float3 radiance[6],total=0;
-    [unroll]for(uint face=0;face<6;face++){
+    [loop]for(uint face=0;face<6;face++){
         uint2 hit=probeHits[offset+face];
         radiance[face]=0;
         [branch]if(cycle.w>0&&(hit.x>>24)){
@@ -25,8 +25,17 @@ void relightCS(uint3 id:SV_DispatchThreadID){
             float3 d=(centre-camera.xzy)+localHit;
             float sky=access*solar.w*(.52+.48*n.y);
             float vis=exposureAt(d)*cloudTransmission(d)*saturate(dot(n,sun));
-            float3 flux=float3(.49,.62,.75)*sky+sunlight()*vis+lampDiffuseFrom(centre,localHit,n,false);
-            radiance[face]=colour.rgb*colour.w*flux*(1-.22*climate.y);
+            // Trace both legs: lamp/sun to diffuse hit, then hit to probe.
+            // No static probe rebake when a portal fraction changes.
+            float transfer=1;
+            [branch]if(airWalls.x>0){
+                transfer=roomSegment(centre,localHit);
+                float3 hitWorld=centre+localHit;
+                if(vis>0)vis*=wallTransmission(hitWorld,sun,1e7).x;
+                if(sky>0)sky*=wallTransmission(hitWorld,float3(0,1,0),1e7).x;
+            }
+            float3 flux=float3(.49,.62,.75)*sky+sunlight()*vis+lampDiffuseFrom(centre,localHit,n,false,airWalls.x>0);
+            radiance[face]=colour.rgb*colour.w*flux*((1-.22*climate.y)*transfer);
             total+=radiance[face];
         }
     }
