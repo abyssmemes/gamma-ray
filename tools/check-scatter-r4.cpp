@@ -59,7 +59,7 @@ static void fieldTest(ID3D11Device* dev,ID3D11DeviceContext* ctx){
 static std::string bodyForInclude;
 struct includer {
     HRESULT Open(D3D_INCLUDE_TYPE,LPCSTR name,LPCVOID,LPCVOID* bytes,UINT* size){
-        if(strcmp(name,"combine_1.ps"))return E_FAIL;
+        if(strcmp(name,"combine_1.ps")&&strcmp(name,"water.ps"))return E_FAIL;
         *bytes=bodyForInclude.data();*size=UINT(bodyForInclude.size());return S_OK;
     }
     void Close(LPCVOID){}
@@ -68,7 +68,7 @@ struct includer {
 static ComPtr<ID3DBlob> compile(const std::string& source,const char* file,const char* target,bool msaa=false){
     ComPtr<ID3DBlob> code,error;
     const D3D_SHADER_MACRO macros[]={{"SM_5","1"},{"GBUFFER_OPTIMIZATION","1"},
-        {"SSAO_QUALITY","1"},{"MSAA_SAMPLES","4"},{"ISAMPLE","0"},{msaa?"USE_MSAA":nullptr,"1"},{nullptr,nullptr}};
+        {"G_SSR_QUALITY","2"},{"SSAO_QUALITY","1"},{"MSAA_SAMPLES","4"},{"ISAMPLE","0"},{msaa?"USE_MSAA":nullptr,"1"},{nullptr,nullptr}};
     auto hr=D3DCompile(source.data(),source.size(),file,macros,D3D_COMPILE_STANDARD_FILE_INCLUDE,"main",target,
         D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_PACK_MATRIX_ROW_MAJOR,0,&code,&error);
     if(FAILED(hr)){
@@ -78,7 +78,7 @@ static ComPtr<ID3DBlob> compile(const std::string& source,const char* file,const
     return code;
 }
 int main(int argc,char** argv){
-    assert(argc==2);
+    assert(argc==2||argc==3);
     std::ifstream stream(argv[1],std::ios::binary);
     std::string body(std::istreambuf_iterator<char>(stream),{});
     bodyForInclude=body;
@@ -103,6 +103,23 @@ int main(int argc,char** argv){
         D3D11_SHADER_INPUT_BIND_DESC grid{};
         assert(SUCCEEDED(reflect->GetResourceBindingDescByName("gammaVolumeGrid",&grid))&&grid.BindPoint==45);
         printf("Actual R4 combine compiled, MSAA %d, %zu bytes\n",msaa,code->GetBufferSize());
+    }
+    if(argc==3){
+        std::string path=argv[1];path.resize(path.find_last_of("/\\")+1);
+        std::ifstream water(path+"water.ps",std::ios::binary);
+        bodyForInclude.assign(std::istreambuf_iterator<char>(water),{});
+        for(auto name:{"water_regular","water_soft","water_ryaska","water_studen","water_underground"}){
+            std::ifstream wrapper(path+name+".ps",std::ios::binary);
+            std::string original(std::istreambuf_iterator<char>(wrapper),{});
+            assert(prepare((const DWORD*)original.data(),UINT(original.size()),expanded));
+            assert(!injectWater(expanded));
+            for(bool msaa:{false,true}){
+                auto code=compile(expanded,argv[1],"ps_5_0",msaa);
+                ComPtr<ID3D11PixelShader> waterPS;
+                assert(SUCCEEDED(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&waterPS)));
+            }
+        }
+        puts("R4: five water wrappers with and without MSAA OK");
     }
     auto kernel=compile(shader()+R"(
 RWStructuredBuffer<float> results:register(u0);
@@ -205,6 +222,44 @@ void main(uint id:SV_DispatchThreadID){
     for(int i=2;i<4;i++)assert(std::abs(values[i]-std::exp(-.64f*2/3))<.00001f);
     ctx->Unmap(read.Get(),0);
     puts("R4 local media: wall, missed ray, clipped sphere and inside camera OK");
+    const char waterSource[]=
+#include "GammaWaterR4.inc"
+    ;
+    auto waterKernel=compile(std::string(waterSource)+R"(
+RWStructuredBuffer<float> results:register(u0);
+[numthreads(64,1,1)]
+void main(uint id:SV_DispatchThreadID){
+    float3 light=normalize(float3(0,.12,1));
+    float2 p=float2(id%32,id/32)*.151;
+    if(id<4){
+        float3 axis=id==2?float3(0,1,0):light;
+        results[id]=gammaWaterLight(light,axis,1,0,.01,id==1?0:1,id==3?1:0).x;
+    }else{
+        float2 rings=gammaRainSlopes(p,.75,id<512?0:1,id>=1024?25:3,.01);
+        results[id]=length(rings);
+    }
+}
+)","GammaWater","cs_5_0");
+    cs.Reset();globals.Reset();
+    assert(SUCCEEDED(dev->CreateComputeShader(waterKernel->GetBufferPointer(),waterKernel->GetBufferSize(),nullptr,&cs)));
+    float still[4]{};src.pSysMem=still;desc.ByteWidth=16;
+    assert(SUCCEEDED(dev->CreateBuffer(&desc,&src,&globals)));
+    ctx->CSSetShader(cs.Get(),nullptr,0);ctx->CSSetConstantBuffers(0,1,globals.GetAddressOf());
+    ctx->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
+    ctx->Dispatch(32,1,1);ctx->CSSetUnorderedAccessViews(0,1,&none,nullptr);
+    ctx->CopyResource(read.Get(),output.Get());
+    assert(SUCCEEDED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map)));
+    values=(const float*)map.pData;
+    assert(values[0]>values[3]&&values[3]>0&&values[1]==0&&values[2]==0);
+    unsigned wet=0;
+    for(int i=4;i<2048;i++){
+        assert(std::isfinite(values[i]));
+        if(i<512||i>=1024)assert(values[i]==0);
+        else wet+=values[i]>.001f;
+    }
+    assert(wet>20);
+    printf("Water: peak %.3f, rain %.3f, nearby rings %u/512, dry and distant clear\n",values[0],values[3],wet);
+    ctx->Unmap(read.Get(),0);
     printf("2048 GPU tests, lit %u, maximum absolute error %.7f\n",lit,worst);
     return worst<.001&&lit==1519?0:1;
 }

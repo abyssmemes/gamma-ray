@@ -83,17 +83,9 @@ Sky skyVS(uint v:SV_VertexID){
     o.ray=forwardAxis.xyz+p.x*rightAxis.xyz*rightAxis.w+p.y*upAxis.xyz*upAxis.w;
     return o;
 }
-float random2(float2 p){
-    float3 q=frac(p.xyx*float3(.1031,.1030,.0973));
-    q+=dot(q,q.yzx+33.33);
-    return frac((q.x+q.y)*q.z);
-}
-float noise(float2 p){
-    float2 i=floor(p),u=frac(p);
-    u=u*u*(3-2*u);
-    return lerp(lerp(random2(i),random2(i+float2(1,0)),u.x),
-                lerp(random2(i+float2(0,1)),random2(i+1),u.x),u.y);
-}
+#include "GammaWaterOptics.hlsl"
+float random2(float2 p){return gammaWaterHash(p);}
+float noise(float2 p){return gammaWaterNoise(p);}
 cbuffer Weather : register(b3){
     float4 daylight; // direction, intensity
     float4 solar;    // RGB, ambient

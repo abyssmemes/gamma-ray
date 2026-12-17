@@ -20,6 +20,31 @@ inline const std::string& shader(){
     }();
     return source;
 }
+inline bool injectWater(std::string& text){
+    const std::string rain="basenormal += float3(Ripples, 0) * is_raining;";
+    const std::string spec="acc += spec * water_shadows;";
+    auto a=text.find(rain),b=text.find(spec);
+    if(a==std::string::npos||b==std::string::npos||a>=b||text.find("gammaRainSlopes")!=std::string::npos||
+       text.find("SSFX_get_depth")==std::string::npos||text.find("rain_cover")==std::string::npos)return false;
+    text.replace(b,spec.size(),R"(
+    float3 gammaGlint=gammaWaterLight(vreflect,-L_sun_dir_w,L_sun_color.rgb,
+        gammaWaterUV(gammaSurface,timers.x),gammaFootprint,water_shadows,rain_params.x);
+    float gammaSunFade=smoothstep(.01,.06,-L_sun_dir_w.y)*(1-smoothstep(.16,.34,-L_sun_dir_w.y));
+    acc+=spec*water_shadows*(1-.62*gammaSunFade)+gammaGlint*max(0,G_SSR_WATER_SPECULAR/6.0);
+)");
+    text.replace(a,rain.size(),R"(
+    float2 gammaSurface=w_s.xz+eye_position.xz;
+    float gammaFootprint=max(length(ddx(gammaSurface)),length(ddy(gammaSurface)));
+    float gammaRain=saturate(rain_params.x)*rain_cover;
+    float2 gammaRings=gammaRainSlopes(gammaSurface,timers.x,gammaRain,length(Pv),gammaFootprint);
+    basenormal.xy+=Ripples*is_raining*rain_cover+.081*gammaRings*max(0,G_SSR_WATER_RAIN/1.25);
+    basenormal.xy*=1-.72*smoothstep(.08,.65,gammaFootprint);
+)");
+    text.insert(0,
+#include "GammaWaterR4.inc"
+    );
+    return true;
+}
 // Only patch a recognised opaque combine. Unknown overrides stay intact.
 // The complete expanded source participates in the renderer's CRC.
 inline bool inject(std::string& text){
