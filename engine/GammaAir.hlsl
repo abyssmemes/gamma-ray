@@ -758,6 +758,26 @@ float3 waterMirror(float3 sky,float3 origin,float3 r){
     // Cover both axes of the half-resolution raster. A single diagonal
     // leaves bright pinholes that change on refresh during sideways motion.
     // Average associated RGB, coverage and reversed depth with equal weights.
+#ifdef GAMMA_VAULT
+    // Compact rough reflection. Match colour and coverage across the
+    // half-resolution lobe. The vertical spread softens fluorescent tubes
+    // at grazing incidence without blurring the bank or the primary view.
+    float4 scene=0;
+    float z=0;
+    float2 spacing=float2(2.64,3.38)*clamp(viewport.y/960.,.85,1.32)/viewport.xy;
+    [unroll]for(int y=-2;y<=2;y++)[unroll]for(int x=-2;x<=2;x++){
+        float2 uvTap=halfUV(sampleUV+spacing*float2(x,y));
+        float weight=(3-abs(x))*(3-abs(y))/81.;
+        float4 tap=mirrorColour.SampleLevel(frameFilter,uvTap,0);
+        // Smooth shoulder in linear HDR limits the energy of tiny emitters.
+        float peak=max(tap.r,max(tap.g,tap.b));
+        tap.rgb*=rcp(1+.57*peak);
+        scene+=weight*tap;
+        // Five depth taps are sufficient for the outgoing fog path.
+        if((x==0&&y==0)||(abs(x)==1&&abs(y)==1))
+            z+=.2*mirrorZ.SampleLevel(frameFilter,uvTap,0);
+    }
+#else
     float radius=.79+fraction*(.19+.45*saturate(water.w*length(breeze.xy)*.58));
     float2 a=float2(.94,.54)*radius/viewport.xy;
     float2 b=float2(-.54,.94)*radius/viewport.xy;
@@ -769,6 +789,7 @@ float3 waterMirror(float3 sky,float3 origin,float3 r){
                  mirrorZ.SampleLevel(frameFilter,halfUV(sampleUV+a),0)+
                  mirrorZ.SampleLevel(frameFilter,halfUV(sampleUV-b),0)+
                  mirrorZ.SampleLevel(frameFilter,halfUV(sampleUV+b),0));
+#endif
     scene*=valid;
     z*=valid;
     float3 skyFill=lerp(sky,linearRGB(mistRGB.rgb)*skyScale.rgb,.105);
@@ -871,6 +892,72 @@ float3 sunsetGlitter(float3 reflected,float2 windUV,float dist,float2 slopes,flo
     float power=reflectionControl.w*visibility*(1-.76*climate.z*climate.z);
     return gammaSunPath(reflected,windUV,slopes,sun,spread,footprint,sunsetTone(),power);
 }
+#ifdef GAMMA_VAULT
+// Shallow, turbid floodwater. The depth buffer gives the vertical water
+// column even when a step or the concrete footing rises above the floor.
+float3 vaultWater(float3 ray,float dist,float column,float3 bed){
+    float3 origin=ray*dist;
+    float3 world=camera.xzy+origin;
+    float2 xz=world.xz;
+    float facing=saturate(-ray.y);
+    float footprint=2*upAxis.w*dist/(viewport.y*max(.04,facing));
+    float2 flow=xz+camera.w*float2(.022,-.013);
+    float coarse=noise(flow*float2(1.13,1.68));
+    float grain=noise(flow*float2(4.1,5.3)+coarse*.71);
+    float film=smoothstep(.43,.76,.56*coarse+.44*grain);
+    float silt=.88+.3*coarse+.26*film;
+    // Refracted path length below the interface (air to water, n=1.33).
+    float path=min(2,column*rsqrt(.4375+.5625*facing*facing));
+    float3 transmission=exp(-path*silt*float3(9.5,7.4,11.2));
+    // Broad interference from slow currents and small surface corrugations.
+    // Limit the latter by projected footprint before distorting the mirror.
+    float2 ripples=flow*float2(5.2,14.1)+float2(coarse*1.23,camera.w*.16);
+    float fine=(noise(ripples)-.5)*(1-smoothstep(.018,.079,footprint));
+    float2 slopes=float2(noise(flow*float2(2.8,1.4))-.5,coarse-.5)*.022;
+    slopes+=(grain-.5)*float2(-.011,.013)*(1-smoothstep(.03,.13,footprint));
+    slopes+=fine*float2(.007,.016);
+    float nearWeight=climate.w>=2?1-smoothstep(5.6,7.85,length(origin.xz)):0;
+    float2 ring=0;
+    [branch]if(nearWeight>0)ring=impactSlopes(xz)*nearWeight;
+    slopes+=ring*.043;
+    float3 n=normalize(float3(slopes.x*water.w,1,slopes.y*water.w));
+    float3 r=reflect(ray,n);
+    float3 reflection=0;
+    [branch]if(climate.w>=3){
+        float3 fill=0;
+        [branch]if(reflectionControl.x>0)fill=localEnvironment(origin,r,0,2.4);
+        reflection=waterMirror(fill,origin,r);
+        // Do not let a one-pixel SSR hit from a thin grille or bulb
+        // replace the rough planar lobe. Only add nearby contact detail.
+        [branch]if(reflectionControl.x>0&&dist<8){
+            float4 hit=traceLocal(origin,r,.068);
+            float confidence=.18*hit.a*(1-smoothstep(4,8,dist));
+            reflection=lerp(reflection,min(hit.rgb,reflection+.12),confidence);
+        }
+    }
+    float3 incident=float3(.091,.121,.126);
+    float3 glint=0;
+    uint2 nearby=lightCandidates(world);
+    [loop]for(int k=0;k<int(cycle.z)||any(nearby);k++){
+        float3 axis,flux;
+        if(k<int(cycle.z))flux=lampAt(k,origin,axis);
+        else flux=nextLight(nearby,world,axis);
+        float surface=saturate(axis.y);
+        incident+=flux*(.17+.45*surface);
+        float alignment=saturate(dot(r,axis));
+        glint+=flux*pow(alignment,28)*.52*surface;
+    }
+    float3 suspended=incident*float3(.066,.087,.056)*(.83+.34*grain);
+    float crest=dot(ring,-ray.xz);
+    suspended*=1+clamp(crest*1.6+fine*.29,-.51,.68);
+    float3 body=lerp(suspended,bed,transmission);
+    float fresnel=.096+.55*pow(1-saturate(dot(-ray,n)),4);
+    float boundary=smoothstep(0,.03,column);
+    float response=(1-.32*film)*boundary;
+    reflection*=1+clamp(crest*.93+fine*.49,-.42,.4);
+    return lerp(body,reflection,fresnel*response)+glint*response;
+}
+#endif
 float3 reflectedWater(float3 ray,float dist){
     float3 origin=ray*dist;
     float2 xz=origin.xz+camera.xy;
@@ -1299,7 +1386,11 @@ float4 composePS(Sky input):SV_Target{
     [branch]if(solid&&rawSurface.a<0)c=reflectFilm(c,pos,normal,ray,d,filmResponse(rawSurface.a));
     if(z>0&&camera.z>0&&camera.z+ray.y*d<-.002){
         d=camera.z/-ray.y;
+#ifdef GAMMA_VAULT
+        c=vaultWater(ray,d,max(0,-(camera.z+pos.y)),c);
+#else
         c=reflectedWater(ray,d);
+#endif
     }
     return float4(max(airComposite(c,ray,d,z==0,uv),0),1);
 }

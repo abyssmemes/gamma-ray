@@ -3,11 +3,28 @@
 static bool underground=false;
 struct VaultEvents {
     bool firing=false,shot=false;
+    // Fixed pipe joints above the flooded bay. Rendering and sound share
+    // world positions and timestamps, independent of camera and frame rate.
+    struct Leak {float x,z,period,delay,strength;};
+    static constexpr Leak leaks[]={
+        {-.62f,12.43f,1.84f,.19f,.56f},{.46f,15.07f,2.41f,.82f,.48f},
+        {-.46f,17.69f,2.79f,1.33f,.62f}};
+    float lastTick=-1;
+    unsigned drips=0;
     float lastShot=-100,lastDust=-100,flash=0,surge=0;
     void advance(float t,float filmTime,bool scripted){
         firing=scripted?((filmTime>=37&&filmTime<38.3f)||(filmTime>=44&&filmTime<45)||
             (filmTime>=91&&filmTime<92.35f)||(filmTime>=116&&filmTime<117.1f)||
             (filmTime>=126&&filmTime<127.35f)||(filmTime>=156&&filmTime<157.2f)):firing;
+        drips=0;
+        if(lastTick>=0&&t>lastTick&&t-lastTick<=.25f){
+            for(unsigned i=0;i<3;i++){
+                const auto& leak=leaks[i];
+                if(t>=leak.delay&&std::floor((t-leak.delay)/leak.period)>
+                    std::floor((lastTick-leak.delay)/leak.period))drips|=1u<<i;
+            }
+        }
+        lastTick=t;
         shot=firing&&t-lastShot>=.146f;
         if(shot)lastShot=t;
         flash=std::exp(-std::max(0.f,t-lastShot)*31);

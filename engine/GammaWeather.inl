@@ -72,6 +72,7 @@ struct Weather:WeatherProfile {
     UINT effectLevel=0,mirrorBuilds=0,mirrorAge=0,mirrorVersion=0,mirrorLod=0;
     UINT64 mirrorTextures=0;
     bool mirrorValid=false;
+    float mirrorBlink=0;
     bool cacheMirror=GetEnvironmentVariableW(L"GAMMA_FRESH_MIRROR",nullptr,0)==0;
     bool trackPlants=true,previousGrassEnabled=false;
     ComPtr<ID3D11RenderTargetView> surfaceTarget,contactTarget,priorSurface;
@@ -868,6 +869,21 @@ struct Weather:WeatherProfile {
             localAir.publish(data,v,true);
         }
         memcpy(data.footsteps,trail.rings,sizeof trail.rings);
+        if(underground&&data.climate.w>=2&&!isolateAir){
+            // Fill expired slots in the GPU copy. Real steps always have
+            // priority and the gait state never receives artificial impacts.
+            for(const auto& leak:VaultEvents::leaks){
+                if(v.time<leak.delay)continue;
+                float age=std::fmod(v.time-leak.delay,leak.period);
+                if(age>=.84f)continue;
+                for(auto& mark:data.footsteps){
+                    if(mark.strength>0&&v.time-mark.time<.84f)continue;
+                    mark={leak.x-74,leak.z-780,v.time-age,leak.strength};
+                    trail.end=std::max(trail.end,mark.time+.84f);
+                    break;
+                }
+            }
+        }
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}
         updateGrass(ctx,v,view,scene.textures.grass||scene.textures.wind,walk,feet,crouch);
@@ -924,7 +940,13 @@ struct Weather:WeatherProfile {
             v.mirrorStep=offset;v.mirrorJy=mirrorView.jitter[1];
             ctx->UpdateSubresource(constantsView,0,nullptr,&v,0,0);
         };
-        if(enabled&&cacheMirror&&mirrorValid&&temporalActive&&v.jitter[3]>0&&
+        // The indoor mirror contains subpixel emissive tubes. Hold its
+        // unjittered raster only while the camera and lamp state are fixed.
+        const Vec turn=v.forward+mirrorView.forward*(-1),roll=v.up+mirrorView.up*(-1);
+        const bool steady=!underground||(step.dot(step)<1e-10f&&
+            turn.dot(turn)<1e-10f&&roll.dot(roll)<1e-10f&&
+            planar.tx==mirrorView.tx&&planar.ty==mirrorView.ty&&data.marsh.z==mirrorBlink);
+        if(steady&&enabled&&cacheMirror&&mirrorValid&&temporalActive&&v.jitter[3]>0&&
             mirrorAge<2&&v.time>=mirrorView.time&&v.time-mirrorView.time<=.035f&&
             v.forward.dot(mirrorView.forward)>.99992f&&v.up.dot(mirrorView.up)>.99992f&&step.dot(step)<.05f*.05f&&
             std::abs(planar.tx-mirrorView.tx)<.005f*planar.tx&&std::abs(planar.ty-mirrorView.ty)<.005f*planar.ty&&
@@ -941,7 +963,7 @@ struct Weather:WeatherProfile {
         ctx->ClearRenderTargetView(reflection.Get(),transparent);
         ctx->ClearDepthStencilView(mirrorDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
         if(!enabled)return;
-        mirrorValid=true;mirrorAge=0;mirrorView=planar;++mirrorBuilds;
+        mirrorValid=true;mirrorAge=0;mirrorView=planar;mirrorBlink=data.marsh.z;++mirrorBuilds;
         mirrorVersion=revision;mirrorLod=scene.modelSwitches;mirrorTextures=scene.textures.bytesRead;
         // Reuse the conservative caster list. Mirror vertices around y=0 in VS
         // so the original sun shadow coordinates remain valid.

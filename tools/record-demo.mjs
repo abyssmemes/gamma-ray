@@ -6,12 +6,13 @@ import {statSync,existsSync,mkdirSync,mkdtempSync,unlinkSync,rmdirSync} from 'no
 import {once} from 'node:events';
 import {pipeline} from 'node:stream/promises';
 const [folder,file,resolution='1080',option]=process.argv.slice(2);
-const h=Number(resolution),w=h*16/9,scout=option==='--scout';
-if(!folder||!file||![720,810,900,1080,1440].includes(h)||(option&&!scout))throw Error('node tools/record-demo.mjs <folder> <output.mp4|sheet.jpg> [height] [--scout]');
+const h=Number(resolution),w=h*16/9,scout=option==='--scout',water=option==='--water';
+if(!folder||!file||![720,810,900,1080,1440].includes(h)||(option&&!scout&&!water))throw Error('node tools/record-demo.mjs <folder> <output.mp4|sheet.jpg> [height] [--scout|--water]');
 const root=resolve(folder),dest=resolve(file);
 const exe=join(root,existsSync(join(root,'Vault.exe'))?'Vault.exe':'Marsh.exe');
 const ffmpeg=resolve(process.env.GAMMA_FFMPEG||'.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');
-const frames=scout?180:4320;
+if(water&&!existsSync(join(root,'Vault.exe')))throw Error('The water take requires Vault.exe');
+const fps=water?60:24,seconds=water?8:180,frames=scout?180:seconds*fps;
 for(const p of [ffmpeg,exe,join(root,'marsh.sfx')])if(!existsSync(p))throw Error('Missing '+p);
 if(existsSync(dest))throw Error('Output already exists: '+dest);
 mkdirSync(dirname(dest),{recursive:true});
@@ -21,12 +22,13 @@ const dxr=process.env.GAMMA_DXR==='1'?{GAMMA_BACKEND:'dx12',GAMMA_CAPTURE_DXR_RE
 const options=scout?['-vf',"select='not(mod(n+1,10))',scale=512:288,tile=3x6",'-frames:v','1','-q:v','2',dest]:
   ['-an','-c:v','libx264','-threads','6','-preset','veryfast','-crf','16','-pix_fmt','yuv420p',temporary];
 const encoder=spawn(ffmpeg,['-loglevel','error','-n','-f','rawvideo','-pixel_format','rgba','-video_size',w+'x'+h,
-   '-framerate','24','-i','pipe:0',...options],{stdio:['pipe','ignore','inherit'],windowsHide:true});
-const renderer=spawn(exe,['--record',scout?'--scout':'--showcase','--'+h+'p'],{cwd:root,env:{...process.env,...dxr,GAMMA_CAPTURE_PCM:pcm},stdio:['ignore','pipe','inherit'],windowsHide:true});
-let next=30;
+   '-framerate',String(fps),'-i','pipe:0',...options],{stdio:['pipe','ignore','inherit'],windowsHide:true});
+const renderer=spawn(exe,['--record',option||'--showcase','--'+h+'p'],{cwd:root,env:{...process.env,...dxr,GAMMA_CAPTURE_PCM:pcm},stdio:['ignore','pipe','inherit'],windowsHide:true});
+const interval=water?2:30;
+let next=interval;
 renderer.stdout.on('data',()=>{
-  if(renderer.stdout.bytesRead>=w*h*4*frames*next/180){
-    console.log(next+' / 180 s');next+=30;
+  if(renderer.stdout.bytesRead>=w*h*4*frames*next/seconds){
+    console.log(next+' / '+seconds+' s');next+=interval;
   }
 });
 try{
@@ -40,7 +42,7 @@ try{
   if(encoder.exitCode===null)encoder.kill();
 }
 if(!scout){
-  if(statSync(pcm).size!==24000*4*180)throw Error('Wrong audio duration');
+  if(statSync(pcm).size!==24000*4*seconds)throw Error('Wrong audio duration');
   execFileSync(ffmpeg,['-v','error','-n','-i',temporary,'-f','s16le','-ar','24000','-ac','2','-i',pcm,
     '-c:v','copy','-c:a','aac','-ar','48000','-b:a','192k','-movflags','+faststart',dest],{windowsHide:true});
   unlinkSync(temporary);unlinkSync(pcm);rmdirSync(work);

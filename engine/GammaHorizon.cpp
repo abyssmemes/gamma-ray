@@ -1650,11 +1650,12 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
     HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
     check(GetFileType(out)==FILE_TYPE_PIPE,"film requires a stdout pipe");
     const auto start=cam;
+    const bool waterTake=underground&&r.weather.waterDemo;
 #ifdef GAMMA_MARSH_DEMO
     MarshSound audio;
-    if(tour.showcase&&!tour.scout)audio.startOffline();
+    if((tour.showcase&&!tour.scout)||waterTake)audio.startOffline();
 #endif
-    const int fps=tour.scout?1:24,count=(tour.showcase?MarshTour::duration:tour.fastFront?MarshTour::frontPeriod:8)*fps;
+    const int fps=tour.scout?1:waterTake?60:24,count=(tour.showcase?MarshTour::duration:tour.fastFront?MarshTour::frontPeriod:8)*fps;
     for(int i=-fps;i<count;++i){
         float a=stationary?0.f:3.14159265f*std::max(i,0)/(count-1);
         float t=.5f-.5f*std::cos(a);
@@ -1705,6 +1706,15 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
                 cam.yaw=start.yaw+.28f*t;
                 cam.pitch=start.pitch-.085f*t;
             }
+        }else if(waterTake){
+            // Begin still, pan past the near tube, wade towards the far one.
+            float seconds=std::max(0,i)/float(fps);
+            float u=std::clamp((seconds-1)/6,0.f,1.f);
+            float slide=u*u*(3-2*u);
+            cam.x=-74.16+.34*slide;cam.z=-769.67+1.18*slide;
+            cam.y=1.64f;cam.yaw=.09f*std::sin(6.2831853f*slide);
+            cam.pitch=-.79f+.51f*slide;cam.lens=.535f;
+            cam.hasBody=true;cam.bodyAnchor={float(cam.x),0,float(cam.z)};
         }else if(r.weather.waterDemo){
             // Drizzle builds into rain when the lens reaches the foreground.
             tour.choice=i<68?2:3;
@@ -1723,11 +1733,11 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             if(!stationary)cam.pitch=start.pitch-.37f*t;
         }
         const float time=6.f+float(i)/fps;
-        if(underground&&tour.showcase)r.update(cam,true);
+        if(underground&&(tour.showcase||waterTake))r.update(cam,true);
         if(i<0)r.render(cam,time);
         if(i<0)continue;
         std::vector<UINT> frame;
-        if(tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo){
+        if(waterTake||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo){
             // Exactly one render per frame, just like the interactive walk.
             r.render(cam,time);
             frame=r.pixels(true);
@@ -2778,7 +2788,7 @@ static int run(bool probe,bool airTest,bool film){
             else if(ext&&!_wcsicmp(ext,L".grw")&&r.weather.path.empty())r.weather.path=args[i];
             else check(false,"expected optional GRH, GRM and GRW files");
         }
-        r.weather.temporalRequested=benchmark||(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo;
+        r.weather.temporalRequested=(underground&&r.weather.waterDemo)||benchmark||(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo;
         r.weather.measure=airTest||(tour.enabled&&probe&&!film);
         if(objects){
             r.probes.open(objects);
@@ -2802,6 +2812,9 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,.95f);
         check(r.weather.lights.count>=20,"vault light grid");
         check(r.probes.ready,"vault probes");
+        if(GetEnvironmentVariableW(L"GAMMA_VAULT_WATER",nullptr,0)){
+            inspectVaultWater(r);return 0;
+        }
         // Same geometry, same clock, same direct lighting. Only the air
         // changes. Do not count particles, temporal history or lens blur.
         {

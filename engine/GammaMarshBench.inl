@@ -1,3 +1,65 @@
+// Register samples to the virtual image of the tube, so a smooth camera
+// turn is not counted as flicker. Stay between the scheduled power dips.
+static void inspectVaultWater(Renderer& r){
+    auto& w=r.weather;
+    w.isolateAir=true;w.temporalRequested=true;
+    FILE* raw=nullptr;
+    check(!fopen_s(&raw,"vault-water.csv","w"),"water log");
+    std::unique_ptr<FILE,decltype(&fclose)> log(raw,fclose);
+    fprintf(raw,"view,luma,peak,secondRms,spikesPerMillion,updates\n");
+    for(int shot=0;shot<4;shot++){
+        const bool distant=shot>=2,pan=shot&1;
+        const char* name=distant?(pan?"far-pan":"far"):(pan?"near-pan":"near");
+        Camera eye;eye.forest=false;eye.fly=true;
+        eye.x=-74;eye.y=1.65f;eye.z=-769.6;
+        eye.pitch=distant?-.36f:-.83f;eye.lens=distant?.38f:.54f;
+        const float lightZ=distant?25.3f:14.f;
+        const Vec target{0,-3.238f-eye.y,lightZ-10.4f};
+        w.mirrorValid=w.historyValid=false;w.reset=true;
+        r.update(eye,true);
+        double error=0,light=0;
+        UINT peak=0,spikes=0,count=0,updates=0;
+        constexpr int nx=160,ny=40;
+        std::vector<double> prev(nx*ny),older(nx*ny);
+        for(int frame=-16;frame<40;frame++){
+            eye.yaw=pan?frame*.0011f:0;
+            r.render(eye,2.5f+frame/100.f);
+            if(frame<0)continue;
+            if(frame==0){
+                updates=w.mirrorBuilds;
+                r.snapshot((std::string("vault-")+name+".bmp").c_str());
+            }
+            const auto pixels=r.pixels(true);
+            check(w.temporalActive,"water probe requires TAA");
+            const auto& v=w.historyView;
+            auto luminance=[&](int x,int y){
+                const UINT c=pixels[y*r.width+x];
+                return (54*(c&255)+183*((c>>8)&255)+19*((c>>16)&255))/256.;
+            };
+            for(int j=0;j<ny;++j)for(int i=0;i<nx;++i){
+                Vec d=target+Vec{(i+.5f-nx*.5f)*1.8f/nx,(j+.5f-ny*.5f)*(distant?1.35f:.72f)/ny,0};
+                float depth=d.dot(v.forward);
+                float x=(1+d.dot(v.right)/(depth*v.tx))*r.width*.5f-.5f;
+                float y=(1-d.dot(v.up)/(depth*v.ty))*r.height*.5f-.5f;
+                check(x>=0&&x+1<r.width&&y>=0&&y+1<r.height,"lamp outside probe");
+                int u=int(x),b=int(y);
+                double sx=x-u,sy=y-b;
+                double val=(1-sy)*((1-sx)*luminance(u,b)+sx*luminance(u+1,b))+
+                    sy*((1-sx)*luminance(u,b+1)+sx*luminance(u+1,b+1));
+                const int k=j*nx+i;
+                if(frame>=2){
+                    double delta=val-2*prev[k]+older[k];
+                    error+=delta*delta;spikes+=std::abs(delta)>12;
+                    ++count;light+=val;peak=std::max(peak,UINT(val));
+                }
+                older[k]=prev[k];prev[k]=val;
+            }
+        }
+        fprintf(raw,"%s,%.2f,%u,%.4f,%.2f,%u\n",name,light/count,peak,std::sqrt(error/count),
+            1e6*spikes/count,w.mirrorBuilds-updates);
+    }
+}
+
 // Rain at midnight, viewed through the canopy. Count isolated dark lines
 // against fog, separating nearby silhouettes from the more distant layers.
 static void inspectNightCanopy(Renderer& r){

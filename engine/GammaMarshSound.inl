@@ -27,9 +27,9 @@ struct MarshSound {
         active=true;
     }
     void writeFrame(int fps,int frame,int total){
-        check(fps==24&&offline,"capture cadence");
-        constexpr int samples=rate/24;
-        short pcm[samples*2];
+        check((fps==24||fps==60)&&offline,"capture cadence");
+        const int samples=rate/fps;
+        short pcm[(rate/24)*2];
         for(int i=0;i<samples;i++){
             float l=0,r=0;
             for(auto& c:channel)if(c.playing){
@@ -48,7 +48,7 @@ struct MarshSound {
             pcm[2*i]=short(std::clamp(l*fade,-32767.f,32767.f));
             pcm[2*i+1]=short(std::clamp(r*fade,-32767.f,32767.f));
         }
-        check(fwrite(pcm,sizeof pcm,1,offline)==1,"capture PCM write");
+        check(fwrite(pcm,sizeof(short)*2*samples,1,offline)==1,"capture PCM write");
     }
     ComPtr<IXAudio2> device;
     IXAudio2MasteringVoice* master=nullptr;
@@ -228,7 +228,12 @@ struct MarshSound {
             layer(5,.38f,-.6f,14,6);
             layer(7,.42f*vault.surge,.14f,22.34f,3.9f);
             for(UINT i=loops;i<channels;i++)if(channel[i].positioned)mix(channel[i]);
-            if((waitDrip-=dt)<=0){
+            if(z>=9&&z<=20){
+                for(unsigned i=0;i<3;i++)if(vault.drips&(1u<<i)){
+                    const auto& leak=VaultEvents::leaks[i];
+                    shot(Drip,leak.strength*.54f,.85f+.11f*i,leak.x,leak.z,3.4f);
+                }
+            }else if((waitDrip-=dt)<=0){
                 shot(Drip,.27f,.71f+.39f*random(),random()<.5f?-2.f:2.f,z+random()*6-2.3f,2.8f);
                 waitDrip=.48f+random()*2.92f;
             }
@@ -308,6 +313,13 @@ static void verifyMarshSound(){
         vault.shot=true;move(0,0);vault.shot=false;
         for(int i=1;i<=10;i++)move(0,i*.09f);
         check(count(s.Dry)&&s.events[s.Gun]==1&&s.events[s.Drip]&&!s.events[s.Crow],"vault events");
+        const auto before=s.events[s.Drip];
+        eye.x=-74;eye.z=-768;
+        for(float t:{.15f,.21f,.21f,.24f}){
+            vault.advance(t,0,false);
+            s.update(eye,body,d,.03f);
+        }
+        check(s.events[s.Drip]==before+1,"leak event repeated or missing");
         s.pause(true);s.pause(false);
         return;
     }

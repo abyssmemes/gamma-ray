@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([switch]$Recompile,[switch]$Verify,[switch]$Benchmark)
+param([switch]$Recompile,[switch]$Verify,[switch]$Benchmark,[switch]$WaterCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -30,12 +30,13 @@ try {
     Copy-Item -LiteralPath 'examples/marsh-audio/marsh.sfx' -Destination "$out/marsh.sfx"
     Copy-Item -LiteralPath 'examples/marsh-audio/SOURCES.md' -Destination "$out/SOUND-SOURCES.txt"
     if(Test-Path -LiteralPath 'design/vault.md'){Copy-Item -LiteralPath 'design/vault.md' -Destination "$out/README.txt"}
-    function Invoke-VaultCheck([string]$Arguments,[switch]$Smoke){
+    function Invoke-VaultCheck([string]$Arguments,[switch]$Smoke,[switch]$Water){
         $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Vault.exe",$Arguments)
         $info.UseShellExecute=$false
         $info.WindowStyle='Hidden'
         $info.WorkingDirectory="$PWD/$out"
         if($Smoke){$info.Environment['GAMMA_MARSH_SMOKE']='1'}
+        if($Water){$info.Environment['GAMMA_VAULT_WATER']='1'}
         $process=[Diagnostics.Process]::Start($info)
         if(!$process.WaitForExit(150000)){$process.Kill();throw "Vault timeout $Arguments"}
         if($process.ExitCode){
@@ -51,6 +52,26 @@ try {
             Move-Item -LiteralPath "$out/vault-$view.bmp" -Destination "$build/vault-$view.bmp" -Force
         }
         Invoke-VaultCheck '--sound-check'
+    }
+    if($WaterCheck){
+        Invoke-VaultCheck '--verify' -Water
+        foreach($file in 'vault-near.bmp','vault-near-pan.bmp','vault-far.bmp','vault-far-pan.bmp','vault-water.csv'){
+            Move-Item -LiteralPath "$out/$file" -Destination "$build/$file" -Force
+        }
+        $rows=Import-Csv -LiteralPath "$build/vault-water.csv"
+        $rows | Format-Table
+        if($rows.Count -ne 4){throw 'Incomplete water probe'}
+        foreach($sample in $rows){
+            if([double]$sample.secondRms -gt 1.4 -or [double]$sample.spikesPerMillion -gt 1000){
+                throw "Lamp shimmer in $($sample.view)"
+            }
+            if([double]$sample.peak -lt 55 -or [double]$sample.peak -le [double]$sample.luma+8){
+                throw "Lamp lost in $($sample.view)"
+            }
+            if($sample.view.EndsWith('-pan') -and [int]$sample.updates -ne 39){
+                throw 'Stale moving reflection'
+            }
+        }
     }
     if($Benchmark){
         foreach($size in 1080,1440){
