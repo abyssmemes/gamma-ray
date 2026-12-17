@@ -1214,10 +1214,10 @@ static std::string inspectHighlights(Renderer& r){
 static void inspectMeter(Renderer& r){
     auto& w=r.weather;
     auto ctx=r.context.Get();
-    D3D11_BUFFER_DESC desc{};
-    desc.ByteWidth=sizeof(float);desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Buffer> buffer;
-    dx(r.device->CreateBuffer(&desc,nullptr,&buffer));
+    D3D11_TEXTURE2D_DESC desc{};w.eye->GetDesc(&desc);
+    desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> buffer;
+    dx(r.device->CreateTexture2D(&desc,nullptr,&buffer));
     auto sample=[&](float light,bool enabled){
         const float rgb[]={light,light,light,1};
         ctx->ClearRenderTargetView(w.lit.Get(),rgb);

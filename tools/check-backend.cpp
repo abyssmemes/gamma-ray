@@ -103,7 +103,46 @@ static void renderPass(Backend& b,ID3D11Device* d){
     pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),thin.Get());
     reference=readColour();
     assert(reference[0]!=reference[1]&&reference[0]!=reference[w]);
+    // Drive the production DX11 histogram then read the very same EV and
+    // signed colour volume from the DX12 shader without a CPU exposure copy.
+    GammaMemory::Ledger ledger({1<<20,1<<20});
+    GammaHorizon::Weather meter(ledger);meter.initMeter(d);meter.radiance=hdr;
+    ComPtr<ID3DBlob> code,errors;
+    check(D3DCompile(shader.data(),shader.size(),"meter",nullptr,nullptr,"adaptCS","cs_5_0",
+        D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors));
+    check(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&meter.adapt));
+    auto bind=[&](UINT slot,void* data,UINT bytes){
+        D3D11_BUFFER_DESC cb{};cb.ByteWidth=bytes;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SUBRESOURCE_DATA src{data,0,0};ComPtr<ID3D11Buffer> buffer;
+        check(d->CreateBuffer(&cb,&src,&buffer));b.context->CSSetConstantBuffers(slot,1,buffer.GetAddressOf());
+    };
+    weather.clock.x=.2f;
+    bind(0,&view,sizeof view);bind(3,&weather,sizeof weather);
+    auto drawMeter=[&](bool enable){
+        meter.meter(b.context.Get(),enable);
+        pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),thin.Get(),
+            meter.eyeRead.Get(),meter.lut.Get());
+        return readColour();
+    };
+    auto darker=drawMeter(true),again=drawMeter(true);
+    assert((darker[0]&255)<(reference[0]&255)&&(again[0]&255)<(darker[0]&255));
+    assert(drawMeter(false)==reference);
+    unsigned short table[32]{};
+    for(UINT i=0;i<8;i++){
+        table[i*4]=65535;table[i*4+1]=i&2?65535:0;table[i*4+2]=i&4?65535:0;
+    }
+    assert(meter.uploadLut(d,2,100,table));
+    weather.simulation.z=2;weather.simulation.w=1;
+    auto graded=drawMeter(true);
+    assert((graded[0]&255)>=254&&(graded[0]>>8)==(darker[0]>>8));
     pass.enableRates=pass.tile!=0;
+    auto coarseGraded=drawMeter(false);
+    assert((coarseGraded[0]&255)>=254&&(coarseGraded[0]>>8)==(reference[0]>>8));
+    auto combined=drawMeter(true); // Same first EV step as graded, VRS active.
+    drawMeter(false);
+    weather.simulation.z=weather.simulation.w=0;
+    meter.clearLut();
+    puts("Native histogram EV, manual reset, LUT and optional VRS OK");
     pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),nullptr);
     assert(readColour()==reference);
     pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),nullptr,thin.Get());
@@ -158,15 +197,21 @@ static void renderPass(Backend& b,ID3D11Device* d){
     unsigned coarse=0;
     for(UINT y=0;y<t.Height;y++)for(UINT x=0;x<t.Width;x++)coarse+=data[256*y+x]==5;
     assert(coarse>0);
-    UINT changed=0;
+    UINT changed=0,gradedChanges=0;
     for(UINT y=0;y<h;++y)for(UINT x=0;x<w;++x){
         const auto pixel=y*w+x;
         if(data[(y/pass.tile)*256+x/pass.tile]==5){
             assert(shaded[pixel]==shaded[(y&~1u)*w+(x&~1u)]);
             changed+=shaded[pixel]!=reference[pixel];
-        }else assert(shaded[pixel]==reference[pixel]);
+            assert(combined[pixel]==combined[(y&~1u)*w+(x&~1u)]);
+            gradedChanges+=combined[pixel]!=graded[pixel];
+        }else{
+            assert(shaded[pixel]==reference[pixel]);
+            assert(combined[pixel]==graded[pixel]);
+        }
     }
-    assert(changed>0);
+    assert(changed>0&&gradedChanges>0);
+    printf("Combined VRS, auto EV and LUT: %u changed, protected pixels exact\n",gradedChanges);
     printf("Actual VRS draw: %u changed, native protected and missing-input fallback exact\n",changed);
     printf("Native VRS map: %u coarse tiles; near, foliage and motion guarded\n",coarse);
     read->Unmap(0,nullptr);

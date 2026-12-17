@@ -7,10 +7,10 @@
 
 namespace Gamma12 {
 // Native final HDR -> LDR pass, using the same HLSL as the DX11 path.
-// Four input textures, one rate image and two constants per in-flight frame.
+// Six input textures, one rate image and two constants per in-flight frame.
 // The rate image itself stays on a single ordered queue.
 struct Develop {
-    static constexpr UINT descriptors=5,constantBytes=8192,weatherOffset=512;
+    static constexpr UINT inputsCount=6,descriptors=inputsCount+1,constantBytes=8192,weatherOffset=512;
     Backend& b;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> graphics,compute;
@@ -28,9 +28,9 @@ struct Develop {
         wchar_t value[4]{};
         enableRates=tile&&GetEnvironmentVariableW(L"GAMMA_VRS",value,4)==1&&value[0]=='1';
         D3D12_DESCRIPTOR_RANGE ranges[descriptors]{};
-        const UINT registers[]={11,2,27,28,6};
+        const UINT registers[descriptors]={11,2,27,28,17,38,6};
         for(UINT i=0;i<descriptors;i++)
-            ranges[i]={i==4?D3D12_DESCRIPTOR_RANGE_TYPE_UAV:D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,registers[i],0,i};
+            ranges[i]={i==inputsCount?D3D12_DESCRIPTOR_RANGE_TYPE_UAV:D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,registers[i],0,i};
         D3D12_ROOT_PARAMETER inputs[3]{};
         inputs[0].ParameterType=inputs[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
         inputs[0].Descriptor={0,0};inputs[1].Descriptor={3,0};
@@ -104,7 +104,8 @@ struct Develop {
     template<class V,class W>
     void draw(UINT w,UINT h,const V& view,const W& weather,ID3D11RenderTargetView* destination,
               ID3D11ShaderResourceView* hdr,ID3D11ShaderResourceView* depth,
-              ID3D11ShaderResourceView* motion,ID3D11ShaderResourceView* surface){
+              ID3D11ShaderResourceView* motion,ID3D11ShaderResourceView* surface,
+              ID3D11ShaderResourceView* exposure=nullptr,ID3D11ShaderResourceView* lut=nullptr){
         static_assert(sizeof(V)<=weatherOffset&&sizeof(W)+weatherOffset<=constantBytes,"native frame constants");
         // Protect camera cuts, rotation, lens changes and moving viewpoints.
         const bool stable=view.jitter[3]>0&&view.eyeStep.dot(view.eyeStep)<.0001f&&
@@ -126,20 +127,25 @@ struct Develop {
         auto gpu=resources->GetGPUDescriptorHandleForHeapStart();
         const UINT stride=dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         cpu.ptr+=slot*descriptors*stride;gpu.ptr+=slot*descriptors*stride;
-        ComPtr<ID3D11Resource> old[5];ComPtr<ID3D12Resource> tex[5];
+        ComPtr<ID3D11Resource> old[descriptors];ComPtr<ID3D12Resource> tex[descriptors];
         Backend::Loans loans(b);
-        destination->GetResource(&old[4]);
-        tex[4]=loans.borrow(old[4].Get());
+        destination->GetResource(&old[inputsCount]);
+        tex[inputsCount]=loans.borrow(old[inputsCount].Get());
         auto rt=targets->GetCPUDescriptorHandleForHeapStart();
         rt.ptr+=slot*dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-        dev->CreateRenderTargetView(tex[4].Get(),nullptr,rt);
-        ID3D11ShaderResourceView* inputs[]={hdr,depth,motion,surface};
-        for(UINT i=0;i<4;i++){
+        dev->CreateRenderTargetView(tex[inputsCount].Get(),nullptr,rt);
+        ID3D11ShaderResourceView* inputs[]={hdr,depth,motion,surface,exposure,lut};
+        for(UINT i=0;i<inputsCount;i++){
             D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
             desc.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
             desc.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             desc.Texture2D.MipLevels=1;desc.Format=i<2?DXGI_FORMAT_R32_FLOAT:DXGI_FORMAT_R32_UINT;
-            if(i==0||vrs){
+            if(i==4)desc.Format=DXGI_FORMAT_R32_FLOAT;
+            if(i==5){
+                desc.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE3D;
+                desc.Texture3D.MipLevels=1;desc.Format=DXGI_FORMAT_R16G16B16A16_SNORM;
+            }
+            if(i==0||(i<4?vrs:inputs[i]!=nullptr)){
                 inputs[i]->GetResource(&old[i]);
                 tex[i]=loans.borrow(old[i].Get());
                 D3D11_SHADER_RESOURCE_VIEW_DESC srv{};inputs[i]->GetDesc(&srv);
@@ -151,8 +157,8 @@ struct Develop {
         dev->CreateUnorderedAccessView(vrs?rates.Get():nullptr,nullptr,&u,cpu);
         b.context->Flush();
         constexpr auto read=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        for(UINT i=0;i<4;i++)if(tex[i])b.barrier(tex[i].Get(),D3D12_RESOURCE_STATE_COMMON,read);
-        b.barrier(tex[4].Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        for(UINT i=0;i<inputsCount;i++)if(tex[i])b.barrier(tex[i].Get(),D3D12_RESOURCE_STATE_COMMON,read);
+        b.barrier(tex[inputsCount].Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
         ID3D12DescriptorHeap* heap=resources.Get();cmd->SetDescriptorHeaps(1,&heap);
         if(vrs){
             cmd->SetComputeRootSignature(root.Get());cmd->SetPipelineState(compute.Get());
@@ -179,8 +185,8 @@ struct Develop {
             list->RSSetShadingRateImage(nullptr);
             b.barrier(rates.Get(),D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
-        for(UINT i=0;i<4;i++)if(tex[i])b.barrier(tex[i].Get(),read,D3D12_RESOURCE_STATE_COMMON);
-        b.barrier(tex[4].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
+        for(UINT i=0;i<inputsCount;i++)if(tex[i])b.barrier(tex[i].Get(),read,D3D12_RESOURCE_STATE_COMMON);
+        b.barrier(tex[inputsCount].Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
         b.execute(slot);
         loans.finish();
         ++draws;

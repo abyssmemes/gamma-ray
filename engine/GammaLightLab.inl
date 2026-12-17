@@ -3,10 +3,10 @@
 static void inspectGallery(Renderer& r){
     auto& w=r.weather;
     auto ctx=r.context.Get();
-    D3D11_BUFFER_DESC d{};
-    d.ByteWidth=4;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Buffer> staging;
-    dx(r.device->CreateBuffer(&d,nullptr,&staging));
+    D3D11_TEXTURE2D_DESC d{};w.eye->GetDesc(&d);
+    d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    dx(r.device->CreateTexture2D(&d,nullptr,&staging));
     auto readEV=[&](){
         ctx->CopyResource(staging.Get(),w.eye.Get());
         D3D11_MAPPED_SUBRESOURCE m{};

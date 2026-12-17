@@ -215,7 +215,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11ShaderResourceView> source,volume,depth,roof,points,patches,mirror,mirrorZ,radiance;
     ComPtr<ID3D11UnorderedAccessView> edit,eyeWrite;
     ComPtr<ID3D11ShaderResourceView> eyeRead;
-    ComPtr<ID3D11Buffer> eye;
+    ComPtr<ID3D11Texture2D> eye;
     ComPtr<ID3D11DepthStencilView> roofDepth,mirrorDepth;
     ComPtr<ID3D11SamplerState> filter;
     ComPtr<ID3D11BlendState> blend;
@@ -535,13 +535,8 @@ struct Weather:WeatherProfile {
         dx(dev->CreateBuffer(&b,nullptr,&grass));
         dx(dev->CreateUnorderedAccessView(grass.Get(),&u,&grassWrite));
         dx(dev->CreateShaderResourceView(grass.Get(),&s,&grassRead));
-        const float neutral=0;
-        D3D11_SUBRESOURCE_DATA initial{&neutral,0,0};
-        b.ByteWidth=b.StructureByteStride=sizeof(float);
+        initMeter(dev);
         u.Buffer.NumElements=s.Buffer.NumElements=1;
-        dx(dev->CreateBuffer(&b,&initial,&eye));
-        dx(dev->CreateUnorderedAccessView(eye.Get(),&u,&eyeWrite));
-        dx(dev->CreateShaderResourceView(eye.Get(),&s,&eyeRead));
         b.ByteWidth=b.StructureByteStride=sizeof(Row);
         dx(dev->CreateBuffer(&b,nullptr,&lensState));
         dx(dev->CreateUnorderedAccessView(lensState.Get(),&u,&lensWrite));
@@ -1084,11 +1079,23 @@ struct Weather:WeatherProfile {
         ctx->PSSetShaderResources(13,1,&clear);
         ctx->PSSetShaderResources(11,1,&clear);
     }
+    void initMeter(ID3D11Device* dev){
+        const float neutral=0;
+        // One shared R32F texel keeps exposure history across output paths.
+        D3D11_SUBRESOURCE_DATA initial{&neutral,sizeof(float),0};
+        D3D11_TEXTURE2D_DESC meterDesc{};
+        meterDesc.Width=meterDesc.Height=meterDesc.MipLevels=meterDesc.ArraySize=meterDesc.SampleDesc.Count=1;
+        meterDesc.Format=DXGI_FORMAT_R32_FLOAT;
+        meterDesc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        dx(dev->CreateTexture2D(&meterDesc,&initial,&eye));
+        dx(dev->CreateUnorderedAccessView(eye.Get(),nullptr,&eyeWrite));
+        dx(dev->CreateShaderResourceView(eye.Get(),nullptr,&eyeRead));
+    }
     void meter(ID3D11DeviceContext* ctx,bool enabled){
         if(!enabled){
             if(metered){
-                const UINT zero[4]{};
-                ctx->ClearUnorderedAccessViewUint(eyeWrite.Get(),zero);
+                const float zero[4]{};
+                ctx->ClearUnorderedAccessViewFloat(eyeWrite.Get(),zero);
                 metered=false;
             }
             return;
@@ -1107,13 +1114,14 @@ struct Weather:WeatherProfile {
     std::unique_ptr<Gamma12::Develop> output12;
     View outputView{};
     void output(ID3D11DeviceContext* ctx,ID3D11VertexShader* sky,ID3D11Buffer* view=nullptr){
-        if(!upscaleFrame&&output12&&!autoExposure&&!lut&&!showPlantMotion&&outputView.viewport[0]>0){
+        if(!upscaleFrame&&output12&&!showPlantMotion&&outputView.viewport[0]>0){
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
-            meter(ctx,false);
+            meter(ctx,autoExposure);
             output12->draw(displayW,displayH,outputView,data,finalView.Get(),
                 (nativeTaa()!=focused?source:radiance).Get(),depth.Get(),
                 temporalActive&&outputView.plantMotion>0?motionRead.Get():nullptr,
-                surfaceRead?(temporalActive?priorSurfaceRead:surfaceRead).Get():nullptr);
+                surfaceRead?(temporalActive?priorSurfaceRead:surfaceRead).Get():nullptr,
+                autoExposure?eyeRead.Get():nullptr,lut.Get());
             viewport(ctx,displayW,displayH);
             ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);
             return;

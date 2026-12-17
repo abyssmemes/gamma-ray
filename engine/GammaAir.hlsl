@@ -1333,8 +1333,8 @@ float4 temporalPS(Sky input):SV_Target{
 }
 // A single 32x32 stratified log-luminance meter. Trim the brightest 4%
 // and darkest 8% by population so a small opening cannot drive adaptation.
-RWStructuredBuffer<float> adaptEV:register(u7);
-StructuredBuffer<float> eyeEV:register(t17);
+RWTexture2D<float> adaptEV:register(u7);
+Texture2D<float> eyeEV:register(t17);
 groupshared uint luminanceBins[128];
 [numthreads(16,16,1)]
 void adaptCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
@@ -1360,9 +1360,9 @@ void adaptCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
             count=end;
         }
         float target=clamp(log2(.075)-total/901,-1.5,1.5);
-        float previous=adaptEV[0];
+        float previous=adaptEV[uint2(0,0)];
         float rate=target<previous?3.2:.92;
-        adaptEV[0]=lerp(previous,target,1-exp(-rate*clockAir.x));
+        adaptEV[uint2(0,0)]=lerp(previous,target,1-exp(-rate*clockAir.x));
     }
 }
 // Apply one exposure after transparent particles. Compress by peak RGB
@@ -1519,11 +1519,7 @@ float4 developPS(Sky input):SV_Target{
         c+=grade.w*bloom*.125;
     }
     float2 edge=uv-.5;
-#ifdef GAMMA_NATIVE_DEVELOP
-    c*=grade.x*(1-.45*water.y*dot(edge,edge));
-#else
-    c*=grade.x*exp2(eyeEV[0])*(1-.45*water.y*dot(edge,edge));
-#endif
+    c*=grade.x*exp2(eyeEV.Load(int3(0,0,0)))*(1-.45*water.y*dot(edge,edge));
     // Split tone only in the Marsh exhibit. The luminance masks are
     // evaluated before the shoulder so the bulb keeps its amber core.
     if(marsh.x>0){
@@ -1534,12 +1530,10 @@ float4 developPS(Sky input):SV_Target{
         c+=float3(.0013,.00075,.0020)*shade*day;
     }
     float3 rgb=displayRGB(filmic(c));
-#ifndef GAMMA_NATIVE_DEVELOP
     [branch]if(simulation.w>0&&simulation.z>=2){
         float3 p=(saturate(rgb)*(simulation.z-1)+.5)/simulation.z;
         rgb=saturate(rgb+displayLut.SampleLevel(frameFilter,p,0).rgb*simulation.w);
     }
-#endif
     return float4(rgb,1);
 }
 #ifdef GAMMA_NATIVE_DEVELOP
