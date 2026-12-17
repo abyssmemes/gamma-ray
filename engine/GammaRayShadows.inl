@@ -31,7 +31,7 @@ struct RayShadows {
         Vec right;float tx;
         Vec up;float ty;
         Vec forward;float pad;
-        Vec eye;float unused;
+        Vec eye;float skipLayers;
         Weather::Row light;
         UINT w,h;float jx,jy;
         Weather::Row lamps[4],power[4];
@@ -318,8 +318,18 @@ struct RayShadows {
             const bool changeKey=memcmp(&frame.light,&lastFrame.light,sizeof frame.light)!=0;
             const bool solar=(flags&4)&&light.w>0;
             if(flags&&((relight&&count)||(solar&&(relight||!solarValid||movedGrid||changeKey)))){
+                // A moving sun does not invalidate four stationary lamp maps.
+                // The GI grid still reads those maps even when RT fog is off.
+                const bool sunDirty=solar&&(atlasVersion!=topBuilds||!solarValid||movedGrid||changeKey);
+                UINT skip=0;
+                if(atlasVersion==topBuilds){
+                    for(UINT i=0;i<count&&i<UINT(lastFrame.pad);++i)
+                        if(!memcmp(&frame.lamps[i],&lastFrame.lamps[i],sizeof(frame.lamps[i])))skip|=1u<<i;
+                }
+                frame.skipLayers=float(skip);
+                cmd->SetComputeRoot32BitConstants(2,sizeof(Frame)/4,&frame,0);
                 cmd->SetPipelineState(fogPSO.Get());
-                cmd->Dispatch(48,48,solar?5:count);order();
+                cmd->Dispatch(48,48,sunDirty?5:count);order();
                 atlasVersion=topBuilds;++fogBuilds;
             }
             solarValid=solar;

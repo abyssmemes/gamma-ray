@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include "GammaVideo.h"
+#include "GammaHeadroom.h"
 #include "GammaDetail.h"
 #include "GammaPageFeedback.h"
 #include "GammaBackend12.h"
@@ -159,6 +160,7 @@ struct Stream {
     std::unique_ptr<GammaTasks::Batch> batch;
     GammaTasks::Pool workers;
     int centerX=0,centerZ=0,targetX=0,targetZ=0;
+    unsigned maxBatch=chunk;
     unsigned building=0,uploads=0,reused=0,evicted=0,changes=0;
     ~Stream(){workers.close();}
     void init(){
@@ -232,7 +234,7 @@ struct Stream {
         }
         if(!misses.empty()){
             batch=std::make_unique<GammaTasks::Batch>();
-            building=std::min(chunk,unsigned(misses.size()));
+            building=std::min(blocking?chunk:maxBatch,unsigned(misses.size()));
             for(unsigned i=0;i<building;++i){
                 Job& job=jobs[i];
                 job.source=&source;
@@ -274,11 +276,13 @@ static GammaVideo::Menu menu;
 #include "GammaDrawStats.inl"
 #endif
 #include "GammaLanding.inl"
+#include "GammaMemoryMonitor.inl"
 struct Renderer {
     std::shared_ptr<LandingBlend> landing;
     float blendWeight=0;
     std::shared_ptr<Gamma12::Backend> native;
     Renderer* peer=nullptr;
+    std::shared_ptr<GammaMemoryMonitor> monitor=std::make_shared<GammaMemoryMonitor>();
     const UINT width,height;
     UINT outputWidth,outputHeight,frameCap=144,quality=0;
     bool vsync=true,dynamic=false,prefer12=false;
@@ -372,6 +376,7 @@ struct Renderer {
         chain.BufferCount=2;chain.OutputWindow=window;chain.Windowed=TRUE;
         chain.SampleDesc.Count=1;chain.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
         if(parent){
+            monitor=parent->monitor;
             device=parent->device;context=parent->context;native=parent->native;
             swap=parent->swap;color=parent->color;
         }else if(Gamma12::Backend::requested()||prefer12){
@@ -530,6 +535,13 @@ struct Renderer {
         context->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
     }
     void update(const Camera& cam,bool sync,bool start=false){
+        if(!sync){
+            monitor->update(device.Get());
+            const auto& pressure=monitor->policy;
+            stream.maxBatch=pressure.terrainCount();
+            scene.textures.stripeLimit=pressure.uploadBytes();
+            scene.textureBudget(pressure.textureBytes());
+        }
         if(scene.feedback&&scene.feedback->poll(context.Get()))scene.centerX=INT_MAX;
         const auto revision=scene.uploads+scene.drops+scene.sceneVersion;
         scene.update(device.Get(),cam,sync&&!start);
@@ -2732,6 +2744,7 @@ static bool lightLab=false;
 #include "GammaLightLab.inl"
 #include "GammaMarshBench.inl"
 #include "GammaDescent.inl"
+#include "GammaDescentTiming.inl"
 #endif
 static int run(bool probe,bool airTest,bool film){
     HWND wnd=nullptr;
@@ -2982,6 +2995,9 @@ static int run(bool probe,bool airTest,bool film){
     std::unique_ptr<Renderer> lower;
     if(Passage::enabled){
         lower=loadVaultCell(r,wnd);
+        if(GetEnvironmentVariableW(L"GAMMA_DESCENT_TIMING",nullptr,0)){
+            timeDescent(r,wnd);DestroyWindow(wnd);return 0;
+        }
         if(GetEnvironmentVariableW(L"GAMMA_DESCENT_TEST",nullptr,0)){
             applyVideo(r,wnd,menu.current);checkDescent(r,wnd);
             DestroyWindow(wnd);return 0;
@@ -3238,7 +3254,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     }
     int result=GammaHorizonRun(verify||recording,!GammaHorizon::underground,false,recording);
     if(recording)return result;
-    if(result&&!verify&&!GetEnvironmentVariableW(L"GAMMA_DESCENT_TEST",nullptr,0)&&!GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0))MessageBoxW(nullptr,L"Проверьте файлы сцены и поддержку DirectX 11. Подробности в horizon-error.log.",GammaHorizon::underground?L"Gamma-Ray / Подземелья":L"Gamma-Ray / Топь",MB_ICONERROR);
+    if(result&&!verify&&!GetEnvironmentVariableW(L"GAMMA_DESCENT_TIMING",nullptr,0)&&!GetEnvironmentVariableW(L"GAMMA_DESCENT_TEST",nullptr,0)&&!GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0))MessageBoxW(nullptr,L"Проверьте файлы сцены и поддержку DirectX 11. Подробности в horizon-error.log.",GammaHorizon::underground?L"Gamma-Ray / Подземелья":L"Gamma-Ray / Топь",MB_ICONERROR);
     return result;
 }
 #endif

@@ -224,6 +224,11 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
     };
     if(poseCount)ctx->UpdateSubresource(gpu.poses.Get(),0,nullptr,previousPose,0,0);
     collect();
+    // Depth only. Opaque occluders first, then expensive two-sided cutouts.
+    // Material and transparency ordering in the colour pass is unchanged.
+    depthOrder.clear();
+    for(bool alpha:{false,true})for(auto* c:selection)
+        if(c->alpha==alpha&&sets[c->index.key].pass[Early].count)depthOrder.push_back(c);
     extraAtomics[Early]=extraAtomics[Late]=0;
     UINT cursor=0;
     for(int pass:{Late,Early,Light}){
@@ -289,13 +294,18 @@ struct ShadowVolume {
     bool local=false;
     bool intersects(const Instance& a)const{
         Vec delta=a.center+origin*(-1.f);
-        const float z=delta.dot(direction),r=std::sqrt(a.radius.dot(a.radius));
-        if(z+r<start||z-r>end)return false;
+        const float z=delta.dot(direction);
         if(local){
-            float edge=z+1.415f*r;
-            return delta.dot(delta)<=(end+r)*(end+r)&&
-                std::abs(delta.x)<=edge&&std::abs(delta.y)<=edge&&std::abs(delta.z)<=edge;
+            // Cubemap faces use signed unit axes. Compare the closest AABB
+            // point to the light sphere and the four face planes.
+            Vec gap{std::abs(delta.x)-a.radius.x,std::abs(delta.y)-a.radius.y,std::abs(delta.z)-a.radius.z};
+            const float farZ=z+std::abs(a.radius.dot(direction));
+            if(farZ<start||gap.x>farZ||gap.y>farZ||gap.z>farZ)return false;
+            gap={std::max(0.f,gap.x),std::max(0.f,gap.y),std::max(0.f,gap.z)};
+            return gap.dot(gap)<=end*end;
         }
+        const float r=std::sqrt(a.radius.dot(a.radius));
+        if(z+r<start||z-r>end)return false;
         return delta.dot(delta)-z*z<=(radius+r)*(radius+r);
     }
 };
@@ -319,11 +329,23 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
     UINT savedOffset=0;DXGI_FORMAT savedFormat=DXGI_FORMAT_UNKNOWN;
     bool changedIB=false;
     UINT strides[]={sizeof(Mapped),indirect?32u:64u},offsets[2]{},last=UINT_MAX;
-    for(auto* c:selection){
+    const bool ordered=depthOnly&&!mirrored&&pass==Early;
+    for(auto* c:ordered?depthOrder:selection){
         const auto& set=sets[c->index.key];
         auto span=set.pass[pass];
         if(mirrored)span.count=set.mirrorCount;
         if(!span.count)continue;
+        if(volume){
+            shadowRanges.clear();
+            const UINT end=span.first+span.count;
+            for(UINT i=span.first;i<end;){
+                if(!volume->intersects(records[i])){++i;continue;}
+                const UINT begin=i++;
+                while(i<end&&volume->intersects(records[i]))++i;
+                shadowRanges.emplace_back(begin,i-begin);
+            }
+            if(shadowRanges.empty())continue;
+        }
         const bool indexed=c->reuseBytes&&
             (!skin.count||placements[skin.placement].mesh!=c->index.key);
         if(indexed){
@@ -337,22 +359,14 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
                 else ctx->DrawInstanced(count,n,first,start);
             };
             if(!volume){emit(span.count,span.first);return;}
-            UINT begin=span.first;
-            const UINT end=begin+span.count;
-            while(begin<end){
-                while(begin<end&&!volume->intersects(records[begin]))++begin;
-                UINT stop=begin;
-                while(stop<end&&volume->intersects(records[stop]))++stop;
-                if(stop>begin)emit(stop-begin,begin);
-                begin=stop;
-            }
+            for(const auto& range:shadowRanges)emit(range.second,range.first);
         };
         ID3D11Buffer* vb[]={c->mesh.Get(),indirect?gpu.output.Get():gpu.source.Get()};
         ctx->IASetVertexBuffers(0,2,vb,strides,offsets);
-        bool masked=false;
-        const bool solidDepth=depthOnly&&!mirrored&&!indirect&&textures.all.size()<=256;
-        if(light||solidDepth)for(UINT j=0;j<c->runCount;++j)masked|=(textures.all[c->runs[j].material].d.flags&192)!=0;
-        if((light||solidDepth)&&!masked&&!span.fading&&!textures.wind&&layer==AllCasters&&!materialFilter){
+        const bool solidDepth=depthOnly&&!mirrored&&!indirect;
+        if((light||solidDepth)&&!c->alpha&&!c->deforms&&!span.fading&&layer==AllCasters&&!materialFilter){
+            // Reset wind constants even if the preceding mesh was a plant.
+            if(textures.wind&&last!=c->runs[0].material)textures.bind(ctx,last=c->runs[0].material);
             ctx->PSSetShader(nullptr,nullptr,0);
             draw(c->index.count[0],0);
         }else for(UINT j=0;j<c->runCount;++j){

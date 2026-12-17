@@ -75,6 +75,7 @@ float nearest(float3 origin,float3 dir,float start,float stop){
 // Radial depth in metres, stable as the eye moves through the air.
 [numthreads(8,8,1)]
 void lampDepth(uint3 p:SV_DispatchThreadID){
+    if(((uint)eye.w&(1u<<p.z))!=0)return; // unchanged atlas layer
     float2 uv=(p.xy+.5)*(2./side)-1;
     float3 d=float3(uv,1-abs(uv.x)-abs(uv.y));
     if(d.z<0)d.xy=foldOct(uv);

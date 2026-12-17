@@ -3,7 +3,7 @@
 namespace GammaVideo {
 struct Menu {
     enum Page { Closed, Pause, Options, Confirm } page=Closed;
-    enum { Maximum=Count,Apply,Cancel,Rows=(Count+1)/2,Pitch=43 };
+    enum { Profile=Count,Maximum,Apply,Cancel,Rows=(Count+2)/2,Pitch=43 };
     Settings current,draft;
     bool dirty=true,commit=false,finish=false,restore=false,notice=false;
     bool vault=false,connected=false;
@@ -74,7 +74,7 @@ struct Menu {
         if(y<177||y>=177+Pitch*Rows||(y-177)%Pitch>=38)return -1;
         int row=(y-177)/Pitch;
         if(x>=86&&x<622)return row;
-        if(x>=658&&x<1194&&row+Rows<Count)return row+Rows;
+        if(x>=658&&x<1194&&row+Rows<=Profile)return row+Rows;
         return -1;
     }
     void action(int dir=1){
@@ -84,6 +84,9 @@ struct Menu {
             if(selected==0)restore=true;
             if(selected==1){draft=current;page=Options;selected=0;notice=false;}
             if(selected==2)finish=true;
+        }else if(selected==Profile){
+            int tier=draft.profile();
+            draft.preset(tier?1+(tier-1+dir+4)%4:(dir<0?Settings::Ultra:Settings::Low));
         }else if(selected==Apply)commit=true;
         else if(selected==Maximum)draft.maximum();
         else if(selected==Cancel){page=Pause;selected=1;}
@@ -107,7 +110,7 @@ struct Menu {
             const int n=page==Pause?3:Cancel+1;
             selected=(selected+n+(code==VK_UP?-1:1))%n;
         }else if(page==Options&&(code==VK_LEFT||code==VK_RIGHT)){
-            if(selected<Count)action(code==VK_LEFT?-1:1);
+            if(selected<=Profile)action(code==VK_LEFT?-1:1);
             else selected=Maximum+(selected-Maximum+(code==VK_LEFT?2:1))%3;
         }
     }
@@ -117,11 +120,15 @@ struct Menu {
         if(row!=selected){dirty=true;selected=row;}
         if(click){
             int left=row<Rows?86:658;
-            bool minus=page==Options&&row<Count&&x>=left+275&&x<left+335;
+            bool minus=page==Options&&row<=Profile&&x>=left+275&&x<left+335;
             action(back||minus?-1:1);
         }
     }
     std::wstring value(int row)const{
+        if(row==Profile){
+            static const wchar_t* names[]={L"Свои",L"Низкие",L"Средние",L"Высокие",L"Ультра"};
+            return names[draft.profile()];
+        }
         int n=draft.v[row];
         static const wchar_t* quality[]={L"Авто",L"Максимум",L"Средние",L"Низкие"};
         static const wchar_t* reflect[]={L"Выкл",L"Зеркало",L"Гибрид"};
@@ -218,8 +225,8 @@ struct Menu {
             static const wchar_t* names[]={L"Разрешение",L"Режим экрана",L"Предел кадров",L"Вертикальная синхр.",
                 L"Масштабирование",L"Туман и затенение",L"Отражения",L"Объёмные облака",
                 L"Дополнительные тени",L"Контактный свет GTAO",L"Сглаживание TAA",L"Автофокус",L"Громкость",L"Многократное рассеяние",
-                L"RT-отражения",L"Непрямой свет RTGI",L"Тени в тумане RT"};
-            for(int i=0;i<Count;i++){
+                L"RT-отражения",L"Непрямой свет RTGI",L"Тени в тумане RT",L"Профиль графики"};
+            for(int i=0;i<=Profile;i++){
                 int x=i<Rows?86:658,y=177+(i%Rows)*Pitch;
                 bool hot=i==selected;
                 box(x,y,536,38,hot?mint:panel);

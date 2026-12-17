@@ -54,6 +54,27 @@ struct Settings {
         }
         normalizeScale();
     }
+    // A preset describes the raster workload. Keep the display, the player's
+    // focus preference, reconstruction and RT choices independent.
+    enum Profile {Custom,Low,Medium,High,Ultra};
+    void preset(int tier){
+        if(tier<Low||tier>Ultra)return;
+        v[Effects]=tier==Low?3:tier==Medium?2:1;
+        v[Clouds]=tier>=High;
+        v[Contacts]=tier>=Medium;
+        v[MultipleScatter]=tier==Ultra;
+        v[Taa]=1;
+        if(v[Shadows]!=2)v[Shadows]=tier>=Medium;
+        v[Reflections]=(tier>=High||rayFlags()&1)?2:tier==Medium?1:0;
+    }
+    int profile()const{
+        for(int tier=Low;tier<=Ultra;++tier){
+            auto candidate=*this;
+            candidate.preset(tier);
+            if(std::equal(v,v+Count,candidate.v))return tier;
+        }
+        return Custom;
+    }
     void maximum(){
         v[Effects]=1;v[Dynamic]=0;v[Reflections]=2;
         v[Clouds]=v[Shadows]=v[Contacts]=v[Taa]=v[Autofocus]=v[MultipleScatter]=1;

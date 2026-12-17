@@ -20,6 +20,7 @@ struct StaticScene {
         float distance=0;
         int current=-1,wanted=-1;
         ComPtr<ID3D11Buffer> mesh,reuse;
+        bool alpha=false,deforms=false;
         UINT reuseBytes=0;
         std::unique_ptr<Run[]> runs;
         UINT runCount=0,stride=sizeof(Vertex);
@@ -285,6 +286,12 @@ struct StaticScene {
             release(c);
             c.runs=std::move(transfer.runs);c.runCount=transfer.runCount;
             c.mesh=buffer;c.current=level;++uploads;
+            c.alpha=c.deforms=false;
+            for(UINT j=0;j<c.runCount;++j){
+                const UINT flags=textures.all[c.runs[j].material].d.flags;
+                c.alpha|=(flags&64)!=0;
+                c.deforms|=(flags&(128|256))!=0;
+            }
             captureCasters(c,reinterpret_cast<const Mapped*>(transfer.vertices.get()));
             if(transfer.reuseBytes&&groupOwner.ensure({0,transfer.reuseBytes})){
                 d.ByteWidth=transfer.reuseBytes;d.BindFlags=D3D11_BIND_INDEX_BUFFER;
@@ -348,7 +355,12 @@ struct StaticScene {
         const Vec half=(e.hi+e.lo*(-1.f))*.5f;
         return view.sees(center,half+Vec{.02f,.02f,.02f});
     }
-    UINT lastView=0,lastMesh=0;
+    std::vector<Cell*> depthOrder;
+    std::vector<std::pair<UINT,UINT>> shadowRanges;
+    UINT lastView=0,lastMesh=0,imageLimit=TextureBank::limit;
+    void textureBudget(UINT bytes){
+        if(imageLimit!=bytes){imageLimit=bytes;textures.settled=false;}
+    }
     // prepareGroups has already applied frustum and LOD selection. A
     // light-only placement behind the eye needs no image-space glow.
     bool drawsTubes()const{
@@ -378,7 +390,7 @@ struct StaticScene {
                 else if(sets[c->index.key].pass[Light].count&&(textures.all[id].d.flags&64))
                     textures.request(id,400);
             }
-            textures.update(dev,ctx,sync);
+            textures.update(dev,ctx,sync,imageLimit);
             return;
         }
         if(textures.settled&&!textures.aging&&lastView==revision&&lastMesh==uploads+drops)return;
@@ -392,7 +404,7 @@ struct StaticScene {
             const float distance=std::sqrt(delta.dot(delta));
             for(UINT i=0;i<c->runCount;++i)textures.request(c->runs[i].material,distance);
         }
-        textures.update(dev,ctx,sync);
+        textures.update(dev,ctx,sync,imageLimit);
     }
     void draw(ID3D11DeviceContext* ctx,const View& view,bool light){
         if(cells.empty())return;

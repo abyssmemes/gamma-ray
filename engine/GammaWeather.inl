@@ -900,7 +900,8 @@ struct Weather:WeatherProfile {
         twilight*=std::clamp(values[Intensity]/84.f,0.f,1.5f);
         data.reflectionControl={showMirror&&hybridReflection&&data.climate.w>=3?1.f:0.f,
             float(compareDusk),twilight,twilight*smooth(altitude/.065f)};
-        const bool scatterNear=multipleScattering&&data.climate.w>=3&&effectLevel<2&&
+        // vaultAir and the indoor mirror path integrate local lamps directly.
+        const bool scatterNear=!underground&&multipleScattering&&data.climate.w>=3&&effectLevel<2&&
             data.fog.x+data.fog.y>0&&v.viewport[2]!=9;
         data.scattering={multipleScattering&&data.climate.w>=2?1.f:0.f,
             scatterNear?(effectLevel==0?3.f:1.f):0.f,0,0};

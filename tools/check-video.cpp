@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdio>
 #include "GammaVideo.h"
+#include "GammaHeadroom.h"
 #include "GammaScattering.h"
 #include "GammaWaterTrail.h"
 #include "GammaPause.inl"
@@ -15,7 +16,30 @@ int main(int argc,char** argv){
  assert(fitWindow(720,2500,1350)==80);
  assert(fitWindow(1440,1904,1000)==111);
  assert(fitWindow(1080,1366,740)==82);
+ GammaHeadroom h;
+ constexpr auto mb=GammaHeadroom::MiB;
+ h.sample(1024*mb,970*mb,1600*mb,1600*mb);
+ assert(h.level==2&&h.uploadBytes()==mb/2&&h.textureBytes()==32*mb);
+ for(int i=0;i<8;++i)h.sample(1024*mb,120*mb,1900*mb,1800*mb);
+ assert(!h.level);
+ h.sample(0,0,1800*mb,430*mb);assert(h.level==2);
  Menu m;
+ for(int rt=0;rt<=1;rt++){
+  Settings s;s.rows(1440);s.v[Volume]=4;s.v[Dynamic]=NvidiaDLSS;s.v[Autofocus]=0;s.v[Shadows]=rt?2:1;
+  for(int tier=1;tier<=4;++tier){
+   s.preset(tier);
+   assert(s.profile()==tier&&s.height()==1440&&s.v[Volume]==4&&!s.v[Autofocus]);
+   assert(s.provider()==NvidiaDLSS&&s.rayFlags()==(rt?7:0));
+   assert(!rt||s.v[Reflections]==2);
+  }
+ }
+ m.open({});m.key(VK_DOWN);m.key(VK_RETURN);
+ const int py=177+(Menu::Profile-Menu::Rows)*Menu::Pitch+15;
+ m.pointer(1168,py,true,false);
+ assert(m.selected==Menu::Profile&&m.draft.profile()==Settings::Low);
+ m.key(VK_LEFT);
+ assert(m.draft.profile()==Settings::Ultra);
+ m.key(VK_RIGHT);m.key(VK_RIGHT);assert(m.draft.profile()==Settings::Medium);
  m.open({});
  assert(m.hit(99,320)==0&&m.hit(99,394)==1&&m.hit(99,477)==2);
  m.pointer(100,398,true,false);

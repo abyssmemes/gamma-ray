@@ -60,6 +60,7 @@ struct TextureBank {
     ComPtr<ID3D11Buffer> constants;
     Material* pending=nullptr;
     Chain next;
+    UINT stripeLimit=stripe,activeStripe=stripe;
     UINT cursor=0,readSize=0,frame=0,loads=0,shrinks=0,evictions=0,cancelled=0,peakRead=0;
     unsigned long long bytesRead=0;
     bool settled=true,aging=false,wind=false,grass=false,neon=false;
@@ -197,14 +198,15 @@ struct TextureBank {
     }
     void schedule(){
         io.offset=pending->offset+pending->tail[0]-pending->bytes(next.top)+cursor;
-        io.length=std::min(stripe,readSize-cursor);
+        io.length=std::min(activeStripe,readSize-cursor);
         batch=std::make_unique<GammaTasks::Batch>();
         check(batch->add(Read::run,&io)&&worker.submit(*batch),"texture submission");
     }
     void start(Material& m,ID3D11Device* device,ID3D11DeviceContext* ctx){
         const int top=m.live.top==missing?m.coarse():m.live.top<m.wanted?m.wanted:m.live.top-1;
         readSize=m.live.top<top?0:m.bytes(top)-m.bytes(m.live.top);
-        if(!owner.ensure({std::min(stripe,readSize),m.bytes(top)}))return;
+        activeStripe=stripeLimit;
+        if(!owner.ensure({std::min(activeStripe,readSize),m.bytes(top)}))return;
         pending=&m;next.top=top;cursor=0;
         D3D11_TEXTURE2D_DESC d{};
         d.Width=m.width(top);d.Height=m.height(top);
@@ -218,7 +220,7 @@ struct TextureBank {
                 ctx->CopySubresourceRegion(next.image[p].Get(),i-top,0,0,0,m.live.image[p].Get(),i-m.live.top,nullptr);
         }
         if(!readSize){swapIn();return;}
-        io.data.reset(new unsigned char[std::min(stripe,readSize)]);
+        io.data.reset(new unsigned char[std::min(activeStripe,readSize)]);
         schedule();
     }
     void upload(ID3D11DeviceContext* ctx){
