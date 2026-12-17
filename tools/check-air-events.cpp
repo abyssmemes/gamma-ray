@@ -1,5 +1,6 @@
 #include "../engine/GammaHorizon.cpp"
 #include <cassert>
+#include "../engine/GammaAirRuntime.h"
 using namespace GammaHorizon;
 using Cause=LocalAir::Cause;
 static float mass(const LocalAir& air,LocalAir::Kind kind,int room=-1){
@@ -14,7 +15,49 @@ static LocalAir rooms(){
     air.connect(0,1,0,{0,0,-1},{0,2,1},1,1.5f);
     return air;
 }
+static void hostTest(){
+    const std::string profile=
+        "surface ground/sand sand 0.75\r\nsurface metal dust 0\r\n"
+        "room -4 0 -4 0 3 4 1\r\nroom 0 0 -4 5 3 4 0\r\n"
+        "door 0 1 0 0 0 -1 0 2 1 0.7 2\r\n";
+    GammaAirHost::Runtime w;
+    assert(w.configure("test",profile));
+    auto rev=w.revision;
+    assert(w.air.count==3&&w.air.doorCount==1);
+    for(auto bad:{"surface ground\\Sand dust 1","door 0 1 1 0 0 -1 0 2 1 1 1","room 0 0 0 4 4 4 1","surface dirt dust NaN"}){
+        assert(!w.configure("test",profile+bad));
+        assert(w.revision==rev);
+    }
+    w.update({-1,1,0},{},1,1,.01f);
+    assert(!w.contact({-1,0,0},"metal",1));
+    assert(!w.contact({1,0,0},"ground\\Sand",1));
+    assert(w.contact({-1,0,0},"ground\\Sand",.2f));
+    assert(!w.contact({-1,0,0},"concrete",1,true));
+    w.update({-1,1,0},{},0,0,.01f);
+    assert(w.contact({1,0,0},"concrete",.08f,true));
+    for(int i=0;i<3;i++)w.fire({-.38f,1,0},{1,0,0});
+    GammaAirApi::Frame data{};
+    w.frame(data);
+    assert(data.count==3&&data.rooms==3);
+    assert(data.media[0].y==1&&data.media[1].y==0&&data.media[2].y==2);
+    assert(data.media[2].w==0);
+    w.update({-1,1,0},{},0,0,.07f);
+    w.frame(data);assert(data.count==4&&data.media[3].w==1);
+    assert(w.contact({5.15f,0,0},"concrete",.1f,true));
+    w.fire({5.3f,1,0},{-1,0,0});
+    w.frame(data);
+    assert(data.count==6&&data.media[4].w==2&&data.media[5].w==2);
+    assert(data.p[4].w<=.151f&&data.p[5].w<=.301f);
+    auto snapshot=w.air.save(rev);
+    assert(snapshot.size()<=GammaAirApi::maxWords);
+    GammaAirHost::Runtime other;
+    other.configure("other",profile);assert(!other.air.restore(snapshot,other.revision,0));
+    other.configure("test",profile);assert(other.air.restore(snapshot,other.revision,0));
+    assert(other.air.save(rev)==snapshot);
+    puts("R4 host: mapped materials, wetness, shelter, impulse, smoke transfer and save revision OK");
+}
 int wmain()try{
+    hostTest();
     for(int rate:{30,60,144}){
         LocalAir air;
         int hits=0;

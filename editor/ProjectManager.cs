@@ -132,6 +132,9 @@ sealed class Inspector : StudioWindow {
         Studio.Action(this,"Расширения мода",30,455,192,()=>{
             using(var form=new Extensions(data.Bindings,data.id))form.ShowDialog(this);
         });
+        Studio.Action(this,"Воздух R4",230,455,130,()=>{
+            using(var form=new AirProfile(data.folder))form.ShowDialog(this);
+        });
         save=Studio.Action(this,"Сохранить",368,455,140,()=>Save(false));
         run=Studio.Action(this,"▶   Запустить    F5",518,455,212,()=>Save(true),true);
         status=Studio.Text(this,"В Horizon нажмите M для просмотра каналов материалов и детализации текстур.",30,516,695,49,10,Studio.Faint);

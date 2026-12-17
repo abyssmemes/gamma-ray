@@ -15,6 +15,12 @@ class CheckLights {
         Directory.CreateDirectory(dir);
         string src=Path.Combine(dir,"unit.grm"),file=src+".lights";
         try{
+            var profile=AirProfile.Validate("surface ground/sand sand 0,75\nroom -4 0 -4 0 3 4 1\nroom 0 0 -4 5 3 4 1\ndoor 0 1 0 0 0 -1 0 2 1 0,7 2");
+            Check(profile.Contains("sand 0.75")&&profile.Contains("0.7 2"));
+            Invalid(()=>AirProfile.Validate(profile+"surface ground\\Sand dust 0"));
+            Invalid(()=>AirProfile.Validate(profile+"door 0 1 1 0 0 -1 0 2 1 1 1"));
+            Invalid(()=>AirProfile.Validate(profile+"room 0 0 0 4 4 4 1"));
+            Invalid(()=>AirProfile.Validate("surface dirt dust NaN"));
             var doc=LightDocument.Read(file);
             Check(LightDocument.Parse("0,75",4,1)==.75f);
             for(int i=0;i<64;i++)doc.rows.Add(new float[]{i,-1.25f,2,.05f,1,0,.73f,4096});

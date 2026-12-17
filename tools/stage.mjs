@@ -4,6 +4,7 @@ import {existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'no
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {horizonShaders,bridgeShaders,scatterR4Shaders} from './horizon-shaders.mjs';
+import {patchAir,airHeader,airWorld,saveAir,loadAir} from './patch-air.mjs';
 import {patchPhysics} from './patch-physics.mjs';
 
 process.chdir(fileURLToPath(new URL('..',import.meta.url)));
@@ -208,7 +209,7 @@ patch('../xrGame/alife_object_registry.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaRegistry.h"'],
   [/\+\+object_count;/,s=>s+'\n    GammaRegistry::capture(object->ID,object->ID_Parent,*object->s_name);']
 ]);
-patch('../xrGame/alife_storage_manager.cpp',[
+patch('../xrGame/alife_storage_manager.cpp',[airHeader,
   [/#include "script_vars_storage.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.inl"'],
   [/objects\(\)\.save\s*\(stream\);/,s=>'if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::begin();\n        '+s],
   [/objects\(\)\.load\s*\(source\);/,s=>
@@ -216,9 +217,9 @@ patch('../xrGame/alife_storage_manager.cpp',[
     '        ::Random.seed(45401); Msg("* Gamma replay: xr seed 45401");\n    }\n    '+s+
     '\n    const bool gammaValid=!strstr(Core.Params,"-gamma_yanov")||GammaRegistry::read(source,objects().objects(),time_manager().game_time());'],
   [/xr_strcpy\s*\(g_last_saved_game,\s*save_name\);\s*string_path\s+save;/,()=> 'string_path save;'],
-  [/g_ScriptVars\.save\s*\(stream\);/,s=>s+'\n        if(strstr(Core.Params,"-gamma_yanov")&&(!GammaRegistry::write(stream,time_manager().game_time())||!GammaSave::write(stream))){\n'+
+  [/g_ScriptVars\.save\s*\(stream\);/,s=>s+saveAir+'\n        if(strstr(Core.Params,"-gamma_yanov")&&(!GammaRegistry::write(stream,time_manager().game_time())||!GammaSave::write(stream))){\n'+
     '            xr_strcpy(m_save_name,save);\n            return;\n        }\n        xr_strcpy(g_last_saved_game,save_name);'],
-  [/g_ScriptVars\.load\s*\(source\);/,s=>s+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaSave::read(source,gammaValid);']
+  [/g_ScriptVars\.load\s*\(source\);/,s=>s+loadAir+'\n    if(strstr(Core.Params,"-gamma_yanov"))GammaSave::read(source,gammaValid);']
 ]);
 // Keep the original return value, short circuit and order of all callbacks.
 patch('IGame_ObjectPool.cpp',[
@@ -293,9 +294,9 @@ patch('../xrGame/script_binder_object_wrapper.cpp',[
 patch('../xrGame/script_binder.cpp',[
   [/void CScriptBinder::net_Relcase\s*\(CObject \*object\)\s*\{/,s=>s+'\n    if(!m_object)return;']
 ]);
-patch('../xrGame/alife_update_manager.cpp',[
+patch('../xrGame/alife_update_manager.cpp',[airHeader,
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
-  [/new_game\s*\(game_name\);/,s=>'if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
+  [/new_game\s*\(game_name\);/,s=>'GammaAirApi::loading(nullptr,0);\n        if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
 ]);
 // xrMemory is shared across DLLs. Preserve its exported layout and make
 // updates from both navigation workers and the legacy queues atomic.
@@ -342,11 +343,11 @@ patch('xr_object_list.cpp',[
     '\n            '+partScope('Release')],
   [/ZoneScopedN\("net_Destroy\/Destroy"\);/,s=>s+'\n            '+partScope('Dispose')]
 ]);
-patch('IGame_Level.cpp',[
+patch('IGame_Level.cpp',[...airWorld,
   [/#include "stdafx.h"/i,s=>s+'\n#include "GammaFrameProfile.h"'],
   frameSection('objects',/Objects\.Update\s*\(false\);(?=\s*g_hud->OnFrame)/),
   frameSection('hud',/g_hud->OnFrame\s*\(\);/),
-  [/IGame_Level::~IGame_Level\s*\(\)\s*\{/,s=>s+'\n    extern void GammaReleaseCourier(IGame_Level*);GammaReleaseCourier(this);']
+  [/IGame_Level::~IGame_Level\s*\(\)\s*\{/,s=>s+'\n    GammaAirApi::reset();\n    extern void GammaReleaseCourier(IGame_Level*);GammaReleaseCourier(this);']
 ]);
 put('../xrGame/GammaAtlasObjects.inl',readFileSync('engine/GammaAtlasObjects.inl'));
 put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
@@ -514,6 +515,10 @@ put(r4+'GammaBridge.inc',bridgeShaders());
 put(r4+'GammaScatterR4.inc',scatterR4Shaders());
 for(const name of ['GammaScattering.h','GammaScatterR4.h','GammaScatterR4.inl'])
   put(r4+name,readFileSync('engine/'+name));
+for(const file of ['GammaAirApi.h','GammaAirRuntime.h','GammaAirHost.inl','GammaAirConfig.cpp'])
+  put(file,readFileSync('engine/'+file));
+put(r4+'GammaAirBindR4.inl',readFileSync('engine/GammaAirBindR4.inl'));
+patchAir(patch,r4);
 patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../../xrEngine/IGame_Level.h"\n#include "GammaDraw.inl"'],
   [/void\s+CRenderTarget::phase_scene_end\s*\(\)\s*\{/,s=>s+'\n    GammaDraw::render();']
@@ -597,6 +602,7 @@ put('gamma-ray.ico',readFileSync('branding/gamma-ray.ico'));
 put('GammaSplash.inl',readFileSync('engine/GammaSplash.inl'));
 put('gamma-splash.png',readFileSync('branding/splash.png'));
 patch('xrEngine.vcxproj',[
+  [/<ClCompile Include="IGame_Level\.cpp" \/>/,s=>s+'\n    <ClCompile Include="GammaAirConfig.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>'],
   [/<Image Include="advanced_xray_splash\.bmp" \/>/,()=>'<ClInclude Include="GammaSplash.inl" />'],
   [/<Image Include="advanced_xray_splash\.png" \/>/,()=>'<Image Include="gamma-splash.png" />'],
   [/<ClCompile Include="device\.cpp" \/>/,s=>s+['GammaDiagnostics','GammaHorizon'].map(name=>

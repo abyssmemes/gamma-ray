@@ -44,6 +44,7 @@ static UINT historyRevision=0;
 static int contactView=0; // lit, previous filter, visibility, bounced light
 #include "GammaClouds.inl"
 #include "GammaScatterVolume.inl"
+static constexpr unsigned airRoomCapacity=8;
 #include "GammaLocalAir.inl"
 struct Weather:WeatherProfile {
     CloudLayer clouds;

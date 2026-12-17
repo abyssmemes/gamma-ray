@@ -32,6 +32,11 @@ inline bool inject(std::string& text){
         "if(!ao_debug() && fog>0 && P.z>0){\n"
         " float3 gammaExtra=gammaFogLight(P.xyz,fog,m_inv_V[1].xyz,-L_sun_dir_w.y,L_sun_color.rgb,fog_color.rgb);\n"
         " color=LinearTosRGB(SRGBToLinear(color)+gammaExtra);\n"
+        "}\n"
+        "[branch]if(!ao_debug() && gammaLocalCount.x>0 && P.z>0){\n"
+        " float3 worldRay=mul((float3x3)m_inv_V,P.xyz);\n"
+        " color=LinearTosRGB(gammaLocalLight(SRGBToLinear(color),eye_position.xyz,worldRay,"
+        " SRGBToLinear(max(L_ambient.rgb,fog_color.rgb))+.12*L_sun_color.rgb));\n"
         "}\n");
     text.insert(0,shader());
     return true;

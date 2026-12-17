@@ -1,0 +1,88 @@
+// Owned by xrEngine. xrGame sends contacts and save chunks. R4 only takes a copy.
+#include "GammaAirRuntime.h"
+#include "../xrCDB/GammaSpatial.h"
+#include "GameMtlLib.h"
+#include "Environment.h"
+#include <mutex>
+namespace GammaAirApi {
+using namespace GammaAirHost;
+static std::mutex guard;
+static Runtime world;
+static LocalAir::Snapshot pending;
+static bool active=false;
+static int gust=-1;
+static Vec point(const Fvector& p){return {p.x,p.y,p.z};}
+static const char* material(unsigned id){
+    return id<GMLib.CountMaterial()?*GMLib.GetMaterialByIdx(u16(id))->m_Name:nullptr;
+}
+static void reset(){
+    std::lock_guard<std::mutex> lock(guard);
+    world=Runtime{};active=false;gust=-1;
+}
+void loading(const void* data,unsigned bytes){
+    std::lock_guard<std::mutex> lock(guard);
+    pending.clear();active=false;gust=-1;
+    if(data&&bytes<=maxWords*4&&bytes%4==0){
+        pending.resize(bytes/4);memcpy(pending.data(),data,bytes);
+    }
+}
+unsigned snapshot(unsigned* dst){
+    std::lock_guard<std::mutex> lock(guard);
+    auto state=active?world.air.save(world.revision):pending;
+    if(!state.empty())memcpy(dst,state.data(),state.size()*4);
+    return unsigned(state.size());
+}
+void frame(Frame& out){
+    std::lock_guard<std::mutex> lock(guard);
+    if(active)world.frame(out);else out={};
+}
+void contact(const Fvector& p,unsigned id,float strength){
+    std::lock_guard<std::mutex> lock(guard);
+    if(active)world.contact(point(p),material(id),strength);
+}
+void fire(const Fvector& p,const Fvector& direction){
+    std::lock_guard<std::mutex> lock(guard);
+    if(active)world.fire(point(p),point(direction));
+}
+static void tick(IGame_Level& level){
+    if(!strstr(Core.Params,"-gamma_scatter")||!g_pGamePersistent||Device.Paused())return;
+    std::lock_guard<std::mutex> lock(guard);
+    if(!active){
+        const auto name=level.name();
+        if(!name.size())return;
+        std::string profile;
+        if(auto* file=FS.r_open("$level$","gamma.air")){
+            if(file->length()<=65536)profile.assign((const char*)file->pointer(),file->length());
+            else Msg("! Gamma: gamma.air too large");
+            FS.r_close(file);
+        }
+        if(!world.configure(*name,profile)){
+            Msg("! Gamma: invalid gamma.air, using default air materials");
+            if(!world.configure(*name,""))return;
+        }
+        if(!pending.empty()&&!world.air.restore(pending,world.revision,0))
+            Msg("! Gamma: ignored incompatible air state");
+        pending.clear();active=true;
+    }
+    auto& env=g_pGamePersistent->Environment();
+    auto& weather=*env.CurrentEnv;
+    Fvector wind;wind.setHP(-weather.wind_direction,0).mul(weather.wind_velocity);
+    world.update(point(Device.vCameraPosition),point(wind),weather.rain_density,env.wetness_accum,Device.fTimeDelta);
+    // One static ray at most every 200 ms. Read the surface through the
+    // level's streamed triangle resolver. The reference is non-owning.
+    int sample=int(world.clock*5);
+    if(sample==gust||weather.wind_velocity<5||world.rain>=.5f||world.wet>=.59f)return;
+    gust=sample;
+    Fvector p=Device.vCameraPosition;
+    p.x+=6*std::sin(sample*1.97f);p.z+=6*std::cos(sample*1.31f);p.y+=2;
+    collide::rq_result hit{};
+    if(level.ObjectSpace.RayPick(p,Fvector{0,-1,0},10,collide::rqtStatic,hit,nullptr)){
+        auto ref=GammaSpatial::resolve(level.ObjectSpace.GetStaticModel(),hit.element);
+        if(ref.model){
+            const auto* t=ref.triangle();
+            p.y-=hit.range;
+            world.contact(point(p),material(t->material),std::min(.08f,.008f*(weather.wind_velocity-5)),true);
+        }
+    }
+}
+}

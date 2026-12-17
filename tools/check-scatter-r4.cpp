@@ -5,6 +5,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <fstream>
+#include <vector>
 #include <cstdio>
 #include <cassert>
 #include "../engine/GammaScatterR4.h"
@@ -93,6 +94,46 @@ void main(uint id:SV_DispatchThreadID){
         lit+=got>0;
     }
     ctx->Unmap(read.Get(),0);
+    auto local=compile(shader()+R"(
+RWStructuredBuffer<float> results:register(u0);
+[numthreads(4,1,1)]
+void main(uint id:SV_DispatchThreadID){
+    float3 origin=id==3?float3(0,0,3):0;
+    float3 path=id==0?float3(0,0,1):id==1?float3(0,4,0):float3(0,0,6);
+    results[id]=gammaLocalLight(1,origin,path,0).x;
+}
+)","GammaLocalAir","cs_5_0");
+    ComPtr<ID3D11ShaderReflection> info;
+    assert(SUCCEEDED(D3DReflect(local->GetBufferPointer(),local->GetBufferSize(),IID_PPV_ARGS(&info))));
+    auto cb=info->GetConstantBufferByName("$Globals");
+    D3D11_SHADER_BUFFER_DESC layout{};assert(SUCCEEDED(cb->GetDesc(&layout)));
+    std::vector<unsigned char> data(layout.Size);
+    auto field=[&](const char* name,float x,float y,float z,float w){
+        D3D11_SHADER_VARIABLE_DESC v{};
+        assert(SUCCEEDED(cb->GetVariableByName(name)->GetDesc(&v)));
+        float value[]={x,y,z,w};memcpy(data.data()+v.StartOffset,value,16);
+    };
+    field("gammaLocalCount",1,0,0,0);
+    field("gammaLocalSphere",0,0,3,1);
+    field("gammaLocalMaterial",1,2,0,0);
+    field("gammaLocalMin",-4,-4,3,0);
+    field("gammaLocalMax",4,4,6,0);
+    D3D11_SUBRESOURCE_DATA src{data.data()};
+    desc={};desc.ByteWidth=layout.Size;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    ComPtr<ID3D11Buffer> globals;
+    assert(SUCCEEDED(dev->CreateBuffer(&desc,&src,&globals)));
+    cs.Reset();
+    assert(SUCCEEDED(dev->CreateComputeShader(local->GetBufferPointer(),local->GetBufferSize(),nullptr,&cs)));
+    ctx->CSSetShader(cs.Get(),nullptr,0);ctx->CSSetConstantBuffers(0,1,globals.GetAddressOf());
+    ctx->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
+    ctx->Dispatch(1,1,1);ctx->CSSetUnorderedAccessViews(0,1,&none,nullptr);
+    ctx->CopyResource(read.Get(),output.Get());
+    assert(SUCCEEDED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map)));
+    auto values=(const float*)map.pData;
+    assert(values[0]==1&&values[1]==1);
+    for(int i=2;i<4;i++)assert(std::abs(values[i]-std::exp(-.64f*2/3))<.00001f);
+    ctx->Unmap(read.Get(),0);
+    puts("R4 local media: wall, missed ray, clipped sphere and inside camera OK");
     printf("2048 GPU tests, lit %u, maximum absolute error %.7f\n",lit,worst);
     return worst<.001&&lit==1519?0:1;
 }

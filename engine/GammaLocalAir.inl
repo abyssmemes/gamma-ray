@@ -5,7 +5,7 @@ struct LocalAir {
     struct Puff { Vec p,v;float r,mass,age;Kind kind;unsigned room=0; };
     // Room zero retains the original caller-supplied bounds. Contact between
     // rooms is explicit, so adjacent walls do not admit arbitrary flow.
-    static constexpr unsigned maxRooms=8,maxPortals=12;
+    static constexpr unsigned maxRooms=airRoomCapacity,maxPortals=12;
     struct Room {Vec lo,hi;};
     struct Portal {
         unsigned a,b,axis;
@@ -23,7 +23,12 @@ struct LocalAir {
         return false;
     }
     Portal doors[maxPortals]{};
-    unsigned count=1,doorCount=0;
+    unsigned count=1,doorCount=0,exterior=~0u;
+    unsigned roomAt(Vec point)const{
+        unsigned id=0;
+        while(id<count&&!contains(bounds(id),point))++id;
+        return id;
+    }
     Room bounds(unsigned index)const{return index?rooms[index]:Room{lo,hi};}
     static float coord(Vec v,unsigned k){return k==0?v.x:k==1?v.y:v.z;}
     static bool contains(Room r,Vec p){
@@ -80,8 +85,9 @@ struct LocalAir {
         *slot={p,{0,kind==Smoke?.22f:.43f,0},kind==Smoke?.42f:.33f,std::min(amount,3.f),0,kind,id};
     }
     void impulse(Vec origin,float force){
+        const unsigned room=roomAt(origin);
         for(auto& c:clouds)if(c.mass>0){
-            if(!contains(bounds(c.room),origin))continue;
+            if(c.room!=room)continue;
             Vec d=c.p+origin*(-1);
             float dist=std::sqrt(d.dot(d));
             if(dist>=4)continue;
@@ -143,7 +149,9 @@ struct LocalAir {
             target.x+=.09f*std::sin(2*c.age+c.p.z);
             target.z+=.07f*std::cos(1.7f*c.age+c.p.x);
             c.v=c.v+(target+c.v*(-1))*(1-std::exp(-dt*(sand?3.8f:1.5f)));
-            c.p=c.p+c.v*dt;
+            const Vec next=c.p+c.v*dt;
+            if(c.room!=exterior||roomAt(next)==exterior)c.p=next;
+            else c.v={};
             const auto box=bounds(c.room);
             c.p.x=std::clamp(c.p.x,box.lo.x,box.hi.x);
             c.p.y=std::clamp(c.p.y,box.lo.y,box.hi.y);

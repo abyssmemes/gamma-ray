@@ -14,7 +14,7 @@ try{
 }finally{Pop-Location}
 Push-Location $build
 try{
-    & $env:ComSpec /d /c "call `"$envScript`" >nul && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /UNDEBUG /I. /I`"$root/engine`" `"$root/tools/check-air-events.cpp`" /link d3d11.lib d3dcompiler.lib user32.lib gdi32.lib"
+    & $env:ComSpec /d /c "call `"$envScript`" >nul && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /UNDEBUG /I. /I`"$root/engine`" `"$root/tools/check-air-events.cpp`" `"$root/engine/GammaAirConfig.cpp`" /link d3d11.lib d3dcompiler.lib user32.lib gdi32.lib"
     if($LASTEXITCODE){throw 'Air events test compilation failed'}
     ./check-air-events.exe
     if($LASTEXITCODE){throw 'Air events test failed'}
