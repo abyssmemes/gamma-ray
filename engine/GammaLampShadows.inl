@@ -62,7 +62,14 @@ struct LampShadows {
         ID3D11ShaderResourceView* none[2]{};
         ctx->CSSetShaderResources(23,1,none);
         ctx->PSSetShaderResources(23,1,none);
-        if(!enabled||d.climate.w<3||d.cycle.z<1)return;
+        if(!enabled||d.climate.w<3||d.cycle.z<1){
+            if(std::any_of(d.localShadow,d.localShadow+4,[](float weight){return weight!=0;})){
+                std::fill_n(d.localShadow,4,0.f);
+                w.bind(ctx);
+            }
+            return;
+        }
+        std::fill_n(d.localShadow,4,0.f);
         const Vec eye{view.camX,view.alt,view.camZ};
         const UINT version=scene.sceneVersion+scene.uploads+scene.drops+stream.changes;
         constexpr Vec axes[]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};

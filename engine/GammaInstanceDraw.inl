@@ -133,7 +133,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
             }
             auto emit=[&](const Placement& p,UINT mesh,UINT flags,UINT pose,UINT side,UINT weight){
                 auto& c=cells[mesh];
-                auto a=makeInstance(c.index,p);
+                auto a=makeInstance((flags&0x8000)?skin.posed:c.index,p);
                 auto& ranges=sets[mesh];
                 const float distance=distanceTo({0,{},a.center+a.radius*(-1),a.center+a.radius},eye);
                 auto add=[&](unsigned pass){

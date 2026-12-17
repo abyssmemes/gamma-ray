@@ -90,6 +90,7 @@ struct Skin {
     ComPtr<ID3D11Buffer> constants;
     ComPtr<ID3D11ShaderResourceView> weights;
     bool dirty=false,changed=false;
+    Entry posed{};
 } skin;
 static_assert(sizeof(Joint)==48&&sizeof(SkinWeight)==8,"skin layout");
 bool bindSkin(ID3D11Device* dev,UINT id,const SkinWeight* data,UINT size,UINT count){
@@ -119,6 +120,7 @@ bool bindSkin(ID3D11Device* dev,UINT id,const SkinWeight* data,UINT size,UINT co
     dx(dev->CreateBuffer(&d,nullptr,&skin.constants));
     check(groupOwner.commit(bytes),"skin budget");
     skin.count=count;skin.placement=id;skin.dirty=true;
+    skin.posed=cells[mesh].index;
     for(UINT i=0;i<count;i++)for(int k=0;k<3;k++)
         skin.palette.now[i].row[k][k]=skin.palette.before[i].row[k][k]=1;
     ++sceneVersion;
@@ -133,6 +135,23 @@ void unbindSkin(){
 bool poseSkin(const Joint* pose,UINT count){
     if(!pose||!count||count!=skin.count)return false;
     for(UINT i=0;i<count;i++)for(auto& row:pose[i].row)for(float v:row)if(!std::isfinite(v))return false;
+    // All weights are nonnegative and sum to one. The union of the
+    // joint-transformed bind boxes encloses every blended vertex. Keep the
+    // animated bounds local to this placement, even for a shared mesh.
+    auto bounds=cells[placements[skin.placement].mesh].index;
+    const Vec centre=(bounds.lo+bounds.hi)*.5f,extent=(bounds.hi+bounds.lo*(-1))*.5f;
+    for(UINT i=0;i<count;i++){
+        auto range=[&](UINT axis,float& low,float& high){
+            const auto& r=pose[i].row[axis];
+            float mid=Vec{r[0],r[1],r[2]}.dot(centre)+r[3];
+            float half=Vec{std::abs(r[0]),std::abs(r[1]),std::abs(r[2])}.dot(extent);
+            low=i?std::min(low,mid-half):mid-half;
+            high=i?std::max(high,mid+half):mid+half;
+        };
+        range(0,bounds.lo.x,bounds.hi.x);range(1,bounds.lo.y,bounds.hi.y);range(2,bounds.lo.z,bounds.hi.z);
+    }
+    if(!ordered(bounds))return false;
+    skin.posed=bounds;
     std::copy_n(pose,count,skin.palette.now);
     skin.dirty=skin.changed=true;++sceneVersion;
     return true;
@@ -150,10 +169,14 @@ bool movePlacement(UINT id,Vec origin,float yaw){
     // Movement is limited to the authored resident group. A merged
     // far proxy or a region change needs a different simulation owner.
     if(feedback||group->current!=0||group->hasFar())return false;
-    auto box=makeInstance(cells[p.mesh].index,next);
-    auto lo=box.center+box.radius*(-1),hi=box.center+box.radius;
-    const auto& e=group->index;
-    if(lo.x<e.lo.x||lo.y<e.lo.y||lo.z<e.lo.z||hi.x>e.hi.x||hi.y>e.hi.y||hi.z>e.hi.z)return false;
+    auto fits=[&](const Entry& bounds){
+        auto box=makeInstance(bounds,next);
+        auto lo=box.center+box.radius*(-1),hi=box.center+box.radius;
+        const auto& e=group->index;
+        return lo.x>=e.lo.x&&lo.y>=e.lo.y&&lo.z>=e.lo.z&&hi.x<=e.hi.x&&hi.y<=e.hi.y&&hi.z<=e.hi.z;
+    };
+    // Returning to the bind pose, including unbindSkin(), must still fit.
+    if(!fits(cells[p.mesh].index)||(id==skin.placement&&!fits(skin.posed)))return false;
     if(!poseSlot[id]){
         previousPose[poseCount]={p.origin,scale,p.c,p.s,id,0};
         poseSlot[id]=static_cast<unsigned short>(++poseCount);
