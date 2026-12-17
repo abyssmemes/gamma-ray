@@ -1,4 +1,5 @@
 #include "GammaWaterOptics.hlsl"
+#include "GammaCloudProjection.hlsl"
 uniform float4 wind_params;
 float2 gammaWaterUV(float2 p,float time){
     float2 axis=float2(sin(wind_params.x),cos(wind_params.x));

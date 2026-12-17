@@ -63,12 +63,13 @@ struct Field {
         }
         return true;
     }
-    bool update(ID3D11DeviceContext* main,const Params& p,ID3D11ShaderResourceView* shadow){
+    bool update(ID3D11DeviceContext* main,const Params& p,ID3D11ShaderResourceView* shadow,ID3D11ShaderResourceView* cloud=nullptr){
         if(!ctx||(p.sun.w>0&&!shadow))return false;
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&p,0,0);
         ctx->CSSetConstantBuffers(0,1,constants.GetAddressOf());
         ctx->CSSetSamplers(0,1,pcf.GetAddressOf());ctx->CSSetSamplers(2,1,linear.GetAddressOf());
         ctx->CSSetShaderResources(0,1,&shadow);
+        ctx->CSSetShaderResources(47,1,&cloud);
         ID3D11UnorderedAccessView* empty=nullptr;
         ID3D11ShaderResourceView* none=nullptr;
         auto run=[&](ID3D11ComputeShader* cs,UINT index){

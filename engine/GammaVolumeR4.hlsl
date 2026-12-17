@@ -1,3 +1,4 @@
+#include "GammaCloudProjection.hlsl"
 // The direct shadow map has a short lifetime in R4. Sample it before
 // another cascade or local lamp reuses the depth surface.
 cbuffer EnvironmentR4:register(b0){
@@ -42,7 +43,8 @@ void scatterDensityCS(uint3 id:SV_DispatchThreadID){
         thickness+=.19*media[i].x*saturate(1-dot(d,d)/(r*r))*pow(saturate(puffs[i].w/r),3);
     }
     float tau=1.5*thickness,transmit=exp(-tau),collision=.92*(1-transmit);
-    float through=visibility(p)*(1-windCover.z*(.2+.68*cloud));
+    uint w,h;gammaCloudCover.GetDimensions(w,h);
+    float through=visibility(p)*(w==256?gammaCloudTransmission(p,sun):1-windCover.z*(.2+.68*cloud));
     scatterWrite[id]=float4(transmit,collision,collision*through,tau);
 }
 #include "GammaScatterTransport.hlsl"

@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {horizonShaders,bridgeShaders,scatterR4Shaders,volumeR4Shaders,waterR4Shaders,surfaceR4Shaders} from './horizon-shaders.mjs';
+import {horizonShaders,bridgeShaders,scatterR4Shaders,volumeR4Shaders,waterR4Shaders,surfaceR4Shaders,cloudsR4Shaders} from './horizon-shaders.mjs';
 import {patchAir,airHeader,airWorld,saveAir,loadAir} from './patch-air.mjs';
 import {patchPhysics} from './patch-physics.mjs';
 
@@ -455,7 +455,7 @@ patch(r4+'r4.cpp',[
   [/u32 const file_crc = crc32\(pSrcData, SrcDataLen\);/,s=>
     'std::string gammaSource;\n'+
     '    const DWORD* gammaOriginal=pSrcData;const UINT gammaLength=SrcDataLen;\n'+
-    '    if(pTarget[0]==\'p\' && (strstr(name,"combine_1")||strstr(name,"water")||strstr(name,"accum_")) && strstr(Core.Params,"-gamma_scatter") &&\n'+
+    '    if(pTarget[0]==\'p\' && (strstr(name,"combine_1")||strstr(name,"water")||strstr(name,"accum_")||strstr(name,"clouds")||strstr(name,"effects_rain")) && strstr(Core.Params,"-gamma_scatter") &&\n'+
     '       GammaScatterR4::prepare(pSrcData,SrcDataLen,gammaSource)){\n'+
     '        pSrcData=reinterpret_cast<const DWORD*>(gammaSource.data());SrcDataLen=UINT(gammaSource.size());\n'+
     '    }\n    '+s.replace("u32 const","u32")],
@@ -520,6 +520,9 @@ for(const file of ['GammaAirApi.h','GammaAirRuntime.h','GammaAirHost.inl','Gamma
 put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
 put(r4+'GammaWaterR4.inc',waterR4Shaders());
 put(r4+'GammaSurfaceR4.inc',surfaceR4Shaders());
+put(r4+'GammaCloudsR4.inc',cloudsR4Shaders());
+for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h'])
+  put(r4+file,readFileSync('engine/'+file));
 for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
   put(r4+file,readFileSync('engine/'+file));
 patchAir(patch,r4);

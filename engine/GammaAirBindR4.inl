@@ -1,6 +1,6 @@
 #include "../../xrEngine/GammaAirApi.h"
 #include "GammaVolumeHostR4.inl"
-void GammaReleaseVolume(){GammaVolumeR4::host()=GammaVolumeR4::Host{};}
+void GammaReleaseVolume(){GammaCloudsR4::release();GammaVolumeR4::host()=GammaVolumeR4::Host{};}
 static void bindGammaAir(){
     if(!strstr(Core.Params,"-gamma_scatter"))return;
     GammaAirApi::Frame f{};

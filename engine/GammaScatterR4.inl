@@ -30,6 +30,11 @@ static bool prepareDirect(const DWORD* input,std::string& wrapper){
         axis+",rain_params.y*saturate(_N.w*2),dot(m_inv_V[1].xyz,_N.xyz),"
         " abs(m-MAT_FLORA)<=MAT_FLORA_ELIPSON?1:0,"+falloff+
         ",min(.055,.12*(dot(gammaDx,gammaDx)+dot(gammaDy,gammaDy))));\n");
+    if(!point){
+        const auto atLight=wrapper.find("light.rgb=gammaSurface");
+        wrapper.insert(wrapper.find(';',atLight)+1,
+            "\n light.rgb*=gammaCloudTransmission(eye_position.xyz+mul((float3x3)m_inv_V,_P.xyz),-L_sun_dir_w);\n");
+    }
     wrapper.insert(0,
 #include "GammaSurfaceR4.inc"
     );
@@ -37,6 +42,49 @@ static bool prepareDirect(const DWORD* input,std::string& wrapper){
 }
 static bool prepare(const DWORD* input,UINT length,std::string& result){
     std::string wrapper(reinterpret_cast<const char*>(input),length);
+    if(wrapper.find("Texture2D\ts_clouds0")!=std::string::npos){
+        const auto signature=wrapper.find("main(v2p I )");
+        const auto mix=wrapper.find("I.color * (s0 + s1)");
+        if(signature==std::string::npos||mix==std::string::npos||wrapper.find("gammaDome")!=std::string::npos)return false;
+        const auto end=wrapper.find(';',mix);
+        const std::string output="float4(rgb.rgb, rgb.a)";
+        const auto alpha=wrapper.find(output,end);
+        if(signature>=mix||end==std::string::npos||alpha==std::string::npos)return false;
+        // Enhanced tonemap consumes only RGB and clears low.a. Preserve cloud optical coverage.
+        wrapper.replace(alpha,output.size(),"float4(rgb.rgb, saturate(mix.a))");
+        wrapper.insert(end+1,R"(
+        uint gammaW,gammaH;gammaDome.GetDimensions(gammaW,gammaH);
+        if(gammaW==512&&gammaH==512){
+            float3 v=float3(gammaPixel.xy*pos_decompression_params.zw-pos_decompression_params.xy,1);
+            float3 ray=normalize(mul((float3x3)m_inv_V,v));
+            float2 uv=.5+.5*ray.xz/(1+max(0,ray.y));
+            float3 layer=gammaDome.SampleLevel(smp_base,uv,0).rgb*step(0,ray.y);
+            float a=saturate(dot(ray,-L_sun_dir_w));
+            float phase=.46+.37*a*a+1.23*pow(a,12);
+            float3 light=(layer.x+L_sun_color.rgb*phase*layer.y)/max(.015,layer.z);
+            mix=float4(I.color.rgb*light,saturate(layer.z)*smoothstep(.005,.14,ray.y));
+        }
+)");
+        wrapper.replace(signature,strlen("main(v2p I )"),"main(v2p I,float4 gammaPixel:SV_Position)");
+        wrapper.insert(0,"Texture2D<float4> gammaDome:register(t46);\n");
+        result.swap(wrapper);return true;
+    }
+    if(wrapper.find("main ( p_Rain I )")!=std::string::npos){
+        const std::string gain="rL *= 3.0f + (1.0 - HemiFactor) * 15.0f;";
+        const std::string alpha="N0.w * ssfx_rain_setup.x";
+        const auto a=wrapper.find(gain),b=wrapper.find(alpha);
+        if(a==std::string::npos||b==std::string::npos||a>=b)return false;
+        wrapper.replace(b,alpha.size(),alpha+"*gammaRainVisibility");
+        wrapper.replace(a,gain.size(),R"(
+        float3 gammaLocal=max(rL,0);
+        gammaRainVisibility=max(gammaRainVisibility,saturate(2*max(gammaLocal.r,max(gammaLocal.g,gammaLocal.b))));
+        rL*=1.5+1.5*HemiFactor;
+)");
+        const auto anchor=wrapper.find("float2 PosTc");
+        if(anchor==std::string::npos)return false;
+        wrapper.insert(anchor,"float gammaRainVisibility=saturate(1.4*HemiFactor+.22*length(L_sun_color.rgb));\n");
+        result.swap(wrapper);return true;
+    }
     if(wrapper.find("#include \"accum_")!=std::string::npos){
         if(!prepareDirect(input,wrapper))return false;
         result.swap(wrapper);return true;

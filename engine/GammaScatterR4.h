@@ -28,7 +28,7 @@ inline bool injectWater(std::string& text){
        text.find("SSFX_get_depth")==std::string::npos||text.find("rain_cover")==std::string::npos)return false;
     text.replace(b,spec.size(),R"(
     float3 gammaGlint=gammaWaterLight(vreflect,-L_sun_dir_w,L_sun_color.rgb,
-        gammaWaterUV(gammaSurface,timers.x),gammaFootprint,water_shadows,rain_params.x);
+        gammaWaterUV(gammaSurface,timers.x),gammaFootprint,water_shadows*gammaCloudTransmission(w_s+eye_position.xyz,-L_sun_dir_w),rain_params.x);
     float gammaSunFade=smoothstep(.01,.06,-L_sun_dir_w.y)*(1-smoothstep(.16,.34,-L_sun_dir_w.y));
     acc+=spec*water_shadows*(1-.62*gammaSunFade)+gammaGlint*max(0,G_SSR_WATER_SPECULAR/6.0);
 )");

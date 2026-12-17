@@ -3,7 +3,8 @@ import {pathToFileURL} from 'node:url';
 
 export function materialShader(name){
   const source=readFileSync('engine/'+name+'.hlsl','utf8');
-  return source.replace('#include "GammaSpecular.hlsl"',()=>
+  return source.replace('#include "GammaCloudProjection.hlsl"',()=>
+    readFileSync('engine/GammaCloudProjection.hlsl','utf8')).replace('#include "GammaSpecular.hlsl"',()=>
     readFileSync('engine/GammaSpecular.hlsl','utf8')).replace('#include "GammaWaterOptics.hlsl"',()=>
     readFileSync('engine/GammaWaterOptics.hlsl','utf8')).replace('#include "GammaMaterialFilter.hlsl"',()=>
     readFileSync('engine/GammaMaterialFilter.hlsl','utf8')).replace('#include "GammaFlux.hlsl"',()=>
@@ -23,6 +24,9 @@ export function horizonShaders(){
     const text='\n#line 1 "'+name+'.hlsl"\n'+source.replaceAll('\r\n','\n')+'\n';
     return text.match(/[\s\S]{1,4096}/gu).map(chunk=>'R"gr('+chunk+')gr",\n').join('');
   }).join(''));
+}
+export function cloudsR4Shaders(){
+  return Buffer.from('R"gr(\n'+materialShader('GammaClouds')+'\n)gr"\n');
 }
 export function surfaceR4Shaders(){
   return Buffer.from('R"gr(\n'+materialShader('GammaSurfaceR4')+'\n)gr"\n');
@@ -46,4 +50,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   if(process.argv[5])writeFileSync(process.argv[5],volumeR4Shaders());
   if(process.argv[6])writeFileSync(process.argv[6],waterR4Shaders());
   if(process.argv[7])writeFileSync(process.argv[7],surfaceR4Shaders());
+  if(process.argv[8])writeFileSync(process.argv[8],cloudsR4Shaders());
 }

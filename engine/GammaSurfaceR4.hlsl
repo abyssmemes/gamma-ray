@@ -1,4 +1,5 @@
 #include "GammaSpecular.hlsl"
+#include "GammaCloudProjection.hlsl"
 // R4 stores gloss, not a metal/roughness pair. Preserve its material
 // response and thin foliage transmission. Use a dielectric water film.
 float3 gammaSurface(float3 original,float3 base,float gloss,float3 pos,float3 normal,

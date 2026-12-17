@@ -35,6 +35,9 @@ export function patchAir(patch,r4){
     [/_max\s*\(range\*0\.1f,EPS_L\);/,s=>
       '(!flags.bActive&&(flags.type==POINT||flags.type==OMNIPART))?EPS_L:'+s]
   ]);
+  patch(r4+'xrRender_R4.vcxproj',[
+    [/<ClCompile Include="r4\.cpp" \/>/,s=>s+'\n    <ClCompile Include="GammaCloudsR4.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>']
+  ]);
   patch(r4+'r4_rendertarget.cpp',[
     [/CRenderTarget::~CRenderTarget\s*\(\s*\)\s*\{/,s=>s+'\n    extern void GammaReleaseVolume();GammaReleaseVolume();']
   ]);
@@ -48,11 +51,13 @@ export function patchAir(patch,r4){
           '                GammaVolumeR4::host().update(&xf_project,rt_smap_depth->pTexture->get_SRView(),&fuckingsun->direction);';
       });
       if(count!==3)throw Error('Expected three shadow paths');
-      return changed;
+      return changed.replace(/void CRenderTarget::accum_direct(?:_f|_cascade)?\s*\([^)]*\)\s*\{/g,
+        m=>m+'\n    GammaVolumeR4::SkyBinding gammaSky;');
     }]
   ]);
   patch(r4+'r4_rendertarget_phase_combine.cpp',[
     [/#include "..\/..\/xrEngine\/environment.h"/,s=>s+'\n#include "GammaAirBindR4.inl"'],
+    [/void\s+CRenderTarget::phase_combine\s*\(\s*\)\s*\{/,s=>s+'\n    GammaVolumeR4::SkyBinding gammaSky;'],
     [/RCache.set_Element\s*\(s_combine->E\[0\]\s*\);/,s=>'GammaVolumeR4::Binding gammaVolume;\n        '+s],
     ...['s_combine','s_combine_msaa\\[0\\]','s_combine_msaa\\[i\\]'].map(name=>[
       new RegExp('RCache\\.set_Element\\s*\\(\\s*'+name+'->E\\[0\\]\\s*\\);'),s=>s+'\n        bindGammaAir();'])

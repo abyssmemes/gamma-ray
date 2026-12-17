@@ -8,11 +8,49 @@
 #include <vector>
 #include <DirectXPackedVector.h>
 #include "../engine/GammaVolumeR4.h"
+#include "../engine/GammaCloudsR4.h"
 #include <cstdio>
 #include <cassert>
 #include "../engine/GammaScatterR4.h"
 using Microsoft::WRL::ComPtr;
 using namespace GammaScatterR4;
+static void skyTest(ID3D11Device* d,ID3D11DeviceContext* ctx){
+    using namespace GammaCloudsR4;
+    Input input{0,0,1,0,0,.8f,.6f,.82f,2,0};
+    auto a=update(d,ctx,input);
+    assert(a.shadow&&a.dome&&a.updates==1);
+    auto sample=[&](ID3D11ShaderResourceView* srv,bool sky){
+        ComPtr<ID3D11Resource> resource;srv->GetResource(&resource);
+        ComPtr<ID3D11Texture2D> texture,copy;assert(SUCCEEDED(resource.As(&texture)));
+        D3D11_TEXTURE2D_DESC td{};texture->GetDesc(&td);
+        td.BindFlags=0;td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        assert(SUCCEEDED(d->CreateTexture2D(&td,nullptr,&copy)));
+        ctx->CopyResource(copy.Get(),texture.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};assert(SUCCEEDED(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)));
+        double sum=0;
+        for(UINT y=0;y<td.Height;y++){
+            auto line=(const char*)m.pData+y*m.RowPitch;
+            for(UINT x=0;x<td.Width;x++){
+                float value=sky?DirectX::PackedVector::XMConvertHalfToFloat(((const unsigned short*)line)[4*x+2]):((const float*)line)[x];
+                assert(value>=0&&value<=1);sum+=value;
+            }
+        }
+        ctx->Unmap(copy.Get(),0);
+        return sum/(td.Width*td.Height);
+    };
+    auto shade=sample(a.shadow,false),cover=sample(a.dome,true);
+    assert(shade>0&&shade<1&&cover>0&&cover<1);
+    input.time=.016f;assert(update(d,ctx,input).updates==1);
+    input.time=.12f;auto b=update(d,ctx,input);
+    assert(b.updates==2&&b.dome==a.dome&&sample(b.dome,true)!=cover);
+    input.cover=.27f;
+    auto c=update(d,ctx,input);
+    auto lighter=sample(c.shadow,false),clearer=sample(c.dome,true);
+    assert(c.updates==3&&lighter>shade&&clearer<cover);
+    input.cover=0;assert(!update(d,ctx,input).dome);
+    release();
+    printf("R4 sky: opacity %.5f -> %.5f, transmission %.5f -> %.5f, cache and wind OK\n",cover,clearer,shade,lighter);
+}
 static void fieldTest(ID3D11Device* dev,ID3D11DeviceContext* ctx){
     GammaVolumeR4::Field field;
     assert(field.init(dev));
@@ -69,10 +107,10 @@ struct includer {
     void Close(LPCVOID){}
 };
 #include "../engine/GammaScatterR4.inl"
-static ComPtr<ID3DBlob> compile(const std::string& source,const char* file,const char* target,bool msaa=false){
+static ComPtr<ID3DBlob> compile(const std::string& source,const char* file,const char* target,bool msaa=false,bool enhanced=false){
     ComPtr<ID3DBlob> code,error;
     const D3D_SHADER_MACRO macros[]={{"SM_5","1"},{"GBUFFER_OPTIMIZATION","1"},
-        {"SUN_QUALITY","2"},{"SMAP_size","2048"},{"G_SSR_QUALITY","2"},{"SSAO_QUALITY","1"},{"MSAA_SAMPLES","4"},{"ISAMPLE","0"},{msaa?"USE_MSAA":nullptr,"1"},{nullptr,nullptr}};
+        {"SSFX_RAIN_QUALITY","2"},{"SUN_QUALITY","2"},{"SMAP_size","2048"},{"G_SSR_QUALITY","2"},{"SSAO_QUALITY","1"},{"MSAA_SAMPLES","4"},{"ISAMPLE","0"},{enhanced?"ENCHANTED_SHADERS_ENABLED":"GAMMA_LEGACY","1"},{msaa?"USE_MSAA":nullptr,"1"},{nullptr,nullptr}};
     auto hr=D3DCompile(source.data(),source.size(),file,macros,D3D_COMPILE_STANDARD_FILE_INCLUDE,"main",target,
         D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_PACK_MATRIX_ROW_MAJOR,0,&code,&error);
     if(FAILED(hr)){
@@ -80,6 +118,63 @@ static ComPtr<ID3DBlob> compile(const std::string& source,const char* file,const
         exit(1);
     }
     return code;
+}
+static void skyPixel(ID3D11Device* d,ID3D11DeviceContext* c,ID3DBlob* code,ID3D11PixelShader* ps,bool enhanced){
+    ComPtr<ID3D11ShaderReflection> reflection;
+    assert(SUCCEEDED(D3DReflect(code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&reflection))));
+    auto matrix=reflection->GetVariableByName("m_inv_V");
+    D3D11_SHADER_VARIABLE_DESC offset{};
+    assert(SUCCEEDED(matrix->GetDesc(&offset)));
+    D3D11_SHADER_BUFFER_DESC cb{};
+    assert(SUCCEEDED(matrix->GetBuffer()->GetDesc(&cb)));
+    D3D11_SHADER_INPUT_BIND_DESC binding{};
+    assert(SUCCEEDED(reflection->GetResourceBindingDescByName(cb.Name,&binding)));
+    std::vector<float> constants(cb.Size/4);
+    constants.at(offset.StartOffset/4+6)=1; // camera looks straight up
+    D3D11_BUFFER_DESC b{};b.ByteWidth=cb.Size;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA data{constants.data()};
+    ComPtr<ID3D11Buffer> buf;
+    assert(SUCCEEDED(d->CreateBuffer(&b,&data,&buf)));
+    c->PSSetConstantBuffers(binding.BindPoint,1,buf.GetAddressOf());
+    auto vsCode=compile(R"(
+        float4 main(uint i:SV_VertexID,out float4 color:COLOR0,out float2 a:TEXCOORD0,out float2 b:TEXCOORD1):SV_Position{
+          color=float4(1,1,1,.01);a=b=.5;return float4(i==2?3:-1,i==1?3:-1,0,1);
+        })","sky-test","vs_5_0");
+    ComPtr<ID3D11VertexShader> vs;
+    assert(SUCCEEDED(d->CreateVertexShader(vsCode->GetBufferPointer(),vsCode->GetBufferSize(),nullptr,&vs)));
+    D3D11_TEXTURE2D_DESC t{};t.Width=t.Height=512;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
+    t.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;t.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> dome,pixel,copy;
+    ComPtr<ID3D11RenderTargetView> source,out;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    assert(SUCCEEDED(d->CreateTexture2D(&t,nullptr,&dome)));
+    assert(SUCCEEDED(d->CreateRenderTargetView(dome.Get(),nullptr,&source)));
+    assert(SUCCEEDED(d->CreateShaderResourceView(dome.Get(),nullptr,&srv)));
+    const float rgba[]={.4f,.2f,.6f,0};
+    c->ClearRenderTargetView(source.Get(),rgba);
+    c->PSSetShaderResources(46,1,srv.GetAddressOf());
+    D3D11_SAMPLER_DESC sd{};sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.ComparisonFunc=D3D11_COMPARISON_NEVER;sd.MaxAnisotropy=1;
+    ComPtr<ID3D11SamplerState> sampler;
+    assert(SUCCEEDED(d->CreateSamplerState(&sd,&sampler)));
+    assert(SUCCEEDED(reflection->GetResourceBindingDescByName("smp_base",&binding)));
+    c->PSSetSamplers(binding.BindPoint,1,sampler.GetAddressOf());
+    t.Width=t.Height=1;
+    assert(SUCCEEDED(d->CreateTexture2D(&t,nullptr,&pixel)));
+    assert(SUCCEEDED(d->CreateRenderTargetView(pixel.Get(),nullptr,&out)));
+    t.BindFlags=0;t.Usage=D3D11_USAGE_STAGING;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    assert(SUCCEEDED(d->CreateTexture2D(&t,nullptr,&copy)));
+    D3D11_VIEWPORT vp{0,0,1,1,0,1};c->RSSetViewports(1,&vp);
+    c->OMSetRenderTargets(1,out.GetAddressOf(),nullptr);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(vs.Get(),nullptr,0);c->PSSetShader(ps,nullptr,0);
+    c->Draw(3,0);c->CopyResource(copy.Get(),pixel.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    assert(SUCCEEDED(c->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)));
+    float opacity=((float*)m.pData)[3];
+    c->Unmap(copy.Get(),0);c->ClearState();
+    fprintf(stderr,"R4 clouds.ps enhanced %d, output alpha %.4f\n",enhanced,opacity);
+    assert(std::abs(opacity-.6f)<.0001f);
 }
 int main(int argc,char** argv){
     assert(argc>=2);
@@ -93,6 +188,7 @@ int main(int argc,char** argv){
     bodyForInclude=body;
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;
     assert(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx)));
+    skyTest(dev.Get(),ctx.Get());
     fieldTest(dev.Get(),ctx.Get());
     std::string untouched="custom source",expanded;
     assert(!prepare((const DWORD*)untouched.data(),UINT(untouched.size()),expanded));
@@ -112,6 +208,17 @@ int main(int argc,char** argv){
         D3D11_SHADER_INPUT_BIND_DESC grid{};
         assert(SUCCEEDED(reflect->GetResourceBindingDescByName("gammaVolumeGrid",&grid))&&grid.BindPoint==45);
         printf("Actual R4 combine compiled, MSAA %d, %zu bytes\n",msaa,code->GetBufferSize());
+    }
+    for(std::string name:{"clouds.ps","effects_rain.ps"}){
+        std::ifstream file(shaderPath+name,std::ios::binary);
+        std::string raw(std::istreambuf_iterator<char>(file),{});
+        assert(prepare((const DWORD*)raw.data(),UINT(raw.size()),expanded));
+        for(bool enhanced:{false,true}){
+            auto code=compile(expanded,argv[1],"ps_5_0",false,enhanced);
+            ComPtr<ID3D11PixelShader> ps;
+            assert(SUCCEEDED(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)));
+            if(name=="clouds.ps")skyPixel(dev.Get(),ctx.Get(),code.Get(),ps.Get(),enhanced);
+        }
     }
     if(requested("light")){
         for(std::string name:{"accum_sun","accum_sun_near","accum_sun_near_minmax","accum_sun_near_nominmax","accum_sun_far","accum_omni_normal",

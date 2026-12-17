@@ -1,7 +1,34 @@
 // Shared across direct light and combine translation units via an inline
 // function-local static. A target reset releases the deferred context too.
 #include "GammaVolumeR4.h"
+#include "GammaCloudsR4.h"
 namespace GammaVolumeR4 {
+inline GammaCloudsR4::Output sky(){
+    if(!g_pGamePersistent||!g_pGameLevel)return {};
+    const auto& env=*g_pGamePersistent->Environment().CurrentEnv;
+    Fvector wind;wind.setHP(-env.wind_direction,0).mul(std::clamp(env.wind_velocity,0.f,20.f));
+    auto eye=Device.vCameraPosition,sun=env.sun_dir;sun.normalize_safe();
+    return GammaCloudsR4::update(HW.pDevice,HW.pContext,
+        {eye.x,eye.z,eye.y,Device.fTimeGlobal,-sun.x,-sun.y,-sun.z,
+         std::clamp(env.clouds_color.w,0.f,1.f),wind.x,wind.z});
+}
+struct SkyBinding {
+    ID3D11ShaderResourceView* saved[2]{};
+    bool bound=false;
+    SkyBinding(){
+        if(!strstr(Core.Params,"-gamma_scatter"))return;
+        auto out=sky();
+        HW.pContext->PSGetShaderResources(46,2,saved);
+        ID3D11ShaderResourceView* pair[]={out.dome,out.shadow};
+        HW.pContext->PSSetShaderResources(46,2,pair);
+        bound=true;
+    }
+    ~SkyBinding(){
+        if(!bound)return;
+        HW.pContext->PSSetShaderResources(46,2,saved);
+        for(auto* view:saved)if(view)view->Release();
+    }
+};
 struct Host {
     Field field;
     bool tried=false,ready=false,valid=false;
@@ -26,7 +53,7 @@ struct Host {
         Fvector wind;wind.setHP(-env.wind_direction,0).mul(env.wind_velocity);
         p.wind={wind.x,wind.z,std::clamp(env.clouds_color.w,0.f,1.f),0};
         GammaAirApi::Frame data{};GammaAirApi::frameV2(data);p.local(data);
-        stamp=Device.dwFrame;valid=field.update(HW.pContext,p,shadow);
+        stamp=Device.dwFrame;valid=field.update(HW.pContext,p,shadow,sky().shadow);
     }
 };
 inline Host& host(){static Host h;return h;}

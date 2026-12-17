@@ -38,10 +38,18 @@ void cloudSeedCS(uint3 id:SV_DispatchThreadID){
 float cloudMass(float3 p){
     float3 q=p;
     float drift=driftTime()*2.8;
+#ifdef GAMMA_INTEGRATED_WIND
+    q.xz-=(2.8*integrated+breeze.xy*12*(p.y-.5)*sin(drift*.013))/cloudPeriod;
+#else
     q.xz-=breeze.xy*((drift+12*(p.y-.5)*sin(drift*.013))/cloudPeriod);
+#endif
     float4 bulk=cloudSeed.SampleLevel(cloudWrap,q,0);
     float3 detailPos=q*float3(3,2,3);
+#ifdef GAMMA_INTEGRATED_WIND
+    detailPos.xz+=integrated.yx*float2(-1,1)*(.37/cloudPeriod);
+#else
     detailPos.xz+=breeze.yx*float2(-1,1)*(driftTime()*.37/cloudPeriod);
+#endif
     float4 detail=cloudSeed.SampleLevel(cloudWrap,detailPos,0);
     float shape=bulk.x+.19*(bulk.y-.5)+.17*(detail.y-.5)+.055*(detail.w-.5);
     // Scalloped bases and variable tops keep an overcast layer from
