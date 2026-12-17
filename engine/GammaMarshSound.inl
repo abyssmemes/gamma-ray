@@ -67,6 +67,7 @@ struct MarshSound {
     static float unit(float a){return std::clamp(a,0.f,1.f);}
     static float range(float u,float v){return std::sqrt(u*u+v*v);}
     ~MarshSound(){
+        audioWorker.close();
         for(auto& c:channel)if(c.voice)c.voice->DestroyVoice();
         if(offline)fclose(offline);
         if(master)master->DestroyVoice();
@@ -106,6 +107,58 @@ struct MarshSound {
             pcm[i]=short(29400*std::tanh(1.23f*value)*(1-2*t));
         }
     }
+    // Long weather one-shots are not part of the permanent loop bank.
+    // Read them independently of mesh/mip jobs as the listener approaches
+    // the surface. Never move an allocation while a voice owns its data.
+    struct PendingSound {
+        long offset[Count]{};
+        UINT samples[Count]{};
+        std::vector<short> decoded;
+        UINT id=0;
+        bool valid=false;
+        static void read(void* raw,const std::atomic<bool>& stop){
+            auto& job=*static_cast<PendingSound*>(raw);
+            FILE* file=nullptr;
+            if(stop.load()||fopen_s(&file,"marsh.sfx","rb"))return;
+            std::unique_ptr<FILE,decltype(&fclose)> handle(file,fclose);
+            if(fseek(file,job.offset[job.id],SEEK_SET))return;
+            const auto n=job.samples[job.id];
+            try{job.decoded.resize(n);}catch(...){return;}
+            job.valid=fread(job.decoded.data(),sizeof(short),n,file)==n&&!stop.load();
+        }
+    } audioRead;
+    GammaTasks::Pool audioWorker;
+    std::unique_ptr<GammaTasks::Batch> audioBatch;
+    bool streaming=false;
+    static bool regional(UINT id){return id==Thunder||id==Roll||id==Crow||id==Brush;}
+    void serviceAudio(bool outside){
+        if(!streaming)return;
+        if(audioBatch){
+            if(!audioWorker.completed())return;
+            const bool ok=audioWorker.wait()&&audioRead.valid;
+            audioBatch.reset();
+            if(ok&&outside)bank[audioRead.id].swap(audioRead.decoded);
+            if(!ok)audioRead.samples[audioRead.id]=0;
+            std::vector<short>().swap(audioRead.decoded);
+        }
+        for(UINT id:{Thunder,Roll,Crow,Brush}){
+            if(outside){
+                if(!bank[id].empty()||!audioRead.samples[id])continue;
+                audioRead.id=id;audioRead.valid=false;
+                audioBatch=std::make_unique<GammaTasks::Batch>();
+                check(audioBatch->add(PendingSound::read,&audioRead)&&audioWorker.submit(*audioBatch),"audio submission");
+                return;
+            }
+            if(bank[id].empty())continue;
+            bool busy=false;
+            for(UINT i=loops;i<channels;++i)if(channel[i].source==id){
+                XAUDIO2_VOICE_STATE state{};
+                channel[i].voice->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);
+                busy|=state.BuffersQueued!=0;
+            }
+            if(!busy)std::vector<short>().swap(bank[id]);
+        }
+    }
     bool load(){
         FILE* raw=nullptr;
         if(fopen_s(&raw,"marsh.sfx","rb"))return false;
@@ -117,6 +170,11 @@ struct MarshSound {
             auto& clip=bank[id];
             UINT n=0;
             if(fread(&n,4,1,raw)!=1||n<32||n>rate*32||(total+=n)>rate*240)return false;
+            if(streaming&&regional(id)){
+                audioRead.offset[id]=ftell(raw);audioRead.samples[id]=n;
+                if(audioRead.offset[id]<0||fseek(raw,long(n*sizeof(short)),SEEK_CUR))return false;
+                continue;
+            }
             clip.resize(n);
             if(fread(clip.data(),2,n,raw)!=n)return false;
         }
@@ -125,6 +183,8 @@ struct MarshSound {
     }
     bool submit(Channel& c,UINT id,float pitch,bool loop){
         if(offline){c.source=id;c.position=0;c.pitch=pitch;c.loop=loop;c.playing=true;return true;}
+        if(bank[id].empty())return false;
+        c.source=id;
         XAUDIO2_BUFFER b{};
         b.AudioBytes=UINT(bank[id].size()*2);
         b.pAudioData=reinterpret_cast<const BYTE*>(bank[id].data());
@@ -133,6 +193,7 @@ struct MarshSound {
         return SUCCEEDED(c.voice->SetFrequencyRatio(pitch))&&SUCCEEDED(c.voice->SubmitSourceBuffer(&b));
     }
     bool start(){
+        streaming=Passage::enabled&&audioWorker.open(1);
         if(!load())return false;
         com=SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
         if(FAILED(XAudio2Create(device.GetAddressOf()))||
@@ -206,6 +267,7 @@ struct MarshSound {
         z=(px+74)*sn+(pz+780)*cs;
         yaw=eye.yaw-angle;
         if(underground){x=px+74;z=pz+780;yaw=eye.yaw;}
+        serviceAudio(!underground||z<0);
         float moved=range(x-lastX,z-lastZ);
         bool cut=!havePosition||moved>.45f;
         lastX=x;lastZ=z;havePosition=true;

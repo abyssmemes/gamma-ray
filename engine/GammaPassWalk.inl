@@ -11,6 +11,8 @@ namespace GammaSave {
 static unsigned serial=0;
 static bool restore(const GammaNavigation::Route&,GammaJourney::State&);
 }
+#include "GammaDistrict.h"
+namespace GammaSave { static bool restoreDistrict(GammaDistrict::Population&); }
 #include "GammaResidents.inl"
 namespace GammaPassWalk {
 #include "GammaContactCheck.inl"
@@ -21,6 +23,9 @@ struct Walk {
     GammaNavigation::Route navigation;
     bool navCheck=false;
     GammaJourney::State courier;
+    GammaDistrict::Population population;
+    unsigned lastPopulation=0;
+    bool patrols=false;
     GammaJourney::Events events;
     GammaCourier::Presence presence;
     ContactCheck check;
@@ -83,7 +88,7 @@ struct Walk {
         auto* base=space.GetStaticModel();
         const auto* path=GammaPass::road(base);
         if(!path){stop("no road");return;}
-        GammaResidents::scene().step(base,player->Position());
+        if(!strstr(Core.Params,"-gamma_population"))GammaResidents::scene().step(base,player->Position());
         if(!actor){
             actor=player;level=g_pGameLevel;
             collision=base;
@@ -110,6 +115,15 @@ struct Walk {
                 }else if(!navCheck&&ready){
                     // Leave the shared starting cell free for the player.
                     for(unsigned i=0;i<60;i++)GammaJourney::step(navigation,courier,player->Position(),events);
+                }
+                patrols=strstr(Core.Params,"-gamma_population")!=nullptr;
+                if(ready&&patrols){
+                    const auto gateMm=[&](int i){return unsigned(std::round(navigation.distance[navigation.gates[i]]*1000));};
+                    if(!population.begin(GammaJourney::revision(navigation),GammaJourney::length(navigation),gateMm(0),gateMm(1))||
+                       (GammaSave::loading()&&!GammaSave::restoreDistrict(population))){
+                        rejected=true;stop("district restore failed");return;
+                    }
+                    lastPopulation=Device.dwTimeGlobal;
                 }
                 sessionReady=ready&&!navCheck&&!bodyCheck;
                 if(resuming&&(!GammaSave::loading()||courier.delivered()!=station)){
@@ -162,6 +176,15 @@ struct Walk {
             return;
         }
         Fvector p=player->Position();
+        if(patrols&&sessionReady){
+            auto& residents=GammaResidents::scene();
+            unsigned zone=0;
+            for(unsigned index:navigation.gates)if(p.z<=navigation.nodes[index].pos.z)++zone;
+            population.advance(Device.dwTimeGlobal-lastPopulation,zone,courier.closed);
+            lastPopulation=Device.dwTimeGlobal;
+            residents.patrol(population,navigation,p);
+            residents.step(base,p);
+        }
         if(gate.enabled&&gate.update(*this,base,p))return;
         if(check.enabled){
             const auto* status=check.step(level,base,p,ticks,hits,trace,capture);

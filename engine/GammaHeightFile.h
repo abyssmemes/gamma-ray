@@ -54,7 +54,7 @@ public:
         budget.release({cacheBytes(),0});
         capacity=0;
     }
-    void fill(Tile tile,Page& page){
+    void fill(Tile tile,Page& page,bool render=true){
         if(!file){page.fill(tile,Range{});return;}
         const unsigned n=std::min(count,unsigned(extent/tile.size));
         const int size=extent/int(n),step=size/cells;
@@ -63,13 +63,13 @@ public:
         Block block;
         {
             std::lock_guard<std::mutex> lock(guard);
-            ++requests;
+            if(render)++requests;
             Entry* entry=capacity?&cache[id%capacity]:nullptr;
             if(entry&&entry->tag==id+1)block=entry->block;
             else{
                 if(fseek(file,long(16+id*sizeof(Block)),SEEK_SET)||fread(block.data(),sizeof(Block),1,file)!=1)
                     throw std::runtime_error("Invalid terrain page");
-                ++reads;
+                if(render)++reads;
                 if(entry){entry->tag=id+1;entry->block=block;}
             }
         }

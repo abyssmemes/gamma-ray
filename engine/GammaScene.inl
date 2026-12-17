@@ -34,6 +34,11 @@ struct StaticScene {
         std::unique_ptr<unsigned char[]> vertices;
         std::unique_ptr<Run[]> runs;
         UINT materials=0,runCount=0,reuseBytes=0;
+        const TextureBank* table=nullptr; // descriptors are immutable until reader.close()
+        UINT rayCount=0;
+        bool failedRays=false;
+        std::unique_ptr<RaySurface[]> raySurfaces;
+        std::unique_ptr<Vec[]> rayVertices;
         // Optional cache for direct GRM3 draws. Preserve original vertex
         // indices for animation and indirect submission. Hash hits always
         // require a byte-exact match including UVs and wind pivots.
@@ -86,6 +91,7 @@ struct StaticScene {
                 }
             }
             if(t.reuseBytes)indexRows(t,n);
+            if(t.table&&!cancelled.load())captureCasters(t,data);
             t.valid=true;
         }
     } transfer;
@@ -106,15 +112,25 @@ struct StaticScene {
     ComPtr<ID3D11VertexShader> mappedVS;
     ComPtr<ID3D11PixelShader> mappedPS;
     ComPtr<ID3D11InputLayout> mappedLayout;
-    int centerX=INT_MAX,centerZ=INT_MAX;
+    int centerX=INT_MAX,centerZ=INT_MAX,lookX=0,lookZ=0;
+    unsigned pressure=0;
+    void memoryPressure(unsigned value){
+        if(value!=pressure){pressure=value;centerX=INT_MAX;}
+    }
+    void predict(const GammaStreaming::Motion& motion){
+        const float seconds=motion.lead();
+        int x=int(std::round(motion.vx*seconds/8))*8,z=int(std::round(motion.vz*seconds/8))*8;
+        if(x!=lookX||z!=lookZ){lookX=x;lookZ=z;centerX=INT_MAX;}
+    }
     UINT uploads=0,drops=0,discarded=0,visible=0,triangles=0,proxies=0,skipped=0;
-    bool settled=false;
+    bool settled=false,allowBackgroundRoots=false;
     #include "GammaGroups.inl"
     #include "GammaInstanceDraw.inl"
     explicit StaticScene(GammaMemory::Ledger& budget):owner(budget,3),textures(budget),groupOwner(budget,5){}
     ~StaticScene(){
         reader.close();
         if(transfer.file)fclose(transfer.file);
+        transfer.rayVertices.reset();transfer.raySurfaces.reset();
         transfer.vertices.reset();transfer.runs.reset();owner.cancel();
         std::vector<Cell>().swap(cells);
         std::vector<Cell*>().swap(selection);
@@ -234,15 +250,15 @@ struct StaticScene {
     }
     // GRM3 vertex data is linear even when the raster path builds a secondary
     // index cache. Keep XYZ plus 16 bytes of shading data per triangle.
-    void captureCasters(Cell& c,const Mapped* vertices){
-        if(!trackRays||regions.empty())return;
+    static void captureCasters(Transfer& c,const Mapped* vertices){
+        const auto& textures=*c.table;
         auto opaque=[&](const Run& run){return !(textures.all[run.material].d.flags&(64|128|256));};
         UINT n=0;
         for(UINT j=0;j<c.runCount;j++)if(opaque(c.runs[j]))n+=c.runs[j].count;
         if(!n)return;
         c.rayVertices.reset(new(std::nothrow) Vec[n]);
         c.raySurfaces.reset(new(std::nothrow) RaySurface[n/3]);
-        if(!c.rayVertices||!c.raySurfaces){trackRays=false;return;}
+        if(!c.rayVertices||!c.raySurfaces){c.failedRays=true;return;}
         auto byte=[](float v){return UINT(std::clamp(v,0.f,1.f)*255+.5f);};
         for(UINT j=0;j<c.runCount;j++){
             const auto& run=c.runs[j];
@@ -265,7 +281,6 @@ struct StaticScene {
                 }
             }
         }
-        c.rayVersion=uploads;
     }
     void publish(ID3D11Device* device){
         check(reader.wait()&&transfer.valid,"GRM page data");
@@ -292,7 +307,12 @@ struct StaticScene {
                 c.alpha|=(flags&64)!=0;
                 c.deforms|=(flags&(128|256))!=0;
             }
-            captureCasters(c,reinterpret_cast<const Mapped*>(transfer.vertices.get()));
+            if(transfer.failedRays)trackRays=false;
+            if(trackRays&&transfer.rayCount){
+                c.rayVertices=std::move(transfer.rayVertices);
+                c.raySurfaces=std::move(transfer.raySurfaces);
+                c.rayCount=transfer.rayCount;c.rayVersion=uploads;
+            }
             if(transfer.reuseBytes&&groupOwner.ensure({0,transfer.reuseBytes})){
                 d.ByteWidth=transfer.reuseBytes;d.BindFlags=D3D11_BIND_INDEX_BUFFER;
                 data.pSysMem=transfer.vertices.get()+c.bytes(0);
@@ -307,13 +327,57 @@ struct StaticScene {
                 else resolveGroups();
             }
         }else ++discarded;
+        transfer.rayVertices.reset();transfer.raySurfaces.reset();
         transfer.vertices.reset();transfer.runs.reset();owner.cancel();
+    }
+    // Keep open directories, not every GPU mesh, once the neighbour
+    // is behind the player. No wait on an outstanding read or GPU fence.
+    unsigned retireCursor=0;
+    bool retire(ID3D11Device* dev){
+        if(batch){
+            if(!reader.completed())return false;
+            transfer.cell->wanted=-1;
+            publish(dev);
+        }
+        if(textures.batch){
+            if(!textures.worker.completed())return false;
+            textures.worker.wait();textures.batch.reset();textures.abandon();
+        }
+        if(!retireCursor){
+            selection.clear();nearby.clear();depthOrder.clear();
+            for(auto& g:regions)g.current=g.wanted=-1;
+            centerX=centerZ=INT_MAX;settled=false;rootsReady=false;
+            textures.settled=false;plannedView=UINT_MAX;
+            ++sceneVersion;needsDispatch=true;
+        }
+        unsigned left=6;
+        while(retireCursor<cells.size()&&left){
+            auto& c=cells[retireCursor++];
+            if(c.current>=0){release(c);--left;}
+        }
+        while(retireCursor>=cells.size()&&retireCursor<cells.size()+textures.all.size()&&left){
+            auto& m=textures.all[retireCursor++-cells.size()];
+            if(m.live.top!=TextureBank::missing){textures.release(m);++textures.evictions;--left;}
+        }
+        return retireCursor==cells.size()+textures.all.size();
+    }
+    void resume(){
+        retireCursor=0;
+        centerX=centerZ=INT_MAX;settled=false;
+    }
+    void preload(ID3D11Device* dev,ID3D11DeviceContext* ctx){
+        if(!transfer.materials)return;
+        textures.begin();
+        for(auto* c:selection)for(UINT i=0;i<c->runCount;i++)
+            textures.request(c->runs[i].material,1e6f);
+        textures.update(dev,ctx,false,imageLimit);
+        lastView=UINT_MAX;
     }
     void update(ID3D11Device* device,const Camera& camera,bool sync){
         if(cells.empty())return;
         plan(camera);
         if(settled)return;
-        if(feedback&&!rootsReady)sync=true;
+        if(feedback&&!rootsReady&&!allowBackgroundRoots)sync=true;
         do{
             if(batch){
                 if(!sync&&!reader.completed())return;
@@ -344,6 +408,8 @@ struct StaticScene {
             if(transfer.reuseBytes&&!owner.ensure({reserve+transfer.reuseBytes,size}))transfer.reuseBytes=0;
             check(owner.ensure({reserve,size}),"scene staging budget");
             transfer.cell=&c;transfer.level=c.wanted;transfer.valid=false;
+            transfer.table=trackRays&&!regions.empty()?&textures:nullptr;
+            transfer.rayCount=0;transfer.failedRays=false;
             // fread fills every byte. Avoid zeroing a multi-MiB page on the render thread.
             transfer.vertices.reset(new unsigned char[size+transfer.reuseBytes]);
             batch=std::make_unique<GammaTasks::Batch>();

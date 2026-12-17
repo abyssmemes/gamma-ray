@@ -91,7 +91,7 @@ function patch(name,edits) {
   put(name,Buffer.from(src,'latin1'));
 }
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
-for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h','GammaFramePacer.h','GammaVideo.h','GammaDetail.h','GammaPageFeedback.h','GammaBackend12.h','GammaDevelop12.h','GammaUpscale12.h','GammaWaterTrail.h','GammaLightGrid.h','GammaScattering.h'])put(file,readFileSync('engine/'+file));
+for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h','GammaGroundPages.h','GammaFramePacer.h','GammaVideo.h','GammaHeadroom.h','GammaRegionPlan.h','GammaMemoryMonitor.inl','GammaLanding.inl','GammaDetail.h','GammaPageFeedback.h','GammaBackend12.h','GammaDevelop12.h','GammaUpscale12.h','GammaWaterTrail.h','GammaLightGrid.h','GammaScattering.h'])put(file,readFileSync('engine/'+file));
 put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));
@@ -153,6 +153,7 @@ put('GammaResourceProbe.inl',readFileSync('engine/GammaResourceProbe.inl'));
 put('GammaNavSession.inl',readFileSync('engine/GammaNavSession.inl'));
 put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('GammaCourier.inl',readFileSync('engine/GammaCourier.inl'));
+put('GammaDistrict.h',readFileSync('engine/GammaDistrict.h'));
 put('GammaResidents.h',readFileSync('engine/GammaResidents.h'));
 put('GammaResidents.inl',readFileSync('engine/GammaResidents.inl'));
 put('GammaSave.h',readFileSync('engine/GammaSave.h'));

@@ -1,4 +1,4 @@
-// Two resident exhibit cells share a device, a window and one swap chain.
+// Shared device and swap chain. Mesh and mip payloads stream separately.
 // Only the bend needs both views. The controller, weather clock and menu live
 // above the cells, not in either renderer.
 static std::unique_ptr<Renderer> loadVaultCell(Renderer& shore,HWND wnd){
@@ -14,10 +14,11 @@ static std::unique_ptr<Renderer> loadVaultCell(Renderer& shore,HWND wnd){
     r.stream.source.open(L"vault/terrain/basin.grh",r.owner);
     r.scene.open(file,r.device.Get(),r.depth.Get());
     if(r.probes.file)r.weather.readCubes(r.device.Get(),r.context.Get(),file,r.probes.h.hash);
-    Camera start;start.forest=false;start.x=-77.4;start.z=-789;start.y=5.48f;start.yaw=1.57f;
-    r.update(start,true);
+    // Open only directories and pipeline state. The approach triggers
+    // geometry, terrain and texture-tail reads while the shore is visible.
+    shore.scene.allowBackgroundRoots=r.scene.allowBackgroundRoots=true;
+    shore.portal.state=GammaStreaming::Portal::Ready;
     applyVideo(r,wnd,menu.current);
-    r.render(start,0);
     r.landing=shore.landing=std::make_shared<LandingBlend>();
     r.landing->init(r.device.Get(),r.width,r.height);
     r.peer=&shore;shore.peer=&r;
@@ -26,8 +27,21 @@ static std::unique_ptr<Renderer> loadVaultCell(Renderer& shore,HWND wnd){
     return cell;
 }
 
-static void followPassage(Renderer*& current,Camera& eye){
+static bool heldForStream=false;
+static void followPassage(Renderer*& current,Camera& eye,float dt=1.f/60){
+    heldForStream=false;
+    current->serviceNeighbour(cam,walker.vx,walker.vz,dt);
     auto p=Passage::local(cam.x,cam.z,underground);
+    // Never step onto an absent floor after unusually slow I/O. The
+    // player can still back out and no CPU or GPU queue is waited on.
+    if(!current->peer->portalReady()&&p.z>=5&&p.z<=7&&
+       (underground?p.x<4.75:p.x>2.05)){
+        heldForStream=true;
+        p.x=underground?4.75:2.05;
+        const auto safe=Passage::world(p,underground);
+        cam.x=safe.x;cam.z=safe.z;
+        eye=walker.step(cam,tour,{},0);
+    }
     Passage::hint=p.z<3.2?0:p.z<7.1?1:p.z<15?2:3;
     if(!Passage::crosses(p,underground))return;
     const bool below=!underground;
@@ -44,6 +58,7 @@ static void followPassage(Renderer*& current,Camera& eye){
     tour.lampFocus=false;tour.focusMix=0;cam.materialMode=eye.materialMode=0;
     showPlantMotion=false;vault.firing=false;
     current=current->peer;
+    current->motion={};
     current->context->ClearState();current->bindView();
     current->scene.needsDispatch=true;current->forest->prepared=0;
     current->hud.lastChoice=-1;current->hud.reset();
@@ -58,11 +73,16 @@ static void checkDescent(Renderer& shore,HWND wnd){
     auto walk=[&](float yaw,float length){
         cam.yaw=yaw+(underground?0.f:float(Passage::angle));
         walker.cancel();
+        unsigned blocked=0;
         for(int i=0;i<int(length*60/1.65f+.5f)+3;i++){
             const auto from=Passage::local(cam.x,cam.z,underground);
             Camera eye=walker.step(cam,tour,{1},1.f/60);
             bool old=underground;
             followPassage(current,eye);
+            if(heldForStream){
+                check(++blocked<5000,"portal streaming timeout");
+                Sleep(1);--i;continue;
+            }
             const auto to=Passage::local(cam.x,cam.z,underground);
             if(to.x>2.35&&to.x<4.45&&to.z>=5&&to.z<=7)
                 check(std::abs(eye.y-(underground?3.7f:.26f)-1.78f)<.001,"vertical seam");

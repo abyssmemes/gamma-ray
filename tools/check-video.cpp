@@ -8,14 +8,84 @@
 #include <cstdio>
 #include "GammaVideo.h"
 #include "GammaHeadroom.h"
+#include "GammaRegionPlan.h"
+#include "GammaDistrict.h"
+#include "GammaGroundPages.h"
 #include "GammaScattering.h"
 #include "GammaWaterTrail.h"
 #include "GammaPause.inl"
+static void checkStreaming(){
+ using namespace GammaHorizon;
+ struct Field{
+    unsigned jobs=0;
+    void fill(Tile t,Page& page,bool render){
+        assert(!render);++jobs;
+        page.fill(t,[](int x,int z){return float(x-2*z);});
+    }
+ } source;
+ GroundPages<Field> cpu;
+ cpu.open();
+ auto walk=[&](double x,double z){
+    float y;
+    for(int i=0;i<1000;++i){
+        cpu.update(source,x,z);
+        if(cpu.lookup(x,z,y)){assert(std::abs(y-(x-2*z))<.001);return;}
+        Sleep(1);
+    }
+    assert(false);
+ };
+ walk(-.5,1.25);assert(source.jobs==9);
+ walk(65.5,1.25);assert(source.jobs==15);
+ cpu.update(source,600,604);
+ walk(-8191.5,-8191);
+ while(!cpu.retire())Sleep(1);
+ float y;assert(!cpu.lookup(-8191.5,-8191,y));
+ cpu.close();
+ using Crowd=GammaDistrict::Population;
+ Crowd a,b;
+ assert(!a.begin(1,91000,80000,4000));
+ assert(a.begin(7,91000,20000,68000));
+ b=a;
+ for(unsigned i=0;i<100;++i)a.advance(17,0);
+ b.advance(1700,0);
+ a.advance(0xffffffffu,2);b.advance(0xffffffffu,2);a.change(1);
+ assert(a.elapsed>0xffffffffu&&a.zones[2].visits==1&&a.zones[1].changes==1);
+ auto data=a.encode();
+ for(unsigned id=0;id<Crowd::people;++id){
+    assert(a.position(id).at==b.position(id).at);
+    assert(a.position(id).at<=a.span&&a.position(id).region<Crowd::lanes);
+ }
+ b.advance(1300,1);
+ assert(b.restore(data)&&b.encode()==data);
+ data[8]^=4;
+ assert(!b.restore(data)&&a.encode()==b.encode());
+ b.advance(500000,1,3);
+ const auto stopped=b.phase;
+ for(auto at:stopped)assert(at==20000000||at==68000000||at==114000000||at==162000000);
+ b.advance(1000,1,3);assert(b.phase==stopped);
+ b.advance(1,1,0);assert(b.phase!=stopped);
+ b.begin(19,91000,20000,68000);
+ assert(!b.restore(a.encode()));
+}
 int main(int argc,char** argv){
  using namespace GammaVideo;
+ checkStreaming();
  assert(fitWindow(720,2500,1350)==80);
  assert(fitWindow(1440,1904,1000)==111);
  assert(fitWindow(1080,1366,740)==82);
+ GammaStreaming::Motion prediction;
+ prediction.step(0,0,.1f);prediction.step(5,0,.1f);
+ assert(std::abs(prediction.vx*prediction.lead()-24)<.001f);
+ prediction.step(4,0,.1f);assert(prediction.vx<0);
+ prediction.step(200,0,.1f);assert(prediction.vx==0);
+ using Gate=GammaStreaming::Portal;
+ Gate gate;
+ assert(gate.plan(9,0,.1f,0,false)==Gate::Empty);
+ assert(gate.plan(9,3,.1f,0,false)==Gate::Loading);
+ assert(gate.plan(8,0,.1f,0,true)==Gate::Ready);
+ for(int i=0;i<15;++i)gate.plan(20,0,.1f,0,false);
+ assert(gate.state==Gate::Retiring);
+ assert(gate.plan(6,0,.1f,0,false)==Gate::Loading);
  GammaHeadroom h;
  constexpr auto mb=GammaHeadroom::MiB;
  h.sample(1024*mb,970*mb,1600*mb,1600*mb);

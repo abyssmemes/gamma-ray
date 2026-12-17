@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include "GammaVideo.h"
 #include "GammaHeadroom.h"
+#include "GammaRegionPlan.h"
 #include "GammaDetail.h"
 #include "GammaPageFeedback.h"
 #include "GammaBackend12.h"
@@ -36,6 +37,7 @@
 #include "GammaBatch.h"
 #include "GammaBudget.h"
 #include "GammaHeightFile.h"
+#include "GammaGroundPages.h"
 #pragma comment(lib,"d3d11.lib")
 #pragma comment(lib,"d3dcompiler.lib")
 
@@ -148,6 +150,7 @@ struct Stream {
     std::vector<Tile> misses;
     std::array<Heights,slots> bounds{};
     HeightFile source;
+    GroundPages<HeightFile> collision;
     // At most five 128 m parents split on either axis. Keep ground support
     // for their 100 leaves in each of the two overlapping covers only.
     static constexpr unsigned maxGround=200;
@@ -164,13 +167,28 @@ struct Stream {
     unsigned building=0,uploads=0,reused=0,evicted=0,changes=0;
     ~Stream(){workers.close();}
     void init(){
+        collision.open();
         ground=std::make_unique<Ground[]>(maxGround);
         groundSlot.fill(-1);
         for(unsigned i=0;i<maxGround;++i)freeGround.push_back(i);
         jobs=std::make_unique<Job[]>(chunk);
         check(workers.open(std::min(4u,GammaTasks::Batch::automatic())),"terrain workers");
     }
+    bool retire(){
+        if(!collision.retire())return false;
+        if(batch){
+            if(!workers.completed())return false;
+            workers.wait();batch.reset();
+        }
+        building=0;
+        misses.clear();current.clear();next.clear();draw.clear();
+        groundSlot.fill(-1);freeGround.clear();
+        for(unsigned i=0;i<maxGround;++i)freeGround.push_back(i);
+        ++changes;
+        return true;
+    }
     bool groundHeight(double px,double pz,float& height)const{
+        if(collision.lookup(px,pz,height))return true;
         const int x=int(px+halfExtent)/leaf*leaf-halfExtent;
         const int z=int(pz+halfExtent)/leaf*leaf-halfExtent;
         const auto it=current.find({x,z,leaf});
@@ -291,8 +309,10 @@ struct Renderer {
     explicit Renderer(UINT rows,UINT capacity=0):width(std::max(rows,capacity)*16/9),
         height(std::max(rows,capacity)),outputWidth(rows*16/9),outputHeight(rows){}
     static constexpr UINT indices=cells*cells*6;
-    static constexpr GammaMemory::Amount payload{sizeof(Job)*Stream::chunk+sizeof(Stream::Ground)*Stream::maxGround,
+    static constexpr GammaMemory::Amount payload{GroundPages<HeightFile>::bytes+sizeof(Job)*Stream::chunk+sizeof(Stream::Ground)*Stream::maxGround,
         sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
+    static constexpr GammaMemory::Amount terrainPages{0,sizeof(Page)*slots};
+    static constexpr GammaMemory::Amount basePayload{payload.ram,payload.video-terrainPages.video};
     const GammaMemory::Amount foliage{Forest::sideCount*Forest::sideCount*sizeof(UINT),Forest::bytes(width,height)};
     std::unique_ptr<Forest> forest;
     // Preserve the existing streaming headroom after widening scene and
@@ -325,6 +345,7 @@ struct Renderer {
     bool forestReady=false;
     bool allocated=false;
     Stream stream;
+    GammaStreaming::Motion motion;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGISwapChain> swap;
@@ -346,13 +367,15 @@ struct Renderer {
     bool lastCull=false;
     ~Renderer(){
         stream.workers.close();
+        stream.collision.close();
         stream.source.retire(owner);
         if(context)context->ClearState();
         forest.reset();
         if(forestReady)forestOwner.release(foliage);
+        if(allocated&&pages)owner.release(terrainPages);
         heights.Reset();instances.Reset();
         pages.Reset();patches.Reset();ib.Reset();constants.Reset();stream.jobs.reset();stream.ground.reset();
-        if(allocated)owner.release(payload);
+        if(allocated)owner.release(basePayload);
     }
     void buffer(ID3D11Buffer** dst,UINT size,UINT flags,const void* src=nullptr,UINT stride=0){
         D3D11_BUFFER_DESC desc{};
@@ -482,7 +505,8 @@ struct Renderer {
             dx(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,output));
         };
         vs("skyVS",&skyVS);vs("landVS",&landVS);ps("skyPS",&skyPS);ps("landPS",&landPS);
-        check(owner.ensure(payload),"terrain memory limit");
+        const auto initial=parent?basePayload:payload;
+        check(owner.ensure(initial),"terrain memory limit");
         forest=std::make_unique<Forest>();
         forest->init(device.Get(),compile);
         weather.init(device.Get(),depth.Get(),target.Get(),compile);
@@ -511,7 +535,7 @@ struct Renderer {
             scene.init(device.Get(),compile);
         }
         stream.init();
-        structured(pages,heights,sizeof(Sample),slots*side*side);
+        if(!parent)structured(pages,heights,sizeof(Sample),slots*side*side);
         structured(patches,instances,sizeof(Patch),maxTiles);
         buffer(&constants,sizeof(View),D3D11_BIND_CONSTANT_BUFFER);
         unsigned short data[indices];
@@ -521,7 +545,7 @@ struct Renderer {
             for(unsigned k:{0u,side+0u,1u,1u,side+0u,side+1u})data[n++]=(unsigned short)(a+k);
         }
         buffer(&ib,sizeof(data),D3D11_BIND_INDEX_BUFFER,data);
-        check(owner.commit(payload),"terrain allocation");allocated=true;
+        check(owner.commit(initial),"terrain allocation");allocated=true;
         bindView();
     }
     void bindView(){
@@ -539,8 +563,14 @@ struct Renderer {
             monitor->update(device.Get());
             const auto& pressure=monitor->policy;
             stream.maxBatch=pressure.terrainCount();
+            scene.memoryPressure(pressure.level);
             scene.textures.stripeLimit=pressure.uploadBytes();
             scene.textureBudget(pressure.textureBytes());
+        }
+        if(!pages){
+            check(owner.ensure(terrainPages),"terrain reactivation budget");
+            structured(pages,heights,sizeof(Sample),slots*side*side);
+            check(owner.commit(terrainPages),"terrain reactivation");
         }
         if(scene.feedback&&scene.feedback->poll(context.Get()))scene.centerX=INT_MAX;
         const auto revision=scene.uploads+scene.drops+scene.sceneVersion;
@@ -550,7 +580,13 @@ struct Renderer {
             D3D11_BOX box{UINT(slot*sizeof(Page)),0,0,UINT((slot+1)*sizeof(Page)),1,1};
             context->UpdateSubresource(pages.Get(),0,&box,&page,0,0);
         };
-        do{stream.update(cam.x,cam.z,upload,sync);}while(sync&&stream.batch);
+        // Shift the cover centre by at most 24 m. The previous complete
+        // cover stays pinned and supports the body throughout a handoff.
+        const float ahead=sync?0.f:motion.lead();
+        stream.collision.update(stream.source,std::clamp(cam.x+motion.vx*ahead,-8190.,8190.),
+                                std::clamp(cam.z+motion.vz*ahead,-8190.,8190.));
+        do{stream.update(std::clamp(cam.x+motion.vx*ahead,-8190.,8190.),
+                         std::clamp(cam.z+motion.vz*ahead,-8190.,8190.),upload,sync);}while(sync&&stream.batch);
     }
     void prepare(const Camera& cam,const View& view,bool cull){
         if(lastCover==stream.changes&&cull==lastCull&&cam.x==previous.x&&cam.z==previous.z&&
@@ -601,11 +637,50 @@ struct Renderer {
         }
         forestReady=enable;
     }
+    GammaStreaming::Portal portal;
+    bool portalReady()const{return portal.state==GammaStreaming::Portal::Ready;}
+    void serviceNeighbour(const Camera& body,float vx,float vz,float dt){
+        if(!peer)return;
+        auto& other=*peer;
+        const auto p=Passage::local(body.x,body.z,underground);
+        const auto q=Passage::local(body.x+.1*vx,body.z+.1*vz,underground);
+        using Portal=GammaStreaming::Portal;
+        const auto distance=Portal::distance(p.x,p.z,underground);
+        const float closing=(distance-Portal::distance(q.x,q.z,underground))*10;
+        const auto old=other.portal.state;
+        using State=GammaStreaming::Portal;
+        auto state=other.portal.plan(distance,closing,dt,monitor->policy.level,false);
+        if(state==State::Retiring){
+            // Bound retirement on the main thread. Worker results are
+            // discarded on completion, never freed beneath an active read.
+            if(other.scene.retire(device.Get())&&(!other.rays||other.rays->retire())&&other.stream.retire()){
+                if(other.pages){
+                    other.heights.Reset();other.pages.Reset();
+                    check(other.owner.release(terrainPages),"terrain page retirement");
+                }
+                other.vegetation(false);
+                other.portal.state=State::Empty;
+                other.weather.historyValid=other.weather.mirrorValid=other.weather.tracking=false;
+            }
+        }else if(state==State::Loading){
+            if(old!=State::Loading)other.scene.resume();
+            Camera target;
+            const auto anchor=Passage::world({3.4,6},!underground);
+            target.x=anchor.x;target.z=anchor.z;
+            other.update(target,false);
+            other.scene.preload(device.Get(),context.Get());
+            if(other.scene.settled&&other.scene.textures.settled&&!other.stream.draw.empty())
+                other.portal.state=State::Ready;
+        }else if(state==State::Ready&&distance>5&&monitor->policy.level){
+            other.scene.textureBudget(monitor->policy.textureBytes(true));
+            other.scene.preload(device.Get(),context.Get());
+        }
+    }
     void render(const Camera& cam,float time,bool cull=true){
         blendWeight=0;
         if(peer){
             auto p=Passage::local(cam.x,cam.z,underground);
-            if(p.x>2.35&&p.x<4.45&&p.z>=5&&p.z<=7){
+            if(peer->portalReady()&&p.x>2.35&&p.x<4.45&&p.z>=5&&p.z<=7){
                 float t=float((p.x-2.35)/2.10);
                 t=t*t*(3-2*t);
                 blendWeight=underground?1-t:t;
@@ -697,7 +772,7 @@ struct Renderer {
         if(weather.measure)context->End(weather.mirrorStart.Get());
         UINT flags=rays&&rayRequested&&!view.debug&&view.viewport[2]==0?rays->features:0;
         if(weather.data.reflectionControl.x<=0)flags&=~1u;
-        if(underground&&(flags&1)&&rays->traced){
+        if(underground&&(flags&1)&&rays->hasTrace){
             weather.mirrorValid=false;
             context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
         }else weather.reflectScene(context.Get(),scene,view,constants.Get(),earlyDepth?readOnlyDepth.Get():nullptr,zstate.Get());
@@ -3199,10 +3274,12 @@ static int run(bool probe,bool airTest,bool film){
         if(!tour.enabled)cam.move(dt);
         Camera eye=tour.enabled?walkFrame(wnd,dt):cam;
 #ifdef GAMMA_MARSH_DEMO
-        if(Passage::enabled)followPassage(current,eye);
+        if(Passage::enabled)followPassage(current,eye,dt);
 #endif
         auto& active=*current;
         last=now;
+        active.motion.step(cam.x,cam.z,dt);
+        active.scene.predict(active.motion);
         active.update(eye,false);
         // Stay inside the near grid even if a slow disk falls behind.
         cam.x=std::clamp(cam.x,active.stream.centerX-120.,active.stream.centerX+120.);

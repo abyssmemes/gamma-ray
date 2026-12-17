@@ -344,6 +344,9 @@ void planPages(int x,int z,UINT budget){
         g.priority=feedback->demand[&g-regions.data()];
         nearby.push_back(&g);
     }
+    // Keep complete horizon coverage. Only refinement competes with other systems.
+    const UINT reserve=remaining-remaining/(1u<<pressure);
+    remaining-=reserve;
     std::sort(nearby.begin(),nearby.end(),[](const Region* a,const Region* b){
         if(a->priority!=b->priority)return a->priority>b->priority;
         if(a->distance!=b->distance)return a->distance<b->distance;
@@ -363,7 +366,14 @@ void planPages(int x,int z,UINT budget){
             g->current=1;++lodRevision;
         }
     }
-    pageBytes=budget-remaining;
+    // Speculative intermediate pages consume leftovers only, after roots
+    // and real GPU demand. They are not promoted into the draw list here.
+    if(!pressure&&(lookX||lookZ))for(auto* g:nearby){
+        if(g->priority||g->middle==UINT_MAX||g->distance>512)continue;
+        if(distanceTo(g->index,{float(x+lookX),g->index.lo.y,float(z+lookZ)})<g->distance)
+            pin(*g,2,remaining);
+    }
+    pageBytes=budget-remaining-reserve;
     resolveGroups();
     for(auto& c:cells)if(c.wanted<0)release(c);
 }
@@ -399,6 +409,10 @@ void planGroups(int x,int z){
     if(blendDetail){
         for(auto* g:nearby)if(g->wanted>=0&&g->hasFar()&&g->distance>=368&&g->distance<=464)
             g->paired=pin(*g,1-g->wanted,available);
+        if(!pressure&&(lookX||lookZ))for(auto* g:nearby)if(g->wanted==1&&g->distance>464&&g->distance<=496){
+            if(distanceTo(g->index,{float(x+lookX),g->index.lo.y,float(z+lookZ)})<=464)
+                g->paired=pin(*g,0,available);
+        }
         // Siblings need not have their own authored placement. Load only
         // families which have a selected member, within the same byte cap.
         for(UINT i=4;i<1024;i+=4){

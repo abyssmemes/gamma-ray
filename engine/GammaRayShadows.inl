@@ -5,6 +5,7 @@
 #endif
 struct RayShadows {
     UINT features=7;
+    bool hasTrace=false;
     UINT traced=0,reflections=0,bounces=0,fogBuilds=0;
     ComPtr<ID3D11ShaderResourceView> lighting[3];
     static bool requested(){
@@ -157,6 +158,18 @@ struct RayShadows {
         desc.ScratchAccelerationStructureData=scratch->address();
         order();cmd->BuildRaytracingAccelerationStructure(&desc,0,nullptr);
     }
+    // Release the inactive scene's acceleration structures only after
+    // the last direct-queue command that references them has retired.
+    bool retire(){
+        if(lastSubmission&&b.fence->GetCompletedValue()<lastSubmission)return false;
+        for(auto& s:slots){s.held.clear();s.instances.reset();}
+        meshes.clear();previous.clear();instances.clear();
+        records.reset();scratch.reset();top.reset();
+        repack=true;solarValid=false;atlasVersion=gridVersion=0;
+        lastSubmission=0;hasTrace=false;
+        return true;
+    }
+    UINT64 lastSubmission=0;
     void collect(StaticScene& scene,const View& view,Slot& slot){
         for(auto it=meshes.begin();it!=meshes.end();){
             if(it->first>=scene.cells.size()||scene.cells[it->first].rayVersion!=it->second.version){
@@ -267,7 +280,7 @@ struct RayShadows {
             if(instances.empty()){
                 // Retired BLAS may still be referenced by another slot. A fence
                 // must cover their last use even in a headless frame with no draw.
-                if(!slot.held.empty())b.execute(index);
+                if(!slot.held.empty()){b.execute(index);lastSubmission=b.serial;}
                 else Gamma12::check(cmd->Close());
                 return nullptr;
             }
@@ -349,9 +362,10 @@ struct RayShadows {
             for(auto& resource:extra)b.barrier(resource.Get(),output,common);
             b.barrier(depth.Get(),input,common);b.barrier(target.Get(),output,common);
         }catch(...){cmd->Close();throw;}
-        b.execute(index);loans.finish();return read.Get();
+        b.execute(index);lastSubmission=b.serial;loans.finish();hasTrace=true;return read.Get();
     }
 #else
+    bool retire(){return true;}
     RayShadows(Gamma12::Backend&,ID3D11Device*,UINT,UINT){throw std::runtime_error("DXR shader not built");}
     ID3D11ShaderResourceView* trace(StaticScene&,const View&,Weather::Row,ID3D11Texture2D*,const Weather::Row*,UINT,const Weather::Row*,UINT){return nullptr;}
 #endif

@@ -88,6 +88,26 @@ struct Scene {
         spread=0;separation=FLT_MAX;largestStep=0;
         level=nullptr;isOffline=nullptr;logged=dirty=false;
     }
+    static bool authored(const Record& r){
+        return r.slot==0xffff&&r.id>=GammaDistrict::Population::first&&
+            r.id<GammaDistrict::Population::first+GammaDistrict::Population::people;
+    }
+    unsigned long long patrolTick=~0ull;
+    void patrol(const GammaDistrict::Population& population,const GammaNavigation::Route& route,const Fvector& observer){
+        if(!dirty&&patrolTick==population.elapsed/200)return;
+        patrolTick=population.elapsed/200;
+        records.erase(std::remove_if(records.begin(),records.end(),authored),records.end());
+        for(unsigned i=0;i<population.people;++i){
+            auto p=population.position(i);
+            Fvector target=route.point(.001f*p.at);
+            if(observer.distance_to_sqr(target)>(leave+1)*(leave+1))continue;
+            const auto dir=route.point(.001f*p.at+(p.reverse?-.25f:.25f));
+            Record row{population.first+i,target,-atan2f(dir.x-target.x,dir.z-target.z),0xffff,{}};
+            strcpy_s(row.model,"actors\\stalker_neutral\\stalker_neutral_4");
+            records.push_back(row);
+        }
+        dirty=true;
+    }
     void step(CDB::MODEL* base,const Fvector& player){
         if(level!=g_pGameLevel||!isOffline)return;
         if(epoch!=GammaSave::serial){clear();return;}
@@ -116,7 +136,7 @@ struct Scene {
             }
             for(const auto& r:records){
                 if(player.distance_to_sqr(r.position)>enter*enter)break;
-                if(active.count(r.id)||missing.count(r.id)||level->Objects.net_Find(r.slot))continue;
+                if(active.count(r.id)||missing.count(r.id)||(!authored(r)&&level->Objects.net_Find(r.slot)))continue;
                 auto victim=active.end();
                 if(active.size()>=capacity){
                     float limit=player.distance_to(r.position)+8.f;
@@ -136,7 +156,7 @@ struct Scene {
         for(auto it=active.begin();it!=active.end();){
             auto& item=it->second;
             const auto& row=item.source;
-            if(!isOffline(row)||level->Objects.net_Find(row.slot)||player.distance_to_sqr(row.position)>leave*leave){
+            if((!authored(row)&&(!isOffline(row)||level->Objects.net_Find(row.slot)))||player.distance_to_sqr(row.position)>leave*leave){
                 retire(item);it=active.erase(it);continue;
             }
             if(!item.body){

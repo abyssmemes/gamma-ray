@@ -18,6 +18,7 @@ static void timeDescent(Renderer& shore,HWND wnd){
     struct Sample {int section;double x,z,ms;unsigned width,height;bool pair;UINT64 local,budget,ram;unsigned pressure,uploads;double stall;};
     std::vector<Sample> series;
     series.reserve(4500);
+    unsigned held=0;
     float now=0;
     const float dt=1.f/60;
     auto frame=[&](float direction,float forward,bool record){
@@ -25,11 +26,13 @@ static void timeDescent(Renderer& shore,HWND wnd){
         const double stall=shore.native->stallUs();
         cam.yaw=direction+(underground?0.f:float(Passage::angle));
         auto eye=walker.step(cam,tour,{forward},dt);
-        followPassage(active,eye);
+        followPassage(active,eye,dt);
+        active->motion.step(cam.x,cam.z,dt);active->scene.predict(active->motion);
         active->update(eye,false);
         active->render(eye,now+=dt);
         const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         if(!record)return;
+        if(heldForStream)++held;
         auto p=Passage::local(cam.x,cam.z,underground);
         auto& m=*shore.monitor;
         const bool pair=active->blendWeight>0;
@@ -47,9 +50,11 @@ static void timeDescent(Renderer& shore,HWND wnd){
         for(int i=0;i<int(metres*60/1.65f+.5f)+3;++i)frame(yaw,1,true);
     };
     leg(0,6);leg(turn,6.8f);leg(0,23);
+    check(!held,"timing: streaming stalled before vault");
     check(underground&&cam.z>-768,"timing route blocked");
     leg(2*turn,23);leg(3*turn,6.8f);leg(2*turn,6);
     shore.native->drain();
+    check(!held,"timing: streaming stalled on return");
     check(!underground&&std::hypot(cam.x+74,cam.z+780)<.3,"timing return blocked");
     if(rt)check(shore.rays&&shore.peer->rays&&shore.rays->traced&&shore.peer->rays->traced,"DXR fallback");
     unsigned id=0;

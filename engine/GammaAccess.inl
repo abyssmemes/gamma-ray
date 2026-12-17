@@ -19,6 +19,7 @@ bool setOpen(unsigned link,bool open){
     if(s.closed==mask||s.changes==~0u)return false;
     s.closed=mask;
     ++s.changes;
+    if(w.patrols)w.population.change(link==1?0:1);
     Msg("* Gamma access: change %u link %u open %d mask %u tick %u waited %u",
         s.changes,link,int(open),s.closed,s.tick,s.waited);
     return true;
