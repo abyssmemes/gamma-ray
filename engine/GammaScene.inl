@@ -115,7 +115,8 @@ struct StaticScene {
         auto usage=owner.snapshot();
         if(!usage.empty())owner.release(usage.live);
         feedback.reset();skin={};gpu={};
-        std::vector<Instance>().swap(records);std::vector<Command>().swap(commands);
+        std::vector<Instance>().swap(records);std::vector<Instance>().swap(classified);
+        std::vector<Command>().swap(commands);
         std::vector<Region>().swap(regions);std::vector<Region*>().swap(nearby);
         std::vector<unsigned short>().swap(poseSlot);std::vector<unsigned short>().swap(chosenMesh);
         std::vector<Placement>().swap(placements);std::vector<DrawSet>().swap(sets);

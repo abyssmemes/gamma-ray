@@ -21,15 +21,20 @@ template<class Compile>void initGroups(ID3D11Device* dev,Compile compile,const D
     dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.reduce));
     code=compile("instanceCS","cs_5_0");
     dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.filter));
+    code=compile("spreadCountsCS","cs_5_0");
+    dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.spread));
 }
 UINT imageWidth=0,imageHeight=0;
 bool needsDispatch=true;
+UINT lateCommands=0;
+uint64_t extraAtomics[2]{};
 void allocateGroups(ID3D11Device* dev,ID3D11Texture2D* depth,UINT n,UINT runs){
     D3D11_TEXTURE2D_DESC image{};depth->GetDesc(&image);
     imageWidth=image.Width;imageHeight=image.Height;
     const UINT bins=((imageWidth+7)/8)*((imageHeight+7)/8);
-    const GammaMemory::Amount amount{0,n*(2*sizeof(Instance)+32)+runs*sizeof(Command)+bins*4+16+sizeof(previousPose)};
+    const GammaMemory::Amount amount{n*sizeof(Instance),n*(2*sizeof(Instance)+32)+runs*sizeof(Command)+bins*4+16+sizeof(previousPose)};
     check(groupOwner.ensure(amount),"instance buffer budget");
+    classified.resize(n);
     auto buffer=[&](ID3D11Buffer** out,UINT size,UINT flags,UINT misc,UINT stride=0){
         D3D11_BUFFER_DESC d{};
         d.ByteWidth=size;d.BindFlags=flags;d.MiscFlags=misc;d.StructureByteStride=stride;
@@ -102,13 +107,16 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
         }
         return true;
     };
-    auto collect=[&](bool write){
+    // Classify each transform once, including its LOD and motion history.
+    // start and arg temporarily hold the mesh key and pass mask.
+    UINT classifiedCount=0;
+    auto collect=[&](){
         UINT available=GammaDetail::spare(UINT(placements.size()));
         UINT signature=0;
         auto mark=[&](UINT key,UINT weight){
             signature=(signature^(key*64u+weight))*16777619u;
         };
-        if(write)blendedRegions=blendedModels=0;
+        blendedRegions=blendedModels=0;
         for(auto* group:nearby){
             if(group->current<0)continue;
             bool inView=false;
@@ -128,7 +136,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                 else if(nearReady&&farReady){
                     --available;groupWeight=w;
                     mark(group->first+65536,w);
-                    if(write)++blendedRegions;
+                    ++blendedRegions;
                 }
             }
             auto emit=[&](const Placement& p,UINT mesh,UINT flags,UINT pose,UINT side,UINT weight){
@@ -136,40 +144,27 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                 auto a=makeInstance((flags&0x8000)?skin.posed:c.index,p);
                 auto& ranges=sets[mesh];
                 const float distance=distanceTo({0,{},a.center+a.radius*(-1),a.center+a.radius},eye);
+                UINT mask=0;
                 auto add=[&](unsigned pass){
+                    mask|=1u<<pass;
                     auto& span=ranges.pass[pass];
-                    if(write){
-                        a.start=span.first;a.runs=GammaDetail::parameters(c.runCount,flags,pose,side,weight);
-                        span.fading|=side!=0;a.arg=span.arg;
-                        auto& record=records[span.first+span.count];
-                        record=a;
-                        if(pass==Light){
-                            // Stable prefix for the mirrored view. Keep every caster
-                            // in the full range, without a second instance upload.
-                            Vec delta=a.center+mirrorEye*(-1.f);
-                            delta.y=-delta.y;
-                            // Mirrored geometry has no contribution beyond
-                            // the shader's depth fade. Test the nearest face.
-                            float nearZ=delta.dot(view.forward)-std::abs(view.forward.x)*a.radius.x-
-                                std::abs(view.forward.y)*a.radius.y-std::abs(view.forward.z)*a.radius.z;
-                            if(nearZ<92&&(!trimMirror||(a.center.y+a.radius.y>=0&&mirror.sees(delta,a.radius)))){
-                                if(ranges.mirrorCount!=span.count)
-                                    std::swap(record,records[span.first+ranges.mirrorCount]);
-                                ++ranges.mirrorCount;
-                            }
-                        }
-                    }
+                    span.fading|=side!=0;
                     ++span.count;
                 };
                 if((groupWeight?regionRange:distance)<=416)add(Light);
-                if(!write)expanded+=c.bytes(0);
+                expanded+=c.bytes(0);
                 const bool inside=view.sees(a.center+eye*(-1),a.radius);
-                if(view.culling>0&&!inside)return;
-                inView=true;
-                // Freeze texture selection when the probe disables geometry rejection.
-                if(inside)c.distance=std::min(distance,c.distance);
-                add(distance<56?Early:Late);
-                if(!write)triangles+=c.index.count[0]/3;
+                if(view.culling<=0||inside){
+                    inView=true;
+                    if(inside)c.distance=std::min(distance,c.distance);
+                    add(distance<56?Early:Late);
+                    triangles+=c.index.count[0]/3;
+                }
+                if(!mask)return;
+                a.start=mesh;a.arg=mask;
+                a.runs=GammaDetail::parameters(c.runCount,flags,pose,side,weight);
+                check(classifiedCount<classified.size(),"GRM3 classification capacity");
+                classified[classifiedCount++]=a;
             };
             auto submit=[&](int representation,UINT side){
                 visit(*group,representation,[&](const Placement& p){
@@ -189,12 +184,10 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                         UINT other=sibling(level);
                         if(other&&resident(other-1))mesh=other-1;
                         auto remember=[&](){
-                            if(write){
-                                if(prior&&prior!=mesh+1){
-                                    pose=65535;++detailChanges;detailDirty=true;
-                                }
-                                prior=static_cast<unsigned short>(mesh+1);
+                            if(prior&&prior!=mesh+1){
+                                pose=65535;++detailChanges;detailDirty=true;
                             }
+                            prior=static_cast<unsigned short>(mesh+1);
                         };
                         // Never nest a model transition inside a region transition.
                         if(blendDetail&&!side&&available){
@@ -205,7 +198,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                                 const bool farReady=b&&resident(b-1);
                                 if(nearReady&&farReady){
                                     remember();--available;mark(id,band.weight);
-                                    if(write)++blendedModels;
+                                    ++blendedModels;
                                     emit(p,a-1,flags,pose,GammaDetail::outgoing,band.weight);
                                     emit(p,b-1,flags,pose,GammaDetail::incoming,band.weight);
                                     return;
@@ -223,14 +216,15 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                 submit(0,GammaDetail::outgoing);
                 submit(1,GammaDetail::incoming);
             }else submit(active,0);
-            if(!write&&inView){++visible;proxies+=active==1;}
+            if(inView){++visible;proxies+=active==1;}
         }
-        if(write&&detailSignature!=signature){
+        if(detailSignature!=signature){
             detailSignature=signature;++detailChanges;
         }
     };
     if(poseCount)ctx->UpdateSubresource(gpu.poses.Get(),0,nullptr,previousPose,0,0);
-    collect(false);
+    collect();
+    extraAtomics[Early]=extraAtomics[Late]=0;
     UINT cursor=0;
     for(int pass:{Late,Early,Light}){
         for(auto* c:selection){
@@ -240,6 +234,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
             if(pass!=Light)drawCount+=c->runCount;
             if(pass!=Light){
                 const bool indexed=c->reuseBytes&&(!skin.count||placements[skin.placement].mesh!=c->index.key);
+                extraAtomics[pass]+=uint64_t(span.count)*(c->runCount-1);
                 span.arg=commandCount;
                 for(UINT j=0;j<c->runCount;++j){
                     auto& r=c->runs[j];
@@ -248,11 +243,39 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
             }
             span.count=0;
         }
-        if(pass==Late)lateCount=cursor;
+        if(pass==Late){lateCount=cursor;lateCommands=commandCount;}
         if(pass==Early)earlyCount=cursor-lateCount;
     }
     check(cursor<=records.size()&&lateCount+earlyCount<=records.size()/2,"LOD capacity");
-    collect(true);
+    for(UINT i=0;i<classifiedCount;i++){
+        const Instance& a=classified[i];
+        auto& ranges=sets[a.start];
+        auto store=[&](int pass)->Instance&{
+            auto& span=ranges.pass[pass];
+            auto& record=records[span.first+span.count++];
+            record=a;record.start=span.first;record.arg=span.arg;
+            return record;
+        };
+        if(a.arg&(1u<<Early))store(Early);
+        if(a.arg&(1u<<Late))store(Late);
+        if(a.arg&(1u<<Light)){
+            auto& span=ranges.pass[Light];
+            auto& record=store(Light);
+            // Stable prefix for the mirrored view. Keep every caster
+            // in the full range, without a second instance upload.
+            Vec delta=a.center+mirrorEye*(-1.f);
+            delta.y=-delta.y;
+            // Mirrored geometry has no contribution beyond
+            // the shader's depth fade. Test the nearest face.
+            float nearZ=delta.dot(view.forward)-std::abs(view.forward.x)*a.radius.x-
+                std::abs(view.forward.y)*a.radius.y-std::abs(view.forward.z)*a.radius.z;
+            if(nearZ<92&&(!trimMirror||(a.center.y+a.radius.y>=0&&mirror.sees(delta,a.radius)))){
+                if(ranges.mirrorCount!=span.count-1)
+                    std::swap(record,records[span.first+ranges.mirrorCount]);
+                ++ranges.mirrorCount;
+            }
+        }
+    }
     if(cursor){
         D3D11_BOX box{0,0,0,cursor*UINT(sizeof(Instance)),1,1};
         ctx->UpdateSubresource(gpu.source.Get(),0,&box,records.data(),0,0);
@@ -379,9 +402,14 @@ void filterGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTarget
         ID3D11UnorderedAccessView* empty[2]{};
         ID3D11ShaderResourceView* none[2]{};
         ctx->CSSetUnorderedAccessViews(0,1,empty,nullptr);
-        D3D11_BOX box{0,0,0,UINT(sizeof(Command))*commandCount,1,1};
+        const UINT activeCommands=includeEarly?commandCount:lateCommands;
+        D3D11_BOX box{0,0,0,UINT(sizeof(Command))*activeCommands,1,1};
         ctx->UpdateSubresource(gpu.commands.Get(),0,&box,commands.data(),0,0);
-        UINT params[4]={candidates};
+        // Small batches stay single-pass. Use a second dispatch only if
+        // there is substantial fan-out relative to the number of commands.
+        const auto extra=extraAtomics[Late]+(includeEarly?extraAtomics[Early]:0);
+        const bool spread=extra>=1024&&extra>=2ull*activeCommands;
+        UINT params[4]={candidates,spread?activeCommands:0u};
         ctx->UpdateSubresource(gpu.params.Get(),0,nullptr,params,0,0);
         ctx->CSSetConstantBuffers(2,1,gpu.params.GetAddressOf());
         ctx->CSSetShader(gpu.filter.Get(),nullptr,0);
@@ -390,6 +418,10 @@ void filterGroups(ID3D11DeviceContext* ctx,ID3D11Buffer* view,ID3D11RenderTarget
         ID3D11UnorderedAccessView* out[]={gpu.outWrite.Get(),gpu.commandWrite.Get()};
         ctx->CSSetUnorderedAccessViews(4,2,out,nullptr);
         ctx->Dispatch((candidates+63)/64,1,1);
+        if(spread){
+            ctx->CSSetShader(gpu.spread.Get(),nullptr,0);
+            ctx->Dispatch((activeCommands+63)/64,1,1);
+        }
         ctx->CSSetUnorderedAccessViews(4,2,empty,nullptr);
         ctx->CSSetShaderResources(2,2,none);ctx->CSSetShaderResources(10,1,none);
         ctx->CSSetShader(nullptr,nullptr,0);

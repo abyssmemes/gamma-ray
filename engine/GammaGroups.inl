@@ -35,7 +35,7 @@ std::vector<Placement> placements;
 std::vector<Region> regions;
 std::vector<Region*> nearby;
 std::vector<DrawSet> sets;
-std::vector<Instance> records;
+std::vector<Instance> records,classified;
 std::vector<Command> commands;
 GammaMemory::Owner groupOwner;
 UINT stamp=0,sceneVersion=0,plannedView=0,plannedVersion=0,lateCount=0,earlyCount=0,commandCount=0,drawCount=0;
@@ -47,7 +47,7 @@ struct Resources {
     ComPtr<ID3D11VertexShader> vs,shadow,depthVS;
     ComPtr<ID3D11PixelShader> mask,depthMask;
     ComPtr<ID3D11InputLayout> layout;
-    ComPtr<ID3D11ComputeShader> reduce,filter;
+    ComPtr<ID3D11ComputeShader> reduce,filter,spread;
 } gpu;
 static bool ordered(const Entry& e){
     return finite(e.lo)&&finite(e.hi)&&e.lo.x<=e.hi.x&&e.lo.y<=e.hi.y&&e.lo.z<=e.hi.z;

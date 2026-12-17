@@ -279,7 +279,7 @@ void cutoutShadowPS(ShadowPoint p){
 ByteAddressBuffer inputRows:register(t10);
 RWByteAddressBuffer survivors:register(u4);
 RWByteAddressBuffer meshCommands:register(u5);
-cbuffer MeshCount:register(b2){uint candidateCount;uint3 padding;}
+cbuffer MeshCount:register(b2){uint candidateCount,spreadCount;uint2 meshPad;}
 [numthreads(64,1,1)]
 void instanceCS(uint id:SV_DispatchThreadID){
     if(id>=candidateCount)return;
@@ -295,5 +295,17 @@ void instanceCS(uint id:SV_DispatchThreadID){
     uint dest=(rot.z+offset)*32;
     survivors.Store4(dest,inputRows.Load4(src));
     survivors.Store4(dest+16,rot);
-    [loop]for(uint j=1;j<(rot.w&8191);++j)meshCommands.InterlockedAdd((mid.w+j)*20+4,1);
+    if(!spreadCount){
+        [loop]for(uint j=1;j<(rot.w&8191);++j)meshCommands.InterlockedAdd((mid.w+j)*20+4,1);
+    }
+}
+// Resolve material counters once per command after compaction. Word four
+// always identifies the first input instance, including for linear draws.
+// The leader counter is read-only throughout this dispatch.
+[numthreads(64,1,1)]
+void spreadCountsCS(uint id:SV_DispatchThreadID){
+    if(id>=spreadCount)return;
+    uint first=meshCommands.Load(id*20+16);
+    uint leader=inputRows.Load(first*64+44);
+    if(id!=leader)meshCommands.Store(id*20+4,meshCommands.Load(leader*20+4));
 }
