@@ -6,6 +6,15 @@ struct Menu {
     enum { Maximum=Count,Apply,Cancel };
     Settings current,draft;
     bool dirty=true,commit=false,finish=false,restore=false,notice=false;
+    bool dx12=false,unavailable=false,profileAllowed=true;
+    const wchar_t* scaleHint()const{
+        if(draft.v[Dynamic]!=IntelXeSS)return L"";
+        if(!draft.v[Taa])return L"Для XeSS включите временное сглаживание.";
+        if(unavailable)return L"XeSS недоступен. Используется исходное разрешение.";
+        if(!dx12)return L"Для XeSS сохраните настройки и перезапустите с DX12.";
+        if(!profileAllowed)return L"XeSS требует максимального профиля погоды.";
+        return L"XeSS заменяет TAA и использует фиксированный масштаб.";
+    }
     int selected=0,seconds=0;
     ULONGLONG deadline=0;
     bool rollback=false;
@@ -28,6 +37,7 @@ struct Menu {
         CreateDirectoryW(path.c_str(),nullptr);
         path+=L"\\Marsh.ini";
         for(int i=0;i<Count;i++)current.set(i,int(GetPrivateProfileIntW(L"Video",keys[i],current.v[i],path.c_str())));
+        current.normalizeScale();
     }
     bool save()const{
         std::wstring data;
@@ -107,6 +117,7 @@ struct Menu {
         switch(row){
         case Resolution:return std::to_wstring(draft.height()*16/9)+L" × "+std::to_wstring(draft.height());
         case Fullscreen:return n?L"Без рамки":L"Окно";
+        case Dynamic:return n==IntelXeSS?L"Intel XeSS":n==AdaptiveSize?L"Авто (DRS)":L"Исходное";
         case Limit:return std::to_wstring(draft.cap())+L" FPS";
         case Effects:return quality[n];
         case Reflections:return reflect[n];
@@ -187,7 +198,7 @@ struct Menu {
             label(86,99,L"Настройки",42,white,700);
             label(1194,119,L"←  →   Изменить       Enter   Выбрать       Esc   Назад",16,sub,500,TA_RIGHT);
             static const wchar_t* names[]={L"Разрешение",L"Режим экрана",L"Предел кадров",L"Вертикальная синхр.",
-                L"Динамическое разрешение",L"Туман и затенение",L"Отражения",L"Объёмные облака",
+                L"Масштабирование",L"Туман и затенение",L"Отражения",L"Объёмные облака",
                 L"Тени от фонаря",L"Контактный свет GTAO",L"Сглаживание TAA",L"Автофокус",L"Громкость",L"Многократное рассеяние"};
             for(int i=0;i<Count;i++){
                 int x=i<7?86:658,y=177+(i%7)*55;
@@ -200,6 +211,7 @@ struct Menu {
             }
             label(1194,568,L"Для смены экрана потребуется подтверждение.",16,sub,500,TA_RIGHT);
             if(notice)label(86,568,L"Не удалось сменить разрешение. Выберите другой режим.",17,mint);
+            else label(86,568,scaleHint(),16,sub);
             box(86,588,1108,1,muted);
             button(Maximum,86,612,356,52,L"Максимум графики");
             button(Cancel,740,612,193,52,L"Отмена");

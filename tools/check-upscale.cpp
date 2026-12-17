@@ -123,9 +123,20 @@ static void exercise(Backend& b,ID3D11Device* d,UINT w,UINT h){
         if(worst>.05f)throw std::runtime_error("Unexpected HDR output");
     }
 }
-int wmain()try{
+int wmain(int argc,wchar_t** argv)try{
     Backend b;ComPtr<ID3D11Device> dev;
     b.open(nullptr,1920,1080,dev);
+    if(argc==2&&!wcscmp(argv[1],L"--missing")){
+        assert(!Upscale::installed());
+        GammaMemory::Ledger ledger({0,0});GammaHorizon::Weather w(ledger);
+        w.width=w.displayW=1920;w.height=w.displayH=1080;w.temporalActive=true;
+        w.configureUpscale(b,dev.Get());w.configureUpscale(b,dev.Get());
+        assert(w.upscaleFailed&&!w.upscale&&!w.upscaleFrame&&w.nativeTaa());
+        assert(w.upscaleBudget.snapshot().total.empty());
+        puts("XeSS missing, native TAA and empty budget OK");
+        return 0;
+    }
+    assert(Upscale::installed());
     vectors(b,dev.Get());
     for(UINT rows:GammaVideo::heights)exercise(b,dev.Get(),rows*16/9,rows);
     return 0;

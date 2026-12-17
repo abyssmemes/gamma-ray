@@ -6,9 +6,10 @@
 namespace GammaVideo {
 enum Option { Resolution,Fullscreen,Limit,Vsync,Dynamic,Effects,Reflections,Clouds,
               Shadows,Contacts,Taa,Autofocus,Volume,MultipleScatter,Count };
+enum ScaleMode { NativeSize, AdaptiveSize, IntelXeSS };
 inline constexpr unsigned heights[]={720,810,900,1080,1440};
 inline constexpr unsigned caps[]={30,60,75,90,100,120,144};
-inline constexpr int maxima[]={4,1,6,1,1,3,2,1,1,1,1,1,10,1};
+inline constexpr int maxima[]={4,1,6,1,2,3,2,1,1,1,1,1,10,1};
 inline constexpr const wchar_t* keys[]={L"Resolution",L"Fullscreen",L"Limit",L"Vsync",L"Dynamic",
     L"Effects",L"Reflections",L"Clouds",L"Shadows",L"Contacts",L"TAA",L"Autofocus",L"Volume",L"MultipleScatter"};
 // Client size in 16:9 units. Reserve the caption, frame and taskbar.
@@ -25,9 +26,15 @@ struct Settings {
     }
     unsigned height()const{return heights[v[Resolution]];}
     unsigned cap()const{return caps[v[Limit]];}
+    void normalizeScale(){
+        if(!v[Taa]&&v[Dynamic]==IntelXeSS)v[Dynamic]=NativeSize;
+    }
+    bool wantsXeSS()const{return v[Dynamic]==IntelXeSS&&v[Taa]!=0;}
     void change(int key,int direction){
         if(key==Volume)v[key]=std::clamp(v[key]+direction,0,maxima[key]);
         else v[key]=(v[key]+direction+maxima[key]+1)%(maxima[key]+1);
+        if(key==Dynamic&&v[Dynamic]==IntelXeSS)v[Taa]=1;
+        normalizeScale();
     }
     void maximum(){
         v[Effects]=1;v[Dynamic]=0;v[Reflections]=2;

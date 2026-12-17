@@ -24,6 +24,18 @@ int main(int argc,char** argv){
   int saved=m.draft.v[i];m.draft.set(i,-2);m.draft.set(i,maxima[i]+1);assert(m.draft.v[i]==saved);
   for(int k=0;k<=maxima[i];k++){m.draft.set(i,k);assert(!m.value(i).empty());}
  }
+ m.draft=Settings{};m.draft.v[Taa]=0;
+ assert(m.draft.v[Dynamic]==NativeSize);
+ m.draft.change(Dynamic,1);assert(m.draft.v[Dynamic]==AdaptiveSize);
+ m.draft.change(Dynamic,1);assert(m.draft.wantsXeSS());
+ assert(m.value(Dynamic)==L"Intel XeSS"&&wcsstr(m.scaleHint(),L"DX12"));
+ m.dx12=true;assert(wcsstr(m.scaleHint(),L"TAA"));
+ m.unavailable=true;assert(wcsstr(m.scaleHint(),L"недоступен"));
+ m.unavailable=false;m.draft.change(Taa,1);
+ assert(!m.draft.wantsXeSS()&&m.draft.v[Dynamic]==NativeSize);
+ m.draft.change(Dynamic,-1);assert(m.draft.wantsXeSS());
+ m.draft.v[Taa]=0;m.draft.normalizeScale();assert(m.draft.v[Dynamic]==NativeSize);
+ m.draft.change(Dynamic,-1);m.draft.maximum();assert(!m.draft.wantsXeSS()&&m.draft.v[Taa]);
  m.pointer(1168,531,true,false);assert(!m.draft.v[MultipleScatter]);
  m.pointer(122,642,true,false);assert(m.draft.v[MultipleScatter]);
  m.key(VK_ESCAPE);assert(m.page==Menu::Pause&&!m.commit);

@@ -275,7 +275,7 @@ struct Renderer {
     std::unique_ptr<Gamma12::Backend> native;
     const UINT width,height;
     UINT outputWidth,outputHeight,frameCap=144,quality=0;
-    bool vsync=true,dynamic=false;
+    bool vsync=true,dynamic=false,wantXeSS=Gamma12::Upscale::requested(),prefer12=false;
     GammaVideo::Scale scale;
     explicit Renderer(UINT rows,UINT capacity=0):width(std::max(rows,capacity)*16/9),
         height(std::max(rows,capacity)),outputWidth(rows*16/9),outputHeight(rows){}
@@ -355,7 +355,7 @@ struct Renderer {
         chain.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         chain.BufferCount=2;chain.OutputWindow=window;chain.Windowed=TRUE;
         chain.SampleDesc.Count=1;chain.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        if(Gamma12::Backend::requested()){
+        if(Gamma12::Backend::requested()||prefer12){
             try{
                 native=std::make_unique<Gamma12::Backend>();
                 native->open(window,outputWidth,outputHeight,device);
@@ -524,13 +524,13 @@ struct Renderer {
     }
     void renderView(const Camera& cam,View view,bool cull){
         const bool regular=swap&&!weather.measure&&!cam.debug&&!cam.materialMode&&contactView<2&&!showPlantMotion;
-        if(native&&regular&&Gamma12::Upscale::requested()&&!weather.upscaleFailed){
+        if(native&&regular&&wantXeSS&&!weather.upscaleFailed){
             weather.refresh(view.time);
             if(useTAA&&weather.temporalRequested&&weather.values[Weather::Quality]>=3)
                 weather.configureUpscale(*native,device.Get());
             else weather.releaseUpscale();
         }
-        const bool upscale=regular&&weather.upscale&&weather.temporalRequested&&useTAA&&
+        const bool upscale=wantXeSS&&regular&&weather.upscale&&weather.temporalRequested&&useTAA&&
             weather.values[Weather::Quality]>=3;
         if(upscale!=weather.upscaleFrame){
             weather.historyValid=false;
@@ -757,6 +757,7 @@ static void openPause(){
     live.v[Contacts]=contactView!=1;live.v[Taa]=useTAA;
     live.v[MultipleScatter]=multipleScattering;
     live.v[Autofocus]=walkAutoFocus;live.v[Volume]=soundMuted?0:soundLevel;
+    live.normalizeScale();
     menu.open(live);
     mouseLook.release();SetCursor(LoadCursor(nullptr,IDC_ARROW));
 }
@@ -764,7 +765,12 @@ static void applyVideo(Renderer& r,HWND window,const GammaVideo::Settings& s){
     using namespace GammaVideo;
     if(borderless!=bool(s.v[Fullscreen]))toggleDisplay(window);
     r.frameCap=s.cap();r.vsync=s.v[Vsync]!=0;
-    r.dynamic=s.v[Dynamic]!=0;r.scale={};
+    if(r.wantXeSS!=s.wantsXeSS()){
+        r.weather.releaseUpscale();
+        r.weather.upscaleFailed=false;
+    }
+    r.wantXeSS=s.wantsXeSS();
+    r.dynamic=s.v[Dynamic]==AdaptiveSize;r.scale={};
     adaptiveEffects=s.v[Effects]==0;
     r.quality=unsigned(std::max(0,s.v[Effects]-1));r.effects.policy={};
     r.effects.discardPending();
@@ -847,6 +853,10 @@ static void pauseFrame(Renderer& r,HWND window){
         return;
     }
     if(menu.dirty){
+        menu.dx12=bool(r.native);
+        menu.unavailable=r.weather.upscaleFailed||!Gamma12::Upscale::installed()||
+            (!r.native&&(r.prefer12||Gamma12::Backend::requested()));
+        menu.profileAllowed=r.weather.values[Weather::Quality]>=3&&r.weather.temporalRequested;
         menu.draw(r.outputWidth,r.outputHeight);
         r.context->OMSetRenderTargets(0,nullptr,nullptr);
         r.context->UpdateSubresource(r.color.Get(),0,nullptr,menu.pixels.data(),r.outputWidth*4,0);
@@ -998,6 +1008,7 @@ static void updateCaption(HWND wnd,Renderer& r,double fps){
     wchar_t soundLabel[52];
     swprintf_s(soundLabel,L"   F10 звук %d%%  [ ]",soundMuted?0:soundLevel*10);
     wcscat_s(caption,soundReady?soundLabel:L"   Нет аудио");
+    if(r.wantXeSS&&!r.weather.upscaleFrame)wcscat_s(caption,L"   XeSS → Native");
     if(r.dynamic||r.weather.upscaleFrame){
         wchar_t scaleLabel[48];
         swprintf_s(scaleLabel,L"   %s %u×%u",r.weather.upscaleFrame?L"XeSS":L"DRS",r.weather.drawW,r.weather.drawH);
@@ -2542,12 +2553,20 @@ static int run(bool probe,bool airTest,bool film){
         menu.current.rows(rows);
         menu.current.v[GammaVideo::Fullscreen]=int(rows)==GetSystemMetrics(SM_CYSCREEN)&&int(rows*16/9)==GetSystemMetrics(SM_CXSCREEN);
         menu.load();
+        if(Gamma12::Upscale::requested()){
+            menu.current.v[GammaVideo::Dynamic]=GammaVideo::IntelXeSS;
+            menu.current.v[GammaVideo::Taa]=1;
+        }
         if(forcedResolution)menu.current.rows(rows);
         rows=menu.current.height();
         reserve=1440;
     }
 #endif
     Renderer r(rows,reserve);
+#ifdef GAMMA_MARSH_DEMO
+    if(interactive&&menu.current.wantsXeSS()&&Gamma12::Upscale::installed()&&
+        !GetEnvironmentVariableW(L"GAMMA_BACKEND",nullptr,0))r.prefer12=true;
+#endif
     if(!probe){
         WNDCLASSW c{};
         c.lpfnWndProc=proc;c.hInstance=GetModuleHandleW(nullptr);

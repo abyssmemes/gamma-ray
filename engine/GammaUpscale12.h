@@ -74,6 +74,22 @@ struct Upscale {
         pendingReset=false;
         return true;
     }
+    static std::wstring library(){
+        wchar_t path[32768]{};
+        auto n=GetModuleFileNameW(nullptr,path,32768);
+        if(!n||n>=32768)return {};
+        std::wstring file(path,n);
+        file.resize(file.find_last_of(L"\\/")+1);
+        return file+L"libxess.dll";
+    }
+    static bool installed(){
+#ifdef GAMMA_XESS_SDK
+        DWORD flags=GetFileAttributesW(library().c_str());
+        return flags!=INVALID_FILE_ATTRIBUTES&&!(flags&FILE_ATTRIBUTE_DIRECTORY);
+#else
+        return false;
+#endif
+    }
     static bool requested(){
         wchar_t name[16]{};
         static const bool selected=GetEnvironmentVariableW(L"GAMMA_UPSCALER",name,16)==4&&!_wcsicmp(name,L"xess");
@@ -97,12 +113,9 @@ struct XeSS final:Upscale {
         if(int(hr)<0)throw std::runtime_error("XeSS initialization error "+std::to_string(int(hr)));
     }
     void start(UINT width,UINT height){
-        wchar_t path[32768]{};
-        auto n=GetModuleFileNameW(nullptr,path,32768);
-        if(!n||n>=32768)throw std::runtime_error("XeSS executable path");
-        std::wstring file(path,n);
-        file.resize(file.find_last_of(L"\\/")+1);
-        module=LoadLibraryExW((file+L"libxess.dll").c_str(),nullptr,
+        const auto file=library();
+        if(file.empty())throw std::runtime_error("XeSS executable path");
+        module=LoadLibraryExW(file.c_str(),nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!module)throw std::runtime_error("Missing XeSS runtime next to executable");
         destroy=symbol<decltype(destroy)>("xessDestroyContext");
