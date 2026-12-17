@@ -49,6 +49,8 @@ try {
     }
     $id='Microsoft.DXSDK.D3DX.9.29.952.8'
     Get-GammaDependency 'https://api.nuget.org/v3-flatcontainer/microsoft.dxsdk.d3dx/9.29.952.8/microsoft.dxsdk.d3dx.9.29.952.8.nupkg' 'EAD0906AE8A26C18A7525DA7490127A2110F7C58F18293738283E30E97C6EA4B' ".build/axr/SourcesAXR/packages/$id" 'build/native/Microsoft.DXSDK.D3DX.targets'
+    . "$PSScriptRoot/ray-query.ps1"
+    Build-GammaRayQuery '.build/axr/SourcesAXR/xrEngine'
     $target=if($EngineOnly){'xrEngine'}else{'xrGame;xrRender_R4;xrParticles'}
     $binaryDirectory='.build/axr/OutputDirectory/Binaries/Release'
     $versions=[ordered]@{

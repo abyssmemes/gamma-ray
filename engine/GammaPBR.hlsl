@@ -118,6 +118,18 @@ float4 filteredBase(float2 uv,float invDepth){
     float bias=smoothstep(.012,.046,materialFootprint(invDepth))*(factors.z>1.5?.43:.78);
     return baseOcclusion.SampleBias(tiled,uv,bias);
 }
+#ifdef GAMMA_DXR_CONTACT
+Texture2D<float> rayContactDepth:register(t46);
+float applyRayContact(float visibility,float3 position,float3 delta){
+    // The mask stores the receiver's reverse depth, zero for a miss.
+    if(position.z>.15/26){
+        float hit=rayContactDepth.Load(int3(position.xy,0));
+        if(abs(hit-position.z)<position.z*.0002)
+            return min(visibility,lerp(.045,1,smoothstep(18,26,length(delta))));
+    }
+    return visibility;
+}
+#endif
 float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     motion=any(abs(p.motion)>2)?0xc0000000u:packPlantMotion(p.motion,response.w>0?1u:(response.x>0||response.y>0)?2u:3u);
@@ -231,6 +243,9 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     if(mode==7)return float4(factors.w<0?float3(.25,.25,.25):
         lerp(float3(.16,.93,.58),float3(.96,.21,.08),saturate(factors.w/5)),1);
     float visibleSun=focus.w>0?surfaceSun(p.delta,geometric):1;
+#ifdef GAMMA_DXR_CONTACT
+    if(viewport.w==0)visibleSun=applyRayContact(visibleSun,p.clip.xyz,p.delta);
+#endif
     if(mode==8)return float4(visibleSun.xxx,1);
     albedo*=1-(.26*moisture+(thinSurface?.27*film:0))*(1-metal);
     bool clay=mode<0&&!cutout;

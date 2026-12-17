@@ -24,6 +24,16 @@ int main(int argc,char** argv){
   int saved=m.draft.v[i];m.draft.set(i,-2);m.draft.set(i,maxima[i]+1);assert(m.draft.v[i]==saved);
   for(int k=0;k<=maxima[i];k++){m.draft.set(i,k);assert(!m.value(i).empty());}
  }
+ m.draft=Settings{};m.draft.change(Shadows,1);
+ assert(m.draft.v[Shadows]==2&&wcsstr(m.scaleHint(),L"DX12"));
+ Settings active=m.draft;
+ active.syncLamp(true);m.open(active);assert(m.current.v[Shadows]==2);
+ m.pointer(100,398,true,false);m.draft.change(Volume,-1);assert(m.draft.v[Shadows]==2);
+ active.syncLamp(false);assert(active.v[Shadows]==0);
+ active.syncLamp(true);assert(active.v[Shadows]==1);
+ m.rayFailed=true;assert(wcsstr(m.scaleHint(),L"DXR"));
+ m.rayFailed=false;m.rayReady=true;assert(!*m.scaleHint());
+ m.draft.maximum();assert(m.draft.v[Shadows]==1);
  m.draft=Settings{};m.draft.v[Taa]=0;
  assert(m.draft.v[Dynamic]==NativeSize);
  m.draft.change(Dynamic,1);assert(m.draft.v[Dynamic]==AdaptiveSize);

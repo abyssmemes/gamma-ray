@@ -18,7 +18,7 @@ inline const wchar_t* scaleName(int mode){
 }
 inline constexpr unsigned heights[]={720,810,900,1080,1440};
 inline constexpr unsigned caps[]={30,60,75,90,100,120,144};
-inline constexpr int maxima[]={4,1,6,1,4,3,2,1,1,1,1,1,10,1};
+inline constexpr int maxima[]={4,1,6,1,4,3,2,1,2,1,1,1,10,1};
 inline constexpr const wchar_t* keys[]={L"Resolution",L"Fullscreen",L"Limit",L"Vsync",L"Dynamic",
     L"Effects",L"Reflections",L"Clouds",L"Shadows",L"Contacts",L"TAA",L"Autofocus",L"Volume",L"MultipleScatter"};
 // Client size in 16:9 units. Reserve the caption, frame and taskbar.
@@ -35,6 +35,9 @@ struct Settings {
     }
     unsigned height()const{return heights[v[Resolution]];}
     unsigned cap()const{return caps[v[Limit]];}
+    void syncLamp(bool enabled){
+        v[Shadows]=enabled?std::max(1,v[Shadows]):0;
+    }
     void normalizeScale(){
         if(!v[Taa]&&v[Dynamic]>=IntelXeSS)v[Dynamic]=NativeSize;
     }

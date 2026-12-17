@@ -9,7 +9,10 @@ struct StaticScene {
     static_assert(sizeof(Vertex)==20&&sizeof(Entry)==36,"GRM1 layout");
     static constexpr UINT mib=1024*1024,maxVertices=196608;
     static constexpr UINT limit=44*mib; // GRM2 can need another 6 MiB during a swap
+    bool trackRays=false;
     struct Cell {
+        std::unique_ptr<Vec[]> rayVertices;
+        UINT rayCount=0,rayVersion=0;
         Entry index{};
         long long offset=0;
         float distance=0;
@@ -189,6 +192,7 @@ struct StaticScene {
             c.reuse.Reset();check(groupOwner.release({0,c.reuseBytes}),"index cache release");
             c.reuseBytes=0;
         }
+        c.rayVertices.reset();c.rayCount=c.rayVersion=0;
         c.mesh.Reset();
         c.runs.reset();
         check(owner.release({sizeof(Run)*c.runCount,c.bytes(c.current)}),"scene eviction");
@@ -225,6 +229,22 @@ struct StaticScene {
             c->wanted=level;remaining-=c->bytes(level);
         }
     }
+    // GRM3 vertex data is linear even when the raster path builds a secondary
+    // index cache. Bound the optional XYZ copy by 12/32 of the 44 MiB mesh pool.
+    void captureCasters(Cell& c,const Mapped* vertices){
+        if(!trackRays||regions.empty())return;
+        auto opaque=[&](const Run& run){return !(textures.all[run.material].d.flags&(64|128|256));};
+        UINT n=0;
+        for(UINT j=0;j<c.runCount;j++)if(opaque(c.runs[j]))n+=c.runs[j].count;
+        if(!n)return;
+        c.rayVertices.reset(new(std::nothrow) Vec[n]);
+        if(!c.rayVertices){trackRays=false;return;}
+        for(UINT j=0;j<c.runCount;j++){
+            const auto& run=c.runs[j];
+            if(opaque(run))for(UINT i=0;i<run.count;i++)c.rayVertices[c.rayCount++]=vertices[run.first+i].v.p;
+        }
+        c.rayVersion=uploads;
+    }
     void publish(ID3D11Device* device){
         check(reader.wait()&&transfer.valid,"GRM page data");
         batch.reset();
@@ -244,6 +264,7 @@ struct StaticScene {
             release(c);
             c.runs=std::move(transfer.runs);c.runCount=transfer.runCount;
             c.mesh=buffer;c.current=level;++uploads;
+            captureCasters(c,reinterpret_cast<const Mapped*>(transfer.vertices.get()));
             if(transfer.reuseBytes&&groupOwner.ensure({0,transfer.reuseBytes})){
                 d.ByteWidth=transfer.reuseBytes;d.BindFlags=D3D11_BIND_INDEX_BUFFER;
                 data.pSysMem=transfer.vertices.get()+c.bytes(0);

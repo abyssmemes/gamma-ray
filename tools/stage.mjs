@@ -96,7 +96,7 @@ put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));
 put('GammaNature.inl',readFileSync('engine/GammaNature.inl'));
-for(const name of ['GammaWeather.inc','GammaWeather.inl','GammaClouds.inl','GammaScatterVolume.inl','GammaLocalAir.inl','GammaAirEvents.inl','GammaMarsh.inl','GammaWalk.inl','GammaHud.inl','GammaGpuBudget.inl','GammaProbes.inl','GammaLampShadows.inl'])put(name,readFileSync('engine/'+name));
+for(const name of ['GammaWeather.inc','GammaRayShadows.inl','GammaWeather.inl','GammaClouds.inl','GammaScatterVolume.inl','GammaLocalAir.inl','GammaAirEvents.inl','GammaMarsh.inl','GammaWalk.inl','GammaHud.inl','GammaGpuBudget.inl','GammaProbes.inl','GammaLampShadows.inl'])put(name,readFileSync('engine/'+name));
 for(const name of ['GammaGroups.inl','GammaInstanceDraw.inl'])put(name,readFileSync('engine/'+name));
 put('GammaHorizon.inc',horizonShaders());
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));
@@ -611,12 +611,12 @@ put('gamma-splash.png',readFileSync('branding/splash.png'));
 // Optional x64 SDKs for the Horizon translation unit only. AXR links the DLL CRT.
 const vendor='$(ProjectDir)../../../vendor';
 const temporal=[],includes=[],runtime=[];
-if(existsSync('.build/vendor/DLSS/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib')&&existsSync('.build/vendor/DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll')){
+if(existsSync('.build/vendor/DLSS/include/nvsdk_ngx.h')&&existsSync('.build/vendor/DLSS/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib')&&existsSync('.build/vendor/DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll')){
   temporal.push('GAMMA_DLSS_SDK');
   includes.push('DLSS/include');
   runtime.push('DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll');
 }
-if(existsSync('.build/vendor/FSR/signedbin/amd_fidelityfx_upscaler_dx12.dll')&&existsSync('.build/vendor/FSR/signedbin/amd_fidelityfx_loader_dx12.dll')){
+if(existsSync('.build/vendor/FSR/upscalers/include/ffx_upscale.h')&&existsSync('.build/vendor/FSR/signedbin/amd_fidelityfx_upscaler_dx12.dll')&&existsSync('.build/vendor/FSR/signedbin/amd_fidelityfx_loader_dx12.dll')){
   temporal.push('GAMMA_FSR_SDK');
   includes.push('FSR');
   runtime.push('FSR/signedbin/amd_fidelityfx_loader_dx12.dll','FSR/signedbin/amd_fidelityfx_upscaler_dx12.dll');

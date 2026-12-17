@@ -6,8 +6,13 @@ struct Menu {
     enum { Maximum=Count,Apply,Cancel };
     Settings current,draft;
     bool dirty=true,commit=false,finish=false,restore=false,notice=false;
+    bool rayReady=false,rayFailed=false;
     bool dx12=false,unavailable=false,profileAllowed=true;
     const wchar_t* scaleHint()const{
+        if(draft.v[Shadows]==2&&!rayReady){
+            if(rayFailed)return L"DXR недоступен. Сохранены обычные тени.";
+            return L"Для контактных теней DXR сохраните и перезапустите с DX12.";
+        }
         if(draft.v[Dynamic]<IntelXeSS)return L"";
         if(!draft.v[Taa])return L"Включите временное сглаживание.";
         if(unavailable)return L"Режим недоступен. Используется исходное разрешение.";
@@ -121,6 +126,7 @@ struct Menu {
         case Limit:return std::to_wstring(draft.cap())+L" FPS";
         case Effects:return quality[n];
         case Reflections:return reflect[n];
+        case Shadows:return n==2?L"Фонарь + DXR":n?L"Фонарь":L"Выкл";
         case Volume:return std::to_wstring(n*10)+L"%";
         default:return n?L"Вкл":L"Выкл";
         }
@@ -199,7 +205,7 @@ struct Menu {
             label(1194,119,L"←  →   Изменить       Enter   Выбрать       Esc   Назад",16,sub,500,TA_RIGHT);
             static const wchar_t* names[]={L"Разрешение",L"Режим экрана",L"Предел кадров",L"Вертикальная синхр.",
                 L"Масштабирование",L"Туман и затенение",L"Отражения",L"Объёмные облака",
-                L"Тени от фонаря",L"Контактный свет GTAO",L"Сглаживание TAA",L"Автофокус",L"Громкость",L"Многократное рассеяние"};
+                L"Дополнительные тени",L"Контактный свет GTAO",L"Сглаживание TAA",L"Автофокус",L"Громкость",L"Многократное рассеяние"};
             for(int i=0;i<Count;i++){
                 int x=i<7?86:658,y=177+(i%7)*55;
                 bool hot=i==selected;

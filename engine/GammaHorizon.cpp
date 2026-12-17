@@ -13,6 +13,7 @@
 #include "GammaWaterTrail.h"
 #include "GammaLightGrid.h"
 #include "GammaScattering.h"
+#include <unordered_map>
 #include <fstream>
 #include <filesystem>
 #ifdef GAMMA_MARSH_DEMO
@@ -261,6 +262,7 @@ struct Stream {
 #include "GammaForest.inl"
 #include "GammaMarsh.inl"
 #include "GammaWeather.inl"
+#include "GammaRayShadows.inl"
 #include "GammaProbes.inl"
 #include "GammaLampShadows.inl"
 #include "GammaGpuBudget.inl"
@@ -303,6 +305,13 @@ struct Renderer {
     GammaMemory::Owner owner{budget,1};
     GammaMemory::Owner forestOwner{budget,2};
     StaticScene scene{budget};
+    bool rayRequested=RayShadows::requested(),rayFailed=false;
+    std::unique_ptr<RayShadows> rays;
+    void disableRays(const char* reason=nullptr){
+        if(reason)OutputDebugStringA(reason);
+        rays.reset();rayFailed=reason!=nullptr;scene.trackRays=false;
+        for(auto& c:scene.cells){c.rayVertices.reset();c.rayCount=c.rayVersion=0;}
+    }
     bool forestReady=false;
     bool allocated=false;
     Stream stream;
@@ -399,11 +408,15 @@ struct Renderer {
         dx(device->CreateRasterizerState(&rs,&raster));
         std::string shader;
         for(auto section:shaderSections)shader+=section;
-        const D3D_SHADER_MACRO rigidTips[]={{"GAMMA_RIGID_TIPS","1"},{nullptr,nullptr}};
-        const bool rigid=GetEnvironmentVariableW(L"GAMMA_RIGID_TIPS",nullptr,0)!=0;
+        D3D_SHADER_MACRO switches[3]{};
+        UINT define=0;
+        if(GetEnvironmentVariableW(L"GAMMA_RIGID_TIPS",nullptr,0))switches[define++]={"GAMMA_RIGID_TIPS","1"};
+#ifdef GAMMA_INLINE_DXR
+        if(native&&rayRequested&&withScene&&earlyDepth)switches[define++]={"GAMMA_DXR_CONTACT","1"};
+#endif
         auto compile=[&](const char* name,const char* profile){
             ComPtr<ID3DBlob> code,errors;
-            auto hr=D3DCompile(shader.data(),shader.size(),"GammaHorizon",rigid?rigidTips:nullptr,nullptr,name,profile,
+            auto hr=D3DCompile(shader.data(),shader.size(),"GammaHorizon",switches,nullptr,name,profile,
                 D3DCOMPILE_OPTIMIZATION_LEVEL3|(profile[0]=='c'?D3DCOMPILE_IEEE_STRICTNESS:0),0,&code,&errors);
             if(FAILED(hr)&&errors)throw std::runtime_error((const char*)errors->GetBufferPointer());
             dx(hr);
@@ -422,6 +435,12 @@ struct Renderer {
         forest=std::make_unique<Forest>();
         forest->init(device.Get(),compile);
         weather.init(device.Get(),depth.Get(),target.Get(),compile);
+        if(native&&rayRequested&&withScene&&earlyDepth){
+            try{
+                rays=std::make_unique<RayShadows>(*native,device.Get(),width,height);
+                scene.trackRays=true;
+            }catch(const std::exception& error){disableRays(error.what());}
+        }
         if(native){
             try{weather.output12=std::make_unique<Gamma12::Develop>(*native,shader);}
             catch(const std::exception& e){OutputDebugStringA(e.what());}
@@ -605,6 +624,14 @@ struct Renderer {
         if(prepass){
             context->OMSetRenderTargets(0,nullptr,zview.Get());
             scene.drawGroups(context.Get(),StaticScene::Early,false,false,nullptr,true);
+            if(rayRequested&&rays){
+                context->OMSetRenderTargets(0,nullptr,nullptr);
+                try{
+                    if(!scene.trackRays)throw std::runtime_error("DXR host memory exhausted");
+                    auto* mask=rays->trace(scene,view,weather.data.sunDir,depth.Get());
+                    context->PSSetShaderResources(46,1,&mask);
+                }catch(const std::exception& error){disableRays(error.what());}
+            }
             context->OMSetRenderTargets(targetCount,targets,zview.Get());
         }
         // Only pixels with opaque depth read the surface target. Sky never
@@ -630,6 +657,9 @@ struct Renderer {
 #endif
         if(compact)scene.drawGroups(context.Get(),StaticScene::Early,true);
         else scene.draw(context.Get(),view,false);
+        if(prepass&&rays){
+            ID3D11ShaderResourceView* empty=nullptr;context->PSSetShaderResources(46,1,&empty);
+        }
         if(prepass)context->OMSetDepthStencilState(zstate.Get(),0);
         if(scene.lateCount){
             if(cull&&!compact)scene.filterGroups(context.Get(),constants.Get(),targets,targetCount,zview.Get(),false,weather.drawW,weather.drawH);
@@ -754,7 +784,7 @@ static void openPause(){
     live.v[Fullscreen]=borderless;
     live.v[Effects]=adaptiveEffects?0:std::max(1,live.v[Effects]);
     live.v[Reflections]=!showMirror?0:hybridReflection?2:1;
-    live.v[Clouds]=CloudLayer::enabled;live.v[Shadows]=LampShadows::enabled;
+    live.v[Clouds]=CloudLayer::enabled;live.syncLamp(LampShadows::enabled);
     live.v[Contacts]=contactView!=1;live.v[Taa]=useTAA;
     live.v[MultipleScatter]=multipleScattering;
     live.v[Autofocus]=walkAutoFocus;live.v[Volume]=soundMuted?0:soundLevel;
@@ -777,6 +807,8 @@ static void applyVideo(Renderer& r,HWND window,const GammaVideo::Settings& s){
     r.effects.discardPending();
     showMirror=s.v[Reflections]>0;hybridReflection=s.v[Reflections]==2;
     CloudLayer::enabled=s.v[Clouds]!=0;LampShadows::enabled=s.v[Shadows]!=0;
+    r.rayRequested=s.v[Shadows]==2;
+    if(!r.rayRequested&&r.rays)r.disableRays();
     contactView=s.v[Contacts]?0:1;useTAA=s.v[Taa]!=0;
     showPlantMotion=false;walkAutoFocus=s.v[Autofocus]!=0;
     tour.focusMix=0;tour.lampFocus=false;
@@ -855,6 +887,7 @@ static void pauseFrame(Renderer& r,HWND window){
     }
     if(menu.dirty){
         menu.dx12=bool(r.native);
+        menu.rayReady=bool(r.rays);menu.rayFailed=r.rayFailed;
         menu.unavailable=(r.weather.upscaleFailed&&menu.draft.provider()==r.provider)||!Gamma12::Upscale::installed(menu.draft.provider())||
             (!r.native&&(r.prefer12||Gamma12::Backend::requested()));
         menu.profileAllowed=r.weather.values[Weather::Quality]>=3&&r.weather.temporalRequested;
@@ -2556,6 +2589,7 @@ static int run(bool probe,bool airTest,bool film){
         menu.current.rows(rows);
         menu.current.v[GammaVideo::Fullscreen]=int(rows)==GetSystemMetrics(SM_CYSCREEN)&&int(rows*16/9)==GetSystemMetrics(SM_CXSCREEN);
         menu.load();
+        if(RayShadows::requested())menu.current.v[GammaVideo::Shadows]=2;
         if(Gamma12::Upscale::requested()){
             menu.current.v[GammaVideo::Dynamic]=Gamma12::Upscale::requested();
             menu.current.v[GammaVideo::Taa]=1;
@@ -2567,7 +2601,8 @@ static int run(bool probe,bool airTest,bool film){
 #endif
     Renderer r(rows,reserve);
 #ifdef GAMMA_MARSH_DEMO
-    if(interactive&&menu.current.provider()&&Gamma12::Upscale::installed(menu.current.provider())&&
+    if(interactive&&menu.current.v[GammaVideo::Shadows]==2)r.rayRequested=true;
+    if(interactive&&(r.rayRequested||(menu.current.provider()&&Gamma12::Upscale::installed(menu.current.provider())))&&
         !GetEnvironmentVariableW(L"GAMMA_BACKEND",nullptr,0))r.prefer12=true;
 #endif
     if(!probe){

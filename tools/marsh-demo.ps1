@@ -14,6 +14,8 @@ try {
     node tools/horizon-shaders.mjs "$build/GammaHorizon.inc"
     if($LASTEXITCODE){throw 'Shader staging failed'}
     Set-Content -LiteralPath "$build/marsh.rc" -Value '1 ICON "branding/gamma-ray.ico"' -Encoding ascii
+    . "$PSScriptRoot/ray-query.ps1"
+    Build-GammaRayQuery $build
     . "$PSScriptRoot/temporal.ps1"
     $sr=Get-GammaTemporalBuild (Get-Location).Path
     & $env:ComSpec /d /c "call `"$envScript`" >nul && rc /nologo /fo $build/marsh.res $build/marsh.rc && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /MT /DNDEBUG /DGAMMA_MARSH_DEMO $($sr.Cxx) /I$build engine/GammaHorizon.cpp $build/marsh.res /Fo$build/marsh.obj /Fe$build/Marsh.exe /link /SUBSYSTEM:WINDOWS user32.lib $($sr.Link)"
