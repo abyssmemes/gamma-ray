@@ -152,8 +152,13 @@ static void inspectAutofocus(Renderer& r){
     fprintf(log,"view,metres,radius,subjectContrast,backgroundContrast,released\n");
     float time=10;
     for(int shot=0;shot<2;shot++){
-        const char* name=shot?"birch":"rail";
+        const char* name=underground?(shot?"sign-zoom":"sign"):(shot?"birch":"rail");
         Camera eye=shot?pose(3.15f,.23f,.022f,.015f):pose(-2.026f,-.22f,0,-.42f);
+        if(underground){
+            eye.forest=false;eye.x=-74.34;eye.y=1.6f;eye.z=shot?-769.6:-765.4;
+            eye.yaw=0;eye.pitch=std::atan2(1.27f,float(-762.07-eye.z));
+            eye.lens=shot?.39f:.66f;
+        }
         r.update(eye,true);
         walkAutoFocus=true;
         for(int i=0;i<32;i++)r.render(eye,time+=1.f/60);
@@ -181,9 +186,10 @@ static void inspectAutofocus(Renderer& r){
         walkAutoFocus=true;
         for(int i=0;i<16;++i)r.render(eye,time+=1.f/60);
         auto vista=pose(0,0,0,.04f);
+        if(underground){vista=eye;vista.pitch=0;vista.lens=.66f;}
         r.update(vista,true);
         for(int i=0;i<3;++i)r.render(vista,time+=1.f/60);
-        check(read().y>8,"focus dropped on a momentary interruption");
+        check(read().y>(underground?lens.y*.9f:8.f),"focus dropped on a momentary interruption");
         for(int i=3;i<36;++i)r.render(vista,time+=1.f/60);
         auto released=read();
         fprintf(log,"%s,%.4f,%.4f,%.4f,%.4f,%.4f\n",name,1/std::max(.001f,lens.x),lens.y,

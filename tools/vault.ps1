@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([switch]$Recompile,[switch]$Verify,[switch]$Benchmark,[switch]$WaterCheck)
+param([switch]$Recompile,[switch]$Verify,[switch]$Benchmark,[switch]$WaterCheck,[switch]$FocusCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -30,12 +30,13 @@ try {
     Copy-Item -LiteralPath 'examples/marsh-audio/marsh.sfx' -Destination "$out/marsh.sfx"
     Copy-Item -LiteralPath 'examples/marsh-audio/SOURCES.md' -Destination "$out/SOUND-SOURCES.txt"
     if(Test-Path -LiteralPath 'design/vault.md'){Copy-Item -LiteralPath 'design/vault.md' -Destination "$out/README.txt"}
-    function Invoke-VaultCheck([string]$Arguments,[switch]$Smoke,[switch]$Water){
+    function Invoke-VaultCheck([string]$Arguments,[switch]$Smoke,[switch]$Water,[switch]$Focus){
         $info=[Diagnostics.ProcessStartInfo]::new("$PWD/$out/Vault.exe",$Arguments)
         $info.UseShellExecute=$false
         $info.WindowStyle='Hidden'
         $info.WorkingDirectory="$PWD/$out"
         if($Smoke){$info.Environment['GAMMA_MARSH_SMOKE']='1'}
+        if($Focus){$info.Environment['GAMMA_AUTOFOCUS']='1'}
         if($Water){$info.Environment['GAMMA_VAULT_WATER']='1'}
         $process=[Diagnostics.Process]::Start($info)
         if(!$process.WaitForExit(150000)){$process.Kill();throw "Vault timeout $Arguments"}
@@ -52,6 +53,22 @@ try {
             Move-Item -LiteralPath "$out/vault-$view.bmp" -Destination "$build/vault-$view.bmp" -Force
         }
         Invoke-VaultCheck '--sound-check'
+    }
+    if($FocusCheck){
+        Invoke-VaultCheck '--verify' -Focus
+        foreach($file in 'autofocus.csv','autofocus-sign.bmp','autofocus-sign-off.bmp','autofocus-sign-zoom.bmp','autofocus-sign-zoom-off.bmp'){
+            Move-Item -LiteralPath "$out/$file" -Destination "$build/$file" -Force
+        }
+        $rows=Import-Csv "$build/autofocus.csv"
+        $rows|Format-Table
+        if($rows.Count -ne 2){throw 'Incomplete vault focus test'}
+        foreach($s in $rows){
+            $expected=if($s.view -eq 'sign'){3.56}else{7.64}
+            if([Math]::Abs([double]$s.metres-$expected) -gt .2 -or [double]$s.radius -lt 6 -or
+                [double]$s.subjectContrast -lt .9 -or [double]$s.backgroundContrast -gt .8 -or [double]$s.released -gt .15){
+                throw "Focus check failed in $($s.view)"
+            }
+        }
     }
     if($WaterCheck){
         Invoke-VaultCheck '--verify' -Water

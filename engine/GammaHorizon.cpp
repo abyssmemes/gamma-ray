@@ -1679,6 +1679,7 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
     check(GetFileType(out)==FILE_TYPE_PIPE,"film requires a stdout pipe");
     const auto start=cam;
     const bool waterTake=underground&&r.weather.waterDemo;
+    if(waterTake)walkAutoFocus=!r.weather.neonTake;
 #ifdef GAMMA_MARSH_DEMO
     MarshSound audio;
     if((tour.showcase&&!tour.scout)||waterTake)audio.startOffline();
@@ -1754,6 +1755,23 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
                 cam.yaw=.096f-.104f*close-.197f*settle;
                 cam.lens=.605f-.248f*close+.036f*settle;
                 cam.hasBody=false;
+                // Meter the shot on the subject, even when the sign is
+                // above the centre reticle. Interpolate in dioptres.
+                auto rack=[&](float start,float duration){
+                    const float f=std::clamp((seconds-start)/duration,0.f,1.f);
+                    return f*f*(3-2*f);
+                };
+                const Vec delta={float(-74.34-cam.x),2.87f-cam.y,float(-762.07-cam.z)};
+                const Vec look=cam.view(0,1,0,0).forward;
+                const float signDepth=std::max(.35f,delta.dot(look));
+                const float toSign=rack(3.78f,1.13f);
+                const float toHall=rack(.35f,1.43f);
+                // Keep the neon readable on approach. Only pull the lens
+                // deep into the corridor briefly, just before the arc.
+                const float corridor=8.4f+4.6f*rack(2.88f,.85f);
+                const float power=(1-toHall)/2.65f+toHall/corridor;
+                tour.focusDistance=1.f/((1-toSign)*power+toSign/signDepth);
+                tour.blurRadius=(11.f+11.f*toSign)*float(r.height)/1440.f;
             }else{cam.hasBody=true;cam.bodyAnchor={float(cam.x),0,float(cam.z)};}
         }else if(r.weather.waterDemo){
             // Drizzle builds into rain when the lens reaches the foreground.
@@ -1780,6 +1798,7 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
         if(waterTake||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo){
             // Exactly one render per frame, just like the interactive walk.
             r.render(cam,time);
+            if(waterTake)check(r.weather.focused,"missing lens pass in vault capture");
             frame=r.pixels(true);
 #ifdef GAMMA_MARSH_DEMO
             if(audio.offline){
@@ -2853,6 +2872,7 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,.95f);
         check(r.weather.lights.count>=20,"vault light grid");
         check(r.probes.ready,"vault probes");
+        if(GetEnvironmentVariableW(L"GAMMA_AUTOFOCUS",nullptr,0)){inspectAutofocus(r);return 0;}
         if(GetEnvironmentVariableW(L"GAMMA_VAULT_WATER",nullptr,0)){
             inspectVaultWater(r);return 0;
         }
@@ -2999,6 +3019,11 @@ static int run(bool probe,bool airTest,bool film){
                 menu.page=GammaVideo::Menu::Closed;
                 SendMessageW(wnd,WM_KEYDOWN,'R',0);
                 check(!cam.forest&&cam.z==-779&&cam.y>1.8f,"vault reset");
+                check(walkAutoFocus&&r.weather.tracking,"vault autofocus startup");
+                SendMessageW(wnd,WM_KEYDOWN,VK_F2,0);
+                check(!walkAutoFocus,"vault autofocus toggle");
+                SendMessageW(wnd,WM_KEYDOWN,VK_F2,0);
+                check(walkAutoFocus,"vault autofocus restore");
                 SendMessageW(wnd,WM_KEYDOWN,'U',0);
                 r.render(walker.step(cam,tour,{},.02f),.02f);
                 check(r.weather.data.airMin.w>=1,"vault smoke");

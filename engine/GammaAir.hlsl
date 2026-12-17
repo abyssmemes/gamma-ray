@@ -1743,20 +1743,24 @@ void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
     [unroll]for(uint k=0;k<4;k++)state[k]=nextLens[uint2(k,0)];
     float dt=clockAir.x;
     // A few moving twigs cannot keep pulling focus across the frame.
-    float target=d<5.2&&support>=10?rcp(max(.22,d)):0;
+    // A narrow field of view should also let the player inspect props
+    // across a flooded bay. Use the live lens, including the zoom ramp.
+    float zoom=marsh.x<0?1-smoothstep(.39,.66,upAxis.w):0;
+    float range=marsh.x<0?7.5+4*zoom:5.2;
+    float target=d<range&&support>=10?rcp(max(.22,d)):0;
     float tolerance=max(.028,.17*target);
     if(abs(target-state.z)>tolerance)state.w=0;
     state.z=target;
     state.w=min(1,state.w+dt);
     if(state.w>=(target>0?.06:.095)){
-        float strength=target>0?1-smoothstep(2.4,5.2,d):0;
+        float strength=target>0?1-smoothstep(marsh.x<0?3.8+3.2*zoom:2.4,range,d):0;
         if(target>0){
             if(state.y<.1)state.x=target;
             else if(abs(state.x-target)>.012*target)
                 state.x=lerp(state.x,target,1-exp(-18*dt));
         }
         // Keep the last plane while opening back out to a wide view.
-        float maxRadius=clamp(13*viewport.y/1440.,5,18);
+        float maxRadius=clamp((marsh.x<0?16+6*zoom:13)*viewport.y/1440.,5,22);
         state.y=lerp(state.y,strength*maxRadius,1-exp(-12*dt));
         if(state.y<.1&&strength==0)state.xy=0;
     }
