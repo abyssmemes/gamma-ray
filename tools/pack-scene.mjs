@@ -164,7 +164,7 @@ export function packScene(file,output,resources){
     const key=Math.floor((p[2]+8192)/256)*64+Math.floor((p[0]+8192)/256);
     if(paged){
       requireValue(item.lod===undefined&&item.proxy===undefined,'Virtual geometry computes its own static hierarchy');
-      requireValue(!/^#(?:page|parent)-/i.test(item.mesh),'Reserved cluster resource name');
+      requireValue(!/^#(?:page|parent|middle)-/i.test(item.mesh),'Reserved cluster resource name');
       const original=load(item.mesh);
       requireValue(!original.some(v=>v.material.wind||v.material.grass||v.material.canopy||v.material.cutout),
         'Only opaque static surfaces support virtual geometry');
@@ -172,9 +172,11 @@ export function packScene(file,output,resources){
         const serial=cells.size;
         requireValue(serial<4096,'Too many geometry clusters');
         const mesh='#page-'+serial+'.obj',proxy=part.parent?'#parent-'+serial+'.obj':false;
+        const middle=part.middle?'#middle-'+serial+'.obj':null;
+        if(middle)pages.set(middle,part.middle);
         pages.set(mesh,part.vertices);
         if(proxy)pages.set(proxy,part.parent);
-        cells.set(0x80000000+key*4096+serial,[{...item,mesh,proxy}]);
+        cells.set(0x80000000+key*4096+serial,[{...item,mesh,proxy,middle}]);
       }
       continue;
     }

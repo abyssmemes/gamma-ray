@@ -81,12 +81,32 @@ int wmain(int argc,wchar_t** argv)try{
         s.update(d.Get(),cam,true);
         for(auto& g:s.regions)assert(g.current==0);
         const auto peak=s.pageBytes;assert(actual()==peak);
+        // Pixel demand 1 requests the intermediate representation.
+        eye.origin[2]=-250;
+        f.issue(ctx.Get(),eye);waitForFeedback(f,ctx.Get());
+        for(auto v:f.demand)assert(v==1);
+        replan(StaticScene::limit);
+        for(auto& g:s.regions)assert(g.current==1&&g.wanted==2);
+        s.update(d.Get(),cam,true);
+        for(auto& g:s.regions)assert(g.current==2);
+        assert(actual()==parents+4*38400&&actual()==s.pageBytes);
+        View view{};view.forward.z=1;view.up.y=view.right.x=view.tx=1;view.ty=.66f;
+        s.prepareGroups(ctx.Get(),view,1);
+        assert(s.earlyCount==4&&s.triangles==1600);
+        for(auto& g:s.regions)assert(s.sets[g.middle].pass[StaticScene::Early].count==1);
+        eye.origin[2]=0;
+        f.issue(ctx.Get(),eye);waitForFeedback(f,ctx.Get());
+        replan(parents+38400);
+        s.update(d.Get(),cam,true);
+        active=0;
+        for(auto& g:s.regions)active+=g.current==2;
+        assert(active==1&&s.pageMisses==4&&actual()==parents+38400);
         eye.front[2]=-1;
         f.issue(ctx.Get(),eye);waitForFeedback(f,ctx.Get());
         for(auto v:f.demand)assert(!v);
         replan(parents);s.update(d.Get(),cam,true);
         for(auto& g:s.regions)assert(g.current==1);
-        assert(s.drops==4);
+        assert(s.drops==8);
         // Drop an in-flight request before its payload reaches publication.
         eye.front[2]=1;f.issue(ctx.Get(),eye);waitForFeedback(f,ctx.Get());
         replan(StaticScene::limit);s.update(d.Get(),cam,false);

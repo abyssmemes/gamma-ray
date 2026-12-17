@@ -168,7 +168,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
             };
             auto submit=[&](int representation,UINT side){
                 visit(*group,representation,[&](const Placement& p){
-                    if(representation==1){emit(p,p.mesh,0,0,side,groupWeight);return;}
+                    if(representation!=0){emit(p,p.mesh,0,0,side,groupWeight);return;}
                     const UINT id=UINT(&p-placements.data());
                     UINT mesh=p.mesh,pose=poseSlot[id],flags=id==skin.placement?0x8000:0;
                     const UINT detail=sets[mesh].detail;
@@ -216,7 +216,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                 submit(0,GammaDetail::outgoing);
                 submit(1,GammaDetail::incoming);
             }else submit(active,0);
-            if(inView){++visible;proxies+=active==1;}
+            if(inView){++visible;proxies+=active!=0;}
         }
         if(detailSignature!=signature){
             detailSignature=signature;++detailChanges;

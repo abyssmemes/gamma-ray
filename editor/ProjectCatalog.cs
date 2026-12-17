@@ -82,7 +82,11 @@ sealed class GammaProject {
         if(groups<1||groups>4096||placements<groups||placements>65536)
             throw new InvalidDataException("Некорректное число экземпляров или участков.");
         long bytes=16+36L*(groups+meshes)+24L*placements;
-        int runs=0,remaining=placements,previous=-1,proxies=0;
+        int runs=0,remaining=placements,proxies=0,intermediate=0;
+        long previous=-1;
+        bool paged=false;
+        var pageSize=new int[meshes];
+        var pages=new HashSet<int>();
         var sources=new HashSet<int>();
         var detailLevels=new HashSet<int>();
         for(int i=0;i<meshes;i++){
@@ -94,11 +98,18 @@ sealed class GammaProject {
             runs+=batches;
             if(key!=i||vertices<3||vertices>196608||vertices%3!=0||batches<1||batches>4096||
                 batches>vertices/3||runs>65536)throw new InvalidDataException("Повреждён каталог моделей GRM3.");
+            pageSize[i]=detail==0&&vertices<=1536?vertices:0;
             CheckBounds(r);bytes+=32L*vertices;
         }
         for(int i=0;i<groups;i++){
-            int key=r.ReadInt32(),n=r.ReadInt32(),far=r.ReadInt32();
-            if(key<=previous||key>=4096||n<1||n>remaining||far< -1||far>=meshes)
+            uint key=r.ReadUInt32();
+            int n=r.ReadInt32(),far=r.ReadInt32(),middle=-1;
+            if(i==0)paged=(key&0x80000000u)!=0;
+            if(paged&&((uint)far&0xff000000u)==0x80000000u){
+                middle=(far>>12)&4095;far&=4095;intermediate++;
+            }
+            if(key<=previous||(paged?((key&0xff000000u)!=0x80000000u||n!=1):key>=4096)||
+                n<1||n>remaining||far< -1||far>=meshes||middle>=meshes)
                 throw new InvalidDataException("Повреждён участок GRM3.");
             CheckBounds(r);
             previous=key;remaining-=n;
@@ -109,11 +120,19 @@ sealed class GammaProject {
                 double scale=Math.Sqrt(a*a+b*b);
                 if(model<0||model>=meshes||!(Math.Abs(x)<=8192&&Math.Abs(y)<=10000&&Math.Abs(z)<=8192&&
                     scale>=.00009&&scale<=1000.01))throw new InvalidDataException("Проверьте размещение объекта GRM3.");
+                if(paged){
+                    foreach(int id in new[]{model,far,middle})
+                        if(id>=0&&(pageSize[id]==0||!pages.Add(id)))
+                            throw new InvalidDataException("Некорректная страница геометрии.");
+                    if(middle>=0&&!(pageSize[far]<pageSize[middle]&&pageSize[middle]<pageSize[model]))
+                        throw new InvalidDataException("Некорректные уровни геометрии.");
+                }
                 sources.Add(model);
             }
         }
-        if(remaining!=0)throw new InvalidDataException("Число объектов GRM3 не совпадает с каталогом.");
+        if(remaining!=0||(paged&&pages.Count!=meshes))throw new InvalidDataException("Число объектов GRM3 не совпадает с каталогом.");
         label="   ·   моделей "+sources.Count+"   ·   объектов "+placements+"   ·   HLOD "+proxies+"/"+groups;
+        if(paged)label+="   ·   промежуточных страниц "+intermediate;
         return bytes;
     }
     static string DescribeProbes(string path,BinaryReader scene){

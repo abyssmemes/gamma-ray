@@ -9,7 +9,7 @@ struct Region {
     int current=-1,wanted=-1;
     float distance=0;
     bool paired=false,paged=false;
-    UINT priority=0;
+    UINT priority=0,middle=UINT_MAX; // 0 full, 1 root, 2 optional intermediate
     bool hasFar()const{return index.count[1]!=UINT_MAX;}
 };
 static Vec transform(Vec v,const Placement& t,float scale){
@@ -195,9 +195,9 @@ void finishMovement(){
     poseCount=0;plannedVersion=sceneVersion-1;
 }
 template<class Fn> void visit(const Region& group,int level,Fn fn){
-    if(level==1){
+    if(level==1||level==2){
         auto p=group.paged?placements[group.first]:Placement{0,{},1,0};
-        p.mesh=group.index.count[1];fn(p);return;
+        p.mesh=level==2?group.middle:group.index.count[1];fn(p);return;
     }
     if(level==0)for(UINT i=0;i<group.index.count[0];++i)fn(placements[group.first+i]);
 }
@@ -238,13 +238,19 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
     for(auto& g:regions){
         auto& e=g.index;
         check(fread(&e,sizeof e,1,file)==1&&(!used||e.key>previous)&&e.count[0]&&
-            e.count[0]<=items-used&&(!g.hasFar()||e.count[1]<meshCount)&&ordered(e),"GRM3 group");
+            e.count[0]<=items-used&&ordered(e),"GRM3 group");
         if(!used)paged=(e.key&0x80000000u)!=0;
         previous=e.key;g.first=used;g.paged=paged;
         if(paged){
             check((e.key&0xff000000u)==0x80000000u&&e.count[0]==1,"GRM3 cluster");
+            if(g.hasFar()&&(e.count[1]&0xff000000u)==0x80000000u){
+                g.middle=(e.count[1]>>12)&4095u;
+                e.count[1]&=4095u;
+                check(g.middle<meshCount,"GRM3 intermediate page");
+            }
             e.key=(e.key>>12)&4095;
         }else check(e.key<4096,"GRM3 group key");
+        check(!g.hasFar()||e.count[1]<meshCount,"GRM3 parent page");
         check(fread(&placements[used],sizeof(Placement),e.count[0],file)==e.count[0],"GRM3 placements");
         used+=e.count[0];
         const float x=float(e.key%64)*256-8192,z=float(e.key/64)*256-8192;
@@ -266,6 +272,12 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
         };
         visit(g,0,expand);
         if(g.hasFar())visit(g,1,expand);
+        if(g.middle!=UINT_MAX){
+            visit(g,2,expand);
+            const auto n=cells[g.middle].index.count[0];
+            check(n>cells[e.count[1]].index.count[0]&&n<cells[placements[g.first].mesh].index.count[0],
+                  "GRM3 page hierarchy");
+        }
     }
     check(used==items,"GRM3 placement count");
     if(paged){
@@ -336,8 +348,18 @@ void planPages(int x,int z,UINT budget){
         return a->first<b->first;
     });
     for(auto* g:nearby)if(g->priority&&g->hasFar()){
-        if(pin(*g,0,remaining))g->wanted=0;
-        else ++pageMisses;
+        const bool intermediate=g->middle!=UINT_MAX;
+        const int requested=g->priority==1&&intermediate?2:0;
+        if(pin(*g,requested,remaining))g->wanted=requested;
+        else{
+            ++pageMisses;
+            if(!requested&&intermediate&&pin(*g,2,remaining))g->wanted=2;
+        }
+        // Never keep drawing a page after its slot has been released.
+        // The pinned root covers asynchronous changes in either direction.
+        if(g->current>=0&&g->current!=g->wanted&&g->current!=1){
+            g->current=1;++lodRevision;
+        }
     }
     pageBytes=budget-remaining;
     resolveGroups();

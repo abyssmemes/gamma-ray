@@ -11,6 +11,14 @@ Push-Location $root
 try{
     $sample=node tools/check-pages.mjs "$build"
     if($LASTEXITCODE){throw 'Cluster packing failed'}
+    # Exercise the SDK catalogue with the same synthetic package as the engine.
+    $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    $files=Get-ChildItem -LiteralPath "$root/editor" -Filter '*.cs' -File
+    $catalogue=Join-Path $build 'ReadPages.exe'
+    & $compiler /nologo /target:exe /platform:x64 /codepage:65001 /main:ReadPages /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$catalogue" $files.FullName "$root\tools\check-pages.cs"
+    if($LASTEXITCODE){throw 'SDK page reader compilation failed'}
+    & $catalogue $sample
+    if($LASTEXITCODE){throw 'SDK page reader failed'}
     node tools/horizon-shaders.mjs "$build/GammaHorizon.inc" "$build/GammaBridge.inc"
     if($LASTEXITCODE){throw 'Shader preparation failed'}
 }finally{Pop-Location}

@@ -26,13 +26,13 @@ function cross(a,b,c){
 }
 // Cluster coincident positions together across UV and normal seams. Retain
 // all per-corner shading attributes. Never manufacture a bounding-box mesh.
-export function simplify(full,scale,locked=null){
+export function simplify(full,scale,locked=null,divisions=10){
   const box=empty();
   for(const v of full)include(box,v.p);
   const span=Math.max(...box.max.map((v,i)=>v-box.min[i]));
   let best=full;
   for(const step of [.12,.24,.45]){
-    const pitch=Math.min(span/10,step/scale);
+    const pitch=Math.min(span/divisions,step/scale);
     if(!(pitch>0))break;
     const buckets=new Map(),pos=new Map();
     for(const {p} of full){
@@ -91,28 +91,48 @@ export function clusterPages(full,scale=1){
         if(a>b)[a,b]=[b,a];
         const key=a+'|'+b;
         const edge=edges.get(key)??{a,b,count:0,winding:0,material:tri[0].material};
-        if(edge.material!==tri[0].material){locked.add(a);locked.add(b);}
+        if(edge.material!==tri[0].material){edge.other=tri[0].material;locked.add(a);locked.add(b);}
         edge.winding+=sign;++edge.count;edges.set(key,edge);
       }
     }
     for(const {a,b,count} of edges.values())if(count!==2){locked.add(a);locked.add(b);}
-    const vertices=tris.flat(),coarse=simplify(vertices,scale,locked);
-    // Reject collapses that invert a face or remove an open boundary.
-    const present=new Set(coarse.map(v=>v.p.join(',')));
-    const parentEdges=new Map();
-    for(let i=0;i<coarse.length;i+=3){
-      const names=coarse.slice(i,i+3).map(v=>v.p.join(','));
-      for(let j=0;j<3;j++){
-        const a=names[j],b=names[(j+1)%3],key=[a,b].sort().join('|');
-        const edge=parentEdges.get(key)??{count:0,winding:0};
-        edge.winding+=a<b?1:-1;++edge.count;parentEdges.set(key,edge);
+    const vertices=tris.flat();
+    // A refinement must preserve oriented open edges, including every
+    // material boundary. Keep the same local coordinates at all depths.
+    function safe(coarse){
+      if(!coarse.length||coarse.length>=vertices.length)return false;
+      const parentEdges=new Map();
+      for(let i=0;i<coarse.length;i+=3){
+        const names=coarse.slice(i,i+3).map(v=>v.p.join(','));
+        if(new Set(names).size!==3)return false;
+        for(let j=0;j<3;j++){
+          const a=names[j],b=names[(j+1)%3],key=[a,b].sort().join('|');
+          const edge=parentEdges.get(key)??{count:0,winding:0,materials:new Set()};
+          edge.winding+=a<b?1:-1;++edge.count;
+          edge.materials.add(coarse[i].material);parentEdges.set(key,edge);
+        }
       }
+      for(const [key,e] of edges){
+        const p=parentEdges.get(key);
+        if(e.count===1){
+          if(p?.count!==1||p.winding!==e.winding||!p.materials.has(e.material))return false;
+        }else if(e.count!==2||e.winding)return false;
+        if(Object.hasOwn(e,'other')&&(!p||!p.materials.has(e.material)||!p.materials.has(e.other)))return false;
+      }
+      for(const [key,e] of parentEdges){
+        if(e.count===1){if(edges.get(key)?.count!==1)return false;}
+        else if(e.count!==2||e.winding)return false;
+      }
+      return true;
     }
-    // Vertex retention alone cannot detect a new crack between vertices.
-    const safe=coarse.length>=3&&[...locked].every(key=>present.has(key))&&
-      [...edges].every(([key,e])=>(e.count===2&&!e.winding)||(e.count===1&&parentEdges.get(key)?.count===1))&&
-      [...parentEdges].every(([key,e])=>(e.count===2&&!e.winding)||(e.count===1&&edges.get(key)?.winding===e.winding));
-    pages.push({vertices,parent:safe&&coarse.length<vertices.length?coarse:null});
+    let parent=null,middle=null;
+    for(const divisions of [10,14]){
+      const reduced=simplify(vertices,scale,locked,divisions);
+      if(!safe(reduced))continue;
+      if(!parent||reduced.length<parent.length){middle=parent;parent=reduced;}
+      else if(reduced.length>parent.length)middle=reduced;
+    }
+    pages.push({vertices,middle,parent});
   }
   check(full.length&&full.length%3===0,'Invalid triangle list');
   split(Array.from({length:full.length/3},(_,i)=>full.slice(3*i,3*i+3)));
@@ -167,6 +187,21 @@ export function instancePlan(file,cells,load){
       meshes.push({group,vertices:far});
     }
   }
+  // An optional level must never displace the mandatory mesh directory.
+  if(groups[0]?.key>=0x80000000){
+    const batches=name=>new Set(load(name).map(v=>v.material)).size;
+    let runs=meshes.reduce((sum,m)=>sum+batches(m.name??m.group.items[0].proxy),0);
+    for(const group of groups){
+      if(meshes.length>=4096)break;
+      const item=group.items[0],name=item.middle;
+      if(!name||group.far===0xffffffff)continue;
+      const vertices=load(name).length,n=batches(name);
+      if(runs+n>65536)continue;
+      check(meshes[group.far].vertices<vertices&&vertices<meshes[item.id].vertices,'Invalid intermediate geometry');
+      group.middle=meshes.length;meshes.push({name,vertices,refinement:true});
+      runs+=n;
+    }
+  }
   check(meshes.length<=4096&&placements<=65536,'Too many mesh resources or placements');
   return {meshes,groups,placements};
 }
@@ -206,7 +241,8 @@ export function emitInstances(plan,index,load,bake,append){
       proxies+=mesh.vertices/3;
     }else{
       blocks=[bake(load(mesh.name),bounds,{position:[0,0,0]})];
-      triangles+=mesh.vertices/3;
+      if(mesh.refinement)proxies+=mesh.vertices/3;
+      else triangles+=mesh.vertices/3;
     }
     const ids=new Set();
     let vertices=0;
@@ -221,7 +257,9 @@ export function emitInstances(plan,index,load,bake,append){
     append(blocks,true);
   }
   for(const group of groups){
-    entry(group.key,group.items.length,group.far,group);
+    // Untagged parent IDs and UINT_MAX keep the two-level GRM3 encoding.
+    const levels=group.middle===undefined?group.far:0x80000000+group.middle*4096+group.far;
+    entry(group.key,group.items.length,levels,group);
     for(const item of group.items){
       index.writeUInt32LE(item.id,offset);offset+=4;
       for(const v of [...item.position,...item.rotation]){index.writeFloatLE(v,offset);offset+=4;}
