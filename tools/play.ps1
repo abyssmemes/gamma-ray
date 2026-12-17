@@ -79,7 +79,7 @@ if($NavCycles){
     if(!$PSBoundParameters.ContainsKey('NavWorkers')){$NavWorkers='4'}
     if($NavWorkers -in '0','auto'){throw '-NavCycles needs an explicit nonzero worker count'}
 }
-if($Preset -and !$ZoneTiming){throw 'Preset requires -ZoneTiming'}
+if($Preset -and !($ZoneTiming -or $ZoneTour -or $Movie)){throw 'Preset requires a tour or timing run'}
 if($ZoneTiming){
     if($Movie -or $TrailMovie -or $TrailCheck -or $Capture){throw 'Timing must run without capture or trail controls'}
     $ZoneTour=$true
@@ -402,8 +402,6 @@ if($Smoke){
             $times=Get-Item "$work/gamma-timing.csv"
             if($times.LastWriteTimeUtc -lt $started){throw 'Stale timing'}
             Copy-Item -LiteralPath $times.FullName -Destination "$out/timing.csv"
-            Copy-Item -LiteralPath "$work/mfs_userdata/$cfg" -Destination "$out/graphics.ltx"
-            if($Preset -and !(Select-String -LiteralPath "$out/graphics.ltx" -Pattern "^_preset $Preset\s*$")){throw 'Quality preset mismatch'}
         }else{
             foreach($i in 0..($shots-1)){
                 $f=Get-Item -LiteralPath ("$path/gr-zone-{0:D4}.jpg" -f $i)
@@ -411,6 +409,9 @@ if($Smoke){
                 Copy-Item -LiteralPath $f.FullName -Destination $out
             }
         }
+        Copy-Item -LiteralPath "$work/mfs_userdata/$cfg" -Destination "$out/graphics.ltx"
+        if($Preset -and !(Select-String -LiteralPath "$out/graphics.ltx" -Pattern "^_preset $Preset\s*$")){throw 'Quality preset mismatch'}
+        if($HorizonR4 -and (Select-String -LiteralPath $log.FullName -Pattern 'Gamma shader incompatible|Gamma: near scatter unavailable|Gamma shadow: fallback|Gamma shadow: read unavailable')){throw 'Zone renderer fell back, inspect engine.log'}
         Write-Host "Tour output $out"
         if($marks.Count -ne 6){throw 'Incomplete zone tour'}
         for($i=0;$i -lt 6;$i++){

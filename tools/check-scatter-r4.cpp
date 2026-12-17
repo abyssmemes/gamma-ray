@@ -174,7 +174,10 @@ static void skyPixel(ID3D11Device* d,ID3D11DeviceContext* c,ID3DBlob* code,ID3D1
     float opacity=((float*)m.pData)[3];
     c->Unmap(copy.Get(),0);c->ClearState();
     fprintf(stderr,"R4 clouds.ps enhanced %d, output alpha %.4f\n",enhanced,opacity);
-    assert(std::abs(opacity-.6f)<.0001f);
+    // Unbound legacy cloud textures contribute zero opacity. A vertical
+    // ray receives the dome's 74% contribution below the 0.58 cap.
+    const float expected=std::min(.58f,rgba[2]*.74f);
+    assert(std::abs(opacity-expected)<.0001f);
 }
 int main(int argc,char** argv){
     assert(argc>=2);
@@ -221,6 +224,18 @@ int main(int argc,char** argv){
         }
     }
     if(requested("light")){
+        {
+            std::ifstream src(shaderPath+"accum_volumetric_msaa.ps",std::ios::binary);
+            std::string raw(std::istreambuf_iterator<char>(src),{});
+            assert(prepare((const DWORD*)raw.data(),UINT(raw.size()),expanded));
+            assert(expanded.find("gammaCoverage")!=std::string::npos);
+            assert(expanded.find("SV_SAMPLEINDEX")==std::string::npos);
+            assert(!prepareVolume(expanded));
+            auto code=compile("#define MSAA_OPTIMIZATION 1\n"+expanded,argv[1],"ps_5_0",true);
+            ComPtr<ID3D11PixelShader> ps;
+            assert(SUCCEEDED(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)));
+            puts("R4 volumetric pixel shading with per-sample depth OK");
+        }
         for(std::string name:{"accum_sun","accum_sun_near","accum_sun_near_minmax","accum_sun_near_nominmax","accum_sun_far","accum_omni_normal",
             "accum_omni_transluent","accum_omni_unshadowed","accum_spot_normal","accum_spot_fullsize","accum_spot_unshadowed"}){
             for(bool msaa:{false,true}){

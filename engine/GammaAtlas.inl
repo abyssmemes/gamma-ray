@@ -153,6 +153,24 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
         Fvector a{},b{};
         index>>magic>>a.x>>a.y>>a.z>>b.x>>b.y>>b.z;
         R_ASSERT2(index&&magic=="trail"&&_valid(a)&&_valid(b)&&pass,"Invalid crossing");
+        while(index>>magic){
+            R_ASSERT2(magic=="threshold"&&w.linkCount<World::maxLinks,"Invalid GRU link");
+            auto& t=w.links[w.linkCount];
+            index>>t.a>>t.b>>t.entry.x>>t.entry.y>>t.entry.z>>t.exit.x>>t.exit.y>>t.exit.z;
+            R_ASSERT2(index&&t.a<w.count&&t.b<w.count&&t.a!=t.b&&
+                (t.a>=Underpass)!=(t.b>=Underpass)&&_valid(t.entry)&&_valid(t.exit),"Bad GRU endpoints");
+            auto contains=[](Fbox bounds,const Fvector& p){bounds.grow(.5f);return bounds.contains(p);};
+            R_ASSERT2(contains(w.zones[t.a].bounds,t.entry)&&contains(w.zones[t.b].bounds,t.exit),
+                "GRU threshold outside its region");
+            ++w.linkCount;
+        }
+        R_ASSERT2(index.eof()&&w.linkCount,"Missing interior links");
+        for(unsigned i=0;i<w.linkCount;++i){
+            const auto& t=w.links[i];
+            R_ASSERT2((w.approach(t.a,t.entry,t.entry,1)&(1u<<t.b))&&
+                (w.approach(t.b,t.exit,t.exit,1)&(1u<<t.a)),"Unreachable GRU link");
+        }
+        Msg("* Gamma thresholds: %u bidirectional pairs",w.linkCount);
         GammaCauseway::build(data[parts],next,data[0],data[w.zones[Pripyat].package],a,b);
         ++parts;
     }

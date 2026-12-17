@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {compile} from './zone-build.mjs';
+import {verifyResidency} from './verify-zone-residency.mjs';
 
 function survey(interiorY=22){
   return [
@@ -28,4 +29,17 @@ test('SDK emits the engine region order, local-to-world thresholds and causeway'
 test('Reject overlapping interior and missing destination',()=>{
   assert.throws(()=>compile(survey(110)),/Overlapping/);
   assert.throws(()=>compile(survey().replace('-78,-8,100','-78,-8,200')),/Missing portal/);
+});
+test('Portal requests and complete shadow resource cycles are required',()=>{
+  const line=['Gamma thresholds: 3 bidirectional pairs','Gamma thresholds: camera 4 preload 4'];
+  for(const region of ['pripyat','jupiter_underground','labx8']){
+    line.push('Gamma shadow: retired '+region+' 32 bytes',
+      'Gamma shadow: restored '+region+' 32 bytes','Gamma shadow: bound '+region+' 2');
+  }
+  const log=line.join('\n');
+  assert.equal(verifyResidency(log).regions.pripyat.restores,1);
+  assert.throws(()=>verifyResidency(log.replace('preload 4','preload 16')),/current region/);
+  assert.throws(()=>verifyResidency(log.replace('restored pripyat 32','restored pripyat 31')),/Unbalanced/);
+  assert.throws(()=>verifyResidency(line.slice(0,-1).join('\n')),/Incomplete/);
+  assert.throws(()=>verifyResidency(log+'\n! Gamma shadow: fallback labx8'),/failed/);
 });

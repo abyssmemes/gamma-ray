@@ -75,6 +75,11 @@ static void tick(IGame_Level& level){
     auto& env=g_pGamePersistent->Environment();
     auto& weather=*env.CurrentEnv;
     Fvector wind;wind.setHP(-weather.wind_direction,0).mul(weather.wind_velocity);
+    const auto* zones=GammaAtlas::current(level.ObjectSpace.GetStaticModel());
+    if(zones&&zones->region(Device.vCameraPosition)>=GammaAtlas::Underpass){
+        world.update(point(Device.vCameraPosition),Vec{},0,0,Device.fTimeDelta);
+        return;
+    }
     world.update(point(Device.vCameraPosition),point(wind),weather.rain_density,env.wetness_accum,Device.fTimeDelta);
     // One static ray at most every 200 ms. Read the surface through the
     // level's streamed triangle resolver. The reference is non-owning.

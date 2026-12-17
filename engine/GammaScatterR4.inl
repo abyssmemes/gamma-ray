@@ -9,7 +9,33 @@ static bool includeOne(const DWORD* input,std::string& wrapper,const char* name)
     wrapper.replace(at,marker.size(),(const char*)bytes,size);
     fs.Close(bytes);return true;
 }
+// Share the shadow and cookie across MSAA subsamples of an additive fog
+// slice. Preserve fractional coverage at geometry edges by testing every
+// depth sample. The regular opaque and alpha-tested passes are untouched.
+static bool prepareVolume(std::string& s){
+    const std::string arg=", uint iSample : SV_SAMPLEINDEX";
+    const std::string read="_depth = s_position.Load(int3(tc * screen_res.xy, 0), iSample).z;";
+    const std::string mask="occ *= _depth < Postc.z ? 0.0f : 1.0f;";
+    const auto a=s.find(arg),b=s.find(read),c=s.find(mask);
+    if(a==std::string::npos||b==std::string::npos||c==std::string::npos||!(a<b&&b<c)||
+       s.find("iSample",b+read.size())!=std::string::npos)return false;
+    s.replace(c,mask.size(),"\n#ifndef USE_MSAA\n"+mask+"\n#endif\n");
+    s.replace(b,read.size(),R"(
+        float gammaCoverage=0;
+        int2 gammaPixel=clamp(int2(tc*screen_res.xy),int2(0,0),int2(screen_res.xy)-1);
+        [unroll] for(int k=0;k<MSAA_SAMPLES;k++){
+            float zSample=s_position.Load(gammaPixel,k).z;
+            gammaCoverage+=(zSample<=SKY_EPS || zSample>=Postc.z)?1.0:0.0;
+        }
+        occ*=gammaCoverage*(1.0/MSAA_SAMPLES);
+    )");
+    s.erase(a,arg.size());
+    return true;
+}
 static bool prepareDirect(const DWORD* input,std::string& wrapper){
+    if(wrapper.find("#include \"accum_volumetric.ps\"")!=std::string::npos&&
+       wrapper.find("#undef MSAA_OPTIMIZATION")==std::string::npos)
+        return includeOne(input,wrapper,"accum_volumetric.ps")&&prepareVolume(wrapper);
     bool expanded=false;
     for(const char* file:{"accum_sun.ps","accum_sun_near.ps","accum_sun_far.ps",
         "accum_omni_normal.ps","accum_omni_transluent.ps","accum_omni_unshadowed.ps",

@@ -28,6 +28,22 @@ struct World {
         for(unsigned i=0;i<count;++i)if(!xr_strcmp(name,zones[i].name))return i;
         return capacity;
     }
+    // These graph points schedule work only. Occupancy always comes from XYZ.
+    struct Threshold {unsigned a,b;Fvector entry,exit;};
+    static constexpr unsigned maxLinks=12;
+    Threshold links[maxLinks]{};
+    unsigned linkCount=0;
+    unsigned approach(unsigned current,const Fvector& eye,const Fvector& ahead,float distance)const{
+        unsigned mask=0;
+        for(unsigned i=0;i<linkCount;++i){
+            const auto& t=links[i];
+            if(t.a!=current&&t.b!=current)continue;
+            const auto& p=current==t.a?t.entry:t.exit;
+            if(eye.distance_to_sqr(p)<=distance*distance||ahead.distance_to_sqr(p)<=distance*distance)
+                mask|=1u<<(current==t.a?t.b:t.a);
+        }
+        return mask;
+    }
     Fbox zaton,jupiter;
     Fvector offset;
     unsigned sectorBase,sectors;

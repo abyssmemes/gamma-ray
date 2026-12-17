@@ -1,6 +1,7 @@
 #include "../../xrCDB/GammaAtlas.h"
 #include "../xrRender/ftreevisual.h"
 #include "../xrRender/FLOD.h"
+#include "../xrRender/FVisual.h"
 extern "C" __declspec(dllimport) void GammaIdentifyGpu(ID3D11Device*);
 
 #include <set>
@@ -38,6 +39,7 @@ static Resources* resident[GammaAtlas::capacity]{};
 static const GammaAtlas::Region* loading=nullptr;
 static const GammaAtlas::World* atlas=nullptr;
 static unsigned mounting=0;
+#include "GammaShadowStream.inl"
 struct Range {unsigned vb,first,count;};
 static std::vector<Range> trees;
 static unsigned counts[GammaAtlas::capacity][12]{};
@@ -125,6 +127,7 @@ static void shaders(CRender& r,IReader* file){
 }
 static std::vector<dxRender_Visual*> canopy;
 static void release(){
+    xr_delete(shadows);
     xr_delete(stream);
     for(auto*& item:canopy){item->Release();xr_delete(item);}
     canopy.clear();
@@ -146,7 +149,11 @@ template<class Loader> void mount(CRender& r,Loader load){
     atlas=w;
     if(w->count==GammaAtlas::capacity){
         stream=xr_new<MapStream>();
-        if(!(HW.pDevice->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED))stream->worker.open(1);
+        if(!(HW.pDevice->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED)){
+            stream->worker.open(1);
+            shadows=xr_new<ShadowStream>();
+            if(!shadows->worker.open(1))xr_delete(shadows);
+        }
     }
     if(strstr(Core.Params,"-gamma_cycles ")||strstr(Core.Params,"-gamma_zone_timing"))GammaIdentifyGpu(HW.pDevice);
     report(r,0);
@@ -179,6 +186,7 @@ template<class Loader> void mount(CRender& r,Loader load){
     report(r,mounting);
     R_ASSERT(r.Sectors.size()==w->zones[mounting].sectors);
     store->exchange(r);
+    if(shadows&&mounting>=GammaAtlas::Pripyat)shadows->regions[mounting].index(*store);
     sectors.insert(sectors.end(),r.Sectors.begin(),r.Sectors.end());sectors.swap(r.Sectors);
     portals.insert(portals.end(),r.Portals.begin(),r.Portals.end());portals.swap(r.Portals);
     }

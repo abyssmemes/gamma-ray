@@ -5,10 +5,13 @@
 namespace GammaLightsR4 {
 static GammaLighting::Grid grid;
 static GammaLighting::Selection previous;
+struct Cone { Fvector direction;float angle; };
+static Cone cones[GammaLighting::Grid::capacity]{};
 static ref_light lamps[GammaLighting::Grid::capacity];
 static void clear(){
     for(auto& lamp:lamps)if(lamp){lamp->set_active(false);lamp.destroy();}
     grid={};previous={};
+    for(auto& c:cones)c={};
 }
 static void open(IGame_Level& level){
     clear();
@@ -20,6 +23,7 @@ static void open(IGame_Level& level){
     const auto* atlas=GammaAtlas::current(level.ObjectSpace.GetStaticModel());
     if(!atlas||atlas->count!=GammaAtlas::capacity)return;
     const auto initial=grid.count;
+    unsigned spots=0;
     // Additional lights use the same capped, hysteretic shadow selection
     // as SDK-authored points. Do not load a second directional light.
     for(unsigned i=GammaAtlas::Underpass;i<atlas->count;++i){
@@ -35,15 +39,20 @@ static void open(IGame_Level& level){
                 const auto& c=src.diffuse;
                 float peak=std::max({c.r,c.g,c.b});
                 if(!(peak>.001f))continue;
-                grid.add({p.x,p.y,p.z,std::clamp(src.range,1.f,45.f),
+                if(!grid.add({p.x,p.y,p.z,std::clamp(src.range,1.f,45.f),
                     std::max(0.f,c.r/peak),std::max(0.f,c.g/peak),std::max(0.f,c.b/peak),
-                    std::min(6.f,peak)});
+                    std::min(6.f,peak)}))continue;
+                if(src.type==2&&_valid(src.direction)&&src.direction.square_magnitude()>.00001f&&
+                   src.phi>.01f&&src.phi<PI){
+                    auto& c=cones[grid.count-1];c.direction=src.direction;c.direction.normalize();
+                    c.angle=src.phi;++spots;
+                }
             }
             chunk->close();
         }
         FS.r_close(file);
     }
-    Msg("* Gamma indoor: %u point lights, shadow budget %u",grid.count-initial,GammaLighting::Selection::maxShadow);
+    Msg("* Gamma indoor: %u lights including %u spot, shadow budget %u",grid.count-initial,spots,GammaLighting::Selection::maxShadow);
 }
 static void update(const Fvector& eye){
     if(!grid.count)return;
@@ -58,7 +67,15 @@ static void update(const Fvector& eye){
         if(!lamp){
             lamp=::Render->light_create();
             if(!lamp)continue;
-            lamp->set_type(IRender_Light::POINT);
+            const auto& cone=cones[i];
+            if(cone.angle>0){
+                Fvector right;
+                Fvector axis=_abs(cone.direction.y)<.95f?Fvector{0,1,0}:Fvector{0,0,1};
+                right.crossproduct(axis,cone.direction).normalize();
+                lamp->set_type(IRender_Light::SPOT);
+                lamp->set_rotation(cone.direction,right);
+                lamp->set_cone(cone.angle);
+            }else lamp->set_type(IRender_Light::POINT);
             lamp->set_position(Fvector{p.x,p.y,p.z});
             lamp->set_range(p.radius);
             auto rgb=[&](float c){return GammaLighting::encodeChannel(c*p.power);};

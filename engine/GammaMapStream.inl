@@ -13,6 +13,7 @@ struct MapStream {
     unsigned frame=~0u,evicted=0,published=0,discarded=0;
     unsigned long long freed=0;
     unsigned last[GammaAtlas::capacity]{};
+    unsigned neighbours=0;
     GammaStreaming::Motion motion;
     GammaMemoryMonitor monitor;
     struct Request {
@@ -49,13 +50,22 @@ struct MapStream {
         const auto pressure=monitor.policy.level;
         bool wanted[GammaAtlas::capacity]{};
         unsigned retired=0;
+        Fvector ahead=eye;
+        ahead.x+=motion.vx*motion.lead();ahead.z+=motion.vz*motion.lead();
+        const float reach=pressure==2?24.f:pressure?42.f:68.f;
+        const auto nearby=w.approach(current,eye,ahead,reach)|
+            (neighbours&w.approach(current,eye,ahead,reach+12.f));
+        if(neighbours!=nearby){
+            neighbours=nearby;
+            Msg("* Gamma thresholds: camera %u preload %u",current,neighbours);
+        }
         for(unsigned i=1;i<w.count;++i){
             const auto& b=w.zones[i].bounds;
-            float x=eye.x+motion.vx*motion.lead(),z=eye.z+motion.vz*motion.lead();
+            float x=ahead.x,z=ahead.z;
             float dx=x-std::clamp(x,b.min.x,b.max.x);
             float dz=z-std::clamp(z,b.min.z,b.max.z);
             const float range=pressure==2?110.f:pressure?210.f:370.f;
-            wanted[i]=current==i||(i<GammaAtlas::Underpass&&current<GammaAtlas::Underpass&&dx*dx+dz*dz<=range*range);
+            wanted[i]=current==i||(neighbours&(1u<<i))||(i<GammaAtlas::Underpass&&current<GammaAtlas::Underpass&&dx*dx+dz*dz<=range*range);
             if(wanted[i]||!last[i])last[i]=Device.dwTimeGlobal;
         }
         if(batch&&worker.completed()){

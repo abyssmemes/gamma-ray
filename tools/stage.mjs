@@ -425,6 +425,7 @@ patch('../xrGame/Actor_Network.cpp',[
     }
     `+s]
 ]);
+put(r4+'GammaShadowStream.inl',readFileSync('engine/GammaShadowStream.inl'));
 put(r4+'GammaMapStream.inl',readFileSync('engine/GammaMapStream.inl'));
 put(r4+'GammaTrailR4.inl',readFileSync('engine/GammaTrailR4.inl'));
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
@@ -569,8 +570,8 @@ patch(r4+'r4_loader.cpp',[
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
   [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? xr_new<GammaCutR4::Fixed>() : GammaAtlasR4::create(*this,H.type);'],
   [/LoadVisuals\s*\(chunk\);/,s=>s+'\n        GammaCutR4::fixed.clear();'],
-  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaAtlasR4::vertices(!!_alternative,i,pData,vCount,vSize,dcl);\n            GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            '+s],
-  [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
+  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaAtlasR4::shadowBlock(!!_alternative,true,fs->tell(),vCount*vSize,vSize);\n            GammaAtlasR4::vertices(!!_alternative,i,pData,vCount,vSize,dcl);\n            GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            '+s],
+  [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaAtlasR4::shadowBlock(!!_alternative,false,fs->tell(),iCount*2,2);\n            GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
   [/FS.r_close\s*\(geom\);\s*\}\s*\/\/ Visuals/,s=>s+'\n        GammaCutR4::finish();'],
   [/void CRender::LoadSectors\(IReader\* fs\)\s*\{/,s=>s+
     '\n    auto* gammaBase=g_pGameLevel->ObjectSpace.GetStaticModel();'+
@@ -595,8 +596,30 @@ patch(r4+'r2_sector_detect.cpp',[
     'auto* room=GammaSpatial::room(g_pGameLevel->ObjectSpace.GetStaticModel());'+
     '\n        if(room && int(pTri->sector)==room->inside && !room->contains(P))return getSector(room->outside);\n        '+s]
 ]);
+patch(r4+'r4_rendertarget_accum_spot.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaAtlasR4 {bool sheltered();}'],
+  [/if \(!L->flags\.bVolumetric\) return;/,s=>s+
+    '\n    // The near field of an eye-mounted lamp is already integrated in combine.'+
+    '\n    // Cube-face slices intersect the near plane when the eye is at the emitter.'+
+    '\n    float gammaVolumeWeight=1.f;'+
+    '\n    if(L->flags.type==IRender_Light::OMNIPART && GammaAtlasR4::sheltered() && strstr(Core.Params,"-gamma_scatter")){'+
+    '\n        const float u=clampr((L->position.distance_to(Device.vCameraPosition)-.35f)/.85f,0.f,1.f);'+
+    '\n        if(u<=0.f)return;'+
+    '\n        gammaVolumeWeight=u*u*(3.f-2.f*u);'+
+    '\n    }'],
+  [/L_clr\.mul\(L->m_volumetric_distance\);/,s=>s+'\n    L_clr.mul(gammaVolumeWeight);'],
+  [/fQuality\s*=\s*L->m_volumetric_quality;/,s=>s+
+    '\n        // A shadowed point contributes six additive cones. Limit the slice count'+
+    '\n        // for overlapping indoor cones before native energy normalization.'+
+    '\n        if(L->flags.type==IRender_Light::OMNIPART && GammaAtlasR4::sheltered()){'+
+    '\n            const float scale=1080.f / float(_max(1u,Device.dwHeight));'+
+    '\n            fQuality=_min(fQuality,clampr(.26f*scale,.16f,.32f));'+
+    '\n        }']
+]);
 patch(r4+'r4_R_render.cpp',[
-  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaPortals {void observe(CRender&);}\nnamespace GammaAtlasR4 {void visible(CRender&);}'],
+  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaPortals {void observe(CRender&);}\nnamespace GammaAtlasR4 {void visible(CRender&);bool sheltered();}'],
+  [/if\s*\(o\.sunstatic\)\s*bSUN\s*=\s*FALSE;/,s=>s+'\n    const bool gammaBelow=GammaAtlasR4::sheltered();\n    if(gammaBelow)bSUN=FALSE;'],
+  [/if \(ps_r2_ls_flags\.test\(R3FLAG_DYN_WET_SURF\) && !bWinterMode\)/,s=>s.replace('if (','if (!gammaBelow && ')],
   [/\/\/ Traverse frustums/,s=>'if(phase==PHASE_NORMAL)GammaAtlasR4::visible(*this);\n        '+s],
   [/CPortalTraverser::VQ_FADE\s*\);/,s=>s+'\n        if(phase==PHASE_NORMAL)GammaPortals::observe(*this);']
 ]);
