@@ -1,6 +1,56 @@
 // Optional Horizon exhibit. Keep project settings and the normal free camera
 // untouched. Coordinates below are local to the landing in examples/marsh.mjs.
 static bool underground=false;
+// Shared metres in the pump house. +Z points from the shore into the
+// doorway, +X along the dogleg. The two cells overlap at the upper landing.
+struct Passage {
+    static inline bool enabled=false;
+    static constexpr double angle=3.141592653589793+.14;
+    static constexpr float floorShift=3.70f-.26f;
+    static constexpr double c=-.9902159962126371,s=-.1395431146442365;
+    struct Point {double x,z;};
+    static Point local(double x,double z,bool below){
+        x+=74;z+=780;
+        return below?Point{x+6.8,z+15}:Point{x*c-z*s,x*s+z*c};
+    }
+    static Point world(Point p,bool below){
+        return below?Point{p.x-80.8,p.z-795}:Point{-74+p.x*c+p.z*s,-780+p.z*c-p.x*s};
+    }
+    static bool inside(double x,double z){
+        if(z<2.98)return z>=-.32&&std::abs(x)<=3.38;
+        if(z<=5.34)return x>=-.51&&x<=.64;
+        if(z<=6.66)return x>=-.66&&x<=7.46;
+        if(z<15.32)return std::abs(x-6.8)<=.56;
+        double u=x-6.8,v=z-15;
+        if(std::abs(u)>1.85||v>31.15||(v>28.99&&std::abs(u)>1.2))return false;
+        if(v>9.94&&v<19.51&&(u<-.84||(std::abs(u-1.16)<.21&&(v<14.84||v>16.66))))return false;
+        return true;
+    }
+    static void constrain(Camera& eye,double oldX,double oldZ,bool below){
+        Point a=local(oldX,oldZ,below),b=local(eye.x,eye.z,below);
+        // Resolve motion per axis, including the narrow route onto the jetty.
+        auto fits=[](double x,double z){
+            return inside(x,z)||(z<=-.30&&z>=-2.14&&x>=1.05&&x<=1.74);
+        };
+        if(fits(b.x,a.z))a.x=b.x;
+        if(fits(a.x,b.z))a.z=b.z;
+        auto pos=world(a,below);
+        eye.x=pos.x;eye.z=pos.z;
+        if(below){
+            double v=a.z-15;
+            // Smooth camera ramp along the twenty 18 cm treads.
+            eye.y=1.88f+.18f*std::clamp(float(-v/.34),0.f,20.f);
+            if(v>9&&v<20&&a.x<7.9)eye.y-=.10f;
+            eye.y+=.18f*std::clamp(float((v-28.98)/.34),0.f,8.f);
+        }else eye.y=1.78f+.05f*std::clamp(float(-a.z-.18)*2,0.f,1.f)
+                +.26f*std::clamp(float(a.z-1.85)*1.65f,0.f,1.f);
+    }
+    static bool crosses(Point p,bool below){
+        return p.z>=5.3&&p.z<=6.7&&(below?p.x<3.18:p.x>3.62);
+    }
+    static inline int hint=0;
+};
+
 struct VaultEvents {
     bool firing=false,shot=false;
     // Fixed pipe joints above the flooded bay. Rendering and sound share
@@ -119,6 +169,7 @@ struct MarshTour {
         return z>=.30&&z<=2.14&&x>=-1.74&&x<=-1.05;
     }
     void walk(Camera& eye,double oldX,double oldZ){
+        if(Passage::enabled)return Passage::constrain(eye,oldX,oldZ,underground);
         if(underground){
             // Resolve each axis against the same boundaries for body and lean.
             auto allowed=[](double u,double z){

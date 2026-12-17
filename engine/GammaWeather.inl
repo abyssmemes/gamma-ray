@@ -537,6 +537,42 @@ struct Weather:WeatherProfile {
                 localAir.impulse(source+Vec{.23f,-.17f,0},6.4f);
             }
         }
+        if(Passage::enabled){
+            auto p=Passage::local(v.camX,v.camZ,underground);
+            float shelter=std::clamp(float((p.z-3.32)/1.68),0.f,1.f);
+            if(!underground){
+                data.rates.x*=1-shelter;data.rates.y*=1-shelter;
+                if(p.z>3.65)slots=0;
+                const auto lamp=Passage::world({0,2.82},false);
+                int slot=std::min(3,int(data.cycle.z));
+                data.lampPos[slot]={float(lamp.x),2.86f,float(lamp.z),4.f};
+                data.lampRGB[slot]={1,.49f,.145f,3.2f};data.cycle.z=float(slot+1);
+            }
+            // Match the two views in the windowless overlap. Leave the
+            // exterior clock running, even under the roof.
+            float mix=underground?std::clamp(float((11-p.z)/3),0.f,1.f):shelter;
+            if(mix>0){
+                auto blend=[&](Row& a,Row b){
+                    a.x+=(b.x-a.x)*mix;a.y+=(b.y-a.y)*mix;
+                    a.z+=(b.z-a.z)*mix;a.w+=(b.w-a.w)*mix;
+                };
+                data.sunDir.w*=1-mix;
+                blend(data.skyScale,{.026f,.032f,.034f,0});
+                blend(data.solar,{.33f,.48f,.51f,.094f});
+                blend(data.cycle,{0,0,3,.73f});
+                blend(data.fog,{.002f,.001f,0,6});
+                blend(data.grade,{1.12f,1.1f,.88f,.39f});
+                blend(data.tint,{.16f,.21f,.25f,0});
+                data.climate.y+=(.52f-data.climate.y)*mix;
+                data.skyTint.w*=1-mix;data.shaft.y*=1-mix;
+                for(int i=0;i<3;i++){
+                    const auto l=Passage::world({1.53+1.87*i,6},underground);
+                    data.lampPos[i]={float(l.x),underground?6.04f:2.60f,float(l.z),3.4f};
+                    data.lampRGB[i]={1,.48f,.16f,1.9f*mix};
+                }
+                data.cycle.z=3;
+            }
+        }
         if(airBurst){
             impulse(Vec{v.camX,v.alt,v.camZ}+v.forward*2.8f,15*f(Impulse));
             airBurst=false;

@@ -5,7 +5,10 @@ import {imagePNG} from './lookout-materials.mjs';
 import {pack} from '../tools/pack-horizon.mjs';
 import {bakeProbes} from '../tools/pack-probes.mjs';
 import {packScene} from '../tools/pack-scene.mjs';
-const dir=resolve('out/Gamma-Ray-Vault'),src=resolve('.build/vault/model');
+import {passage} from './passage.mjs';
+const connected=process.argv.includes('--passage');
+const dir=resolve(connected?'out/Gamma-Ray-Descent/vault':'out/Gamma-Ray-Vault');
+const src=resolve(connected?'.build/descent/model':'.build/vault/model');
 for(const d of [src,join(dir,'scenes'),join(dir,'terrain')])mkdirSync(d,{recursive:true});
 const write=(name,bytes)=>writeFileSync(join(src,name),bytes);
 let seed=38832;
@@ -173,6 +176,13 @@ material('neon',[.48,.036,.79],.24,.04,[12.6,.089,16.4],'gr_neon 1\n');
 material('pilot',[.013,.54,.66],.21,.05,[.10,5.25,7.35],'gr_neon 1\n');
 material('enamel',[.015,.011,.023],.35,.56);
 material('copper',[.57,.204,.072],.31,.68);
+if(connected){
+  const shared=mtl.split(/(?=newmtl )/).filter(s=>/^newmtl (paint|plaster|iron|rust|floor)\n/.test(s))
+    .map(s=>s.replace('newmtl ','newmtl lock_')).join('')+
+    'newmtl lock_glow\nKd .8 .49 .14\nKe 2.5 1.05 .18\nPr .42\n';
+  write('lock.mtl',shared);
+  mtl+=shared;
+}
 write('vault.mtl',mtl);
 function ring(m,c,r,a,b,k=20){
   let prev;
@@ -284,7 +294,7 @@ part('arches',()=>{
       rod('rust',add(a,Z,-.04),add(c,Z,-.04),.047);
     }
   }
-  for(let z of [-.24,32.24])box('plaster',[0,2,z],5.77,4.35,.48);
+  for(let z of connected?[32.24]:[-.24,32.24])box('plaster',[0,2,z],5.77,4.35,.48);
   for(let z of [2.7,14,25.3]){
     box('iron',[0,3.34,z],1.64,.13,.34);
     for(let x of [-.62,.62])rod('joint',[x,3.36,z],[x,4.18,z],.013);
@@ -625,11 +635,12 @@ part('pump-sign',()=>{
 });
 for(const x of [-1.43,-.34,.75])lamp(x,2.83,17.69,3.9,[.81,.014,1],2.12);
 lamp(-1.73,2.88,17.79,1.46,[.014,.58,.94],.69);
+if(connected)passage({mesh,place,box,rod,lamp,below:true});
 write('vault.json',JSON.stringify({version:3,objects}));
 const temp=mkdtempSync(join(src,'packed-'));
 const scene=join(temp,'marsh.grm');
 packScene(join(src,'vault.json'),scene);
-bakeProbes(scene,[-10,-1,-98],[2,2,6],{reflections:[[-74,1.7,-775,4,3,5],[-74,1.7,-765.5,4,3,5.5],[-74,1.7,-754,4,3,6]]});
+bakeProbes(scene,connected?[-11,-1,-99]:[-10,-1,-98],connected?[3,2,7]:[2,2,6],{reflections:[[-74,1.7,-775,4,3,5],[-74,1.7,-765.5,4,3,5.5],[-74,1.7,-754,4,3,6]]});
 writeFileSync(scene+'.lights',lights.join('\n')+'\n');
 writeFileSync(scene+'.air',[
     'room -76.81 -0.42 -780 -71.19 4.21 -771 1',

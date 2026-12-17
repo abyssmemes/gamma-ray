@@ -14,11 +14,13 @@ import {scans} from './marsh-scans.mjs';
 import {mossBark} from './marsh-moss.mjs';
 import {wetlandResources} from '../tools/cop-nature.mjs';
 
+import {passage} from './passage.mjs';
+const connected=process.argv.includes('--passage');
 const walking=process.argv.includes('--walk');
 const root=resolve('out');
 mkdirSync(root,{recursive:true});
 const resources=process.argv.includes('--cop')?wetlandResources():null;
-const dir=mkdtempSync(join(root,resources?'Marsh-CoP-':'Marsh-'));
+const dir=connected?mkdtempSync(resolve('.build/descent/shore-')):mkdtempSync(join(root,resources?'Marsh-CoP-':'Marsh-'));
 const src=join(dir,'source');
 for(const d of [src,join(dir,'scenes'),join(dir,'terrain')])mkdirSync(d);
 const write=(name,bytes)=>writeFileSync(join(src,name),bytes,{flag:'wx'});
@@ -91,7 +93,14 @@ const iron=scanned.length?'oxide':'rust',wood=scanned.length?'plank':'timber';
 const living=scanned.length?'willowBark':'mossBark';
 const growth=mossBark(join(src,scanned.length?'willowBark':'bark'),write);
 if(!scanned.length)materials[living]=materials.bark;
-write('wetland.mtl',Object.entries(materials).map(([name,rgb])=>{
+let lockMaterials='';
+if(connected){
+  const model=resolve('.build/descent/model');
+  lockMaterials=readFileSync(join(model,'lock.mtl'),'utf8');
+  for(const match of lockMaterials.matchAll(/^(?:map_Kd|norm|map_Pr) (\S+)/gm))
+    write(match[1],readFileSync(join(model,match[1])));
+}
+write('wetland.mtl',lockMaterials+Object.entries(materials).map(([name,rgb])=>{
   if(name===living)return 'newmtl '+name+'\nKd '+rgb.join(' ')+
     '\nPr 1\nmap_Kd mossBark-base.png\nnorm mossBark-normal.png\nmap_Pr mossBark-rough.png\nmap_AO mossBark-ao.png\ngr_canopy 1';
   if(/^(small|island)(Trunk|Branch|Leaf)$/.test(name)){
@@ -976,6 +985,15 @@ if(forest){
     }
     o.mesh=name+'.obj';
   }
+}
+if(connected){
+  // Clear only the footprint of the new structure, after the seeded scatter.
+  for(let i=objects.length-1;i>=0;i--){
+    const {position:[x,,z]}=objects[i];
+    const u=-(x+74)*cos(.14)+(z+780)*sin(.14),v=-(x+74)*sin(.14)-(z+780)*cos(.14);
+    if(v>2.15&&v<10&&u>-2.9&&u<9.2)objects.splice(i,1);
+  }
+  passage({mesh,place,box,rod,below:false});
 }
 write('marsh.json',JSON.stringify({version:3,objects},null,2));
 packScene(join(src,'marsh.json'),join(dir,'scenes','marsh.grm'),resources);

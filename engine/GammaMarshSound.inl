@@ -120,7 +120,7 @@ struct MarshSound {
             clip.resize(n);
             if(fread(clip.data(),2,n,raw)!=n)return false;
         }
-        if(underground){buildReport();buildArc();}
+        if(underground||Passage::enabled){buildReport();buildArc();}
         return fgetc(raw)==EOF;
     }
     bool submit(Channel& c,UINT id,float pitch,bool loop){
@@ -227,6 +227,11 @@ struct MarshSound {
                 if(!underground&&brush>.12f&&!planks)shot(Brush,.28f*brush,pitch*.9f,-side,0);
         }
         float follow=1-std::exp(-4*dt);
+        float outside=1;
+        if(Passage::enabled){
+            auto p=Passage::local(px,pz,underground);
+            outside=std::clamp(float(5.9-p.z)/2.6f,0.f,1.f);
+        }
         gust+=(windAt(d,px,pz)-gust)*follow;
         rain+=(unit(d.rates.x)-rain)*follow;
         night+=(unit(1-d.cycle.x)-night)*follow;
@@ -234,11 +239,13 @@ struct MarshSound {
         // stay wide when the player turns away from the marsh.
         auto layer=[&](UINT n,float gain,float u,float v=0,float reach=0){
             auto& c=channel[n];
+            if(Passage::enabled&&!underground)gain*=.08f+.92f*outside;
             c.gain+=(gain-c.gain)*follow;
             c.x=u;c.z=v;c.range=reach;c.positioned=reach>0;c.pan=u;
             mix(c);
         };
         if(underground){
+            if(Passage::enabled){waitThunder=-1;lit=false;layer(2,0,-.72f);layer(3,0,.72f);layer(6,0,0);}
             layer(0,.047f,-.62f);layer(1,.05f,.56f);
             layer(4,.038f,-1.7f,3,3.2f);
             layer(5,.38f,-.6f,14,6);
@@ -279,7 +286,7 @@ struct MarshSound {
             waitDrip=(.21f+random()*1.3f)/std::max(.12f,moisture);
         }
         if((waitCrow-=dt)<=0){
-            if(night<.56f&&rain<.7f)shot(Crow,.29f,.79f+.24f*random(),random()<.5f?-9.f:10.f,6,10);
+            if(outside>.5f&&night<.56f&&rain<.7f)shot(Crow,.29f,.79f+.24f*random(),random()<.5f?-9.f:10.f,6,10);
             waitCrow=12+random()*23;
         }
         if((waitGrowl-=dt)<=0){

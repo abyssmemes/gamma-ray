@@ -100,7 +100,7 @@ struct MarshHud {
     double fps=0,cpu=-1;
     int lastChoice=-1,lastMinute=-1,lastClock=-1;
     bool lastFront=false,lastSun=false,lastShafts=false,lastRain=false;
-    int lastSunset=0,lastFocus=-1;
+    int lastSunset=0,lastFocus=-1,lastHint=-1;
     static UINT64 ticks(){
         FILETIME creation,exit,kernel,user;
         if(!GetProcessTimes(GetCurrentProcess(),&creation,&exit,&kernel,&user))return 0;
@@ -126,11 +126,21 @@ struct MarshHud {
         }
         ++frames;
         int minute=int(hour*60)%1440;
-        const bool changed=lastChoice!=tour.choice||lastFront!=tour.fastFront||lastClock!=tour.clock||
+        const bool changed=lastHint!=Passage::hint||lastChoice!=tour.choice||lastFront!=tour.fastFront||lastClock!=tour.clock||
             lastSun!=tour.holdSun||lastShafts!=shafts||lastRain!=tour.rainView||lastSunset!=tour.sunset;
         if(changed){
+            lastHint=Passage::hint;
             keys.begin();
-            if(underground){
+            if(Passage::enabled){
+                keys.key(L"WASD",L"Идти");keys.key(L"Shift",L"Бег");keys.key(L"Ctrl",L"Присесть");
+                if(underground){keys.key(L"ЛКМ",L"Выстрел");keys.key(L"U",L"Дым");}
+                else{keys.key(L"0–5",L"Погода");keys.key(L"T",L"Время");}
+                keys.key(L"Esc",L"Меню");
+                keys.divider();
+                const wchar_t* hint[]={L"Вход на берегу напротив причала",L"По стрелкам к лестнице",L"Вниз к насосной",L"Выход наверху по лестнице"};
+                keys.label(hint[Passage::hint],mint);
+                keys.divider();lastRain=tour.rainView;lastSunset=tour.sunset;
+            }else if(underground){
                 keys.key(L"ЛКМ",L"Выстрел");keys.key(L"B",L"Импульс");keys.key(L"U",L"Дым");
                 keys.key(L"Z",L"Пыль");keys.key(L"N",L"Песок");keys.key(L"L",L"Тени");keys.key(L"R",L"Сначала");
             }else{

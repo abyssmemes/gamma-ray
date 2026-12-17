@@ -6,7 +6,7 @@ struct Menu {
     enum { Maximum=Count,Apply,Cancel,Rows=(Count+1)/2,Pitch=43 };
     Settings current,draft;
     bool dirty=true,commit=false,finish=false,restore=false,notice=false;
-    bool vault=false;
+    bool vault=false,connected=false;
     bool rayReady=false,rayFailed=false;
     bool dx12=false,unavailable=false,profileAllowed=true;
     const wchar_t* scaleHint()const{
@@ -43,7 +43,7 @@ struct Menu {
         if(FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,nullptr,0,dir)))return;
         path=std::wstring(dir)+L"\\Gamma-Ray";
         CreateDirectoryW(path.c_str(),nullptr);
-        path+=vault?L"\\Vault.ini":L"\\Marsh.ini";
+        path+=connected?L"\\Descent.ini":vault?L"\\Vault.ini":L"\\Marsh.ini";
         for(int i=0;i<Count;i++)current.set(i,int(GetPrivateProfileIntW(L"Video",keys[i],current.v[i],path.c_str())));
         current.normalizeScale();
     }
@@ -203,7 +203,7 @@ struct Menu {
             label(94,626,L"Esc   Вернуть прежний режим",17,sub);
         }else if(page==Pause){
             label(91,161,vault?L"Грибные подземелья":L"Топь",vault?56:80,white,700);
-            label(96,252,L"Технологическая демонстрация",20,sub);
+            label(96,252,connected?(vault?L"Лестница за насосной ведёт к выходу в Топь":L"Вход в насосную за спиной у причала"):L"Технологическая демонстрация",20,sub);
             button(0,94,304,480,58,L"Продолжить");
             button(1,94,372,480,58,L"Настройки");
             button(2,94,440,480,58,L"Выйти из демо");
