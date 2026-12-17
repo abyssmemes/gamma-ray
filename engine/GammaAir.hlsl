@@ -199,6 +199,51 @@ void scatterDensityCS(uint3 id:SV_DispatchThreadID){
     float sunlightHere=exposureAt(d)*cloudTransmission(d);
     scatterWrite[id]=float4(transmit,collision,collision*sunlightHere,1.5*max(0,sigma));
 }
+// Compute transmission up to three collinear sample distances at once.
+// The closed side of a shared wall must not square a portal's open fraction.
+float wallOpening(uint room,float3 hit){
+    float opening=0;
+    [loop]for(int i=0;i<int(airWalls.y);++i){
+        uint pair=uint(doorStart[i].w),a=pair&15u,b=pair>>4;
+        if(room!=a&&room!=b)continue;
+        if(all(hit>=doorStart[i].xyz-.0001)&&all(hit<=doorEnd[i].xyz+.0001)){
+            bool counted=room==b&&(uint(airWalls.x)&(1u<<a))!=0;
+            opening=max(opening,counted?1:doorEnd[i].w);
+        }
+    }
+    return opening;
+}
+float3 wallTransmission(float3 origin,float3 direction,float3 distances){
+    float3 transfer=1;
+    uint mask=uint(airWalls.x);
+    float3 inv=rcp(lerp(-1,1,step(0,direction))*max(abs(direction),1e-7));
+    [loop]while(mask){
+        uint room=firstbitlow(mask);
+        mask&=mask-1u;
+        float3 low=roomMin[room].xyz,high=roomMax[room].xyz;
+        bool3 parallel=abs(direction)<1e-7;
+        if(any(parallel&((origin<low)|(origin>=high))))continue;
+        float3 a=(low-origin)*inv,b=(high-origin)*inv;
+        float3 begin=lerp(min(a,b),-1e8,float3(parallel));
+        float3 end=lerp(max(a,b),1e8,float3(parallel));
+        float enter=max(begin.x,max(begin.y,begin.z)),leave=min(end.x,min(end.y,end.z));
+        if(leave<=enter||leave<0||enter>distances.z)continue;
+        // Half-open rooms assign a centre exactly on a shared plane to
+        // the positive side, independent of the direction of traversal.
+        bool inside=all(origin>=low)&&all(origin<high);
+        if(!inside&&enter>=0){
+            float opening=wallOpening(room,origin+direction*enter);
+            bool inclusive=!any((begin==enter)&(direction<0));
+            transfer*=lerp(1,opening,inclusive?step(enter,distances):1-step(distances,enter));
+        }
+        if(leave<=distances.z&&(inside||enter>=0)){
+            float opening=wallOpening(room,origin+direction*leave);
+            bool inclusive=any((end==leave)&(direction>0));
+            transfer*=lerp(1,opening,inclusive?step(leave,distances):1-step(distances,leave));
+        }
+    }
+    return transfer;
+}
 [numthreads(4,4,4)]
 void scatterSeedCS(uint3 id:SV_DispatchThreadID){
     // Integrate from the lit boundary up to the incident face of this
@@ -214,7 +259,12 @@ void scatterSeedCS(uint3 id:SV_DispatchThreadID){
         float3 coord=centre+sun*(entry+stride*(j+.5));
         tau+=scatterGrid.SampleLevel(frameFilter,coord/scatterSize,0).w;
     }
-    scatterWrite[id]=float4(cell.xy,cell.z*exp(-tau*stride),0);
+    float incident=cell.z*exp(-tau*stride);
+    [branch]if(airWalls.x>0){
+        float3 origin=(scatterBase()+centre)*1.5;
+        incident*=wallTransmission(origin,sun,(span+entry)*1.5).z;
+    }
+    scatterWrite[id]=float4(cell.xy,incident,0);
 }
 float incidentFlux(int3 cell,int3 axis){
     // Outside the field Texture.Load returns zero. Lost flux escapes the
@@ -222,6 +272,11 @@ float incidentFlux(int3 cell,int3 axis){
     float4 a=scatterGrid.Load(int4(cell+axis,0));
     float4 b=scatterGrid.Load(int4(cell+axis*2,0));
     float c=scatterGrid.Load(int4(cell+axis*3,0)).z;
+    [branch]if(airWalls.x>0){
+        float3 origin=(scatterBase()+float3(cell)+.5)*1.5;
+        float3 transfer=wallTransmission(origin,float3(axis),float3(1.5,3,4.5));
+        return a.z*transfer.x+a.x*(b.z*transfer.y+b.x*c*transfer.z);
+    }
     return a.z+a.x*(b.z+b.x*c);
 }
 [numthreads(4,4,4)]
@@ -239,7 +294,31 @@ float2 localOrders(float3 delta,float weight){
     float3 grid=(camera.xzy+delta)/1.5-scatterBase();
     float3 edge=min(grid,scatterSize-grid);
     float fade=smoothstep(2,5,min(edge.x,min(edge.y,edge.z)));
-    float flux=scatterGrid.SampleLevel(frameFilter,grid/scatterSize,0).w;
+    // Filter only centres on the receiver's side. Energy through a portal
+    // is already in the neighbour solve, not a free trilinear shortcut.
+    uint mask=uint(airWalls.x);
+    float3 minimumCentre=-1e8,maximumCentre=1e8;
+    [loop]while(mask){
+        uint room=firstbitlow(mask);mask&=mask-1u;
+        float3 low=roomMin[room].xyz/1.5-scatterBase();
+        float3 high=roomMax[room].xyz/1.5-scatterBase();
+        float3 first=ceil(low-.5)+.5,last=ceil(high-.5)-.5;
+        // The interpolation footprint reaches one whole cell away from
+        // the first/last interior centre if a wall sits off the lattice.
+        if(any(grid<first-1)||any(grid>last+1))continue;
+        if(all(grid>=low)&&all(grid<high)){
+            minimumCentre=max(minimumCentre,first);
+            maximumCentre=min(maximumCentre,last);
+        }else{
+            maximumCentre=min(maximumCentre,(grid<low)?first-1:1e8);
+            minimumCentre=max(minimumCentre,(grid>=high)?last+1:-1e8);
+        }
+    }
+    // A narrow gap may have no sample centre. Do not pull illumination
+    // from either neighbouring room or depend on room insertion order.
+    if(any(minimumCentre>maximumCentre))return float2(0,weight*fade);
+    float3 sampleGrid=clamp(grid,minimumCentre,maximumCentre);
+    float flux=scatterGrid.SampleLevel(frameFilter,sampleGrid/scatterSize,0).w;
     return float2(flux,1)*weight*fade;
 }
 float3 scatteredRadiance(float incoming){
@@ -1427,7 +1506,7 @@ void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
         state.y=lerp(state.y,strength*maxRadius,1-exp(-12*dt));
         if(state.y<.1&&strength==0)state.xy=0;
     }
-    [unroll]for(uint j=0;j<4;j++)nextLens[uint2(j,0)]=state[j];
+    [unroll]for(uint channel=0;channel<4;channel++)nextLens[uint2(channel,0)]=state[channel];
 }
 float2 lensSettings(){
     if(optics.y>=0)return optics.xy;

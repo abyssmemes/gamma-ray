@@ -121,6 +121,7 @@ cbuffer Weather : register(b3){
     float4 reflectionControl; // hybrid, probe mask, twilight, sun above horizon
     float4 footsteps[8]; // water impacts from body contacts, independent of rain slots
     float4 cubeCentre[8],cubeHalf[8],scattering;
+    float4 airWalls,doorStart[12],doorEnd[12];
 };
 #define sun daylight.xyz
 Texture2D<float4> mirrorColour:register(t13);

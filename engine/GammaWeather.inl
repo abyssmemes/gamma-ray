@@ -98,7 +98,8 @@ struct Weather:WeatherProfile {
         Row airMin,airMax,airShape[LocalAir::capacity],airMedium[LocalAir::capacity],wetWindow,simulation,broadLight,broadEye;
         Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms],reflectionControl;
         GammaContact::Stamp footsteps[GammaContact::Trail::capacity];
-        Row cubeCentre[8],cubeHalf[8],scattering;} data{};
+        Row cubeCentre[8],cubeHalf[8],scattering;
+        Row airWalls,doorStart[LocalAir::maxPortals],doorEnd[LocalAir::maxPortals];} data{};
     ComPtr<ID3D11ShaderResourceView> scatteringTable;
     void initScattering(ID3D11Device* dev){
         using Table=GammaAtmosphere::Table;

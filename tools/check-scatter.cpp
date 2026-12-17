@@ -34,6 +34,13 @@ int wmain()try{
     ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> ctx;
     dx(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&ctx));
     std::string shader;for(auto section:shaderSections)shader+=section;
+    shader+=R"(
+[numthreads(4,4,4)]
+void filterWallCS(uint3 id:SV_DispatchThreadID){
+    float3 delta=float3(id.x==0?-.075:id.x==1?.73:id.x==2?.74:1.2,.75,.75);
+    float2 f=localOrders(delta,1);
+    scatterWrite[id]=float4(f,0,0);
+})";
     auto compile=[&](const char* entry,const char* target){
         ComPtr<ID3DBlob> code,err;
         auto hr=D3DCompile(shader.data(),shader.size(),"scatter",nullptr,nullptr,entry,target,
@@ -42,7 +49,6 @@ int wmain()try{
         dx(hr);return code;
     };
     Volume v;v.init(d.Get(),compile);
-    compile("airPS","ps_5_0");compile("composePS","ps_5_0");
     View view{};Weather::Data data{};
     data.fog={.02f,.12f,0,3};data.water.z=1;data.sunDir={.6f,.8f,0,1};
     auto constant=[&](auto& item){
@@ -110,6 +116,75 @@ int wmain()try{
     v.dispatch(ctx.Get(),v.step.Get(),1);
     auto lit=read(1);
     assert(std::abs(lit[indexOf(17,8,16)].flux-.075)<.0001&&lit[indexOf(20,8,16)].flux==0);
+    LocalAir air;
+    air.lo={-12,-6,-12};air.hi={1.5f,6,12};
+    air.addRoom({1.5f,-6,-12},{12,6,12});
+    air.connect(0,1,0,{1.5f,-1,-1},{1.5f,1,1},0,0);
+    auto wall=[&](float door,int emitter,int row){
+        air.doors[0].open=door;
+        air.publish(data,view,true);
+        ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
+        for(int i=0;i<N;i++)grid[4*i+2]=0;
+        grid[indexOf(emitter,row,16)*4+2]=DirectX::PackedVector::XMConvertFloatToHalf(.45f);
+        ctx->UpdateSubresource(resource(0).Get(),0,nullptr,grid.data(),X*8,X*Y*8);
+        v.dispatch(ctx.Get(),v.step.Get(),1);
+        return read(1);
+    };
+    for(int direction:{-1,1}){
+        int src=direction>0?16:17;
+        for(float opening:{0.f,.5f,1.f}){
+            auto received=wall(opening,src,8);
+            for(int i=1;i<=3;i++){
+                double flux=received[indexOf(src+direction*i,8,16)].flux;
+                assert(std::abs(flux-.075*opening*std::pow(.5,i-1))<.0001);
+            }
+        }
+        assert(wall(1,src,10)[indexOf(src+direction,10,16)].flux==0);
+    }
+    // A closed room must stay dark even after paths change direction.
+    wall(0,16,8);
+    v.dispatch(ctx.Get(),v.step.Get(),0);v.dispatch(ctx.Get(),v.step.Get(),1);
+    auto closed=read(1);
+    for(int z=0;z<Z;z++)for(int y=0;y<Y;y++)for(int x=17;x<X;x++)
+        assert(closed[indexOf(x,y,z)].flux==0);
+    data.sunDir={.6f,.8f,0,1};
+    ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
+    auto sealed=inject();
+    assert(sealed[indexOf(16,8,16)].order==0&&sealed[indexOf(17,8,16)].order==0);
+    assert(sealed[indexOf(16,14,16)].order>0);
+    printf("Closed room, half-open and full portal, both directions, 3-cell paths, diagonal sun OK\n");
+    LocalAir offsetRoom;
+    offsetRoom.lo={.735f,-6,-12};offsetRoom.hi={12,6,12};
+    offsetRoom.opaqueWalls[0]=true;
+    offsetRoom.publish(data,view,true);
+    ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
+    auto filterCode=compile("filterWallCS","cs_5_0");
+    ComPtr<ID3D11ComputeShader> sample;
+    dx(d->CreateComputeShader(filterCode->GetBufferPointer(),filterCode->GetBufferSize(),nullptr,&sample));
+    for(int side=0;side<2;side++){
+        for(int i=0;i<N;i++)grid[4*i+3]=DirectX::PackedVector::XMConvertFloatToHalf((i%X>=16)==bool(side)?1.f:0.f);
+        ctx->UpdateSubresource(resource(0).Get(),0,nullptr,grid.data(),X*8,X*Y*8);
+        v.dispatch(ctx.Get(),sample.Get(),1);
+        auto values=read(1);
+        for(int x=0;x<4;x++)assert(values[x].trans==double((x>=2)==bool(side)));
+    }
+    puts("Trilinear isolation on both sides of an off-grid wall OK");
+    for(bool reverse:{true,false}){
+        LocalAir gap;
+        gap.lo=reverse?offsetRoom.lo:Vec{-12,-6,-12};
+        gap.hi=reverse?offsetRoom.hi:Vec{.6f,6,12};
+        gap.addRoom(reverse?Vec{-12,-6,-12}:offsetRoom.lo,reverse?Vec{.6f,6,12}:offsetRoom.hi);
+        gap.opaqueWalls[0]=gap.opaqueWalls[1]=true;
+        gap.publish(data,view,true);
+        ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
+        for(int i=0;i<N;i++)grid[4*i+3]=DirectX::PackedVector::XMConvertFloatToHalf(1.f);
+        ctx->UpdateSubresource(resource(0).Get(),0,nullptr,grid.data(),X*8,X*Y*8);
+        v.dispatch(ctx.Get(),sample.Get(),1);
+        auto values=read(1);
+        assert(values[0].trans==1&&values[1].trans==0&&values[2].trans==1);
+    }
+    puts("Sub-cell gap in both room orders OK");
+    data.airWalls={};
     data.sunDir={0,1,0,1};data.fog={.12f,0,0,1};
     ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
     auto slab=inject();
@@ -127,5 +202,6 @@ int wmain()try{
     v.update(ctx.Get(),camera.Get(),0);
     ComPtr<ID3D11ShaderResourceView> bound;ctx->PSGetShaderResources(45,1,&bound);assert(!bound);
     puts("Dark neighbour, clear air and disable OK");
+    compile("airPS","ps_5_0");compile("composePS","ps_5_0");
     return 0;
 }catch(const std::exception& e){fprintf(stderr,"%s\n",e.what());return 1;}

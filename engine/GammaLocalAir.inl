@@ -15,6 +15,9 @@ struct LocalAir {
     Room rooms[maxRooms]{};
     // Static room metadata belongs to the host's layout revision.
     bool sheltered[maxRooms]{};
+    // Optical walls are independent of wind/rain shelter. A roof is not
+    // necessarily an enclosed room. The layout owner opts in per room.
+    bool opaqueWalls[maxRooms]{};
     bool exposed(Vec point)const{
         for(unsigned i=0;i<count;i++)if(contains(bounds(i),point))return !sheltered[i];
         return false;
@@ -37,7 +40,7 @@ struct LocalAir {
         return count++;
     }
     // Positive speed carries smoke from the lower to the higher coordinate.
-    unsigned connect(unsigned a,unsigned b,unsigned axis,Vec start,Vec end,float open,float speed){
+    unsigned connect(unsigned a,unsigned b,unsigned axis,Vec start,Vec end,float open,float speed,bool enclosed=true){
         check(doorCount<maxPortals&&a<count&&b<count&&axis<3&&a!=b&&
             open>=0&&open<=1&&std::isfinite(speed),"air portal");
         auto left=bounds(a),right=bounds(b);
@@ -47,6 +50,9 @@ struct LocalAir {
             else check(s<e&&s>=std::max(coord(left.lo,k),coord(right.lo,k))&&
                 e<=std::min(coord(left.hi,k),coord(right.hi,k)),"air opening bounds");
         }
+        // A shared doorway normally links two enclosed rooms. Hosts
+        // modelling a wind corridor can opt out of optical boundaries.
+        if(enclosed)opaqueWalls[a]=opaqueWalls[b]=true;
         doors[doorCount]={a,b,axis,start,end,open,speed};
         return doorCount++;
     }
@@ -151,6 +157,15 @@ struct LocalAir {
     template<class Data> void publish(Data& d,const View& view,bool enabled)const{
         d.airMin={lo.x,lo.y,lo.z,0};
         d.airMax={hi.x,hi.y,hi.z,float(count)};
+        unsigned mask=0;
+        for(unsigned i=0;i<count;i++)if(opaqueWalls[i])mask|=1u<<i;
+        d.airWalls={float(mask),float(doorCount),0,0};
+        if(mask)for(unsigned i=0;i<doorCount;i++){
+            const auto& p=doors[i];
+            // Portals lie on a shared plane. Encode the pair in one byte.
+            d.doorStart[i]={p.start.x,p.start.y,p.start.z,float(p.a+16*p.b)};
+            d.doorEnd[i]={p.end.x,p.end.y,p.end.z,p.open};
+        }
         for(unsigned i=0;i<count;i++){
             auto b=bounds(i);
             d.roomMin[i]={b.lo.x,b.lo.y,b.lo.z,0};
