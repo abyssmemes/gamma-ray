@@ -208,6 +208,9 @@ struct Menu {
             button(1,94,372,480,58,L"Настройки");
             button(2,94,440,480,58,L"Выйти из демо");
             label(94,626,L"Esc   Вернуться к прогулке",17,sub);
+#ifdef GAMMA_DLSS_SDK
+            if(connected)label(1194,626,L"NVIDIA RTX™    /    NVIDIA DLSS SDK",16,sub,500,TA_RIGHT);
+#endif
             if(notice)label(94,534,L"Не удалось сохранить настройки на диске",18,mint);
         }else{
             label(86,99,L"Настройки",42,white,700);

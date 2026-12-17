@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Gamma-Ray Descent" Manufacturer="Gamma-Ray"
+           Language="1049" Codepage="1251" Version="$(var.Version)"
+           UpgradeCode="AD691148-52E6-47DC-A8B6-8E344F93D003">
+    <Package InstallerVersion="500" InstallScope="perUser" InstallPrivileges="limited"
+             Compressed="yes" SummaryCodepage="1251" Description="Gamma-Ray • Спуск"/>
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="Уже установлена более новая версия Gamma-Ray Descent."/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip"/>
+    <Condition Message="Для запуска нужны 64-разрядная Windows 10 или 11 и видеокарта с поддержкой Direct3D 11.">Installed OR (VersionNT64 AND WINDOWSBUILD &gt;= 10240)</Condition>
+    <Property Id="WINDOWSBUILD">
+      <RegistrySearch Id="BuildNumber" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Win64="yes"/>
+    </Property>
+    <Icon Id="Descent.ico" SourceFile="branding\gamma-ray.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="Descent.ico"/>
+    <Property Id="ARPHELPLINK" Value="https://github.com/abyssmemes/gamma-ray"/>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER"/>
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="PreviousInstall" Root="HKCU" Key="Software\Gamma-Ray\Descent"
+                      Name="Path" Type="raw" Win64="yes"/>
+    </Property>
+    <UIRef Id="WixUI_InstallDir"/>
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.Stage)\Terms.rtf"/>
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.Stage)\Welcome.bmp"/>
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.Stage)\Header.bmp"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+          <Directory Id="INSTALLFOLDER" Name="Gamma-Ray Descent">
+            <Directory Id="Scenes" Name="scenes"/>
+            <Directory Id="Terrain" Name="terrain"/>
+            <Directory Id="Shaders" Name="shader-cache"/>
+            <Directory Id="Notices" Name="licenses"/>
+            <Directory Id="Vault" Name="vault">
+              <Directory Id="VaultScenes" Name="scenes"/>
+              <Directory Id="VaultTerrain" Name="terrain"/>
+            </Directory>
+            <Component Id="Location" Guid="633BE7F6-CEE3-4329-953D-1FA5185E71E8" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\Gamma-Ray\Descent" Name="Path"
+                             Type="string" Value="[INSTALLFOLDER]" KeyPath="yes"/>
+
+            </Component>
+          </Directory>
+      </Directory>
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopLink" Guid="92AA87C9-C491-4E5B-B96B-F990FABFE1AC" Win64="yes">
+          <Shortcut Id="DesktopLaunch" Name="Gamma-Ray Descent" Description="Топи и Грибные подземелья"
+                    Target="[INSTALLFOLDER]Descent.exe" WorkingDirectory="INSTALLFOLDER" Icon="Descent.ico"/>
+          <RegistryValue Root="HKCU" Key="Software\Gamma-Ray\Descent" Name="Desktop" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="MenuFolder" Name="Gamma-Ray Descent">
+          <Component Id="MenuLinks" Guid="F60002BC-9D5F-4F38-90B3-955E00AC9712" Win64="yes">
+            <Shortcut Id="StartGame" Name="Gamma-Ray Descent" Target="[INSTALLFOLDER]Descent.exe" WorkingDirectory="INSTALLFOLDER" Icon="Descent.ico"/>
+            <Shortcut Id="Controls" Name="Управление и графика" Target="[INSTALLFOLDER]README.txt" WorkingDirectory="INSTALLFOLDER"/>
+            <RemoveFolder Id="DropMenu" On="uninstall"/>
+            <RegistryValue Root="HKCU" Key="Software\Gamma-Ray\Descent" Name="Menu" Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Game" Title="Gamma-Ray Descent" Level="1">
+      <ComponentGroupRef Id="GameFiles"/>
+      <ComponentRef Id="Location"/>
+      <ComponentRef Id="DesktopLink"/>
+      <ComponentRef Id="MenuLinks"/>
+    </Feature>
+  </Product>
+</Wix>
