@@ -1,5 +1,5 @@
-// Stereo playback for the standalone Marsh exhibit. All PCM lives in
-// one immutable bank. XAudio2 owns the mixing thread and loop cursors.
+// Streaming one-shots keep their PCM pinned until the last voice drains.
+// XAudio2 owns the mixing thread and loop cursors.
 static bool soundMuted=false,soundReady=false;
 static int soundLevel=7;
 struct MarshSound {

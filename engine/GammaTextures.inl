@@ -62,6 +62,7 @@ struct TextureBank {
     Chain next;
     UINT stripeLimit=stripe,activeStripe=stripe;
     UINT cursor=0,readSize=0,frame=0,loads=0,shrinks=0,evictions=0,cancelled=0,peakRead=0;
+    GammaMaterialRevision revision;
     unsigned long long bytesRead=0;
     bool settled=true,aging=false,wind=false,grass=false,neon=false;
     explicit TextureBank(GammaMemory::Ledger& ledger):owner(ledger,4){}
@@ -150,9 +151,10 @@ struct TextureBank {
         m.distance=std::min(m.distance,distance);
         m.last=frame;
     }
-    void release(Material& m){
+    void release(Material& m,bool replacing=false){
         if(m.live.top==missing)return;
         const auto bytes=m.bytes(m.live.top);
+        if(!replacing)revision.changed(m.d.flags);
         m.live={};
         check(owner.release({0,bytes}),"texture release");
     }
@@ -191,7 +193,8 @@ struct TextureBank {
         auto& m=*pending;
         const bool smaller=next.top>m.live.top;
         check(owner.commit({0,m.bytes(next.top)}),"texture accounting");
-        release(m);
+        release(m,true);
+        revision.changed(m.d.flags);
         m.live=std::move(next);next={};pending=nullptr;
         io.data.reset();owner.cancel();
         if(smaller)++shrinks;else ++loads;

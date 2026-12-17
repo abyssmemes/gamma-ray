@@ -350,6 +350,7 @@ patch('IGame_Level.cpp',[...airWorld,
   frameSection('hud',/g_hud->OnFrame\s*\(\);/),
   [/IGame_Level::~IGame_Level\s*\(\)\s*\{/,s=>s+'\n    GammaAirApi::reset();\n    extern void GammaReleaseCourier(IGame_Level*);GammaReleaseCourier(this);']
 ]);
+put('../xrGame/GammaZoneIndex.inl',readFileSync('engine/GammaZoneIndex.inl'));
 put('../xrGame/GammaAtlasObjects.inl',readFileSync('engine/GammaAtlasObjects.inl'));
 put('GammaSeam.inl',readFileSync('engine/GammaSeam.inl'));
 put('GammaTerrainWalk.inl',readFileSync('engine/GammaTerrainWalk.inl'));

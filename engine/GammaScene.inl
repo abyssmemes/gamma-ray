@@ -11,6 +11,7 @@ struct StaticScene {
     static constexpr UINT limit=44*mib; // GRM2 can need another 6 MiB during a swap
     bool trackRays=false;
     struct RaySurface {UINT normal,base,emission;float intensity;};
+    static constexpr size_t rayRAM(UINT n){return size_t(n)*sizeof(Vec)+(n/3)*sizeof(RaySurface);}
     struct Cell {
         std::unique_ptr<RaySurface[]> raySurfaces;
         std::unique_ptr<Vec[]> rayVertices;
@@ -63,6 +64,10 @@ struct StaticScene {
             const auto& c=*t.cell;
             const auto& e=c.index;
             const auto n=e.count[t.level];
+            // Byte reservations belong to the submitter. Commit virtual
+            // memory and first-touch vertex storage on the I/O worker.
+            t.vertices.reset(new(std::nothrow) unsigned char[c.bytes(t.level)+t.reuseBytes]);
+            if(!t.vertices)return;
             if(_fseeki64(t.file,c.offset+(t.level?c.bytes(0):0),SEEK_SET)||
                 fread(t.vertices.get(),c.stride,n,t.file)!=n)return;
             auto* data=reinterpret_cast<const Mapped*>(t.vertices.get());
@@ -205,13 +210,17 @@ struct StaticScene {
         }else check(_ftelli64(file)==offset,"GRM1 file size");
         check(reader.open(1),"scene reader");
     }
+    void releaseRays(Cell& c){
+        if(c.rayCount)check(owner.release({rayRAM(c.rayCount),0}),"DXR host memory release");
+        c.rayVertices.reset();c.raySurfaces.reset();c.rayCount=c.rayVersion=0;
+    }
     void release(Cell& c){
         if(c.current<0)return;
         if(c.reuseBytes){
             c.reuse.Reset();check(groupOwner.release({0,c.reuseBytes}),"index cache release");
             c.reuseBytes=0;
         }
-        c.rayVertices.reset();c.raySurfaces.reset();c.rayCount=c.rayVersion=0;
+        releaseRays(c);
         c.mesh.Reset();
         c.runs.reset();
         check(owner.release({sizeof(Run)*c.runCount,c.bytes(c.current)}),"scene eviction");
@@ -309,6 +318,7 @@ struct StaticScene {
             }
             if(transfer.failedRays)trackRays=false;
             if(trackRays&&transfer.rayCount){
+                check(owner.commit({rayRAM(transfer.rayCount),0}),"DXR host memory");
                 c.rayVertices=std::move(transfer.rayVertices);
                 c.raySurfaces=std::move(transfer.raySurfaces);
                 c.rayCount=transfer.rayCount;c.rayVersion=uploads;
@@ -404,14 +414,16 @@ struct StaticScene {
             UINT size=c.bytes(c.wanted);
             const UINT n=c.index.count[0];
             transfer.reuseBytes=!feedback&&!regions.empty()&&n>=768?n*(n<=65535?2u:4u):0;
-            const auto reserve=size+sizeof(Run)*transfer.materials;
+            const auto base=size+sizeof(Run)*transfer.materials;
+            const auto reserve=base+(trackRays&&!regions.empty()?rayRAM(n):0);
             if(transfer.reuseBytes&&!owner.ensure({reserve+transfer.reuseBytes,size}))transfer.reuseBytes=0;
-            check(owner.ensure({reserve,size}),"scene staging budget");
+            if(!owner.ensure({reserve,size})){
+                check(reserve!=base&&owner.ensure({base,size}),"scene staging budget");
+                trackRays=false;
+            }
             transfer.cell=&c;transfer.level=c.wanted;transfer.valid=false;
             transfer.table=trackRays&&!regions.empty()?&textures:nullptr;
             transfer.rayCount=0;transfer.failedRays=false;
-            // fread fills every byte. Avoid zeroing a multi-MiB page on the render thread.
-            transfer.vertices.reset(new unsigned char[size+transfer.reuseBytes]);
             batch=std::make_unique<GammaTasks::Batch>();
             check(batch->add(Transfer::read,&transfer)&&reader.submit(*batch),"scene submission");
         }while(sync);

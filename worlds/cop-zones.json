@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "surface": ["zaton", "jupiter", "pripyat"],
+  "interior": ["jupiter_underground", "labx8"],
+  "surfaceGaps": [32, 448],
+  "grid": 16,
+  "links": [
+    {"from":"zaton", "to":"jupiter", "kind":"surface", "existing":"yanov.route"},
+    {"from":"jupiter", "to":"pripyat", "kind":"surface"},
+    {"from":"jupiter", "to":"jupiter_underground", "kind":"stairs"},
+    {"from":"jupiter_underground", "to":"pripyat", "kind":"stairs"},
+    {"from":"pripyat", "to":"labx8", "kind":"stairs"}
+  ],
+  "biomes": [
+    {"id":"wet_forest", "canopy":0.86, "reeds":0.17, "pools":0.09},
+    {"id":"fen", "canopy":0.29, "reeds":0.92, "pools":0.58}
+  ]
+}

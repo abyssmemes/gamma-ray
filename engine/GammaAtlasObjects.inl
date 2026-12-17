@@ -5,6 +5,9 @@
 #include "../xrEngine/GammaResidents.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 
+#include "../xrEngine/xrLevel.h"
+#include "GammaZoneIndex.inl"
+
 // A server slot can disappear, be reused or turn into a native client
 // between snapshots. Recheck only the small active set before posing.
 static bool GammaStillOffline(const GammaResidents::Record& row){
@@ -26,6 +29,7 @@ static void GammaAtlasRefresh(CLevel& level){
     auto* base=level.ObjectSpace.GetStaticModel();
     const auto* world=GammaAtlas::current(base);
     if(!world)return;
+    if(strstr(Core.Params,"-gamma_zone_index"))GammaZoneIndex::survey();
     if(strstr(Core.Params,"-gamma_smoke")&&strstr(Core.Params,"-gamma_gate_")){
         GammaRegistry::gateScript();
         GammaRegistry::replayFrame();

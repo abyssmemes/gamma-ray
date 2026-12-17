@@ -11,6 +11,8 @@ param(
     [switch]$Jupiter,
     [switch]$Atlas,
     [switch]$Yanov,
+    [switch]$Population,
+    [switch]$ZoneIndex,
     [switch]$NavCheck,
     [switch]$LowScratch,
     [ValidateRange(1,30)][int]$NavCycles,
@@ -68,6 +70,8 @@ if($NavCycles){
     if(!$PSBoundParameters.ContainsKey('NavWorkers')){$NavWorkers='4'}
     if($NavWorkers -in '0','auto'){throw '-NavCycles needs an explicit nonzero worker count'}
 }
+if($Population){$Yanov=$true}
+if($ZoneIndex){$Atlas=$true}
 if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
 if($LegacyRelease -and !$ThreadProbe){throw '-LegacyRelease requires -ThreadProbe'}
 if($SpawnStacks -and !$ThreadProbe){throw '-SpawnStacks requires -ThreadProbe'}
@@ -214,6 +218,8 @@ if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
 if($Atlas){$arguments+=' -gamma_atlas'}
 if($Yanov){$arguments+=' -gamma_yanov'}
+if($Population){$arguments+=' -gamma_population'}
+if($ZoneIndex){$arguments+=' -gamma_zone_index'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($LegacyRelease){$arguments+=' -gamma_legacy_release'}
 if($SpawnStacks){$arguments+=' -gamma_spawn_stacks'}

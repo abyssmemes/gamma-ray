@@ -238,11 +238,11 @@ struct Forest {
         const bool redraw=!detail||broadStamp<0||view.time<broadStamp||view.time-broadStamp>=(weather.effectLevel>=1?.096f:.05f)||
             turn.dot(turn)>1.5e-3f*1.5e-3f||travel.dot(travel)>.25f*.25f||
             data.clock.y>0||data.pulse.w>0||broadVersion!=weather.revision||
-            broadDetail!=scene.modelSwitches||broadMaterials!=scene.textures.bytesRead;
+            broadDetail!=scene.modelSwitches||broadMaterials!=scene.textures.revision.silhouette;
         if(redraw&&!holdCascades){
             broadOrigin=eye;broadAxis=axis;broadStamp=view.time;
             broadVersion=weather.revision;broadDetail=scene.modelSwitches;
-            broadMaterials=scene.textures.bytesRead;++broadBuilds;
+            broadMaterials=scene.textures.revision.silhouette;++broadBuilds;
         }
         data.broadLight={broadAxis.x,broadAxis.y,broadAxis.z,1};
         data.broadEye={broadOrigin.x,broadOrigin.y,broadOrigin.z,0};
@@ -250,7 +250,7 @@ struct Forest {
         // Wind can move between depth updates. Keep projection and origin
         // paired and invalidate on cuts, sun motion, LOD or residency changes.
         const auto& tex=scene.textures;
-        const ShadowKey key{eye,axis,weather.revision,scene.detailChanges,tex.loads+tex.shrinks+tex.evictions};
+        const ShadowKey key{eye,axis,weather.revision,scene.detailChanges,tex.revision.silhouette};
         const Vec nearShift=eye+nearKey.eye*(-1),nearTurn=axis+nearKey.axis*(-1);
         const bool carry=cacheEnabled&&detail&&weather.effectLevel>=1&&nearStamp>=0&&
             view.time>=nearStamp&&view.time-nearStamp<(weather.effectLevel>=2?.032f:.021f)&&

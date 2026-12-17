@@ -340,7 +340,7 @@ struct Renderer {
     void disableRays(const char* reason=nullptr){
         if(reason)OutputDebugStringA(reason);
         rays.reset();rayFailed=reason!=nullptr;scene.trackRays=false;
-        for(auto& c:scene.cells){c.rayVertices.reset();c.raySurfaces.reset();c.rayCount=c.rayVersion=0;}
+        for(auto& c:scene.cells)scene.releaseRays(c);
     }
     bool forestReady=false;
     bool allocated=false;
@@ -529,7 +529,9 @@ struct Renderer {
             hud.keys.init(device.Get(),1360,outputHeight);
         }
         if(withScene){
-            budget.resize({40*1024*1024+(probes.file?Probes::cost.ram:0),
+            // 44 MiB of opaque 32-byte vertices plus one in-flight 6 MiB
+            // replacement require at most 27.1 MiB of CPU-side DXR data.
+            budget.resize({(40u+(rays?28u:0u))*1024*1024+(probes.file?Probes::cost.ram:0),
                 276*1024*1024+hdrExtra+(probes.file?Probes::cost.video:0)});
             probes.init(device.Get(),compile);
             scene.init(device.Get(),compile);
@@ -2849,7 +2851,11 @@ static int run(bool probe,bool airTest,bool film){
     if(interactive){
         menu.current.rows(rows);
         menu.current.v[GammaVideo::Fullscreen]=int(rows)==GetSystemMetrics(SM_CYSCREEN)&&int(rows*16/9)==GetSystemMetrics(SM_CXSCREEN);
-        menu.vault=underground;menu.connected=Passage::enabled;menu.load();
+        menu.vault=underground;menu.connected=Passage::enabled;
+        if(GetEnvironmentVariableW(L"GAMMA_DESCENT_TIMING",nullptr,0)){
+            menu.current.maximum();
+            menu.current.v[GammaVideo::Vsync]=0;
+        }else menu.load();
         if(RayShadows::requested())menu.current.v[GammaVideo::Shadows]=2;
         if(Gamma12::Upscale::requested()){
             menu.current.v[GammaVideo::Dynamic]=Gamma12::Upscale::requested();

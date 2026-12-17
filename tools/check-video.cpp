@@ -86,6 +86,31 @@ int main(int argc,char** argv){
  for(int i=0;i<15;++i)gate.plan(20,0,.1f,0,false);
  assert(gate.state==Gate::Retiring);
  assert(gate.plan(6,0,.1f,0,false)==Gate::Loading);
+ // Short turns near a threshold must not churn, while a longer
+ // absence under pressure must retire the neighbour. Simulate both speeds.
+ for(float speed:{1.65f,3.65f})for(unsigned pressure:{0u,1u,2u}){
+    Gate neighbour;
+    unsigned requests=0,retired=0;
+    for(int cycle=0;cycle<8;++cycle){
+        float x=-6.8f;
+        for(int tick=0;x<2.35f;++tick,x+=speed/60){
+            auto old=neighbour.state;
+            auto mode=neighbour.plan(Gate::distance(x,6,false),speed,1.f/60,pressure,false);
+            if(mode==Gate::Loading&&old!=mode)++requests;
+            if(mode==Gate::Loading&&tick>=80)neighbour.state=Gate::Ready;
+        }
+        assert(neighbour.state==Gate::Ready);
+        for(int k=0;k<8;++k)assert(neighbour.plan(20,0,1.f/60,pressure,false)==Gate::Ready);
+        assert(neighbour.plan(3,0,1.f/60,pressure,false)==Gate::Ready);
+        for(int k=0;k<100;++k)if(neighbour.plan(20,0,1.f/60,pressure,false)==Gate::Retiring){
+            ++retired;neighbour.state=Gate::Empty;
+        }
+    }
+    assert(requests==8&&retired==8);
+ }
+ GammaMaterialRevision changes;
+ changes.changed(1|128);assert(changes.appearance==1&&changes.silhouette==0);
+ changes.changed(1|64);assert(changes.appearance==2&&changes.silhouette==1);
  GammaHeadroom h;
  constexpr auto mb=GammaHeadroom::MiB;
  h.sample(1024*mb,970*mb,1600*mb,1600*mb);
@@ -253,5 +278,5 @@ int main(int argc,char** argv){
  printf("Slab max absolute flux error %.7f, max residual %.7f\n",maxError,remaining);
  printf("Bilinear LUT max absolute error %.7f\n",tableError);
  assert(maxError<.015&&tableError<.02&&remaining<.007);
- puts("Menu, rollback, GPU timing, gait and water contact policy OK");
+ puts("Menu, rollback, timing policy, contact, terrain windows, portals and patrol state OK");
 }

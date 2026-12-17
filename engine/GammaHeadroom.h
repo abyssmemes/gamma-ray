@@ -22,3 +22,14 @@ struct GammaHeadroom {
     unsigned uploadBytes()const{return (2*MiB)>>level;}
     unsigned terrainCount()const{return 8u>>level;}
 };
+
+// A read or cancelled upload cannot change the previous frame's silhouette.
+// Mirrors depend on the complete material, shadow maps only on alpha cutouts.
+struct GammaMaterialRevision {
+    uint64_t appearance=0;
+    uint32_t silhouette=0;
+    void changed(uint32_t flags){
+        ++appearance;
+        if(flags&64u)++silhouette;
+    }
+};

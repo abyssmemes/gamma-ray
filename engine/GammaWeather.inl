@@ -1014,7 +1014,7 @@ struct Weather:WeatherProfile {
             v.forward.dot(mirrorView.forward)>(reuseLonger?.99975f:.99992f)&&v.up.dot(mirrorView.up)>.99992f&&step.dot(step)<.05f*.05f&&
             std::abs(planar.tx-mirrorView.tx)<.005f*planar.tx&&std::abs(planar.ty-mirrorView.ty)<.005f*planar.ty&&
             data.clock.y==0&&data.pulse.w==0&&
-            revision==mirrorVersion&&scene.modelSwitches==mirrorLod&&scene.textures.bytesRead==mirrorTextures){
+            revision==mirrorVersion&&scene.modelSwitches==mirrorLod&&scene.textures.revision.appearance==mirrorTextures){
             ++mirrorAge;
             bindMirror(step);
             return;
@@ -1027,7 +1027,7 @@ struct Weather:WeatherProfile {
         ctx->ClearDepthStencilView(mirrorDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
         if(!enabled)return;
         mirrorValid=true;mirrorAge=0;mirrorView=planar;mirrorBlink=data.marsh.z;++mirrorBuilds;
-        mirrorVersion=revision;mirrorLod=scene.modelSwitches;mirrorTextures=scene.textures.bytesRead;
+        mirrorVersion=revision;mirrorLod=scene.modelSwitches;mirrorTextures=scene.textures.revision.appearance;
         // Reuse the conservative caster list. Mirror vertices around y=0 in VS
         // so the original sun shadow coordinates remain valid.
         planar.viewport[3]=1;
