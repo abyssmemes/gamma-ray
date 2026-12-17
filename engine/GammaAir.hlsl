@@ -906,7 +906,8 @@ float3 ambientShare(uint packed){
 }
 float3 diffuseTint(float alpha){
     uint v=f32tof16(abs(alpha))-0x400u;
-    float3 r=float3(v&31u,(v>>5)&31u,(v>>10)&15u)/float3(31,31,15);
+    float3 r=alpha<0?float3(v&15u,(v>>4)&15u,(v>>8)&7u)/float3(15,15,7):
+        float3(v&31u,(v>>5)&31u,(v>>10)&15u)/float3(31,31,15);
     return r*r;
 }
 struct ContactLight {float visibility;float3 transfer;};
@@ -1096,6 +1097,20 @@ float4 filterContacts(int2 p,float z,float3 dir,uint surface){
     }
     return result/total;
 }
+float3 reflectFilm(float3 c,float3 pos,float3 n,float3 ray,float dist,float coat){
+    if(coat<=0||dist>=26||dot(n,n)<.5)return c;
+    float3 reflected=reflect(ray,n);
+    float nearWeight=1-smoothstep(7,12,dist);
+    if(nearWeight<=0&&cubeCentre[0].w==0)return c;
+    float3 radiance=localEnvironment(pos,reflected,c,lerp(3.25,.85,coat));
+    [branch]if(nearWeight>0){
+        float4 hit=traceLocal(pos+.028*n,reflected,.065);
+        radiance=lerp(radiance,hit.rgb,hit.a*nearWeight*coat);
+    }
+    float grazing=pow(1-saturate(dot(-ray,n)),4);
+    float weight=coat*(.042+.29*grazing)*(1-smoothstep(16,26,dist));
+    return lerp(c,radiance,weight);
+}
 float4 composePS(Sky input):SV_Target{
     int2 p=int2(input.clip.xy);
     float2 texel=1/viewport.xy;
@@ -1131,18 +1146,13 @@ float4 composePS(Sky input):SV_Target{
             uint surface=contactSurface.Load(int3(p,0));
             contact=filterContacts(p,z,input.ray,surface);
             c=max(0,c-rawSurface.rgb*ambientShare(surface)*(1-contact.a))+contact.rgb;
-            [branch]if(rawSurface.a<0&&d<12){
-                float3 n=contactNormal(surface);
-                float3 reflected=reflect(ray,n);
-                float4 hit=traceLocal(pos+.028*n,reflected,.065);
-                float3 coarse=localEnvironment(pos,reflected,c,1.15);
-                float strength=(1-smoothstep(7,12,d))*(.042+.29*pow(1-saturate(dot(-ray,n)),4));
-                c=lerp(c,lerp(coarse,hit.rgb,hit.a),strength);
-            }
+            if(rawSurface.a<0)normal=contactNormal(surface);
         }
         if(shaft.z==2)return float4(contact.aaa,1);
         if(shaft.z==3)return float4(displayRGB(96*contact.rgb),1);
     }else if(solid)c=c*contactVisibility(p,z)+bounceLight(p,pos,normal,c);
+    // Reflection quality is independent of whether the user enables GTAO.
+    [branch]if(solid&&rawSurface.a<0)c=reflectFilm(c,pos,normal,ray,d,filmResponse(rawSurface.a));
     if(z>0&&camera.z>0&&camera.z+ray.y*d<-.002){
         d=camera.z/-ray.y;
         c=reflectedWater(ray,d);

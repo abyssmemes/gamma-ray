@@ -585,6 +585,23 @@ float4 surfaceData(float3 rgb,float3 n,float3 delta,float3 ambient,float3 albedo
     return float4(rgb,f16tof32(0x400u+bits));
 }
 #include "GammaMaterialFilter.hlsl"
+// Only opaque receivers in the main view can opt into wet reflections.
+// Negative, finite FP16 encodes 15 levels of film response plus 4/4/3
+// diffuse bits for GI. Positive alpha retains the normal 5/5/4 encoding.
+float4 wetReceiver(float4 colour,float film,float rough,float distanceM){
+    if(reflectionControl.x<=0||viewport.z!=0||viewport.w>0||distanceM>=26||film<=0)return colour;
+    float response=smoothstep(.03,.78,film)*(1-smoothstep(.23,.62,rough));
+    uint level=uint(round(15*saturate(response)));
+    if(level==0)return colour;
+    uint bits=f32tof16(colour.a)-0x400u;
+    uint3 diffuse=uint3(round(float3(bits&31u,(bits>>5)&31u,(bits>>10)&15u)*float3(15./31,15./31,7./15)));
+    uint value=diffuse.r|(diffuse.g<<4)|(diffuse.b<<8)|((level-1)<<11);
+    colour.a=-f16tof32(0x400u+value);
+    return colour;
+}
+float filmResponse(float alpha){
+    return alpha<0?(1+((f32tof16(-alpha)-0x400u)>>11))*(1./15):0;
+}
 float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     float3 n=normalize(p.normal);
@@ -651,5 +668,8 @@ float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
         color=lerp(color,.56+.38*cos(p.level*1.67+float3(0,2,4)),.45);
         color*=.22+.78*saturate(min(border.x,border.y));
     }
-    return surfaceData(color,n,p.delta,ambient*reflectance,reflectance,false,surface);
+    float4 receiver=surfaceData(color,n,p.delta,ambient*reflectance,reflectance,false,surface);
+    // Only water held in shallow depressions forms a coherent coat on soil.
+    float pooling=wet*smoothstep(.88,.99,n.y)*(1-smoothstep(.27,.6,rough));
+    return wetReceiver(receiver,pooling,lerp(.68,.28,pooling),distanceM);
 }

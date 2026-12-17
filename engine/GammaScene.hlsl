@@ -36,7 +36,8 @@ float4 buildingPS(BuildingPixel p,out uint surface:SV_Target2):SV_Target0{
     float3 window=windowLight(p.delta,n,access,false)*.36;
     if(viewport.z==10)return float4(displayRGB(window),1);
     if(viewport.z<0){p.albedo=.18;p.spec=0;}
-    float3 reflectance=p.albedo*(viewport.z<0?1:1-.18*climate.y);
+    float moisture=viewport.z<0?0:localWetness(p.delta);
+    float3 reflectance=p.albedo*(1-.18*moisture);
     float3 indirect=ambient*solar.w*access+window;
     float3 color=reflectance*(indirect+1.34*sunlight()*diffuse*cloud*shade);
     color+=p.albedo*lampDiffuse(p.delta,n,false);
@@ -55,5 +56,7 @@ float4 buildingPS(BuildingPixel p,out uint surface:SV_Target2):SV_Target0{
     }
     if(forwardAxis.w>0||viewport.z>0)color=displayRGB(color);
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
-    return surfaceData(color,n,p.delta,indirect*reflectance,reflectance,false,surface);
+    float4 receiver=surfaceData(color,n,p.delta,indirect*reflectance,reflectance,false,surface);
+    float coat=moisture*smoothstep(.06,.5,p.spec.x);
+    return wetReceiver(receiver,coat,lerp(.62,.19,saturate(gloss+.5*coat)),distanceM);
 }

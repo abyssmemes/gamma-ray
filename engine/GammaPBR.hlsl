@@ -406,9 +406,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     if(forwardAxis.w>0)color=lerp(color,float3(1,.32,.68),.48);
     float3 environment=occlusion*(bounce*albedo+diffuseSky*sqrt(access));
     float4 result=surfaceData(lerp(color,farLight,cheap),geometric,p.delta,environment,albedo*occlusion*(1-metal),false,surface);
-    // Main HDR alpha stores an unsigned half payload. Reserve the sign bit
-    // for wet receivers, preserving the mirror's positive coverage.
-    if(shaft.w>0&&viewport.w==0&&reflectionControl.x>0&&!clay&&dist<12&&rough<.56&&response.z==0&&
-        (film>.14||(waterLoad>.48&&rough<.36)))result.a=-result.a;
-    return result;
+    if(clay||response.z>0||any(glow>0))return result;
+    float coat=max(film,waterLoad*(1-smoothstep(.23,.39,rough)));
+    return wetReceiver(result,coat,rough,dist);
 }
