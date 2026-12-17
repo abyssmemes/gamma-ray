@@ -649,44 +649,63 @@ float3 waterMirror(float3 sky,float3 origin,float3 r){
 // Bounded local ray march. Only use solid hits which approach from the
 // visible side. Never feed last frame's reflection or the submerged bed back.
 float4 traceLocal(float3 origin,float3 dir,float bias){
+    // Clip the segment in homogeneous space. A step beyond the viewport
+    // must not discard an earlier hit that is still well inside the image.
+    float3 from=project(origin).xyw,delta=project(dir).xyw;
+    float4 side=from.zzzz+float4(from.xy,-from.xy);
+    if(from.z<=.15||any(side<=0))return 0;
+    float4 rate=delta.zzzz+float4(delta.xy,-delta.xy);
+    float4 edge=side/max(-rate,1e-7);
+    float limit=min((from.z-.15)/max(-delta.z,1e-7),min(min(edge.x,edge.y),min(edge.z,edge.w)));
+    float reach=bias*(simulation.y>=2?pow(1.76,4):pow(1.76,7));
+    float last=min(limit*.99995,reach);
+    if(last<=bias)return 0;
     float travel=bias,prev=0;
     int count=simulation.y>=2?5:8;
     [loop]for(int i=0;i<count;i++){
-        float3 p=origin+dir*travel;
-        float4 cp=project(p);
-        if(cp.w<.15)break;
-        float2 uv=cp.xy/cp.w*float2(.5,-.5)+.5;
-        float2 border=min(uv,1-uv);
-        if(any(border<=0))break;
+        float3 cp=from+delta*travel;
+        float2 uv=cp.xy/cp.z*float2(.5,-.5)+.5;
         float z=sceneZ.Load(int3(int2(uv*viewport.xy),0));
-        float gap=cp.w-.15/max(z,1e-7);
+        float gap=cp.z-.15/max(z,1e-7);
         if(gap>0){
             if(i==0||gap>travel-prev+.065)return 0;
             float2 found=uv;
             float lo=prev,hi=travel;
-            [unroll]for(int j=0;j<3;j++){
+            [unroll]for(int j=0;j<4;j++){
                 float mid=.5*(lo+hi);
-                float4 q=project(origin+dir*mid);
-                float2 t=q.xy/q.w*float2(.5,-.5)+.5;
+                float3 q=from+delta*mid;
+                float2 t=q.xy/q.z*float2(.5,-.5)+.5;
                 float depth=sceneZ.Load(int3(int2(t*viewport.xy),0));
-                if(q.w*depth>.15){hi=mid;found=t;}else lo=mid;
+                if(q.z*depth>.15){hi=mid;found=t;}else lo=mid;
+            }
+            // A final depth-plane intersection removes the quantised hit
+            // position on flat surfaces. Keep the original bracket at edges.
+            float real=.15/max(1e-7,sceneZ.Load(int3(int2(found*viewport.xy),0)));
+            float tPlane=(real-from.z)/max(.0001,delta.z);
+            if(delta.z>.0001&&tPlane>=lo&&tPlane<=hi){
+                float3 plane=from+delta*tPlane;
+                float2 coord=plane.xy/plane.z*float2(.5,-.5)+.5;
+                float other=.15/max(1e-7,sceneZ.Load(int3(int2(coord*viewport.xy),0)));
+                if(abs(other-plane.z)<abs(real-(from.z+delta.z*hi))+.00001){
+                    found=coord;hi=tPlane;real=other;
+                }
             }
             float3 hit=origin+dir*hi;
-            float viewZ=dot(hit,forwardAxis.xyz);
-            float real=.15/max(1e-7,sceneZ.Load(int3(int2(found*viewport.xy),0)));
-            float err=abs(viewZ-real);
+            float err=abs(from.z+delta.z*hi-real);
+            float2 border=min(found,1-found);
             float confidence=(1-smoothstep(.015,.045+.025*hi,err))*smoothstep(.005,.065,min(border.x,border.y));
-            confidence*=smoothstep(.006,.055,camera.z+hit.y)*(1-smoothstep(3,6,hi));
+            confidence*=smoothstep(.006,.055,camera.z+hit.y)*(1-smoothstep(.76*reach,reach,hi));
             return float4(sceneColour.SampleLevel(frameFilter,frameUV(found),0).rgb,confidence);
         }
-        prev=travel;travel*=1.76;
+        if(travel>=last)break;
+        prev=travel;travel=min(last,travel*1.76);
     }
     return 0;
 }
 // Premultiplied directional reflectance. Open sky texels preserve GRI and
 // the live sky. Project the receiver ray onto each proxy box before lookup.
 TextureCubeArray<float4> reflectionBoxes:register(t42);
-float3 localEnvironment(float3 origin,float3 dir,float3 fallback){
+float3 localEnvironment(float3 origin,float3 dir,float3 fallback,float mip){
     float skyAccess=1;
     float3 low=probeBounce(origin,dir,skyAccess);
     float3 base=fallback*skyAccess+low*(1-skyAccess);
@@ -699,8 +718,10 @@ float3 localEnvironment(float3 origin,float3 dir,float3 fallback){
         if(border<=0)continue;
         float3 lengths=(extent-sign(dir)*p)/max(abs(dir),1e-6);
         float3 lookup=p+dir*min(lengths.x,min(lengths.y,lengths.z));
-        float w=smoothstep(0,1.5,border);
-        value+=w*reflectionBoxes.SampleLevel(frameFilter,float4(lookup,i),1.15);
+        // A small probe must still have full influence at its centre.
+        float fade=min(1.5,min(extent.x,min(extent.y,extent.z)));
+        float w=smoothstep(0,fade,border);
+        value+=w*reflectionBoxes.SampleLevel(frameFilter,float4(lookup,i),mip);
         weight+=w;
     }
     value/=max(1.,weight);
@@ -774,13 +795,14 @@ float3 reflectedWater(float3 ray,float dist){
             float reach=mirrorCoverage(bankUV)*(1-smoothstep(38,76,dist));
             farWater=lerp(farWater,bank.rgb+farWater*(1-bank.a),.82*reach);
         }
-        bool hybrid=reflectionControl.x>0&&dist<10&&r.y>0;
-        [branch]if(hybrid)colour=lerp(colour,localEnvironment(origin,r,colour),1-smoothstep(7,10,dist));
+        float localWeight=reflectionControl.x*(1-smoothstep(7,10,dist))*smoothstep(0,.04,r.y);
+        bool hybrid=localWeight>0;
+        [branch]if(hybrid)colour=lerp(colour,localEnvironment(origin,r,colour,1.15),localWeight);
         [branch]if(dist<38)colour=lerp(waterMirror(colour,origin,r),farWater,smoothstep(21,38,dist));
         else colour=farWater;
         [branch]if(hybrid){
             float4 hit=traceLocal(origin,r,.068);
-            colour=lerp(colour,hit.rgb,.68*hit.a*(1-smoothstep(7,10,dist)));
+            colour=lerp(colour,hit.rgb,.68*hit.a*localWeight);
         }
     }
     else colour=lerp(colour,linearRGB(mistRGB.rgb)*skyScale.rgb,.30)*.83;
@@ -1113,7 +1135,7 @@ float4 composePS(Sky input):SV_Target{
                 float3 n=contactNormal(surface);
                 float3 reflected=reflect(ray,n);
                 float4 hit=traceLocal(pos+.028*n,reflected,.065);
-                float3 coarse=localEnvironment(pos,reflected,c);
+                float3 coarse=localEnvironment(pos,reflected,c,1.15);
                 float strength=(1-smoothstep(7,12,d))*(.042+.29*pow(1-saturate(dot(-ray,n)),4));
                 c=lerp(c,lerp(coarse,hit.rgb,hit.a),strength);
             }
