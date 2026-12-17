@@ -39,7 +39,13 @@ struct Backend {
     } slots[buffered];
     HANDLE event=nullptr;
     UINT64 serial=0;
-    UINT waits=0;
+    UINT waits=0,submissions=0;
+    LONGLONG stallTicks=0;
+    void resetTimings(){waits=submissions=0;stallTicks=0;}
+    double stallUs()const{
+        LARGE_INTEGER frequency{};QueryPerformanceFrequency(&frequency);
+        return double(stallTicks)*1e6/frequency.QuadPart;
+    }
     Backend()=default;
     Backend(const Backend&)=delete;
     Backend& operator=(const Backend&)=delete;
@@ -54,8 +60,10 @@ struct Backend {
         if(done==UINT64_MAX){check(device->GetDeviceRemovedReason());throw std::runtime_error("DX12 fence lost");}
         if(done>=target)return;
         ++waits;
+        LARGE_INTEGER start{},end{};QueryPerformanceCounter(&start);
         check(fence->SetEventOnCompletion(target,event));
         if(WaitForSingleObject(event,15000)!=WAIT_OBJECT_0)throw std::runtime_error("DX12 queue timeout");
+        QueryPerformanceCounter(&end);stallTicks+=end.QuadPart-start.QuadPart;
         check(device->GetDeviceRemovedReason());
     }
     void drain(){
@@ -115,7 +123,7 @@ struct Backend {
     void execute(UINT index){
         check(cmd->Close());
         ID3D12CommandList* lists[]={cmd.Get()};
-        queue->ExecuteCommandLists(1,lists);
+        queue->ExecuteCommandLists(1,lists);++submissions;
         slots[index].last=++serial;
         check(queue->Signal(fence.Get(),serial));
     }
