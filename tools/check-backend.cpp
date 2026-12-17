@@ -37,7 +37,7 @@ static void exercise(Backend& b,ID3D11Device* d,UINT w,UINT h){
 static void renderPass(Backend& b,ID3D11Device* d){
     std::string shader;
     for(auto section:GammaHorizon::shaderSections)shader+=section;
-    Develop pass(b,shader);
+    auto pipeline=std::make_unique<Develop>(b,shader);auto& pass=*pipeline;
     const UINT k=pass.tile?pass.tile:16;
     const UINT w=8*k,h=6*k;
     auto colour=Backend::colour(d,w,h);
@@ -115,9 +115,10 @@ static void renderPass(Backend& b,ID3D11Device* d){
         D3D11_BUFFER_DESC cb{};cb.ByteWidth=bytes;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA src{data,0,0};ComPtr<ID3D11Buffer> buffer;
         check(d->CreateBuffer(&cb,&src,&buffer));b.context->CSSetConstantBuffers(slot,1,buffer.GetAddressOf());
+        return buffer;
     };
     weather.clock.x=.2f;
-    bind(0,&view,sizeof view);bind(3,&weather,sizeof weather);
+    auto camera=bind(0,&view,sizeof view);meter.constants=bind(3,&weather,sizeof weather);
     auto drawMeter=[&](bool enable){
         meter.meter(b.context.Get(),enable);
         pass.draw(w,h,view,weather,target.Get(),hdr.Get(),depth.Get(),motion.Get(),thin.Get(),
@@ -215,6 +216,103 @@ static void renderPass(Backend& b,ID3D11Device* d){
     printf("Actual VRS draw: %u changed, native protected and missing-input fallback exact\n",changed);
     printf("Native VRS map: %u coarse tiles; near, foliage and motion guarded\n",coarse);
     read->Unmap(0,nullptr);
+
+    // A focused 1 m subject sets the automatic plane. Compare the resolve
+    // against full rate using the same HDR pattern and a 50 m background.
+    meter.temporalActive=true;meter.priorSurfaceRead=thin;
+    assert(!meter.rateSurface());
+    meter.surfaceRead=motion;assert(meter.rateSurface()==thin.Get());
+    meter.temporalActive=false;assert(meter.rateSurface()==motion.Get());
+    meter.surfaceRead.Reset();meter.priorSurfaceRead.Reset();
+    meter.initLens(d);
+    check(D3DCompile(shader.data(),shader.size(),"lens",nullptr,nullptr,"autofocusCS","cs_5_0",
+        D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code.ReleaseAndGetAddressOf(),errors.ReleaseAndGetAddressOf()));
+    check(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&meter.focusMeter));
+    std::vector<float> close(w*h,.15f);
+    meter.depth=input(DXGI_FORMAT_R32_FLOAT,close.data(),4);
+    meter.trackSubject(b.context.Get(),camera.Get());
+    ID3D11ShaderResourceView* empty=nullptr;
+    b.context->VSSetShaderResources(41,1,&empty);b.context->PSSetShaderResources(41,1,&empty);
+    D3D11_TEXTURE2D_DESC out{};out.Width=w;out.Height=h;
+    out.ArraySize=out.MipLevels=out.SampleDesc.Count=1;
+    out.Format=DXGI_FORMAT_R11G11B10_FLOAT;out.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> sharp,download;check(d->CreateTexture2D(&out,nullptr,&sharp));
+    ComPtr<ID3D11RenderTargetView> lens;check(d->CreateRenderTargetView(sharp.Get(),nullptr,&lens));
+    out.BindFlags=0;out.Usage=D3D11_USAGE_STAGING;out.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    check(d->CreateTexture2D(&out,nullptr,&download));
+    // A smooth ramp survives the real half-resolution aperture prefilter.
+    for(UINT y=0;y<h;y++)for(UINT x=0;x<w;x++)
+        image[4*(y*w+x)+2]=.26f+.008f*x/k;
+    hdr=input(DXGI_FORMAT_R32G32B32A32_FLOAT,image.data(),16);
+    meter.output12=std::move(pipeline);
+    meter.cacheMirror=false;meter.temporalActive=true;meter.source=hdr;meter.lit=lens;
+    meter.depth=depth;meter.surfaceRead=motion;meter.priorSurfaceRead=thin;meter.motionRead=motion;
+    meter.drawW=w;meter.drawH=h;
+    view.plantMotion=1;meter.outputView=view;
+    b.context->UpdateSubresource(camera.Get(),0,nullptr,&view,0,0);
+    auto make=[&](const char* entry,const char* profile){
+        check(D3DCompile(shader.data(),shader.size(),"lens",nullptr,nullptr,entry,profile,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code.ReleaseAndGetAddressOf(),errors.ReleaseAndGetAddressOf()));
+    };
+    make("skyVS","vs_5_0");ComPtr<ID3D11VertexShader> vs;
+    check(d->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vs));
+    make("lensPrefilterPS","ps_5_0");
+    check(d->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&meter.lensPrefilter));
+    make("lensPS","ps_5_0");
+    check(d->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&meter.lens));
+    out.Width=w/2;out.Height=h/2;out.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+    out.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+    out.Usage=D3D11_USAGE_DEFAULT;out.CPUAccessFlags=0;
+    ComPtr<ID3D11Texture2D> half;check(d->CreateTexture2D(&out,nullptr,&half));
+    check(d->CreateRenderTargetView(half.Get(),nullptr,&meter.reflection));
+    check(d->CreateShaderResourceView(half.Get(),nullptr,&meter.mirror));
+    D3D11_RASTERIZER_DESC rs{};rs.FillMode=D3D11_FILL_SOLID;rs.CullMode=D3D11_CULL_NONE;
+    ComPtr<ID3D11RasterizerState> raster;check(d->CreateRasterizerState(&rs,&raster));
+    D3D11_SAMPLER_DESC sm{};sm.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sm.AddressU=sm.AddressV=sm.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sm.MaxLOD=1;
+    sm.ComparisonFunc=D3D11_COMPARISON_NEVER;
+    ComPtr<ID3D11SamplerState> sampler;check(d->CreateSamplerState(&sm,&sampler));
+    b.context->RSSetState(raster.Get());
+    b.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    b.context->VSSetShader(vs.Get(),nullptr,0);
+    b.context->VSSetConstantBuffers(0,1,camera.GetAddressOf());
+    b.context->PSSetConstantBuffers(0,1,camera.GetAddressOf());
+    b.context->PSSetConstantBuffers(3,1,meter.constants.GetAddressOf());
+    b.context->PSSetSamplers(2,1,sampler.GetAddressOf());
+    auto focus=[&](bool useRates,float plane,float aperture){
+        pass.enableRates=useRates;weather.optics.x=plane;weather.optics.y=aperture;
+        meter.data=weather;meter.tracking=aperture<0;
+        b.context->UpdateSubresource(meter.constants.Get(),0,nullptr,&weather,0,0);
+        b.context->PSSetShaderResources(2,1,depth.GetAddressOf());
+        b.context->PSSetShaderResources(41,1,meter.lensStateRead.GetAddressOf());
+        UINT before=pass.draws;
+        meter.focusScene(b.context.Get());
+        assert(pass.draws==before+unsigned(useRates));
+        b.context->OMSetRenderTargets(0,nullptr,nullptr);
+        b.context->CopyResource(download.Get(),sharp.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};check(b.context->Map(download.Get(),0,D3D11_MAP_READ,0,&m));
+        std::vector<UINT> result(w*h);
+        for(UINT y=0;y<h;++y)memcpy(result.data()+w*y,(char*)m.pData+y*m.RowPitch,w*4);
+        b.context->Unmap(download.Get(),0);
+        return result;
+    };
+    auto fixed=focus(false,50,8),inFocus=focus(true,50,8);
+    assert(fixed==inFocus&&fixed[0]!=fixed[1]);
+    auto normal=focus(false,0,-1),reduced=focus(true,0,-1);
+    assert(normal!=fixed);assert(normal!=reduced);
+    assert(pass.canShadeLens(view,w,h));
+    view.eyeStep.x=.2f;assert(!pass.canShadeLens(view,w,h));view.eyeStep.x=0;
+    view.frame[2]=w*2;assert(!pass.canShadeLens(view,w,h));view.frame[2]=w;
+    UINT count=0;
+    for(UINT y=0;y<h;y++)for(UINT x=0;x<w;x++){
+        if(normal[y*w+x]==reduced[y*w+x])continue;
+        assert(x>=k&&y>=k&&x<w-k&&y<h-k);
+        assert(y/k!=1||(x/k!=1&&x/k!=2&&x/k!=4&&x/k!=5));
+        assert(reduced[y*w+x]==reduced[(y&~1u)*w+(x&~1u)]);
+        count++;
+    }
+    b.context->ClearState();
+    printf("Automatic lens VRS: %u changed, in-focus and protected samples exact\n",count);
 }
 int main()try{
     auto wnd=CreateWindowW(L"STATIC",L"Gamma swap test",WS_POPUP,0,0,96,64,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);

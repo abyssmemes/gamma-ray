@@ -7,13 +7,13 @@
 
 namespace Gamma12 {
 // Native final HDR -> LDR pass, using the same HLSL as the DX11 path.
-// Six input textures, one rate image and two constants per in-flight frame.
+// Eight input slots, one rate image and two constants per in-flight frame.
 // The rate image itself stays on a single ordered queue.
 struct Develop {
-    static constexpr UINT inputsCount=6,descriptors=inputsCount+1,constantBytes=8192,weatherOffset=512;
+    static constexpr UINT inputsCount=8,descriptors=inputsCount+1,constantBytes=8192,weatherOffset=512;
     Backend& b;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> graphics,compute;
+    ComPtr<ID3D12PipelineState> graphics,compute,lensPass,lensRates;
     ComPtr<ID3D12DescriptorHeap> resources,targets;
     ComPtr<ID3D12Resource> parameters,rates;
     ComPtr<ID3D12GraphicsCommandList5> list;
@@ -28,7 +28,7 @@ struct Develop {
         wchar_t value[4]{};
         enableRates=tile&&GetEnvironmentVariableW(L"GAMMA_VRS",value,4)==1&&value[0]=='1';
         D3D12_DESCRIPTOR_RANGE ranges[descriptors]{};
-        const UINT registers[descriptors]={11,2,27,28,17,38,6};
+        const UINT registers[descriptors]={11,2,27,28,17,38,13,41,6};
         for(UINT i=0;i<descriptors;i++)
             ranges[i]={i==inputsCount?D3D12_DESCRIPTOR_RANGE_TYPE_UAV:D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,registers[i],0,i};
         D3D12_ROOT_PARAMETER inputs[3]{};
@@ -44,9 +44,10 @@ struct Develop {
         ComPtr<ID3DBlob> signature;
         check(D3D12SerializeRootSignature(&desc,D3D_ROOT_SIGNATURE_VERSION_1,&signature,nullptr));
         check(dev->CreateRootSignature(0,signature->GetBufferPointer(),signature->GetBufferSize(),IID_PPV_ARGS(&root)));
-        auto compile=[&](const char* name,const char* target){
+        auto compile=[&](const char* name,const char* target,bool lens=false){
             std::string n=std::to_string(tile?tile:16);
-            D3D_SHADER_MACRO macros[]={{"GAMMA_NATIVE_DEVELOP","1"},{"GAMMA_TILE",n.c_str()},{nullptr,nullptr}};
+            D3D_SHADER_MACRO macros[]={{"GAMMA_NATIVE_DEVELOP","1"},{"GAMMA_TILE",n.c_str()},
+                {lens?"GAMMA_RATE_LENS":nullptr,lens?"1":nullptr},{nullptr,nullptr}};
             ComPtr<ID3DBlob> code,errors;
             HRESULT status=D3DCompile(shader.data(),shader.size(),"Develop12",macros,nullptr,name,target,
                 D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
@@ -69,6 +70,13 @@ struct Develop {
             D3D12_COMPUTE_PIPELINE_STATE_DESC c{};c.pRootSignature=root.Get();
             c.CS={cs->GetBufferPointer(),cs->GetBufferSize()};
             check(dev->CreateComputePipelineState(&c,IID_PPV_ARGS(&compute)));
+            auto blur=compile("lensPS","ps_5_0");
+            p.PS={blur->GetBufferPointer(),blur->GetBufferSize()};
+            p.RTVFormats[0]=DXGI_FORMAT_R11G11B10_FLOAT;
+            check(dev->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&lensPass)));
+            auto ratesForLens=compile("rateCS","cs_5_0",true);
+            c.CS={ratesForLens->GetBufferPointer(),ratesForLens->GetBufferSize()};
+            check(dev->CreateComputePipelineState(&c,IID_PPV_ARGS(&lensRates)));
         }
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
         heap.NumDescriptors=descriptors*b.buffered;heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -101,17 +109,29 @@ struct Develop {
         if(rates)b.drain();
         rates=next;width=w;height=h;
     }
+    template<class V>
+    bool stableView(const V& view,UINT w,UINT h)const{
+        return enableRates&&tile&&view.viewport[0]==w&&view.viewport[1]==h&&
+            view.jitter[3]>0&&view.eyeStep.dot(view.eyeStep)<.0001f&&
+            view.forward.dot(view.oldForward)>.999995f&&view.right.dot(view.oldRight)>.999995f&&
+            std::abs(view.ty-view.oldTy)<.0001f;
+    }
+    template<class V>
+    bool canShadeLens(const V& view,UINT w,UINT h)const{
+        return stableView(view,w,h)&&view.frame[2]==w&&view.frame[3]==h;
+    }
     template<class V,class W>
     void draw(UINT w,UINT h,const V& view,const W& weather,ID3D11RenderTargetView* destination,
               ID3D11ShaderResourceView* hdr,ID3D11ShaderResourceView* depth,
               ID3D11ShaderResourceView* motion,ID3D11ShaderResourceView* surface,
-              ID3D11ShaderResourceView* exposure=nullptr,ID3D11ShaderResourceView* lut=nullptr){
+              ID3D11ShaderResourceView* exposure=nullptr,ID3D11ShaderResourceView* lut=nullptr,
+              ID3D11ShaderResourceView* blur=nullptr,ID3D11ShaderResourceView* focus=nullptr){
         static_assert(sizeof(V)<=weatherOffset&&sizeof(W)+weatherOffset<=constantBytes,"native frame constants");
         // Protect camera cuts, rotation, lens changes and moving viewpoints.
-        const bool stable=view.jitter[3]>0&&view.eyeStep.dot(view.eyeStep)<.0001f&&
-            view.forward.dot(view.oldForward)>.999995f&&view.right.dot(view.oldRight)>.999995f&&
-            std::abs(view.ty-view.oldTy)<.0001f;
-        bool vrs=enableRates&&tile&&depth&&motion&&surface&&stable&&view.viewport[0]==w&&view.viewport[1]==h;
+        const bool lens=blur!=nullptr;
+        if(lens&&(!lensPass||!depth||exposure||lut||(!focus&&weather.optics.y<0)))
+            throw std::runtime_error("DX12 invalid lens inputs");
+        bool vrs=stableView(view,w,h)&&depth&&motion&&surface;
         if(vrs){resize(w,h);vrs=enableRates;}
         b.context->OMSetRenderTargets(0,nullptr,nullptr);
         const UINT slot=b.begin();
@@ -134,18 +154,19 @@ struct Develop {
         auto rt=targets->GetCPUDescriptorHandleForHeapStart();
         rt.ptr+=slot*dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         dev->CreateRenderTargetView(tex[inputsCount].Get(),nullptr,rt);
-        ID3D11ShaderResourceView* inputs[]={hdr,depth,motion,surface,exposure,lut};
+        ID3D11ShaderResourceView* inputs[]={hdr,depth,motion,surface,exposure,lut,blur,focus};
         for(UINT i=0;i<inputsCount;i++){
             D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
             desc.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
             desc.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             desc.Texture2D.MipLevels=1;desc.Format=i<2?DXGI_FORMAT_R32_FLOAT:DXGI_FORMAT_R32_UINT;
-            if(i==4)desc.Format=DXGI_FORMAT_R32_FLOAT;
+            if(i==4||i==7)desc.Format=DXGI_FORMAT_R32_FLOAT;
+            if(i==6)desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
             if(i==5){
                 desc.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE3D;
                 desc.Texture3D.MipLevels=1;desc.Format=DXGI_FORMAT_R16G16B16A16_SNORM;
             }
-            if(i==0||(i<4?vrs:inputs[i]!=nullptr)){
+            if(i==0||(lens&&i==1)||(i<4?vrs:inputs[i]!=nullptr)){
                 inputs[i]->GetResource(&old[i]);
                 tex[i]=loans.borrow(old[i].Get());
                 D3D11_SHADER_RESOURCE_VIEW_DESC srv{};inputs[i]->GetDesc(&srv);
@@ -161,7 +182,7 @@ struct Develop {
         b.barrier(tex[inputsCount].Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
         ID3D12DescriptorHeap* heap=resources.Get();cmd->SetDescriptorHeaps(1,&heap);
         if(vrs){
-            cmd->SetComputeRootSignature(root.Get());cmd->SetPipelineState(compute.Get());
+            cmd->SetComputeRootSignature(root.Get());cmd->SetPipelineState(lens?lensRates.Get():compute.Get());
             cmd->SetComputeRootConstantBufferView(0,address);
             cmd->SetComputeRootConstantBufferView(1,address+weatherOffset);
             cmd->SetComputeRootDescriptorTable(2,gpu);
@@ -171,7 +192,7 @@ struct Develop {
             list->RSSetShadingRate(D3D12_SHADING_RATE_1X1,combine);
             list->RSSetShadingRateImage(rates.Get());
         }
-        cmd->SetGraphicsRootSignature(root.Get());cmd->SetPipelineState(graphics.Get());
+        cmd->SetGraphicsRootSignature(root.Get());cmd->SetPipelineState(lens?lensPass.Get():graphics.Get());
         cmd->SetGraphicsRootConstantBufferView(0,address);
         cmd->SetGraphicsRootConstantBufferView(1,address+weatherOffset);
         cmd->SetGraphicsRootDescriptorTable(2,gpu);

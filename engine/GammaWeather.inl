@@ -222,7 +222,7 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11PixelShader> smoothAir,integrate,compose,speck,develop,upscaleInputs,lensPrefilter,lens;
     bool focused=false,tracking=false;
     ComPtr<ID3D11ComputeShader> focusMeter;
-    ComPtr<ID3D11Buffer> lensState;
+    ComPtr<ID3D11Texture2D> lensState;
     ComPtr<ID3D11UnorderedAccessView> lensWrite;
     ComPtr<ID3D11ShaderResourceView> lensStateRead;
     ComPtr<ID3D11VertexShader> cast,render;
@@ -536,11 +536,7 @@ struct Weather:WeatherProfile {
         dx(dev->CreateUnorderedAccessView(grass.Get(),&u,&grassWrite));
         dx(dev->CreateShaderResourceView(grass.Get(),&s,&grassRead));
         initMeter(dev);
-        u.Buffer.NumElements=s.Buffer.NumElements=1;
-        b.ByteWidth=b.StructureByteStride=sizeof(Row);
-        dx(dev->CreateBuffer(&b,nullptr,&lensState));
-        dx(dev->CreateUnorderedAccessView(lensState.Get(),&u,&lensWrite));
-        dx(dev->CreateShaderResourceView(lensState.Get(),&s,&lensStateRead));
+        initLens(dev);
         b.ByteWidth=sizeof(Patch)*maxTiles;b.StructureByteStride=sizeof(Patch);b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         dx(dev->CreateBuffer(&b,nullptr,&tiles));s.Buffer.NumElements=maxTiles;
         dx(dev->CreateShaderResourceView(tiles.Get(),&s,&patches));
@@ -997,10 +993,19 @@ struct Weather:WeatherProfile {
             }
         }
     }
+    void initLens(ID3D11Device* dev){
+        // Four R32F texels avoid typed vector UAV loads on baseline DX11.
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=4;d.Height=d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;d.Format=DXGI_FORMAT_R32_FLOAT;
+        dx(dev->CreateTexture2D(&d,nullptr,&lensState));
+        dx(dev->CreateUnorderedAccessView(lensState.Get(),nullptr,&lensWrite));
+        dx(dev->CreateShaderResourceView(lensState.Get(),nullptr,&lensStateRead));
+    }
     void trackSubject(ID3D11DeviceContext* ctx,ID3D11Buffer* view){
         if(!tracking||data.clock.y>0){
-            const UINT zero[4]{};
-            ctx->ClearUnorderedAccessViewUint(lensWrite.Get(),zero);
+            const float zero[4]{};
+            ctx->ClearUnorderedAccessViewFloat(lensWrite.Get(),zero);
         }
         ctx->CSSetConstantBuffers(0,1,&view);
         ctx->CSSetConstantBuffers(3,1,constants.GetAddressOf());
@@ -1064,6 +1069,12 @@ struct Weather:WeatherProfile {
         const auto& j=outputView.jitter;
         return upscale->execute(j[0],j[1],!temporalActive||j[3]==0);
     }
+    ID3D11ShaderResourceView* rateSurface()const{
+        // Only a populated current MRT is swapped into priorSurfaceRead.
+        // TAA can own the latter even while contacts are disabled.
+        if(!surfaceRead)return nullptr;
+        return (temporalActive?priorSurfaceRead:surfaceRead).Get();
+    }
     void focusScene(ID3D11DeviceContext* ctx){
         if(cacheMirror)ensureScratch(ctx);
         if(!lensScratch)mirrorValid=false;
@@ -1073,6 +1084,25 @@ struct Weather:WeatherProfile {
         ctx->PSSetShader(lensPrefilter.Get(),nullptr,0);ctx->Draw(3,0);
         viewport(ctx,drawW,drawH);
         ctx->OMSetRenderTargets(1,(nativeTaa()?lit:raw).GetAddressOf(),nullptr);
+        if(output12&&nativeTaa()&&output12->canShadeLens(outputView,drawW,drawH)&&
+            motionRead&&rateSurface()&&outputView.plantMotion>0){
+            ID3D11ShaderResourceView* none=nullptr;
+            ctx->PSSetShaderResources(11,1,&none);
+            ctx->PSSetShaderResources(2,1,&none);
+            ctx->PSSetShaderResources(41,1,&none);
+            ctx->VSSetShaderResources(41,1,&none);
+            output12->draw(drawW,drawH,outputView,data,lit.Get(),source.Get(),depth.Get(),
+                motionRead.Get(),rateSurface(),nullptr,nullptr,
+                (lensRead?lensRead:mirror).Get(),tracking?lensStateRead.Get():nullptr);
+            // The particle pass blends into the focused colour.
+            ctx->OMSetRenderTargets(1,lit.GetAddressOf(),nullptr);
+            ctx->PSSetShaderResources(2,1,depth.GetAddressOf());
+            if(tracking){
+                ctx->PSSetShaderResources(41,1,lensStateRead.GetAddressOf());
+                ctx->VSSetShaderResources(41,1,lensStateRead.GetAddressOf());
+            }
+            return;
+        }
         ctx->PSSetShaderResources(13,1,(lensRead?lensRead:mirror).GetAddressOf());
         ctx->PSSetShader(lens.Get(),nullptr,0);ctx->Draw(3,0);
         ID3D11ShaderResourceView* clear=nullptr;
@@ -1120,7 +1150,7 @@ struct Weather:WeatherProfile {
             output12->draw(displayW,displayH,outputView,data,finalView.Get(),
                 (nativeTaa()!=focused?source:radiance).Get(),depth.Get(),
                 temporalActive&&outputView.plantMotion>0?motionRead.Get():nullptr,
-                surfaceRead?(temporalActive?priorSurfaceRead:surfaceRead).Get():nullptr,
+                rateSurface(),
                 autoExposure?eyeRead.Get():nullptr,lut.Get());
             viewport(ctx,displayW,displayH);
             ctx->OMSetRenderTargets(1,finalView.GetAddressOf(),nullptr);

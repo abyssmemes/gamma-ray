@@ -65,10 +65,10 @@ static void inspectAutofocus(Renderer& r){
     auto& w=r.weather;auto ctx=r.context.Get();
     w.effectLevel=2;w.isolateAir=true;w.temporalRequested=false;
     tour=MarshTour{};tour.enabled=true;tour.hour=11.f;
-    D3D11_BUFFER_DESC d{};
-    d.ByteWidth=sizeof(Weather::Row);d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Buffer> copy;
-    dx(r.device->CreateBuffer(&d,nullptr,&copy));
+    D3D11_TEXTURE2D_DESC d{};w.lensState->GetDesc(&d);
+    d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> copy;
+    dx(r.device->CreateTexture2D(&d,nullptr,&copy));
     auto read=[&](){
         ctx->CopyResource(copy.Get(),w.lensState.Get());
         D3D11_MAPPED_SUBRESOURCE map{};

@@ -1389,8 +1389,8 @@ float focusDepth(float2 uv){
 }
 // Reciprocal metres, blur radius, candidate and dwell time. Keep the
 // entire focus loop on the GPU, including water and alpha-tested geometry.
-RWStructuredBuffer<float4> nextLens:register(u6);
-StructuredBuffer<float4> liveLens:register(t41);
+RWTexture2D<float> nextLens:register(u6);
+Texture2D<float> liveLens:register(t41);
 groupshared float centreDepth[25];
 [numthreads(5,5,1)]
 void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
@@ -1406,7 +1406,8 @@ void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
         support+=abs(other-d)<.12*d?1:0;
     }
     if(rank!=12)return;
-    float4 state=nextLens[0];
+    float4 state;
+    [unroll]for(uint k=0;k<4;k++)state[k]=nextLens[uint2(k,0)];
     float dt=clockAir.x;
     // A few moving twigs cannot keep pulling focus across the frame.
     float target=d<5.2&&support>=10?rcp(max(.22,d)):0;
@@ -1426,11 +1427,11 @@ void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
         state.y=lerp(state.y,strength*maxRadius,1-exp(-12*dt));
         if(state.y<.1&&strength==0)state.xy=0;
     }
-    nextLens[0]=state;
+    [unroll]for(uint j=0;j<4;j++)nextLens[uint2(j,0)]=state[j];
 }
 float2 lensSettings(){
     if(optics.y>=0)return optics.xy;
-    float2 live=liveLens[0].xy;
+    float2 live=float2(liveLens.Load(int3(0,0,0)),liveLens.Load(int3(1,0,0)));
     return float2(rcp(max(.01,live.x)),live.y);
 }
 float signedBlur(float d){
@@ -1559,6 +1560,10 @@ void rateCS(uint2 tile:SV_GroupID,uint2 local:SV_GroupThreadID,uint lane:SV_Grou
         if(z<=0||z>.15/32||height<=.12||motion!=0||(surface&0x80000000u)!=0){
             InterlockedOr(protect,1);continue;
         }
+#ifdef GAMMA_RATE_LENS
+        // Only the defocused background can share aperture taps.
+        if(signedBlur(.15/z)<2){InterlockedOr(protect,1);continue;}
+#endif
         float3 rgb=max(0,sceneColour.Load(int3(p,0)).rgb);
         uint3 components=asuint(rgb);
         InterlockedMin(zMin,asuint(z));InterlockedMax(zMax,asuint(z));
