@@ -72,6 +72,8 @@ int wmain()try{
             contactResult[1]=applyRayContact(1,p+float3(0,-700,0),float3(0,0,5));
             contactResult[2]=applyRayContact(1,p*float3(1,1,2),float3(0,0,2.5));
             contactResult[3]=applyRayContact(.01,p,float3(0,0,5));
+            contactResult[4]=rayLampBlocker(p);
+            contactResult[5]=rayLampBlocker(p*float3(1,1,2));
         })";
     code.Reset();err.Reset();
     hr=D3DCompile(receiver.data(),receiver.size(),"receive",flags,nullptr,"receiverTest","cs_5_0",
@@ -80,12 +82,12 @@ int wmain()try{
     dx(hr);
     ComPtr<ID3D11ComputeShader> test;dx(d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&test));
     ComPtr<ID3D11Buffer> out,outputRead;
-    D3D11_BUFFER_DESC bd{};bd.ByteWidth=16;bd.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+    D3D11_BUFFER_DESC bd{};bd.ByteWidth=24;bd.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
     dx(d->CreateBuffer(&bd,nullptr,&out));
     bd.BindFlags=0;bd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;bd.Usage=D3D11_USAGE_STAGING;
     dx(d->CreateBuffer(&bd,nullptr,&outputRead));
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};ud.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;ud.Format=DXGI_FORMAT_R32_FLOAT;
-    ud.Buffer.NumElements=4;
+    ud.Buffer.NumElements=6;
     ComPtr<ID3D11UnorderedAccessView> uav;dx(d->CreateUnorderedAccessView(out.Get(),&ud,&uav));
     context->CSSetShader(test.Get(),nullptr,0);context->CSSetShaderResources(46,1,shadows.read.GetAddressOf());
     context->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
@@ -95,6 +97,25 @@ int wmain()try{
     auto* c=(float*)result.pData;
     assert(c[0]==.045f&&c[1]==1&&c[2]==1&&c[3]==.01f);
     context->Unmap(outputRead.Get(),0);
+    // The blocker is at x=7. Only the light beyond it may be occluded.
+    auto lamp=[&](float x){
+        Weather::Row points[2]={{0,30,0,1},{x,0,5,11}};
+        assert(shadows.trace(scene,view,{0,1,0,0},depth.Get(),points,2));
+        context->CopyResource(read.Get(),shadows.result.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        dx(context->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
+        const auto hit=((float*)((char*)map.pData+h/2*map.RowPitch))[w/2];
+        context->Unmap(read.Get(),0);
+        return hit;
+    };
+    assert(fabsf(lamp(9)+2.015f)<.000001f);
+    context->CSSetShader(test.Get(),nullptr,0);context->CSSetShaderResources(46,1,shadows.read.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
+    context->Dispatch(1,1,1);context->ClearState();context->CopyResource(outputRead.Get(),out.Get());
+    dx(context->Map(outputRead.Get(),0,D3D11_MAP_READ,0,&result));
+    c=(float*)result.pData;assert(c[0]==1&&c[4]==1&&c[5]==-1);
+    context->Unmap(outputRead.Get(),0);
+    assert(lamp(6)==0&&lamp(15)==0);
     assert(shadows.topBuilds==1&&shadows.bottomBuilds==1);
     scene.records[0].origin.y=5;assert(measure()==0);
     assert(shadows.topBuilds==2&&shadows.bottomBuilds==1);

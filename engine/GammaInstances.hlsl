@@ -228,11 +228,16 @@ SurfacePixel instanceVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint vert
             old.rotation=previousPose[2*slot-1].xy;
         }
         [branch]if(skinned)skinVertex(rest,vertex,true);
-        o.motion=slot==65535?float3(4,0,0):swayingPosition(rest,old,true,ignored)-o.delta;
+        precise float3 oldPosition=swayingPosition(rest,old,true,ignored);
+        precise float3 displacement=oldPosition-o.delta;
+        o.motion=slot==65535?float3(4,0,0):displacement;
     }
     float3 projection=o.delta;
     if(viewport.w>0)projection.y=-projection.y-2*camera.z;
-    o.clip=project(projection);
+    // EQUAL shading uses this independently compiled depth pass. Both
+    // programs must preserve the same floating point evaluation order.
+    precise float4 rasterPosition=project(projection);
+    o.clip=rasterPosition;
     o.normal=rotatePlacement(v.normal.xyz*2-1,t)/t.originScale.w;
     o.normal.y-=dot(o.normal.xz,tilt);
     o.albedo=v.color.rgb;
@@ -261,7 +266,8 @@ DepthPoint instanceDepthVS(Building v,float2 uv:TEXCOORD,PlacementInput t,uint v
     o.lodBits=t.params;
     o.waterline=viewport.w>0?camera.z+d.y-.025:1;
     if(viewport.w>0)d.y=-d.y-2*camera.z;
-    o.pos=project(d);
+    precise float4 rasterPosition=project(d);
+    o.pos=rasterPosition;
     o.uv=uv;
     return o;
 }

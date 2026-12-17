@@ -1,5 +1,19 @@
 // Optional Horizon exhibit. Keep project settings and the normal free camera
 // untouched. Coordinates below are local to the landing in examples/marsh.mjs.
+static bool underground=false;
+struct VaultEvents {
+    bool firing=false,shot=false;
+    float lastShot=-100,lastDust=-100,flash=0,surge=0;
+    void advance(float t,float filmTime,bool scripted){
+        firing=scripted?((filmTime>=37&&filmTime<38.3f)||(filmTime>=44&&filmTime<45)||
+            (filmTime>=91&&filmTime<92.35f)||(filmTime>=116&&filmTime<117.1f)||
+            (filmTime>=126&&filmTime<127.35f)||(filmTime>=156&&filmTime<157.2f)):firing;
+        shot=firing&&t-lastShot>=.146f;
+        if(shot)lastShot=t;
+        flash=std::exp(-std::max(0.f,t-lastShot)*31);
+        surge=std::pow(.5f+.5f*std::sin(t*1.41f),8.f);
+    }
+} vault;
 struct MarshTour {
     bool enabled=false;
     int choice=0,clock=0;
@@ -47,6 +61,24 @@ struct MarshTour {
         return z>=.30&&z<=2.14&&x>=-1.74&&x<=-1.05;
     }
     void walk(Camera& eye,double oldX,double oldZ){
+        if(underground){
+            // Resolve each axis against the same boundaries for body and lean.
+            auto allowed=[](double u,double z){
+                if(std::abs(u)>1.85||z<.65||z>31.15)return false;
+                if(z>28.99&&std::abs(u)>1.2)return false;
+                if(z>9.94&&z<19.51){
+                    if(u<-.84)return false;
+                    if(std::abs(u-1.16)<.21&&(z<14.84||z>16.66))return false;
+                }
+                return true;
+            };
+            if(!allowed(eye.x+74,oldZ+780))eye.x=oldX;
+            if(!allowed(eye.x+74,eye.z+780))eye.z=oldZ;
+            float z=float(eye.z+780);
+            eye.y=1.78f+(z>9&&z<20&&eye.x< -72.9?0.f:.10f);
+            eye.y+=.18f*std::clamp((z-28.98f)/.34f,0.f,8.f);
+            return;
+        }
         const double c=std::cos(.14),s=std::sin(.14);
         double u=(oldX+74)*c-(oldZ+780)*s,v=(oldX+74)*s+(oldZ+780)*c;
         double x=(eye.x+74)*c-(eye.z+780)*s,z=(eye.x+74)*s+(eye.z+780)*c;
@@ -62,7 +94,7 @@ struct MarshTour {
     static constexpr int duration=180;
     void direct(Camera& eye,float second){
         struct Mark{float t,u,v,y,yaw,pitch,fov,focusM,blur,solarHour;};
-        static constexpr Mark track[]={
+        static constexpr Mark marshTrack[]={
             {  0, -.35f,-4.87f,1.57f,-19, -2,60, 8,0, 6.12f},
             {  8,-.60f,-2.45f,1.65f,-10, -6,58, 8,0, 7.05f},
             { 16, .00f,-.03f,1.78f,  8, -6.6f,66.85f, 8,0, 8.65f},
@@ -90,7 +122,33 @@ struct MarshTour {
             {173, .25f,-.73f,1.70f, 14, -4,54, 8,0,31.36f},
             {180, .00f, .00f,1.78f,  8, -6.59f,66.85f, 8,0,33.00f}
         };
-        constexpr int lastKey=int(sizeof track/sizeof track[0])-1;
+        static constexpr Mark vaultTrack[]={
+            {0, .25f,1,1.53f, -8, 1,66,9,0,0},
+            {9, .06f,2.6f,1.62f,-18,-3,58,8,0,0},
+            {17,-.72f,3.64f,1.34f,-51,-11,45,2,4,0},
+            {24,-1.14f,4.07f,.85f,-64,-2,44,1.16f,4,0},
+            {30,-1.02f,4.2f,1.09f,-64,-2,37,1.54f,5,0},
+            {39,-.3f,4.85f,1.64f,14,1,67,9,0,0},
+            {47,.23f,6.4f,1.52f,54,9,52,3,2,0},
+            {56,.65f,7.5f,1.28f,22,-24,65,4,0,0},
+            {63,.4f,8.75f,1.22f,-12,-18,60,4,0,0},
+            {71,-.08f,10.4f,.91f,-9,-4,65,8,0,0},
+            {79,-.23f,11.9f,1.05f,-23,8,64,6,0,0},
+            {88,.05f,13.2f,1.58f,24,24,67,5,0,0},
+            {95,.75f,14.1f,1.48f,46,6,49,3,2,0},
+            {102,1.32f,15.4f,1.38f,26,-4,50,5,0,0},
+            {111,1.54f,16.1f,1.49f,-12,-7,61,6,0,0},
+            {121,1.38f,17.7f,1.44f,-15,-6,54,6,0,0},
+            {128,.76f,19.4f,1.61f,-23,-5,56,5,0,0},
+            {137,-.12f,21.4f,1.28f,-38,-12,48,3,2,0},
+            {145,-.93f,22.8f,.72f,-58,-1,47,1.52f,4,0},
+            {153,-.78f,23.4f,1.36f,-17,3,60,8,0,0},
+            {162,.01f,25.45f,1.62f,13,6,55,6,0,0},
+            {171,.5f,26.5f,1.54f,92,3,63,4,0,0},
+            {180,.11f,27.6f,1.12f,179,2,61,8,0,0}
+        };
+        const auto* track=underground?vaultTrack:marshTrack;
+        const int lastKey=int((underground?sizeof vaultTrack:sizeof marshTrack)/sizeof(Mark))-1;
         float s=std::clamp(second,0.f,float(duration));
         int i=0;
         while(i+1<lastKey&&track[i+1].t<s)++i;
@@ -106,7 +164,7 @@ struct MarshTour {
             return a+(b-a)*f*f*(3-2*f)+dt*f*(1-f)*((1-f)*tangent(i)-f*tangent(i+1));
         };
         const double u=value(&Mark::u),v=value(&Mark::v);
-        check(inside(u,v),"showcase left walkable shore");
+        check(underground||inside(u,v),"showcase left walkable shore");
         eye.x=-74+u*std::cos(.14)+v*std::sin(.14);
         eye.z=-780+v*std::cos(.14)-u*std::sin(.14);
         eye.y=value(&Mark::y);
@@ -115,6 +173,11 @@ struct MarshTour {
         eye.pitch=value(&Mark::pitch)*rad;
         eye.lens=std::tan(.5f*rad*value(&Mark::fov));
         focusDistance=value(&Mark::focusM);blurRadius=value(&Mark::blur);
+        if(underground){
+            eye.x=-74+u;eye.z=-780+v;hour=0;showTime=s;choice=0;
+            eye.hasBody=true;eye.bodyAnchor={float(eye.x),v>9&&v<20&&u<1.1?0.f:.10f,float(eye.z)};
+            return;
+        }
         // Foreground to skyline rack, then follow precipitation onto
         // the water. Interpolate optical power, with zero blur at joins.
         if(s>=42&&s<56){
@@ -171,6 +234,20 @@ struct MarshTour {
         return std::exp(-d*d*(d<0?32.f:5.f))*mix[5];
     }
     template<class Data> void apply(Data& d){
+        if(underground){
+            d.skyScale={.022f,.033f,.047f,0};d.sunDir={0,1,0,0};
+            d.solar={.48f,.62f,.81f,.073f};
+            d.cycle={0,0,3,.82f};
+            const float drop=std::remainder(last,8.35f);
+            const float blink=1-.74f*std::exp(-drop*drop*113)-.31f*std::exp(-(drop-.39f)*(drop-.39f)*175);
+            d.lampPos[0]={-74,3,-777.3f,6.4f};d.lampRGB[0]={.84f,.93f,.76f,4.7f*blink};
+            d.lampPos[1]={-74,2.96f,-766,7.5f};d.lampRGB[1]={.46f,.78f,1,6.65f*blink};
+            d.lampPos[2]={-71.98f,2.55f,-763.35f,4.4f};d.lampRGB[2]={1,.053f,.013f,3.45f};
+            d.optics={focusDistance,blurRadius,.52f,0};
+            d.marsh={-1,0,blink,0};
+            d.wind={.046f,0,.03f,.27f};
+            return;
+        }
         auto blend=[&](float base,float clear,float drizzle,float rain,float fog,float storm){
             return base*mix[0]+clear*mix[1]+drizzle*mix[2]+rain*mix[3]+fog*mix[4]+storm*mix[5];
         };

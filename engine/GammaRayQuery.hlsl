@@ -7,6 +7,7 @@ cbuffer Frame:register(b0){
     float4 axisX,axisY,axisZ,eye,key;
     uint2 size;
     float2 sampling;
+    float4 lamps[4];
 }
 [numthreads(8,8,1)]
 void main(uint2 p:SV_DispatchThreadID){
@@ -19,12 +20,31 @@ void main(uint2 p:SV_DispatchThreadID){
         if(dot(delta,delta)<26*26){
             RayDesc r;
             r.Origin=eye.xyz+delta;
-            r.Direction=normalize(key.xyz);
             r.TMin=max(.007,.00075*length(delta));r.TMax=12;
+            float encoded=z;
+            if(key.w<0){
+                // At most one local ray per receiver. Prefer the light with
+                // the smallest fractional distance inside its influence sphere.
+                float best=1;
+                int id=-1;
+                float3 toward=0;
+                [unroll]for(int i=0;i<4;i++){
+                    float3 d=lamps[i].xyz-r.Origin;
+                    float score=dot(d,d)/max(.00001,lamps[i].w*lamps[i].w);
+                    if(i<-key.w&&lamps[i].w>0&&score<best){
+                        best=score;id=i;toward=d;
+                    }
+                }
+                float reach=length(toward);
+                if(id<0||reach<=r.TMin+.025){blocker[p]=0;return;}
+                r.Direction=toward/reach;
+                r.TMax=min(12,reach-.025);
+                encoded=-(id+1+.5*z);
+            }else r.Direction=normalize(key.xyz);
             RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
             q.TraceRayInline(objects,0,255,r);
             while(q.Proceed()){}
-            if(q.CommittedStatus()==COMMITTED_TRIANGLE_HIT)shadow=z;
+            if(q.CommittedStatus()==COMMITTED_TRIANGLE_HIT)shadow=encoded;
         }
     }
     blocker[p]=shadow;

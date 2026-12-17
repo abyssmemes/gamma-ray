@@ -279,8 +279,10 @@ static void inspectTreeMotion(Renderer& r){
         int q=int(v&1023);if(q>511)q-=1024;
         return q*q*(2./(511*511));
     };
-    auto run=[&](bool tree,int preset,bool calm=false){
-        Camera eye;eye.y=1.78f;
+    auto run=[&](bool tree,int preset,bool calm=false,bool contact=false){
+        // Wind and the spring responding to the stationary player's shoulder
+        // have independent inputs. Measure one source of motion at a time.
+        Camera eye;eye.y=1.78f;eye.fly=!contact;
         if(tree){eye.x=-73.06;eye.yaw=-.69f;eye.pitch=.83f;}
         else{eye.x=-72.54;eye.z=-779.1;eye.yaw=.68f;eye.pitch=-.07f;eye.lens=.354f;}
         tour=MarshTour{};tour.enabled=tour.showcase=true;tour.hour=11.5f;
@@ -312,8 +314,10 @@ static void inspectTreeMotion(Renderer& r){
             }
             ctx->Unmap(copy.Get(),0);
             if(i==40)check(!moved,"motion at stopped clock");
+            if(contact&&i>=30)check(!moved,"limb did not settle under static contact");
             samples+=moved;
         }
+        if(contact){check(samples>0,"missing limb contact");return double(samples);}
         if(calm){check(!samples,"canopy moves in still air");return 0.;}
         check(samples>2000,"insufficient tree or grass samples");
         return 20*std::sqrt(square/samples);
@@ -322,11 +326,12 @@ static void inspectTreeMotion(Renderer& r){
     const int speed=w.values[Weather::Speed];
     w.values[Weather::Speed]=0;
     run(true,0,true);
+    const double touched=run(true,0,true,true);
     w.values[Weather::Speed]=speed;
     check(crown>.002&&crown<grass*.4&&storm>crown*1.1&&storm<rush*.6,"tree response outside expected range");
     FILE* f=nullptr;
     check(!fopen_s(&f,"tree-motion.json","wb"),"tree motion output");
-    fprintf(f,"{\"crown\":%.6f,\"stormCrown\":%.6f,\"grass\":%.6f,\"stormGrass\":%.6f}\n",crown,storm,grass,rush);
+    fprintf(f,"{\"crown\":%.6f,\"stormCrown\":%.6f,\"grass\":%.6f,\"stormGrass\":%.6f,\"contactSamples\":%.0f}\n",crown,storm,grass,rush,touched);
     fclose(f);
 }
 
@@ -653,7 +658,8 @@ static void inspectMarshPerformance(Renderer& r){
         check(r.earlyDepth,"material stats require prepass");
         r.materialStats.init(r.device.Get());
     }
-    const Shot shots[]={{"morning",17},{"storm",85},{"rain",94},{"lantern",132}};
+    const Shot shots[]={{underground?"fungi":"morning",17},{underground?"pump":"storm",85},
+        {underground?"alarm":"rain",94},{underground?"burst":"lantern",underground?126.f:132.f}};
     constexpr const char* airNames[]={"wide","zoom","dense","moon"};
     for(const auto& shot:shots){
         tour=MarshTour{};tour.enabled=tour.showcase=true;
@@ -680,8 +686,10 @@ static void inspectMarshPerformance(Renderer& r){
         read(w.disjoint.Get(),&clock,sizeof clock);
         UINT64 warm=0;
         read(w.timing[5].Get(),&warm,sizeof warm);
-        check(w.data.climate.w==3&&w.temporalActive&&w.motionTarget&&w.surfaceTarget&&w.data.optics.w>0&&
-              r.forestReady&&r.probes.ready,"benchmark quality downgrade");
+        check(w.data.climate.w==3&&w.temporalActive&&w.surfaceTarget&&r.probes.ready,"benchmark common quality");
+        if(underground)check(!r.forestReady&&w.data.optics.w==0&&w.data.cycle.z>=3&&w.lights.count>=20&&
+            w.localAir.count==4&&w.localAir.doorCount==2,"vault benchmark missing rooms or lights");
+        else check(w.motionTarget&&w.data.optics.w>0&&r.forestReady,"marsh benchmark missing wind or sky");
         std::string material;
         if(replay){
             check(!clock.Disjoint,"material timestamp disjoint");

@@ -65,10 +65,16 @@ int main(int argc,char** argv){
  Scale scale;
  for(unsigned i=0;i<500;i++)scale.observe(22,144);
  assert(scale.percent==70&&scale.rows(1440)==1008&&scale.rows(720)>=540);
+ assert(Scale::minimum(1440,false)==70&&Scale::minimum(1080,true)==70);
+ auto low=scale;
+ for(unsigned i=0;i<250;i++)low.observe(22,144,Scale::minimum(1440,true));
+ assert(low.percent==60&&low.rows(1440)==864);
+ for(unsigned i=0;i<1400;i++)low.observe(5,144,Scale::minimum(1440,true));
+ assert(low.percent==100);
  for(unsigned i=0;i<1200;i++)scale.observe(5,144);
  assert(scale.percent==100&&scale.rows(810)==810);
  for(unsigned height:heights){
-   for(unsigned p=70;p<=100;p+=5){
+   for(unsigned p=60;p<=100;p+=5){
      scale.percent=p;
      auto rows=scale.rows(height);
      assert(rows%18==0&&rows<=height&&rows>=540);

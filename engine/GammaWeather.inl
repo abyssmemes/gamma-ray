@@ -480,7 +480,7 @@ struct Weather:WeatherProfile {
             const Vec lamp{values[LampX]*.1f-v.camX,values[LampY]*.1f-v.alt,values[LampZ]*.1f-v.camZ};
             const float plane=lamp.dot(v.forward);
             auto ease=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
-            if(tour.showcase&&tour.showTime>=115&&tour.showTime<=150){
+            if(!underground&&tour.showcase&&tour.showTime>=115&&tour.showTime<=150){
                 // Pull focus from the far bank onto the lamp in dioptres.
                 const float s=tour.showTime;
                 const float amount=ease((s-119)/4.5f)*(1-ease((s-140)/5));
@@ -504,6 +504,25 @@ struct Weather:WeatherProfile {
         auto snap=[](float x){return std::round(x*.25f)*4;};
         data.clock={std::clamp(v.time-lastTime,0.f,.05f),reset?1.f:0.f,0,float(scale)};
         data.cover={snap(v.camX),snap(v.alt),snap(v.camZ),32};
+        if(underground){
+            vault.advance(v.time,tour.showTime,tour.showcase);
+            Vec muzzle=Vec{v.camX,v.alt-.14f,v.camZ}+v.forward*.83f+v.right*.14f;
+            if(vault.flash>.025f){
+                data.lampPos[3]={muzzle.x,muzzle.y,muzzle.z,5.2f};
+                data.lampRGB[3]={1,.54f,.19f,7.f*vault.flash};
+                data.cycle.z=4;
+            }
+            if(vault.shot){
+                impulse(muzzle,18);
+                localAir.spawn(muzzle+v.forward*.16f,LocalAir::Smoke,.47f);
+            }
+            if(vault.surge>.65f&&v.time-vault.lastDust>1.6f){
+                vault.lastDust=v.time;
+                Vec source{-73.86f,.24f,-757.66f};
+                localAir.spawn(source,LocalAir::Sand,1.05f);
+                localAir.impulse(source+Vec{.23f,-.17f,0},6.4f);
+            }
+        }
         if(airBurst){
             impulse(Vec{v.camX,v.alt,v.camZ}+v.forward*2.8f,15*f(Impulse));
             airBurst=false;
@@ -828,12 +847,16 @@ struct Weather:WeatherProfile {
         const Vec foot=feet?*feet:Vec{v.camX,v.alt-1.78f,v.camZ};
         float ground=0;
         bool supported=walk&&data.climate.w>=2&&stream.groundHeight(foot.x,foot.z,ground);
-        const bool deck=tour.enabled&&MarshTour::onDeck(foot.x,foot.z);
+        const bool deck=underground?(foot.z< -771||foot.z> -760||foot.x>=-72.9f):tour.enabled&&MarshTour::onDeck(foot.x,foot.z);
+        if(underground){ground=deck?.12f:-.21f;supported=data.climate.w>=2;}
         trail.advance(v.time,foot.x,foot.y,foot.z,deck?0.f:ground,supported);
         if(feet&&walk){
             using Gait=GammaContact::Gait;
             const auto step=gait.advance(foot.x,foot.z,rise>0,crouch,data.clock.x);
-            if(step!=Gait::None&&supported&&showMist&&!deck&&!trail.wet){
+            if(underground&&step!=Gait::None&&deck&&showMist){
+                localAir.emit({LocalAir::Cause::Contact,foot+Vec{0,.145f,0},LocalAir::Dust,
+                    Gait::dust(step,0,0,crouch)*1.65f});
+            }else if(step!=Gait::None&&supported&&showMist&&!deck&&!trail.wet){
                 localAir.emit({LocalAir::Cause::Contact,foot+Vec{0,.09f,0},LocalAir::looseSurface(ground),
                     Gait::dust(step,0,0,crouch)},data.climate.y,data.rates.x+data.rates.y);
             }
@@ -906,7 +929,7 @@ struct Weather:WeatherProfile {
             v.forward.dot(mirrorView.forward)>.99992f&&v.up.dot(mirrorView.up)>.99992f&&step.dot(step)<.05f*.05f&&
             std::abs(planar.tx-mirrorView.tx)<.005f*planar.tx&&std::abs(planar.ty-mirrorView.ty)<.005f*planar.ty&&
             data.clock.y==0&&data.pulse.w==0&&
-            revision==mirrorVersion&&scene.detailChanges==mirrorLod&&scene.textures.bytesRead==mirrorTextures){
+            revision==mirrorVersion&&scene.modelSwitches==mirrorLod&&scene.textures.bytesRead==mirrorTextures){
             ++mirrorAge;
             bindMirror(step);
             return;
@@ -919,7 +942,7 @@ struct Weather:WeatherProfile {
         ctx->ClearDepthStencilView(mirrorDepth.Get(),D3D11_CLEAR_DEPTH,0,0);
         if(!enabled)return;
         mirrorValid=true;mirrorAge=0;mirrorView=planar;++mirrorBuilds;
-        mirrorVersion=revision;mirrorLod=scene.detailChanges;mirrorTextures=scene.textures.bytesRead;
+        mirrorVersion=revision;mirrorLod=scene.modelSwitches;mirrorTextures=scene.textures.bytesRead;
         // Reuse the conservative caster list. Mirror vertices around y=0 in VS
         // so the original sun shadow coordinates remain valid.
         planar.viewport[3]=1;

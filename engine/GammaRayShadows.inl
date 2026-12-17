@@ -31,8 +31,9 @@ struct RayShadows {
         Vec eye;float unused;
         Weather::Row light;
         UINT w,h;float jx,jy;
+        Weather::Row lamps[4];
     };
-    static_assert(sizeof(Frame)==96);
+    static_assert(sizeof(Frame)==160);
     struct Slot {
         std::vector<Ref> held;
         Ref instances;
@@ -190,8 +191,13 @@ struct RayShadows {
         inputs.NumDescs=UINT(instances.size());inputs.InstanceDescs=slot.instances->address();
         build(slot,top,inputs);order();previous=instances;++topBuilds;
     }
-    ID3D11ShaderResourceView* trace(StaticScene& scene,const View& view,Weather::Row light,ID3D11Texture2D* z){
-        if(light.w<=0||!scene.earlyCount)return nullptr;
+    ID3D11ShaderResourceView* trace(StaticScene& scene,const View& view,Weather::Row light,ID3D11Texture2D* z,
+        const Weather::Row* lamps=nullptr,UINT count=0){
+        if(!scene.earlyCount)return nullptr;
+        if(light.w<=0){
+            if(!lamps||!count)return nullptr;
+            light.w=-float(std::min(count,4u));
+        }
         Backend::Loans loans(b);
         const UINT index=b.begin();
         Slot& slot=slots[index];slot.held.clear();
@@ -223,8 +229,9 @@ struct RayShadows {
             cmd->SetDescriptorHeaps(1,heap.GetAddressOf());
             cmd->SetComputeRootShaderResourceView(0,top->address());
             cmd->SetComputeRootDescriptorTable(1,gpu);
-            const Frame frame{view.right,view.tx,view.up,view.ty,view.forward,0,
-                {view.camX,view.alt,view.camZ},0,light,UINT(view.viewport[0]),UINT(view.viewport[1]),view.jitter[0],view.jitter[1]};
+            Frame frame{view.right,view.tx,view.up,view.ty,view.forward,0,
+                {view.camX,view.alt,view.camZ},0,light,UINT(view.viewport[0]),UINT(view.viewport[1]),view.jitter[0],view.jitter[1],{}};
+            if(light.w<0)std::copy_n(lamps,UINT(-light.w),frame.lamps);
             cmd->SetComputeRoot32BitConstants(2,sizeof(Frame)/4,&frame,0);
             cmd->Dispatch((frame.w+7)/8,(frame.h+7)/8,1);
             b.barrier(depth.Get(),input,common);b.barrier(target.Get(),output,common);
@@ -233,6 +240,6 @@ struct RayShadows {
     }
 #else
     RayShadows(Gamma12::Backend&,ID3D11Device*,UINT,UINT){throw std::runtime_error("DXR shader not built");}
-    ID3D11ShaderResourceView* trace(StaticScene&,const View&,Weather::Row,ID3D11Texture2D*){return nullptr;}
+    ID3D11ShaderResourceView* trace(StaticScene&,const View&,Weather::Row,ID3D11Texture2D*,const Weather::Row* =nullptr,UINT=0){return nullptr;}
 #endif
 };

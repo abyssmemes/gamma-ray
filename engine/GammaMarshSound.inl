@@ -4,14 +4,52 @@ static bool soundMuted=false,soundReady=false;
 static int soundLevel=7;
 struct MarshSound {
     enum Clip:UINT { Canopy,Rain,Drizzle,Water,Frogs,Reeds,Crow,Drip,Growl,Thunder,Roll,
-                     Brush,Wood,Dry=Wood+4,Mud=Dry+4,Count=Mud+4 };
+                     Brush,Wood,Dry=Wood+4,Mud=Dry+4,Gun=Mud+4,Count=Gun+1 };
     static constexpr UINT loops=8,channels=24,rate=24000;
     struct Channel {
         IXAudio2SourceVoice* voice=nullptr;
         float x=0,z=0,gain=0,range=0,pan=0;
         bool positioned=false;
+        UINT source=0;
+        double position=0;
+        float pitch=1,left=0,right=0;
+        bool loop=false,playing=false;
     } channel[channels];
     std::vector<short> bank[Count];
+    FILE* offline=nullptr;
+    static constexpr UINT layers[loops]={Canopy,Canopy,Rain,Rain,Drizzle,Water,Frogs,Reeds};
+    void startOffline(){
+        check(load(),"missing PCM bank for film");
+        wchar_t output[32768]{};
+        DWORD length=GetEnvironmentVariableW(L"GAMMA_CAPTURE_PCM",output,32768);
+        check(length&&length<32768&&!_wfopen_s(&offline,output,L"wbx"),"exclusive PCM output");
+        for(UINT i=0;i<loops;i++)submit(channel[i],layers[i],i==1?.893f:i==3?1.076f:1.f,true);
+        active=true;
+    }
+    void writeFrame(int fps,int frame,int total){
+        check(fps==24&&offline,"capture cadence");
+        constexpr int samples=rate/24;
+        short pcm[samples*2];
+        for(int i=0;i<samples;i++){
+            float l=0,r=0;
+            for(auto& c:channel)if(c.playing){
+                const auto& wave=bank[c.source];
+                size_t n=size_t(c.position);
+                float t=float(c.position-n);
+                float value=(1-t)*wave[n]+t*wave[n+1<wave.size()?n+1:c.loop?0:n];
+                l+=value*c.left;r+=value*c.right;
+                c.position+=c.pitch;
+                if(c.position>=wave.size()){
+                    if(c.loop)c.position-=wave.size();
+                    else c.playing=false;
+                }
+            }
+            float fade=std::clamp(std::min(frame*samples+i,(total-frame)*samples-i)/float(rate),0.f,1.f);
+            pcm[2*i]=short(std::clamp(l*fade,-32767.f,32767.f));
+            pcm[2*i+1]=short(std::clamp(r*fade,-32767.f,32767.f));
+        }
+        check(fwrite(pcm,sizeof pcm,1,offline)==1,"capture PCM write");
+    }
     ComPtr<IXAudio2> device;
     IXAudio2MasteringVoice* master=nullptr;
     bool com=false,paused=false,active=false,havePosition=false;
@@ -30,9 +68,27 @@ struct MarshSound {
     static float range(float u,float v){return std::sqrt(u*u+v*v);}
     ~MarshSound(){
         for(auto& c:channel)if(c.voice)c.voice->DestroyVoice();
+        if(offline)fclose(offline);
         if(master)master->DestroyVoice();
         device.Reset();
         if(com)CoUninitialize();
+    }
+    // Short non-tonal pressure transient and delayed wall reflections.
+    void buildReport(){
+        auto& pcm=bank[Gun];pcm.resize(rate);
+        unsigned state=9143;
+        float low=0,body=0;
+        for(UINT i=0;i<rate;i++){
+            state=1664525u*state+1013904223u;
+            float noise=(int(state>>8)-8388608)*(1.f/8388608);
+            low+=.085f*(noise-low);body+=.018f*(noise-body);
+            float t=i/float(rate);
+            float attack=.91f*noise*std::exp(-145*t)+1.85f*low*std::exp(-42*t)+3.1f*body*std::exp(-9*t);
+            float early=0;
+            for(UINT offset:{509u,907u,1637u,2417u,3671u})
+                if(i>=offset)early+=.211f*pcm[i-offset]/32768;
+            pcm[i]=short(std::tanh(1.55f*attack+early)*30500.f*(1-t));
+        }
     }
     bool load(){
         FILE* raw=nullptr;
@@ -41,15 +97,18 @@ struct MarshSound {
         char tag[4];
         if(fread(tag,1,4,raw)!=4||memcmp(tag,"GSF1",4))return false;
         UINT total=0;
-        for(auto& clip:bank){
+        for(UINT id=0;id<Gun;id++){
+            auto& clip=bank[id];
             UINT n=0;
             if(fread(&n,4,1,raw)!=1||n<32||n>rate*32||(total+=n)>rate*240)return false;
             clip.resize(n);
             if(fread(clip.data(),2,n,raw)!=n)return false;
         }
+        if(underground)buildReport();
         return fgetc(raw)==EOF;
     }
     bool submit(Channel& c,UINT id,float pitch,bool loop){
+        if(offline){c.source=id;c.position=0;c.pitch=pitch;c.loop=loop;c.playing=true;return true;}
         XAUDIO2_BUFFER b{};
         b.AudioBytes=UINT(bank[id].size()*2);
         b.pAudioData=reinterpret_cast<const BYTE*>(bank[id].data());
@@ -64,7 +123,6 @@ struct MarshSound {
            FAILED(device->CreateMasteringVoice(&master,2,48000)))return false;
         master->SetVolume(0);
         WAVEFORMATEX fmt{WAVE_FORMAT_PCM,1,rate,rate*2,2,16,0};
-        const UINT layers[loops]={Canopy,Canopy,Rain,Rain,Drizzle,Water,Frogs,Reeds};
         for(UINT i=0;i<channels;i++){
             auto& c=channel[i];
             if(FAILED(device->CreateSourceVoice(&c.voice,&fmt,0,2)))return false;
@@ -94,6 +152,8 @@ struct MarshSound {
             level/=1+d*d;
         }
         const float matrix[]={std::sqrt(.5f*(1-pan)),std::sqrt(.5f*(1+pan))};
+        c.left=level*matrix[0];c.right=level*matrix[1];
+        if(offline)return;
         c.voice->SetOutputMatrix(master,1,2,matrix);
         c.voice->SetVolume(level);
     }
@@ -101,8 +161,8 @@ struct MarshSound {
         for(UINT i=loops;i<channels;i++){
             auto& c=channel[i];
             XAUDIO2_VOICE_STATE status{};
-            c.voice->GetState(&status,XAUDIO2_VOICE_NOSAMPLESPLAYED);
-            if(status.BuffersQueued)continue;
+            if(!offline)c.voice->GetState(&status,XAUDIO2_VOICE_NOSAMPLESPLAYED);
+            if(offline?c.playing:status.BuffersQueued!=0)continue;
             c={c.voice,u,v,gain,reach,u,reach>0};
             mix(c);
             if(submit(c,id,pitch,false))++events[id];
@@ -122,13 +182,14 @@ struct MarshSound {
     void update(const Camera& eye,const WalkController& body,const Weather::Data& d,float dt){
         if(!active)return;
         pause(false);
-        master->SetVolume(soundMuted?0:soundLevel*.095f);
+        if(!offline)master->SetVolume(soundMuted?0:soundLevel*.095f);
         float px=eye.hasBody?eye.bodyAnchor.x:float(eye.x);
         float pz=eye.hasBody?eye.bodyAnchor.z:float(eye.z);
         float cs=std::cos(angle),sn=std::sin(angle);
         x=(px+74)*cs-(pz+780)*sn;
         z=(px+74)*sn+(pz+780)*cs;
         yaw=eye.yaw-angle;
+        if(underground){x=px+74;z=pz+780;yaw=eye.yaw;}
         float moved=range(x-lastX,z-lastZ);
         bool cut=!havePosition||moved>.45f;
         lastX=x;lastZ=z;havePosition=true;
@@ -145,9 +206,9 @@ struct MarshSound {
                 bool planks=MarshTour::deck(x+side*std::cos(yaw),z-side*std::sin(yaw));
                 float volume=(landing?.61f:.38f+.11f*fast)*(1-.46f*body.crouch);
                 float pitch=(landing?.77f:.94f+.10f*fast)+random()*.09f;
-                UINT base=planks?Wood:wet>.68f?Mud:Dry;
+                UINT base=underground?(z>9&&z<20?(x<1.1f?Mud:Wood):Dry):planks?Wood:wet>.68f?Mud:Dry;
                 shot(base+UINT(random()*4),volume,pitch,side,0);
-                if(brush>.12f&&!planks)shot(Brush,.28f*brush,pitch*.9f,-side,0);
+                if(!underground&&brush>.12f&&!planks)shot(Brush,.28f*brush,pitch*.9f,-side,0);
         }
         float follow=1-std::exp(-4*dt);
         gust+=(windAt(d,px,pz)-gust)*follow;
@@ -161,6 +222,23 @@ struct MarshSound {
             c.x=u;c.z=v;c.range=reach;c.positioned=reach>0;c.pan=u;
             mix(c);
         };
+        if(underground){
+            layer(0,.047f,-.62f);layer(1,.05f,.56f);
+            layer(4,.038f,-1.7f,3,3.2f);
+            layer(5,.38f,-.6f,14,6);
+            layer(7,.42f*vault.surge,.14f,22.34f,3.9f);
+            for(UINT i=loops;i<channels;i++)if(channel[i].positioned)mix(channel[i]);
+            if((waitDrip-=dt)<=0){
+                shot(Drip,.27f,.71f+.39f*random(),random()<.5f?-2.f:2.f,z+random()*6-2.3f,2.8f);
+                waitDrip=.48f+random()*2.92f;
+            }
+            if((waitGrowl-=dt)<=0){
+                shot(Growl,.42f,.59f+.14f*random(),1.8f,z>16?13.f:19.f,11.f);
+                waitGrowl=22+random()*22;
+            }
+            if(vault.shot)shot(Gun,.79f,.93f+.09f*random(),.12f,0);
+            return;
+        }
         float canopy=.055f+.17f*gust;
         float breeze=right(d.wind.x*cs-d.wind.y*sn,d.wind.x*sn+d.wind.y*cs);
         layer(0,canopy,-.59f+breeze*.26f);
@@ -204,6 +282,19 @@ static void verifyMarshSound(){
     soundMuted=true;
     MarshSound s;
     check(s.start(),"XAudio2 device or marsh.sfx");
+    // Exercise the live XAudio path and the same gains used in the film.
+    auto& probe=s.channel[0];
+    const auto saved=probe;
+    s.x=s.z=s.yaw=0;
+    probe.positioned=true;probe.x=1;probe.z=0;probe.range=1;probe.gain=1;
+    s.mix(probe);
+    const float right=probe.right;
+    check(right>4*probe.left&&std::abs(right*right+probe.left*probe.left-.25f)<.0001f,"sound right / falloff");
+    s.yaw=3.14159265f;s.mix(probe);
+    check(std::abs(probe.left-right)<.0001f,"sound rotation");
+    probe.x=3;s.mix(probe);
+    check(std::abs(probe.left-right*.2f)<.0001f,"sound distance");
+    probe=saved;s.yaw=0;
     Weather::Data d{};d.cycle.x=1;d.wind={3,1,.6f,.2f};
     WalkController body;
     Camera eye;
@@ -213,6 +304,13 @@ static void verifyMarshSound(){
         s.update(eye,body,d,.05f);
     };
     auto count=[&](UINT type){return s.events[type]+s.events[type+1]+s.events[type+2]+s.events[type+3];};
+    if(underground){
+        vault.shot=true;move(0,0);vault.shot=false;
+        for(int i=1;i<=10;i++)move(0,i*.09f);
+        check(count(s.Dry)&&s.events[s.Gun]==1&&s.events[s.Drip]&&!s.events[s.Crow],"vault events");
+        s.pause(true);s.pause(false);
+        return;
+    }
     move(0,0);
     for(int i=1;i<=10;i++)move(0,-i*.09f);
     check(count(s.Dry)==1,"dry shore step");

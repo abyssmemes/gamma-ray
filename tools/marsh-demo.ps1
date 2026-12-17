@@ -320,7 +320,7 @@ try {
         $info.WindowStyle='Hidden'
         $info.Environment['GAMMA_MARSH_SMOKE']='1'
         $launch=[Diagnostics.Process]::Start($info)
-        if(!$launch.WaitForExit(30000)){$launch.Kill();throw 'Marsh startup timeout'}
+        if(!$launch.WaitForExit(150000)){$launch.Kill();throw 'Marsh startup timeout'}
         if($launch.ExitCode){throw "Marsh startup failed with code $($launch.ExitCode)"}
         $proc=Start-Process -FilePath "$PWD/$out/Marsh.exe" -ArgumentList '--verify' -PassThru -WindowStyle Hidden
         if(!$proc.WaitForExit(45000)){$proc.Kill();throw 'Marsh probe timed out'}

@@ -11,7 +11,7 @@ struct LampShadows {
         Weather::Row light{};
         UINT version=0;
         float time=-1;
-        UINT detail=0;
+        UINT detail=0,models=0;
         UINT64 materials=0;
         bool forest=false,wind=false;
         bool matches(Weather::Row p,UINT v)const{
@@ -88,9 +88,8 @@ struct LampShadows {
             // refreshing all six faces at the near-light rate.
             const float interval=(w.effectLevel>0?.12f:.08f)*(1+3*std::clamp((distance-16)/24,0.f,1.f));
             if(slot.matches(p,version)&&slot.forest==bool(forest)&&slot.wind==wind&&
-               slot.detail==scene.detailChanges&&
-               slot.materials==scene.textures.bytesRead&&view.time>=slot.time&&
-               (!moving||view.time-slot.time<interval))continue;
+               slot.models==scene.modelSwitches&&slot.materials==scene.textures.bytesRead&&view.time>=slot.time&&
+               ((!moving&&slot.detail==scene.detailChanges)||view.time-slot.time<interval))continue;
             Patch tiles[maxTiles];UINT count=0;
             for(const auto& obj:stream.draw){
                 const auto& t=obj.tile;
@@ -121,7 +120,7 @@ struct LampShadows {
                 else scene.draw(ctx,view,true);
             }
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
-            cache[i]={p,version,view.time,scene.detailChanges,scene.textures.bytesRead,bool(forest),wind};++builds;
+            cache[i]={p,version,view.time,scene.detailChanges,scene.modelSwitches,scene.textures.bytesRead,bool(forest),wind};++builds;
         }
         d.clock.z=0;w.bind(ctx);
         ctx->PSSetShaderResources(23,1,map.GetAddressOf());

@@ -62,7 +62,12 @@ struct Scale {
     unsigned rows(unsigned output)const{
         return percent==100?output:std::max(540u,(output*percent/100+9)/18*18);
     }
-    bool observe(float ms,unsigned cap){
+    // Only the explicit low preset on a QHD display may trade the last
+    // two scale steps for headroom. Other presets keep the 70% floor.
+    static unsigned minimum(unsigned output,bool low){
+        return low&&output>=1440?60u:70u;
+    }
+    bool observe(float ms,unsigned cap,unsigned floor=70){
         if(!std::isfinite(ms)||ms<=0||ms>200||!cap)return false;
         if(skip){--skip;return false;}
         const float target=1000.f/std::min(cap,110u);
@@ -70,7 +75,7 @@ struct Scale {
         slow=average>target*1.07f?slow+1:0;
         fast=average<target*.79f?fast+1:0;
         unsigned before=percent;
-        if(slow>=24&&percent>70)percent-=5;
+        if(slow>=24&&percent>floor)percent-=5;
         if(fast>=110&&percent<100)percent+=5;
         if(before==percent)return false;
         slow=fast=0;average=0;skip=24;

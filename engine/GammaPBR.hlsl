@@ -120,6 +120,12 @@ float4 filteredBase(float2 uv,float invDepth){
 }
 #ifdef GAMMA_DXR_CONTACT
 Texture2D<float> rayContactDepth:register(t46);
+int rayLampBlocker(float3 position){
+    float hit=-rayContactDepth.Load(int3(position.xy,0));
+    // Negative entries carry the lamp index and half the reverse depth.
+    if(hit<1||abs(frac(hit)*2-position.z)>=position.z*.0002)return -1;
+    return int(hit)-1;
+}
 float applyRayContact(float visibility,float3 position,float3 delta){
     // The mask stores the receiver's reverse depth, zero for a miss.
     if(position.z>.15/26){
@@ -187,6 +193,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     }
     float3 n=mappedNormal(geometric,dpDx,dpDy,du,dv,reliefNormal);
     // The Marsh bulb follows the same dusk fade as its point light.
+    if(marsh.x<0&&glow.g>3.5&&camera.y+p.delta.z< -760)glow*=marsh.z;
     if(marsh.x>0&&any(glow>0)){
         float bulb=cycle.z>0?saturate(lampRGB[0].w):0;
         float centre=abs(dot(geometric,normalize(eyeRay)));
@@ -413,11 +420,19 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
     // Broad diffuse light is less sensitive to a narrow hole in the canopy.
     if(clay)direct=albedo*(1.3*nl*sunlight()*shade*cloud);
+#ifdef GAMMA_DXR_CONTACT
+    int blockedLamp=-1;
+    if(viewport.w==0&&daylight.w<=0&&cycle.z>0&&p.clip.z>.15/26)
+        blockedLamp=rayLampBlocker(p.clip.xyz);
+#endif
     uint2 nearby=lightCandidates(camera.xzy+p.delta);
     [loop]for(int k=0;k<int(cycle.z)||any(nearby);k++){
         float3 pointDir,flux;
         if(k<int(cycle.z))flux=lampFlux(k,lampPos[k].xyz-camera.xzy-p.delta,pointDir,true);
         else flux=nextLight(nearby,camera.xzy+p.delta,pointDir);
+#ifdef GAMMA_DXR_CONTACT
+        if(k==blockedLamp)flux*=lerp(.045,1,smoothstep(18,26,dist));
+#endif
         float gloss=filteredHighlight(dot(reflected,pointDir),lerp(100,5,rough),variance);
         direct+=flux*saturate(dot(n,pointDir))*(albedo*(1-metal)+
             (clay?0:gloss*skyF*(1+film*4)*specVisibility));

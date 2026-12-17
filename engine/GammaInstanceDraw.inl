@@ -185,7 +185,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
                         if(other&&resident(other-1))mesh=other-1;
                         auto remember=[&](){
                             if(prior&&prior!=mesh+1){
-                                pose=65535;++detailChanges;detailDirty=true;
+                                pose=65535;++modelSwitches;++detailChanges;detailDirty=true;
                             }
                             prior=static_cast<unsigned short>(mesh+1);
                         };

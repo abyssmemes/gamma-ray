@@ -67,11 +67,12 @@ struct MarshHud {
             used+=px(13);
         }
         void key(const wchar_t* code,const wchar_t* text,bool active=false){
-            rect(used,px(9),px(26),height-2*px(9),active?mint:RGB(47,65,57));
             SIZE size{};
             GetTextExtentPoint32W(dc,code,int(wcslen(code)),&size);
-            const int end=used+px(26);
-            used+=(px(26)-size.cx)/2;
+            const int box=std::max(px(26),int(size.cx)+px(4));
+            rect(used,px(9),box,height-2*px(9),active?mint:RGB(47,65,57));
+            const int end=used+box;
+            used+=(box-size.cx)/2;
             label(code,active?RGB(15,26,22):mint);
             used=end+px(6);label(text,active?mint:paper);used+=px(14);
         }
@@ -129,6 +130,10 @@ struct MarshHud {
             lastSun!=tour.holdSun||lastShafts!=shafts||lastRain!=tour.rainView||lastSunset!=tour.sunset;
         if(changed){
             keys.begin();
+            if(underground){
+                keys.key(L"ЛКМ",L"Выстрел");keys.key(L"B",L"Импульс");keys.key(L"U",L"Дым");
+                keys.key(L"Z",L"Пыль");keys.key(L"N",L"Песок");keys.key(L"L",L"Тени");keys.key(L"R",L"Сначала");
+            }else{
             for(int i=0;i<6;i++){
                 wchar_t key[]={wchar_t(L'0'+i),0};
                 keys.key(key,MarshTour::names[i],!tour.fastFront&&tour.choice==i);
@@ -141,6 +146,7 @@ struct MarshHud {
             keys.key(L"F8",L"Солнце",tour.holdSun&&!tour.rainView&&!tour.sunset);
             lastRain=tour.rainView;lastSunset=tour.sunset;
             keys.key(L"F9",L"Лучи",shafts);
+            }
             keys.key(L"F1",L"HUD");
             lastSun=tour.holdSun;lastShafts=shafts;
             keys.upload(ctx);
@@ -159,7 +165,7 @@ struct MarshHud {
             status.label(cpu>=0?text:L"—",paper,58);
             status.divider();swprintf_s(text,L"%02d:%02d",minute/60,minute%60);
             status.label(text,paper,54);
-            status.label(tour.fastFront?L"Фронт":MarshTour::names[tour.choice],mint);
+            status.label(underground?L"Насосная":tour.fastFront?L"Фронт":MarshTour::names[tour.choice],mint);
             status.divider();
             if(tour.lampFocus)status.key(L"F",L"Фонарь",true);
             else status.key(L"F2",L"Автофокус",walkAutoFocus);

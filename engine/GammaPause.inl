@@ -6,6 +6,7 @@ struct Menu {
     enum { Maximum=Count,Apply,Cancel };
     Settings current,draft;
     bool dirty=true,commit=false,finish=false,restore=false,notice=false;
+    bool vault=false;
     bool rayReady=false,rayFailed=false;
     bool dx12=false,unavailable=false,profileAllowed=true;
     const wchar_t* scaleHint()const{
@@ -40,7 +41,7 @@ struct Menu {
         if(FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,nullptr,0,dir)))return;
         path=std::wstring(dir)+L"\\Gamma-Ray";
         CreateDirectoryW(path.c_str(),nullptr);
-        path+=L"\\Marsh.ini";
+        path+=vault?L"\\Vault.ini":L"\\Marsh.ini";
         for(int i=0;i<Count;i++)current.set(i,int(GetPrivateProfileIntW(L"Video",keys[i],current.v[i],path.c_str())));
         current.normalizeScale();
     }
@@ -181,7 +182,7 @@ struct Menu {
         };
         auto icon=(HICON)LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1),IMAGE_ICON,px(34),px(34),LR_SHARED);
         if(icon)DrawIconEx(dc,px(86),px(37),icon,px(34),px(34),0,nullptr,DI_NORMAL);
-        label(134,42,L"GAMMA-RAY    /    ТОПЬ",18,mint,700);
+        label(134,42,vault?L"GAMMA-RAY    /    ГРИБНЫЕ ПОДЗЕМЕЛЬЯ":L"GAMMA-RAY    /    ТОПЬ",18,mint,700);
         label(1194,42,L"ПАУЗА",16,sub,600,TA_RIGHT);
         box(86,85,1108,1,muted);
         if(page==Confirm){
@@ -193,7 +194,7 @@ struct Menu {
             button(1,362,384,250,58,L"Вернуть");
             label(94,626,L"Esc   Вернуть прежний режим",17,sub);
         }else if(page==Pause){
-            label(91,161,L"Топь",80,white,700);
+            label(91,161,vault?L"Грибные подземелья":L"Топь",vault?56:80,white,700);
             label(96,252,L"Технологическая демонстрация",20,sub);
             button(0,94,304,480,58,L"Продолжить");
             button(1,94,372,480,58,L"Настройки");

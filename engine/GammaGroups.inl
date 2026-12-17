@@ -74,7 +74,9 @@ static constexpr UINT maxMoving=256;
 PriorTransform previousPose[maxMoving]{};
 std::vector<unsigned short> poseSlot,chosenMesh;
 UINT detailMesh[1024]{}; // One-based mesh ID, indexed by family*4+level.
-UINT detailChanges=0;
+// Endpoint changes invalidate cached passes immediately. Subpixel blend
+// weights may age by the already bounded lifetime of a mirror or far cascade.
+UINT detailChanges=0,modelSwitches=0;
 bool detailDirty=false,blendDetail=true;
 UINT detailSignature=0,blendedModels=0,blendedRegions=0,plannedTextures=0;
 UINT poseCount=0,lodRevision=0;

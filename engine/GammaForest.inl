@@ -237,10 +237,10 @@ struct Forest {
         const bool redraw=!detail||broadStamp<0||view.time<broadStamp||view.time-broadStamp>=.05f||
             turn.dot(turn)>1.5e-3f*1.5e-3f||travel.dot(travel)>.25f*.25f||
             data.clock.y>0||data.pulse.w>0||broadVersion!=weather.revision||
-            broadDetail!=scene.detailChanges||broadMaterials!=scene.textures.bytesRead;
+            broadDetail!=scene.modelSwitches||broadMaterials!=scene.textures.bytesRead;
         if(redraw&&!holdCascades){
             broadOrigin=eye;broadAxis=axis;broadStamp=view.time;
-            broadVersion=weather.revision;broadDetail=scene.detailChanges;
+            broadVersion=weather.revision;broadDetail=scene.modelSwitches;
             broadMaterials=scene.textures.bytesRead;++broadBuilds;
         }
         data.broadLight={broadAxis.x,broadAxis.y,broadAxis.z,1};
