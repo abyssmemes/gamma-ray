@@ -49,6 +49,8 @@ void grassCS(uint3 id:SV_DispatchThreadID){
     float2 delta=p-grassBody.xz;
     bool recovering=dot(s.pose.zw,s.pose.zw)+.01*dot(s.velocity.zw,s.velocity.zw)>1e-7;
     bool returning=dot(s.limb.xy,s.limb.xy)+.01*dot(s.limb.zw,s.limb.zw)>1e-8;
+    if(!recovering){s.pose.zw=0;s.velocity.zw=0;}
+    if(!returning)s.limb=0;
     if(!nearView){
         s.pose.xy=0;s.velocity.xy=float2(1000,0); // initialise from wind on re-entry
         if(!recovering&&!returning){grassWrite[address]=s;return;}
@@ -137,6 +139,8 @@ float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
             }
             [branch]if(farWind<1)bend=lerp(grassBend(world.xz,prior),bend,farWind);
         }
+        // Body contact must not follow camera bob, crouch or sideways lean.
+        float4 actor=prior?previousBody:float4(grassBody.xyz,grassTravel.z);
         [branch]if(response.w>0&&grassGrid.w>0&&range2<14*14){
             float2 root=world.xz;
             if(v.normal.w>0){
@@ -149,7 +153,7 @@ float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
                 (1-smoothstep(1,1.9,marginOutsideView(d,prior))*smoothstep(1.6,2.5,range));
             [branch]if(weight>0){
                 float4 state=sampleGrass(root,prior);
-                float level=1-smoothstep(.4,1.1,abs(t.originScale.y-grassBody.y+(prior?eyeStep.y:0)));
+                float level=1-smoothstep(.4,1.1,abs(t.originScale.y-actor.y));
                 float2 contact=state.zw*level;
                 // Loaded shoots lean from the base and retain a sloping tip.
                 float load=weight*smoothstep(.015,.32,length(contact));
@@ -165,8 +169,9 @@ float3 swayingPosition(Building v,PlacementInput t,bool prior,out float2 tilt){
         // Wood and leaves follow one spring. Lock the central trunk,
         // then increase the response towards the outer branch tips.
         [branch]if(woody&&grassGrid.w>0&&range2<14*14){
-            float3 rel=world-grassBody.xyz+(prior?eyeStep.xyz:0);
-            float height=smoothstep(.12,.65,rel.y)*(1-smoothstep(1.65,2.15,rel.y));
+            float3 rel=world-actor.xyz;
+            float shoulder=1.65-.56*actor.w;
+            float height=smoothstep(.12,.65,rel.y)*(1-smoothstep(shoulder,shoulder+.5,rel.y));
             float tip=smoothstep(.48,1.14,length(world.xz-t.originScale.xz))*smoothstep(.18,.65,h);
             if(height*tip>0&&dot(rel.xz,rel.xz)<9){
                 float2 push=sampleLimb(world.xz,prior);

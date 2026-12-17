@@ -99,7 +99,7 @@ struct Weather:WeatherProfile {
         Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms],reflectionControl;
         GammaContact::Stamp footsteps[GammaContact::Trail::capacity];
         Row cubeCentre[8],cubeHalf[8],scattering;
-        Row airWalls,doorStart[LocalAir::maxPortals],doorEnd[LocalAir::maxPortals];} data{};
+        Row airWalls,doorStart[LocalAir::maxPortals],doorEnd[LocalAir::maxPortals],previousBody;} data{};
     ComPtr<ID3D11ShaderResourceView> scatteringTable;
     void initScattering(ID3D11Device* dev){
         using Table=GammaAtmosphere::Table;
@@ -499,7 +499,6 @@ struct Weather:WeatherProfile {
             dx(dev->CreateShaderResourceView(texture.Get(),nullptr,srv));
         };
         hits.init(dev,16,hitCount,false,true);
-        colour(DXGI_FORMAT_R16G16_FLOAT,rippleSide,rippleSide,&rippleTarget,&rippleField);
         colour(DXGI_FORMAT_R16G16B16A16_FLOAT,width,height,&raw,&source);
         raw->GetResource(&resolved);
         colour(DXGI_FORMAT_R11G11B10_FLOAT,width,height,&lit,&radiance);
@@ -531,11 +530,6 @@ struct Weather:WeatherProfile {
         dx(dev->CreateShaderResourceView(particles.Get(),&s,&points));
         D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=capacity;
         dx(dev->CreateUnorderedAccessView(particles.Get(),&u,&edit));
-        b.ByteWidth=grassBytes;b.StructureByteStride=grassStride;
-        u.Buffer.NumElements=s.Buffer.NumElements=grassSide*grassSide;
-        dx(dev->CreateBuffer(&b,nullptr,&grass));
-        dx(dev->CreateUnorderedAccessView(grass.Get(),&u,&grassWrite));
-        dx(dev->CreateShaderResourceView(grass.Get(),&s,&grassRead));
         initMeter(dev);
         initLens(dev);
         b.ByteWidth=sizeof(Patch)*maxTiles;b.StructureByteStride=sizeof(Patch);b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -549,8 +543,6 @@ struct Weather:WeatherProfile {
         r.BlendOp=r.BlendOpAlpha=D3D11_BLEND_OP_ADD;r.SrcBlendAlpha=D3D11_BLEND_ONE;r.DestBlendAlpha=D3D11_BLEND_ZERO;
         r.RenderTargetWriteMask=7;
         dx(dev->CreateBlendState(&a,&blend));
-        r.SrcBlend=r.DestBlend=D3D11_BLEND_ONE;
-        dx(dev->CreateBlendState(&a,&addSlopes));
         auto ps=[&](const char* entry,ID3D11PixelShader** result){
             auto code=compile(entry,"ps_5_0");
             dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,result));
@@ -565,11 +557,6 @@ struct Weather:WeatherProfile {
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cast));
         code=compile("speckVS","vs_5_0");
         dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&render));
-        ps("ringPS",&ringPS);
-        code=compile("ringVS","vs_5_0");
-        dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ringVS));
-        code=compile("footVS","vs_5_0");
-        dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&footVS));
         code=compile("moveAir","cs_5_0");
         dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&advance));
         code=compile("autofocusCS","cs_5_0");
@@ -586,8 +573,7 @@ struct Weather:WeatherProfile {
         dx(dev->CreateTexture2D(&moisture,nullptr,&film));
         dx(dev->CreateShaderResourceView(film.Get(),nullptr,&wetRead));
         dx(dev->CreateUnorderedAccessView(film.Get(),nullptr,&wetWrite));
-        code=compile("grassCS","cs_5_0");
-        dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&bend));
+        initContacts(dev,compile);
         if(measure){
             D3D11_QUERY_DESC query{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
             dx(dev->CreateQuery(&query,&disjoint));
@@ -647,14 +633,54 @@ struct Weather:WeatherProfile {
             }
         }
     }
-    void updateGrass(ID3D11DeviceContext* ctx,const View& v,ID3D11Buffer* view,bool enabled,bool walk,const Vec* feet=nullptr){
+    template<class Compile>void initContacts(ID3D11Device* dev,Compile compile){
+        D3D11_BUFFER_DESC b{};
+        b.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        D3D11_SHADER_RESOURCE_VIEW_DESC s{};s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
+        b.ByteWidth=grassBytes;b.StructureByteStride=grassStride;
+        u.Buffer.NumElements=s.Buffer.NumElements=grassSide*grassSide;
+        dx(dev->CreateBuffer(&b,nullptr,&grass));
+        dx(dev->CreateUnorderedAccessView(grass.Get(),&u,&grassWrite));
+        dx(dev->CreateShaderResourceView(grass.Get(),&s,&grassRead));
+        auto code=compile("grassCS","cs_5_0");
+        dx(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&bend));
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=rippleSide;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R16G16_FLOAT;
+        d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> field;
+        dx(dev->CreateTexture2D(&d,nullptr,&field));
+        dx(dev->CreateRenderTargetView(field.Get(),nullptr,&rippleTarget));
+        dx(dev->CreateShaderResourceView(field.Get(),nullptr,&rippleField));
+        D3D11_BLEND_DESC a{};auto& r=a.RenderTarget[0];
+        r.BlendEnable=TRUE;r.SrcBlend=r.DestBlend=D3D11_BLEND_ONE;
+        r.BlendOp=r.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        r.SrcBlendAlpha=D3D11_BLEND_ONE;r.DestBlendAlpha=D3D11_BLEND_ZERO;
+        r.RenderTargetWriteMask=3;
+        dx(dev->CreateBlendState(&a,&addSlopes));
+        code=compile("ringPS","ps_5_0");
+        dx(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ringPS));
+        code=compile("ringVS","vs_5_0");
+        dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ringVS));
+        code=compile("footVS","vs_5_0");
+        dx(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&footVS));
+    }
+    void updateGrass(ID3D11DeviceContext* ctx,const View& v,ID3D11Buffer* view,bool enabled,bool walk,const Vec* feet=nullptr,float crouch=0){
         if(!enabled||data.climate.w<2){
             data.grassGrid={};grassTime=-1;
             return;
         }
         Row centre{std::floor(v.camX*4),std::floor(v.camZ*4),v.alt,0};
         bool fresh=grassTime<0||v.time<grassTime||v.time-grassTime>.5f||std::abs(v.alt-previousGrass.z)>1.1f;
-        if(!fresh&&grassTime==v.time&&centre.x==previousGrass.x&&centre.y==previousGrass.y)return;
+        if(!fresh&&grassTime==v.time&&centre.x==previousGrass.x&&centre.y==previousGrass.y){
+            // finish() already copied the spring history on the preceding
+            // frame. A paused frame has no remaining body displacement.
+            data.previousBody={data.grassBody.x,data.grassBody.y,data.grassBody.z,data.grassTravel.z};
+            data.grassTravel.x=data.grassTravel.y=0;
+            return;
+        }
         data.grassGrid={previousGrass.x,previousGrass.y,fresh?1.f:0.f,1};
         auto oldBody=data.grassBody;
         data.grassBody={v.camX,v.alt-1.78f,v.camZ,walk?.86f:0.f};
@@ -665,9 +691,11 @@ struct Weather:WeatherProfile {
             data.grassBody={p.x,v.alt-1.78f,p.z,.86f};
         }
         float dx=data.grassBody.x-oldBody.x,dz=data.grassBody.z-oldBody.z;
-        data.grassTravel={};
+        data.previousBody={oldBody.x,oldBody.y,oldBody.z,data.grassTravel.z};
+        data.grassTravel={0,0,std::clamp(crouch,0.f,1.f),0};
+        if(fresh)data.previousBody={data.grassBody.x,data.grassBody.y,data.grassBody.z,data.grassTravel.z};
         if(!fresh&&oldBody.w>0&&data.grassBody.w>0&&dx*dx+dz*dz<1.5f*1.5f)
-            data.grassTravel={dx,dz,0,0};
+            data.grassTravel={dx,dz,data.grassTravel.z,0};
         bind(ctx);
         ctx->CSSetConstantBuffers(0,1,&view);
         ctx->CSSetShader(bend.Get(),nullptr,0);
@@ -779,7 +807,7 @@ struct Weather:WeatherProfile {
         memcpy(data.footsteps,trail.rings,sizeof trail.rings);
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}
-        updateGrass(ctx,v,view,scene.textures.grass||scene.textures.wind,walk,feet);
+        updateGrass(ctx,v,view,scene.textures.grass||scene.textures.wind,walk,feet,crouch);
         if(data.grassGrid.w)ctx->VSSetShaderResources(18,1,grassRead.GetAddressOf());
         if(measure)ctx->End(grassEnd.Get());
         if(std::abs(old.x-data.cover.x)>32||std::abs(old.z-data.cover.z)>32||std::abs(old.y-data.cover.y)>32){

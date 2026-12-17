@@ -105,7 +105,7 @@ cbuffer Weather : register(b3){
     float4 crowns[8]; // nearby GRM3 crowns, world centre and influence radius
     float4 grassGrid; // previous centre (integer cell XZ), reset, enabled
     float4 grassBody; // feet XYZ, influence radius (zero in free flight)
-    float4 grassTravel; // XZ distance travelled since the previous step
+    float4 grassTravel; // XZ displacement, current crouch, unused
     float4 skyWindow;   // artist-placed opening, world XYZ and fade radius
     float4 skyTint;     // diffuse sky colour and power, independent of the shaft
     float4 skyScale;    // sky radiance RGB, lunar flag
@@ -122,6 +122,7 @@ cbuffer Weather : register(b3){
     float4 footsteps[8]; // water impacts from body contacts, independent of rain slots
     float4 cubeCentre[8],cubeHalf[8],scattering;
     float4 airWalls,doorStart[12],doorEnd[12];
+    float4 previousBody; // previous foot position and crouch, independent of eye lean
 };
 #define sun daylight.xyz
 Texture2D<float4> mirrorColour:register(t13);
