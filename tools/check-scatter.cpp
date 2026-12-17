@@ -36,6 +36,20 @@ int wmain()try{
     std::string shader;for(auto section:shaderSections)shader+=section;
     shader+=R"(
 [numthreads(4,4,4)]
+void blendCS(uint3 id:SV_DispatchThreadID){
+    // 512 distances, 4 optical depths and 8 directions per dispatch.
+    float t=(id.x+32*id.y)/16.;
+    uint level=id.z%4;
+    float tau=level==0?.04:level==1?.5:level==2?2.:8.;
+    uint k=id.z/4;
+    float3 ray=k<2?float3(1,0,0):k<4?float3(0,1,0):k<6?float3(0,0,1):normalize(float3(1,1,1));
+    if((k&1)!=0)ray=-ray;
+    float tr=exp(-tau);
+    float2 local=orderWeight(t*ray,1-tr);
+    float mixed=combineOrders(local,tr,tau,ray,1).r;
+    scatterWrite[id]=float4(mixed,local.y/(1-tr),diffuseOrders(tau,ray,1).r,scatteredRadiance(1-tr).r);
+}
+[numthreads(4,4,4)]
 void filterWallCS(uint3 id:SV_DispatchThreadID){
     float3 delta=float3(id.x==0?-.075:id.x==1?.73:id.x==2?.74:1.2,.75,.75);
     float2 f=localOrders(delta,1);
@@ -184,18 +198,92 @@ void filterWallCS(uint3 id:SV_DispatchThreadID){
         assert(values[0].trans==1&&values[1].trans==0&&values[2].trans==1);
     }
     puts("Sub-cell gap in both room orders OK");
-    data.airWalls={};
+    // Beyond the near grid an enclosed volume must not borrow outdoor LUT flux.
+    LocalAir indoor;indoor.lo={-80,-80,-80};indoor.hi={80,80,80};indoor.opaqueWalls[0]=true;
+    indoor.publish(data,view,true);
+    ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
+    auto roof=inject();
+    for(auto& cell:roof)assert(cell.order==0);
+    GammaMemory::Ledger ledger({1<<20,1<<20});Weather volume(ledger);
+    volume.initScattering(d.Get());
+    ctx->CSSetShaderResources(43,1,volume.scatteringTable.GetAddressOf());
+    auto blendCode=compile("blendCS","cs_5_0");
+    ComPtr<ID3D11ComputeShader> blend;
+    dx(d->CreateComputeShader(blendCode->GetBufferPointer(),blendCode->GetBufferSize(),nullptr,&blend));
+    data.scattering={1,3,0,0};data.solar={1,1,1,1};data.tint={1,1,1,1};
+    auto sweep=[&](float coord){
+        view.camX=view.camZ=view.alt=coord;
+        ctx->UpdateSubresource(camera.Get(),0,nullptr,&view,0,0);
+        ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
+        v.dispatch(ctx.Get(),blend.Get(),1);
+        return read(1);
+    };
+    for(auto& c:sweep(0))assert(c.trans==0&&c.collision==1);
+    data.scattering.y=0;
+    for(auto& c:sweep(0))assert(c.trans==0&&c.collision==1);
+    data.airWalls={};data.scattering.y=3;
+    ctx->UpdateSubresource(resource(0).Get(),0,nullptr,grid.data(),X*8,X*Y*8);
+    auto left=sweep(.74999f),right=sweep(.75001f);
+    double snap=0,blendError=0;
+    for(int i=0;i<N;i++){
+        auto a=left[i],b=right[i];
+        snap=std::max(snap,std::abs(a.trans-b.trans));
+        assert(a.order>0&&a.flux>0&&a.collision>=0&&a.collision<=1);
+        assert(a.trans==b.trans&&a.collision==b.collision);
+        if(i%512==0)assert(a.collision==1&&a.trans==a.flux);
+        else assert(a.collision<=left[i-1].collision);
+        if(i%512==511)assert(a.collision==0&&a.trans==a.order);
+        const double expected=a.collision*a.flux+(1-a.collision)*a.order;
+        blendError=std::max(blendError,std::abs(a.trans-expected));
+    }
+    assert(blendError<.0002);
+    printf("Near / slab seam: %d samples, snap %.6f, blend error %.6f, indoor exclusion OK\n",N,snap,blendError);
+    data.scattering.y=0;
+    for(auto& c:sweep(0))assert(c.trans==c.order);
+    data.scattering.x=0;
+    for(auto& c:sweep(0))assert(!c.trans);
+    ID3D11ShaderResourceView* none=nullptr;ctx->CSSetShaderResources(43,1,&none);
     data.sunDir={0,1,0,1};data.fog={.12f,0,0,1};
     ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
     auto slab=inject();
     double total=0,err=0;
     for(int i=0;i<Y;i++){
-        const double expected=.9*(1-std::exp(-.18))*std::exp(-.18*i);
+        const double expected=.9*(1-std::exp(-.18))*std::exp(-.18*i)*((i==0||i==Y-1)?.5:1);
         const auto value=slab[indexOf(10,Y-1-i,8)].order;
         err=std::max(err,std::abs(expected-value));total+=value;
     }
     printf("Sun attenuation max error %.6f, intercepted scatter %.6f\n",err,total);
-    if(err>.0003||std::abs(total-.9*(1-std::exp(-.18*Y)))>.002)throw std::runtime_error("Incident flux error");
+    const double edge=.45*(1-std::exp(-.18))*(1+std::exp(-.18*(Y-1)));
+    if(err>.0003||std::abs(total+edge-.9*(1-std::exp(-.18*Y)))>.002)throw std::runtime_error("Incident flux error");
+    // Rebuild the actual field twice for the same world-space centres.
+    // Reindex the old grid by one cell along the crossed boundary.
+    auto recompute=[&](int axis,float coord){
+        view.camX=axis==0?coord:0;view.alt=axis==1?coord:0;view.camZ=axis==2?coord:0;
+        ctx->UpdateSubresource(camera.Get(),0,nullptr,&view,0,0);
+        auto injected=inject();
+        for(int i=1;i<=3;i++)v.dispatch(ctx.Get(),v.step.Get(),i&1);
+        return std::make_pair(injected,read(1));
+    };
+    for(int trial=0;trial<6;trial++){
+        int axis=trial%3;
+        if(trial<3)data.sunDir={float(axis==0),float(axis==1),float(axis==2),1};
+        else{
+            data.sunDir={-.36f,.8f,.48f,1};
+            data.fog={.02f,.12f,0,3};
+        }
+        ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
+        auto before=recompute(axis,.74999f),after=recompute(axis,.75001f);
+        double seedDelta=0,fluxDelta=0;
+        for(int z=3;z<Z-3;z++)for(int y=3;y<Y-3;y++)for(int x=3;x<X-3;x++){
+            int old=indexOf(x+(axis==0),y+(axis==1),z+(axis==2)),now=indexOf(x,y,z);
+            auto change=[](double a,double b){return std::abs(a-b)/std::max(1e-6,std::max(a,b));};
+            seedDelta=std::max(seedDelta,change(before.first[old].order,after.first[now].order));
+            fluxDelta=std::max(fluxDelta,change(before.second[old].flux,after.second[now].flux));
+        }
+        fprintf(stderr,"Rebuilt %s grid axis %d, peak relative seed %.6f, flux %.6f\n",
+            trial<3?"uniform":"variable",axis,seedDelta,fluxDelta);
+        assert(seedDelta<.003&&fluxDelta<.005);
+    }
     data.fog={0,0,0,1};ctx->UpdateSubresource(weather.Get(),0,nullptr,&data,0,0);
     v.update(ctx.Get(),camera.Get(),3);
     for(auto& c:read(1))assert(c.flux==0&&c.trans==1&&c.order==0);

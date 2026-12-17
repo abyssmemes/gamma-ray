@@ -184,7 +184,7 @@ float4 localMedia(float3 ray,float end,bool directOnly){
 Texture3D<float4> scatterGrid:register(t45);
 RWTexture3D<float4> scatterWrite:register(u0);
 static const float3 scatterSize=float3(32,16,32);
-float3 scatterBase(){return floor(camera.xzy/1.5)-scatterSize*.5;}
+float3 scatterBase(){return floor(camera.xzy/1.5+.5)-scatterSize*.5;}
 [numthreads(4,4,4)]
 void scatterDensityCS(uint3 id:SV_DispatchThreadID){
     float3 world=(scatterBase()+float3(id)+.5)*1.5;
@@ -250,19 +250,30 @@ void scatterSeedCS(uint3 id:SV_DispatchThreadID){
     // cell. Its own interception probability already includes its thickness.
     float4 cell=scatterGrid.Load(int4(id,0));
     float3 centre=float3(id)+.5;
-    float3 reach=lerp(centre,scatterSize-centre,step(0,sun))/max(abs(sun),.00001);
+    // The world lattice snaps; the length of the incident path must not.
+    float3 relative=centre-(frac(camera.xzy/1.5+.5)-.5);
+    // The first and last centres exchange their scattering weight during
+    // a cell crossing. Keep extinction along intermediate segments intact.
+    float3 margin=min(relative,scatterSize-relative);
+    cell.yz*=smoothstep(0,1,min(margin.x,min(margin.y,margin.z)));
+    float3 reach=lerp(relative,scatterSize-relative,step(0,sun))/max(abs(sun),.00001);
     float entry=.5/max(.001,max(abs(sun.x),max(abs(sun.y),abs(sun.z))));
     float span=max(0,min(reach.x,min(reach.y,reach.z))-entry);
     float stride=span/12;
     float tau=0;
     [unroll]for(int j=0;j<12;j++){
-        float3 coord=centre+sun*(entry+stride*(j+.5));
+        // A ray skimming the edge must see the same density on both
+        // sides of a lattice snap. Only the common interior has all taps.
+        float3 samplePos=relative+sun*(entry+stride*(j+.5));
+        float3 coord=clamp(samplePos,1,scatterSize-1)+(centre-relative);
         tau+=scatterGrid.SampleLevel(frameFilter,coord/scatterSize,0).w;
     }
     float incident=cell.z*exp(-tau*stride);
     [branch]if(airWalls.x>0){
         float3 origin=(scatterBase()+centre)*1.5;
-        incident*=wallTransmission(origin,sun,(span+entry)*1.5).z;
+        // The density integration is local, but the ceiling of a large
+        // room may lie beyond the grid boundary.
+        incident*=wallTransmission(origin,sun,1e7).z;
     }
     scatterWrite[id]=float4(cell.xy,incident,0);
 }
@@ -292,8 +303,10 @@ void scatterStepCS(uint3 id:SV_DispatchThreadID){
 // corresponding fraction of the homogeneous approximation near the eye.
 float2 localOrders(float3 delta,float weight){
     float3 grid=(camera.xzy+delta)/1.5-scatterBase();
-    float3 edge=min(grid,scatterSize-grid);
-    float fade=smoothstep(2,5,min(edge.x,min(edge.y,edge.z)));
+    // Grid centres snap by a cell, but a camera-relative blend must not.
+    // Reserve a cell of guard space for either direction of that snap.
+    float3 edge=scatterSize*.5-abs(delta)/1.5;
+    float fade=smoothstep(3,6,min(edge.x,min(edge.y,edge.z)));
     // Filter only centres on the receiver's side. Energy through a portal
     // is already in the neighbour solve, not a free trilinear shortcut.
     uint mask=uint(airWalls.x);
@@ -321,6 +334,22 @@ float2 localOrders(float3 delta,float weight){
     float flux=scatterGrid.SampleLevel(frameFilter,sampleGrid/scatterSize,0).w;
     return float2(flux,1)*weight*fade;
 }
+// A homogeneous outdoor slab cannot supply a missing indoor sample.
+float enclosedShare(float3 delta){
+    float3 p=camera.xzy+delta;
+    uint mask=uint(airWalls.x);
+    [loop]while(mask){
+        uint room=firstbitlow(mask);mask&=mask-1u;
+        if(all(p>=roomMin[room].xyz)&&all(p<roomMax[room].xyz))return 1;
+    }
+    return 0;
+}
+float2 orderWeight(float3 delta,float opacity){
+    float2 value=0;
+    [branch]if(scattering.y>0)value=localOrders(delta,opacity);
+    [branch]if(airWalls.x>0&&value.y<opacity)value.y=max(value.y,opacity*enclosedShare(delta));
+    return value;
+}
 float3 scatteredRadiance(float incoming){
     return sunlight()*(.90*.07957747*incoming)*lerp(1,mistRGB.rgb,.35);
 }
@@ -333,6 +362,13 @@ float3 diffuseOrders(float tau,float3 ray,float sky){
     float2 uv=(gammaFluxIndex(tau,sun.y)+.5)/float2(64,16);
     float response=gammaFluxResponse(scatterFlux.SampleLevel(frameFilter,uv,0),sun.y,ray.y);
     return sunlight()*(response*saturate(sky))*lerp(1,mistRGB.rgb,.35);
+}
+// Local illumination integrates probability-weighted incoming flux. Use
+// the remaining collision probability once for the slab on both ray types.
+float3 combineOrders(float2 nearOrders,float transmit,float tau,float3 ray,float sky){
+    if(scattering.x<=0||viewport.z==9||transmit>=1)return 0;
+    float fraction=saturate(nearOrders.y/max(1e-7,1-transmit));
+    return scatteredRadiance(nearOrders.x)+diffuseOrders(tau,ray,sky)*(1-fraction);
 }
 float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
     if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
@@ -408,7 +444,7 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
         float3 source=solarLight*exposed*(.66+.56*saturate(local)+airTint*mistResponse);
         float path=1-smoothstep(5,17,t);
         float medium=through*(1-trans)*path*(.85+.66*(1-openSky));
-        if(scattering.y>0&&!directOnly)higher+=localOrders(d,through*(1-trans));
+        if(scattering.x>0&&!directOnly)higher+=orderWeight(d,through*(1-trans));
         column+=medium;
         litColumn+=medium*visible;
         if(!directOnly)source+=ambient*(.32+.68*openSky)+gapLight*smoothstep(12,65,t)*(.35+.65*openSky);
@@ -442,13 +478,12 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
             float3 source=airTint*solarLight*(visibility*cloudFar)*(.56+.55*saturate(local));
             if(!directOnly)source+=ambient+gapLight*smoothstep(12,65,t);
             light+=through*(1-trans)*source;
+            if(airWalls.x>0&&scattering.x>0)higher.y+=through*(1-trans)*enclosedShare(ray*t);
             through*=trans;optical+=tau;
             prev=next;
         }
     }
-    float localShare=saturate(higher.y/max(.00001,1-through));
-    light+=diffuseOrders(optical,ray,cloudNear*lerp(.18,1.,litFraction))*(1-localShare);
-    light+=scatteredRadiance(higher.x);
+    light+=combineOrders(higher,through,optical,ray,cloudNear*lerp(.18,1.,litFraction));
     // Small lights have their own bounded intervals. Sampling them on the
     // far terrain grid would miss the lamp when a ray ends at the horizon.
     [loop]for(int lamp=0;lamp<(directOnly?0:int(cycle.z));lamp++){
@@ -663,15 +698,16 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
         float thick=fogLayer.y*medium.y*3.45;
         float trans=exp(-(thin+thick)*ds);
         float3 ambient=tint*lerp(.49+.14*solar.w,float3(.76,.98,.79),thick/max(.000001,thin+thick));
-        if(scattering.y>0)higher+=localOrders(d,through*(1-trans));
+        if(scattering.x>0)higher+=orderWeight(d,through*(1-trans));
         light+=through*(1-trans)*(ambient*(.32+.68*open)+direct*exposureAt(d)*(.49+.65*saturate(medium.y)));
         through*=trans;
     }
     float tail=(distance-span)*fogLayer.x;
     if(scattering.x>0){
-        float share=saturate(higher.y/max(.00001,1-through*exp(-tail)));
-        light+=scatteredRadiance(higher.x);
-        light+=diffuseOrders(-log(max(through,.0001))+tail,r,cloudTransmission(origin+r*(span*.5)))*(1-share);
+        if(airWalls.x>0&&tail>0)
+            higher.y+=through*(1-exp(-tail))*enclosedShare(origin+r*((span+distance)*.5));
+        light+=combineOrders(higher,through*exp(-tail),-log(max(through,.0001))+tail,
+            r,cloudTransmission(origin+r*(span*.5)));
     }
     return light+through*lerp(tint*.55,colour,exp(-tail));
 }
