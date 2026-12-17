@@ -131,9 +131,9 @@ struct MarshTour {
             {39,-.3f,4.85f,1.64f,14,1,67,9,0,0},
             {47,.23f,6.4f,1.52f,54,9,52,3,2,0},
             {56,.65f,7.5f,1.28f,22,-24,65,4,0,0},
-            {63,.4f,8.75f,1.22f,-12,-18,60,4,0,0},
-            {71,-.08f,10.4f,.91f,-9,-4,65,8,0,0},
-            {79,-.23f,11.9f,1.05f,-23,8,64,6,0,0},
+            {63,.4f,8.75f,1.22f,-12,-14,60,4,0,0},
+            {71,-.08f,10.4f,1.17f,19,14,65,8,0,0},
+            {79,-.23f,11.9f,1.23f,55,23,61,4,1,0},
             {88,.05f,13.2f,1.58f,24,24,67,5,0,0},
             {95,.75f,14.1f,1.48f,46,6,49,3,2,0},
             {102,1.32f,15.4f,1.38f,26,-4,50,5,0,0},
@@ -236,13 +236,17 @@ struct MarshTour {
     template<class Data> void apply(Data& d){
         if(underground){
             d.skyScale={.022f,.033f,.047f,0};d.sunDir={0,1,0,0};
-            d.solar={.48f,.62f,.81f,.073f};
+            d.solar={.36f,.58f,.73f,.047f};
+            // GRW coefficients use outdoor distances. Shorten mean free
+            // paths for suspended moisture in an enclosed pump station.
+            d.fog.x*=39;d.fog.y*=24;
             d.cycle={0,0,3,.82f};
             const float drop=std::remainder(last,8.35f);
             const float blink=1-.74f*std::exp(-drop*drop*113)-.31f*std::exp(-(drop-.39f)*(drop-.39f)*175);
-            d.lampPos[0]={-74,3,-777.3f,6.4f};d.lampRGB[0]={.84f,.93f,.76f,4.7f*blink};
-            d.lampPos[1]={-74,2.96f,-766,7.5f};d.lampRGB[1]={.46f,.78f,1,6.65f*blink};
-            d.lampPos[2]={-71.98f,2.55f,-763.35f,4.4f};d.lampRGB[2]={1,.053f,.013f,3.45f};
+            d.lampPos[0]={-74,3,-777.3f,6.4f};d.lampRGB[0]={.43f,.87f,.85f,1.95f*blink};
+            d.beam={-.769f,-.606f,.204f,.26f};
+            d.lampPos[1]={-71.49f,3.54f,-767.49f,8.75f};d.lampRGB[1]={.38f,.81f,1,24.f*blink};
+            d.lampPos[2]={-71.98f,2.55f,-772.5f,5.55f};d.lampRGB[2]={1,.052f,.013f,6.4f};
             d.optics={focusDistance,blurRadius,.52f,0};
             d.marsh={-1,0,blink,0};
             d.wind={.046f,0,.03f,.27f};

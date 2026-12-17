@@ -166,7 +166,8 @@ float canopyOpenness(float3 d){
 // Analytic ray intervals keep small plumes visible even across a long
 // depth range. Integrate overlapping plumes by optical depth, independent
 // of the CPU pool order. Both walls and the authored bounds clip the ray.
-float4 localMedia(float3 ray,float end,bool directOnly){
+float4 localMedia(float3 ray,float end,bool directOnly,out float centreDepth){
+    centreDepth=0;
     float3 inv=lerp(-1.,1.,step(0,ray))/max(abs(ray),.00001);
     float4 result=0;
     [loop]for(int i=0;i<int(airMin.w);i++){
@@ -211,7 +212,9 @@ float4 localMedia(float3 ray,float end,bool directOnly){
         float kind=airMedium[i].y;
         float3 tint=kind>1.5?float3(.47,.50,.54):kind>.5?float3(.79,.49,.24):float3(.87,.76,.58);
         result+=float4(light*tint,1)*tau;
+        centreDepth+=.5*(a+b)*tau;
     }
+    centreDepth/=max(.0001,result.w);
     return float4(result.rgb*((1-exp(-result.w))/max(.0001,result.w)),result.w);
 }
 // 1.5 m cells snapped to the same grid at all view angles. Per cell:
@@ -286,8 +289,101 @@ float3 combineOrders(float2 nearOrders,float transmit,float tau,float3 ray,float
     float fraction=saturate(nearOrders.y/max(1e-7,1-transmit));
     return scatteredRadiance(nearOrders.x)+diffuseOrders(tau,ray,sky)*(1-fraction);
 }
+#ifdef GAMMA_VAULT
+// Enclosed air has no cloud deck or solar column. Integrate the suspended
+// moisture to the first receiver, then integrate each fixture on its own chord.
+float vaultDensity(float3 p){
+    float2 drift=p.xz*.52+float2(.055,-.023)*camera.w;
+    float bank=noise(drift+p.y*float2(.24,.57));
+    float eddy=noise(2.8*drift.yx+p.y*1.9+bank-camera.w*.055);
+    float floorMist=exp(-max(0,p.y)*2.2);
+    return fogLayer.x+fogLayer.y*(.19+.58*bank+.28*eddy+
+        floorMist*(.43+5.9*smoothstep(.38,.75,.62*bank+.38*eddy)));
+}
+float4 vaultAir(float3 ray,float end,float phase,int steps,bool refine){
+    float span=min(end,42.);
+    float ds=span/steps;
+    float depth=0;
+    float3 sum=0;
+    // A distant cloud of sand must not occlude the nearby red glow.
+    // Represent the plume pool by its optical-depth weighted centroid.
+    float cloudAt=0;
+    float4 plume=0;
+    [branch]if(airMin.w>0)plume=localMedia(ray,end,false,cloudAt);
+    float loss=1-exp(-plume.w);
+    float3 ambient=mistRGB.rgb*.047;
+    [loop]for(int i=0;i<steps;++i){
+        float t=(i+.5+(phase-.5)*.23)*ds;
+        float3 p=camera.xzy+t*ray;
+        float tau=vaultDensity(p)*ds;
+        float opacity=(1-exp(-tau))*exp(-depth);
+        float3 fill=ambient*(.35+.65*exp(-max(p.y,0)));
+        sum+=opacity*fill*(1-loss*smoothstep(cloudAt-.5,cloudAt+.5,t));
+        depth+=tau;
+    }
+    float average=depth/max(.001,span);
+    [loop]for(int i=0;i<int(cycle.z);i++){
+        float4 lamp=lampPos[i];
+        float3 centre=lamp.xyz-camera.xzy;
+        float mid=dot(centre,ray);
+        float3 side=centre-mid*ray;
+        float r2=lamp.w*lamp.w;
+        float width2=dot(side,side);
+        float halfChord=sqrt(max(0,r2-width2));
+        float a=max(0,mid-halfChord),b=min(span,mid+halfChord);
+        if(b<=a)continue;
+        float core=sqrt(.31+width2);
+        float angle=atan((a-mid)/core);
+        int count=refine?4:(simulation.y>1?7:12);
+        if(i==1&&!refine)count=simulation.y>1?16:28;
+        float da=(atan((b-mid)/core)-angle)/count;
+        float power=0;
+        [loop]for(int j=0;j<count;j++){
+            float t=mid+core*tan(angle+(j+.5)*da);
+            float3 v=ray*t-centre;
+            float edge=saturate(1-dot(v,v)/r2);
+            float sigma=vaultDensity(camera.xzy+ray*t);
+            float beam=saturate(-v.y*rsqrt(dot(v,v)+.03));
+            float pattern=i==0?.14+1.18*smoothstep(.58,.97,beam):fixtureProfile(i,v);
+            if(i==1)pattern*=1.05+.27*max(0,-dot(ray,v)*rsqrt(dot(v,v)+.01));
+            float shadow=lampVisibility(i,v,false);
+            float transfer=lerp(shadow,1,scattering.x>0?.13:.04);
+            float haze=1-loss*smoothstep(cloudAt-.5,cloudAt+.5,t);
+            power+=sigma*edge*edge*pattern*transfer*haze*exp(-average*t);
+        }
+        sum+=lampRGB[i].rgb*lampRGB[i].w*(power*da/core)*.19;
+    }
+    // Compact emitters share a smooth single-scatter approximation. Clip
+    // the interval against solid depth so a hidden cap cannot halo a wall.
+    {
+        [loop]for(uint k=0;k<extraCount;k++){
+            GridPoint bulb=gridLights[k];
+            float3 r=bulb.centre.xyz-camera.xzy;
+            float l=dot(r,ray);
+            float radius=min(4.2,bulb.centre.w);
+            float3 side=r-ray*l;
+            float h=radius*radius-dot(side,side);
+            if(h<=0||l+radius<=0||l-radius>=span)continue;
+            float extent=sqrt(h);
+            float a=max(0,l-extent),b=min(span,l+extent);
+            if(b<=a)continue;
+            float t=clamp(l,a,b);
+            float d2=dot(side,side)+(l-t)*(l-t);
+            float envelope=saturate(1-d2/(radius*radius));
+            float density=vaultDensity(camera.xzy+t*ray);
+            sum+=bulb.emission.rgb*bulb.emission.w*(envelope*envelope*min(b-a,2.)*
+                density*.114*exp(-average*t)*(1-loss*smoothstep(cloudAt-.5,cloudAt+.5,t))/(.32+d2));
+        }
+    }
+    sum+=plume.rgb*exp(-average*cloudAt);
+    return float4(sum,depth+plume.w);
+}
+#endif
 float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
     if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
+#ifdef GAMMA_VAULT
+    return vaultAir(ray,end,phaseOffset,steps,refine);
+#else
     bool directOnly=viewport.z==9;
     // Fix the dense integration interval in metres. The short
     // reconstruction ray never needs the distant intervals.
@@ -436,11 +532,13 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
         }
     }
     [branch]if(airMin.w>0){
-        float4 local=localMedia(ray,end,directOnly);
+        float unusedDepth;
+        float4 local=localMedia(ray,end,directOnly,unusedDepth);
         light=light*exp(-local.w)+local.rgb;
         optical+=local.w;
     }
     return float4(light,optical);
+#endif
 }
 float4 airPS(Sky input):SV_Target{
     if(fogLayer.x+fogLayer.y<=0&&airMin.w==0)return 0;
@@ -573,6 +671,10 @@ float3 airComposite(float3 rgb,float3 ray,float dist,bool sky,float2 uv){
         rgb-=daylightAdapt*base*(sky?.83:.68);
     }
     float3 c=rgb*exp(-air.w*(sky?.47:1))+air.rgb;
+#ifdef GAMMA_VAULT
+    // Bulbs already have emissive geometry. Do not draw their proxy centres.
+    return c;
+#endif
     [loop]for(int lamp=0;lamp<int(cycle.z);lamp++){
         float3 centre=lampPos[lamp].xyz-camera.xzy;
         float along=dot(centre,ray);
@@ -600,6 +702,16 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
     [loop]for(int i=0;i<4;i++){
         float ds=span*((2*i+1)/16.);
         float3 d=origin+r*(span*(i*i/16.)+.5*ds);
+#ifdef GAMMA_VAULT
+        float tau=ds*vaultDensity(camera.xzy+d);
+        float3 direction;
+        float3 incident=lampAt(1,d,direction);
+        float trans=exp(-tau);
+        light+=through*(1-trans)*(.04*mistRGB.rgb+.115*incident);
+        through*=trans;
+    }
+    return colour*through+light;
+#else
         float2 medium=mistDensity(camera.xzy+d);
         float open=canopyOpenness(d);
         float thin=fogLayer.x+fogLayer.y*medium.x*(1+1.65*(1-open));
@@ -618,6 +730,7 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
             r,cloudTransmission(origin+r*(span*.5)));
     }
     return light+through*lerp(tint*.55,colour,exp(-tail));
+#endif
 }
 // Fade before the filter footprint runs off the cached image. A clamped
 // border texel would otherwise stretch into a bright stripe during pans.
@@ -1560,6 +1673,11 @@ float4 developPS(Sky input):SV_Target{
         float day=cycle.x*(1-.56*cycle.y);
         c*=lerp(float3(1,1,1),float3(1.055,.98,1.12),day*shade);
         c+=float3(.0013,.00075,.0020)*shade*day;
+    }
+    if(marsh.x<0){
+        c*=1-.8*dot(edge,edge);
+        float lum=dot(c,float3(.2126,.7152,.0722));
+        c=lerp(c,lum.xxx,.26*smoothstep(.32,1.7,lum));
     }
     float3 rgb=displayRGB(filmic(c));
     [branch]if(simulation.w>0&&simulation.z>=2){

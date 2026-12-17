@@ -65,7 +65,7 @@ function place(name,x=0,y=0,z=0,scale=1,yaw=0){
 function part(name,fn){mesh(name,fn);place(name);}
 const lights=[];
 function lamp(x,y,z,r,c,p){lights.push([x-74,y,z-780,r,...c,p].map(num).join(' '));}
-const cyan=[.035,.43,1],red=[1,.044,.012],tube=[.68,.88,1];
+const cyan=[.042,.54,1],red=[1,.044,.012],tube=[.68,.88,1];
 let mtl='';
 function material(key,kd,rough=.8,metal=0,ke=[],maps=''){
   mtl+='newmtl '+key+'\nKd '+kd.join(' ')+'\nPr '+rough+'\nPm '+metal+'\n'+
@@ -144,14 +144,14 @@ for(const key of ['cap','stem','gill']){
     const vein=sin(184*a+12*r+sin(20*a))*.5+.5;
     const marbling=.5+.21*sin(16*u+sin(32*v))+.17*cos(21*v+sin(51*u))+.16*rand();
     const bead=droplet[i],edge=Math.min(1,r)**5;
-    let value=.085+.081*marbling+.49*edge*(.54+.42*gills+.26*vein);
+    let value=.031+.114*marbling**2+.63*edge*(.47+.43*gills+.26*vein);
     if(key==='gill')value=.16+.78*gills**3+.12*vein;
     if(key==='stem')value=(.3+.23*sin(56*u+2*v)+.38*marbling)*(.5+.55*(1-v));
     z[i]=.26*marbling+.36*gills*r+.2*vein+bead*3.8;
-    const color=[.11,.47,.72];
+    const color=[.07,.29,.35];
     for(let j=0;j<3;j++){
       base[3*i+j]=byte(255*(color[j]*marbling+.59*bead));
-      em[3*i+j]=byte(255*(value+.71*bead));
+      em[3*i+j]=byte(255*(value+.41*bead));
     }
   }
   for(let i=0;i<n*n;i++){
@@ -160,11 +160,15 @@ for(const key of ['cap','stem','gill']){
     normal[3*i+2]=245;
   }
   write(key+'.png',imagePNG(n,n,3,base));write(key+'-e.png',imagePNG(n,n,3,em));write(key+'-n.png',imagePNG(n,n,3,normal));
-  material(key,[.36,.51,.75],.27,0,key==='cap'?[.35,1.5,3.55]:key==='gill'?[.086,.73,1.54]:[.026,.126,.19],
+  material(key,[.36,.51,.75],.27,0,key==='cap'?[.18,1.89,3.21]:key==='gill'?[.086,.73,1.54]:[.026,.126,.19],
     'map_Kd '+key+'.png\nnorm '+key+'-n.png\nmap_Ke '+key+'-e.png\n');
 }
 material('rim',[.13,.36,.52],.15,.06,[.048,.53,1.24]);
 material('rock',[.21,.18,.145],.85);
+material('bark',[.094,.062,.038],.46,.05,[],'map_Kd rust.png\nnorm plaster-n.png\n');
+material('peat',[.16,.12,.055],.7,0,[],'map_Kd plaster.png\nnorm paint-n.png\n');
+material('humus',[.12,.103,.061],.36,0,[],'map_Kd paint.png\nnorm plaster-n.png\n');
+material('mycelium',[.39,.47,.32],.31,0,[.005,.016,.014]);
 write('vault.mtl',mtl);
 function ring(m,c,r,a,b,k=20){
   let prev;
@@ -285,10 +289,12 @@ part('arches',()=>{
     for(const s of [-1,1])box('iron',[0,3.193,z+.14*s],1.58,.038,.019);
   }
   cage(2.27,2.59,7.5,1);cage(2.28,2.59,16.65,1);cage(-2.26,2.52,27.4,-1);
-  lamp(2.06,2.48,7.5,4.1,red,2.45);lamp(-2.05,2.49,27.4,4.4,red,2.95);
-  lamp(.3,3,25.3,6.8,tube,5.61);
-  for(const z of [5.2,11.9,17.2,21.18,28.9])lamp(-1.12,2.91,z,4.32,[.52,.64,.72],1.5);
-  lamp(-.19,2.31,13,5.35,[.37,.57,.69],1.72);
+  lamp(2.03,2.46,16.65,4.5,red,4.45);lamp(-2.05,2.49,27.4,4.4,red,2.95);
+  lamp(.3,3,25.3,6.8,[.38,.82,.75],4.51);
+  for(const z of [5.2,11.9,17.2,21.18,28.9])lamp(-1.12,2.91,z,3.65,[.41,.62,.74],.52);
+  lamp(.09,.36,30.85,4.22,[1,.081,.018],2.92);
+  lamp(-1.52,.42,8.61,3.2,[.15,.49,.65],.96);
+  lamp(-.19,2.97,14,4.35,[.37,.57,.69],1.41);
 });
 mesh('compressor',()=>{
   box('iron',[0,.05,0],1.07,.35,1.42);
@@ -321,7 +327,7 @@ mesh('fuse',()=>{
 for(const z of [3.2,6.46,13.2,22.6,26.6,28.1])place('fuse',2.565,1.64,z);
 
 function mushroom(p,h,tilt,dir){
-  const r=h*range(.38,.67),slope=range(-.12,.13);
+  const r=h*range(.33,.68),slope=range(-.23,.22);
   let top,prev=p;
   for(let k=1;k<=5;k++){
     const a=k/5;
@@ -329,7 +335,7 @@ function mushroom(p,h,tilt,dir){
     rod(k===5?'gill':'stem',prev,top,h*(.103-.009*k),h*(.096-.009*k),9);
     prev=top;
   }
-  const point=(t,f,y)=>add(top,[cos(t)*f*(1+.042*sin(3*t)),y+f*(slope*cos(t)+.037*sin(5*t)),sin(t)*f],r);
+  const point=(t,f,y)=>add(top,[cos(t)*f*(1+.092*sin(3*t+h*19)+.043*sin(7*t+h*11)),y+f*(slope*cos(t)+.091*sin(5*t+dir)+.034*sin(11*t)),sin(t)*f],r);
   const rings=[[0,.621],[.17,.611],[.33,.574],[.5,.525],[.68,.416],[.82,.294],[.93,.183],[.982,.079],[1,.014],[.995,-.006],[.953,.013],[.806,.112],[.11,.014]];
   const uv=(a,f)=>[.5+.48*f*cos(a),.5+.48*f*sin(a)];
   const count=h>.48?42:24;
@@ -351,7 +357,7 @@ function mushroom(p,h,tilt,dir){
 for(let j=0;j<4;j++)mesh('colonies'+j,()=>{
   for(let i=0;i<8;i++){
     const a=tau*i/8,d=i===0?0:range(.19,.47);
-    mushroom([cos(a)*d,0,sin(a)*d],i===0?.57:range(.12,.4),range(.15,.48),a);
+    mushroom([cos(a)*d,0,sin(a)*d],i===0?.57:range(.12,.4),range(.16,.69),a);
   }
 });
 for(const [i,[x,y,z,r]] of [[-2.34,.1,2.6,.53],[-2.2,.1,4.65,1.32],[-2.24,.8,4.55,.66],
@@ -361,7 +367,7 @@ for(const [i,[x,y,z,r]] of [[-2.34,.1,2.6,.53],[-2.2,.1,4.65,1.32],[-2.24,.8,4.5
   [-2.22,.11,23.55,1.38],[-2.3,.1,24.46,.72],[2.33,.11,24.6,.67],[2.19,.11,27.76,.72],
   [-1.48,.11,30.79,1.14],[1.82,.11,30.34,.86]].entries()){
   place('colonies'+i%4,x,y,z,r,i*57);
-  lamp(x-Math.sign(x)*.13,y+r*.37,z,r*2.08,cyan,.49*r);
+  lamp(x-Math.sign(x)*.13,y+r*.37,z,r*2.34,cyan,.67*r);
 }
 part('hardware',()=>{
   for(const z of [4.56,23.55])box('rust',[-2.47,.759,z],.543,.083,.879);
@@ -389,6 +395,139 @@ part('hardware',()=>{
   box('red',[0,3.903,31.746],.53,.133,.082);
   lamp(0,3.66,31.48,4.6,red,2.3);
 });
+// Geometry follows the pipe seams, damp walls and the bases of the colonies.
+// The irregular ribbons share their ring vertices and never face the camera.
+function cable(m,points,r,end=.2,sides=5){
+  let previous,axis;
+  for(let i=0;i<points.length;i++){
+    const p=points[i],t=i/(points.length-1);
+    const along=unit(add(points[Math.min(i+1,points.length-1)],points[Math.max(0,i-1)],-1));
+    if(!axis)axis=Math.abs(along[0])>.81?Y:X;
+    const v=unit(cross(along,axis));axis=cross(v,along);
+    const radius=r*(1+(end-1)*t)*(.93+.07*cos(i*2.4));
+    const loop=Array.from({length:sides},(_,j)=>add(add(p,axis,radius*cos(tau*j/sides)),v,radius*sin(tau*j/sides)));
+    if(previous)for(let j=0;j<sides;j++){
+      const next=(j+1)%sides;
+      quad(m,previous[j],previous[next],loop[next],loop[j],.06,.11);
+    }
+    previous=loop;
+  }
+}
+function lump(m,c,r,n=7){
+  const outer=[],top=[];
+  for(let i=0;i<n;i++){
+    const a=tau*i/n,scale=range(.68,1.19),x=cos(a)*scale*r[0],z=sin(a)*scale*r[2];
+    outer.push(add(c,[x,-r[1]*.22,z]));
+    top.push(add(c,[x*.76,r[1]*range(.39,1.11),z*.76]));
+  }
+  const tip=add(c,[r[0]*.14,r[1],r[2]*.16]);
+  for(let j=0;j<n;j++){
+    let k=(j+1)%n;
+    quad(m,outer[j],top[j],top[k],outer[k],.27,.18);
+    tri(m,top[j],tip,top[k],[[0,0],[.11,.12],[.22,0]]);
+  }
+}
+for(let j=0;j<3;j++){
+  mesh('bed'+j,()=>{
+    for(let i=0;i<34;i++){
+      const a=range(0,tau),d=range(.05,.63),r=range(.06,.26)*(1.3-d);
+      lump(choose(['humus','humus','peat','rust']),[cos(a)*d,.008,sin(a)*d],[r,range(.026,.126),r*.8]);
+    }
+    for(let i=0;i<25;i++){
+      const a=range(0,tau),len=range(.29,.91);
+      const stalk=Array.from({length:9},(_,k)=>{
+        const t=k/8,b=a+.15*sin(t*9+i);
+        return [cos(b)*t*len,.012+.066*(1-t)+.016*sin(i+t*12),sin(b)*t*len];
+      });
+      cable(i%6===0?'mycelium':'bark',stalk,range(.009,.029),.06);
+    }
+  });
+  mesh('creep'+j,()=>{
+    for(let i=0;i<15;i++){
+      let z=range(-.65,.65),h=range(1.05,3.98),w=range(.02,.09);
+      const main=[];
+      for(let l=0;l<=16;l++){
+        let t=l/16;
+        const p=[.12+.087*cos(t*15+i)+.2*(1-t)**5,h*t,z+.14*sin(t*8+i)+.044*sin(28*t)];
+        main.push(p);
+        if(l%4===1){
+          let d=choose([-1,1]);
+          const arm=Array.from({length:6},(_,k)=>add(p,[.071*sin(k+i),k*.073+.058*sin(k*1.9),k*d*.073]));
+          cable(i%5===1?'mycelium':'bark',arm,w*.38,.045,4);
+        }
+      }
+      cable(i%3===1?'humus':'bark',main,w,.09);
+    }
+    for(let i=0;i<35;i++){
+      let z=range(-.56,.56),y=range(.12,2.27),r=range(.04,.19);
+      lump(choose(['peat','bark','humus']),[.083,y,z],[r*1.35,r*.84,r]);
+    }
+  });
+  mesh('spall'+j,()=>{
+    for(let i=0;i<48;i++){
+      let r=range(.013,.138);
+      lump(choose(['plaster','rock','iron','peat']),[range(-.47,.47),.005,range(-.74,.74)],[r,range(.12,.56)*r,r*.68],5);
+    }
+  });
+}
+for(let i=0;i<objects.length;i++){
+  const obj=objects[i];
+  if(!obj.mesh.startsWith('colonies'))continue;
+  const [x,y,z]=obj.position;
+  if(y>.5)continue;
+  place('bed'+i%3,x+74,y,z+780,obj.scale*1.1,range(0,360));
+}
+for(const [s,z,r] of [[-1,2.6,.89],[-1,4.45,1.12],[-1,5.42,.81],[1,7.9,.94],[-1,8.23,1.2],
+    [1,11.58,.84],[-1,14.8,1.08],[1,18.88,.96],[-1,21.34,1.05],[-1,23.61,1.13],
+    [1,24.57,.92],[-1,26.83,1.22],[1,30.28,.93]]){
+  place('creep'+Math.floor(rand()*3),2.78*s,.08,z,r,s>0?180:0);
+}
+for(let i=0;i<35;i++){
+  const z=range(.6,31.3),wet=z>9&&z<20;
+  const x=wet?2.14:choose([-1,1])*range(1.24,2.45);
+  if(z>29&&Math.abs(x)<1.8)continue;
+  place('spall'+i%3,x,.102,z,range(.38,1.25),range(0,360));
+}
+// Hanging insulation and broken service runs interrupt the long, parallel bays.
+part('repairs',()=>{
+  for(const [z,s,drop] of [[3.8,-1,.63],[8.57,1,1.31],[10.48,-1,.86],[15.92,1,.94],[19.3,-1,1.36],[24.91,1,1.03],[28.32,-1,.7]]){
+    for(let i=0;i<5;i++){
+      const first=range(.18,1.46),hang=drop*range(.68,1.36),dz=range(.01,.6);
+      const guide=Array.from({length:19},(_,k)=>{
+        const t=k/18;
+        return [s*(first+(2.7-first)*t),3.98-hang*4*t*(1-t)-.29*t,z+dz*t+.09*sin(5*t+i)];
+      });
+      cable(i===2?'rust':'joint',guide,range(.009,.026),1);
+    }
+    for(let i=0;i<16;i++){
+      const a=range(1.29,2.71),l=range(.12,1.34),b=range(-.49,.47);
+      const root=Array.from({length:7},(_,k)=>[s*a+.049*sin(k*.81+i),4.23-l*k/6,z+b+.04*cos(k+i)]);
+      cable(i%3===0?'humus':'bark',root,range(.009,.043),.035,4);
+    }
+  }
+  for(const [x,z,sign] of [[-1.42,6.62,-1],[1.41,21.65,1],[-1.42,26.5,-1]]){
+    for(let j=0;j<3;j++){
+      let a=range(.26,.63);
+      const path=Array.from({length:29},(_,i)=>{
+        let t=i/28;
+        return [x+sign*(a*cos(t*6.9+j*.36)+.5-.4*t),.12+.008*j,z+sin(t*7.5)*.65+2.1*(t-.5)];
+      });
+      cable('joint',path,.016,1,6);
+    }
+  }
+  for(const [s,z] of [[1,3.9],[-1,7.74],[1,12.51],[-1,19.34],[-1,22.66],[1,27.18]]){
+    if(z===12.51){
+      box('joint',[2.756,3.54,z],.105,.94,1.63);
+      box('tube',[2.681,3.54,z],.063,.76,1.46);
+      for(let i=-3;i<=3;i++)box('iron',[2.611,3.54+i*.121,z],.112,.046,1.5);
+      for(let i of [-1,1])box('iron',[2.611,3.54,z+.76*i],.17,.88,.088);
+      continue;
+    }
+    box('joint',[2.775*s,2.6,z],.09,.64,1.32);
+    for(let i=0;i<11;i++)box('rust',[s*2.71,2.32+i*.056,z],.085,.021,1.23);
+    for(let i of [-1,1])box('iron',[s*2.7,2.604,z+.64*i],.1,.7,.052);
+  }
+});
 write('vault.json',JSON.stringify({version:3,objects}));
 const temp=mkdtempSync(join(src,'packed-'));
 const scene=join(temp,'marsh.grm');
@@ -411,8 +550,8 @@ for(const file of ['marsh.grm','marsh.grm.gri','marsh.grm.grs','marsh.grm.air','
 rmdirSync(temp);
 const schema=readFileSync(new URL('../engine/GammaWeather.inc',import.meta.url),'utf8').trim().split(/\r?\n/);
 const profile=Buffer.alloc(4+schema.length*4);profile.write('GRW3');
-const look={Intensity:0,Ambient:13,Cloud:0,Exposure:2,Contrast:107,Saturation:94,Bloom:36,
-    Mist:76,Haze:62,SeaLevel:0,Falloff:6,FogRed:16,FogGreen:21,FogBlue:26,Shafts:0,
+const look={Intensity:0,Ambient:13,Cloud:0,Exposure:2,Contrast:111,Saturation:89,Bloom:46,
+    Mist:91,Haze:43,SeaLevel:0,Falloff:6,FogRed:16,FogGreen:21,FogBlue:26,Shafts:0,
     Speed:3,Gusts:10,Turbulence:20,Rain:0,Drizzle:0,Leaves:0,Dust:88,Pollen:0,Wet:57,
     SkyPower:0,BeamPower:0,BandLight:0,StartHour:0,DayMinutes:0,FrontSeconds:0,
     MoonPower:0,NightSky:8,Bounce:93,CloudShade:0};

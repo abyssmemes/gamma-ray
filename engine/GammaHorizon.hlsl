@@ -317,12 +317,31 @@ float lampVisibility(int i,float3 toPoint,bool soft){
     }else visible=lampDepth.SampleCmpLevelZero(lampFilter,float4(axis,i),depth);
     return lerp(1,visible,weight);
 }
+#ifdef GAMMA_VAULT
+// Photometric profile of the maintenance floodlight behind a louvred grille.
+// v points from the source to the sample, also when viewed in a mirror.
+float fixtureProfile(int index,float3 v){
+    if(index!=1)return 1;
+    float reach=dot(beam.xyz,v);
+    float2 axis=normalize(beam.xz);
+    float crosswise=dot(v.xz,float2(-axis.y,axis.x));
+    float vertical=v.y*length(beam.xz)-dot(v.xz,axis)*beam.y;
+    float2 uv=float2(.64*crosswise,vertical)/max(.1,.36+reach*beam.w);
+    float edge=1-smoothstep(.41,1,dot(uv,uv));
+    float fins=.36+.64*smoothstep(-.55,.65,cos(uv.y*13));
+    return .046+smoothstep(.02,.52,reach)*edge*fins;
+}
+#endif
 float3 lampFlux(int index,float3 v,out float3 direction,bool soft){
     float r2=dot(v,v);
     direction=v*rsqrt(max(.00001,r2));
     float edge=saturate(1-r2/(lampPos[index].w*lampPos[index].w));
     [branch]if(edge<=0)return 0;
-    return lampRGB[index].rgb*(lampRGB[index].w*edge*edge/(.16+r2))*lampVisibility(index,-v,soft);
+    float3 intensity=lampRGB[index].rgb*lampRGB[index].w;
+#ifdef GAMMA_VAULT
+    intensity*=fixtureProfile(index,-v);
+#endif
+    return intensity*(edge*edge/(.16+r2))*lampVisibility(index,-v,soft);
 }
 float3 lampAt(int index,float3 delta,out float3 direction){
     return lampFlux(index,lampPos[index].xyz-camera.xzy-delta,direction,false);

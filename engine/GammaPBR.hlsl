@@ -239,6 +239,24 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
         n=normalize(lerp(n,fine,1-smoothstep(3,11,length(eyeRay))));
     }
     float rough=lerp(dryRough,min(dryRough,thinSurface?.39:.24),film);
+#ifdef GAMMA_VAULT
+    float3 wp=camera.xzy+p.delta;
+    float puddle=0;
+    if(!any(glow>0)){
+        float2 ground=wp.xz;
+        float2 wall=float2(dot(ground,float2(1,1)),wp.y);
+        float runs=noise(wall*float2(6,.34)+noise(wall*.87));
+        float grit=noise(ground*2.12+.22*noise(ground*9));
+        float footing=1-smoothstep(.12,.73,wp.y);
+        float blotch=smoothstep(.36,.62,.48*noise(ground*.63)+.52*grit);
+        float stain=lerp(.26*smoothstep(.3,.82,runs)+.31*footing,.4*blotch,catchment);
+        albedo*=lerp(float3(1,1,1),float3(.17,.24,.18),stain);
+        puddle=footing*catchment*blotch;
+        film=max(film,puddle);
+        n=normalize(lerp(n,geometric,puddle*.85));
+        rough=lerp(rough,.117,puddle);
+    }
+#endif
     int mode=int(viewport.z);
     if(mode==14)return float4(waterLoad,film,rough,1);
     if(mode==1)return float4(displayRGB(albedo),1);
@@ -434,6 +452,14 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
         if(k==blockedLamp)flux*=lerp(.045,1,smoothstep(18,26,dist));
 #endif
         float gloss=filteredHighlight(dot(reflected,pointDir),lerp(100,5,rough),variance);
+#ifdef GAMMA_VAULT
+        // Broken reflection of the fixture in a water film. Stretch the
+        // lobe vertically and suppress it on grout and dry tile.
+        float2 lateral=reflected.xz-pointDir.xz;
+        float verticalOffset=reflected.y-pointDir.y;
+        float streak=dot(lateral,lateral)*31+verticalOffset*verticalOffset*5;
+        direct+=flux*(puddle*exp(-streak)*1.8*saturate(pointDir.y*4));
+#endif
         direct+=flux*saturate(dot(n,pointDir))*(albedo*(1-metal)+
             (clay?0:gloss*skyF*(1+film*4)*specVisibility));
     }

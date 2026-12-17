@@ -40,6 +40,9 @@ void moveAir(uint id:SV_DispatchThreadID){
         return;
     }
     int kind=slot<8?0:slot<11?1:slot==11?2:slot<14?3:4;
+#ifdef GAMMA_VAULT
+    if(slot>=8)kind=3;
+#endif
     float intensity=kind==0?rates.x:kind==1?rates.y:kind==2?rates.z:kind==3?rates.w:climate.x;
     float seed=pick(id,91);
     Speck s=moving[id];
@@ -213,6 +216,9 @@ AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
     }else{
         width=height=max(.002+seed*.006,z*.0025);
         alpha*=kind==3?.78:.87;
+#ifdef GAMMA_VAULT
+        width=height=max(.0014+seed*.0031,z*.00118);
+#endif
     }
     // A particle has its own depth. Spread its footprint with the lens
     // and conserve the integrated opacity of small points of light.
@@ -290,6 +296,9 @@ float4 speckPS(AirPixel p,out float4 coverage:SV_Target1):SV_Target0{
             colour+=float3(1,.79,.31)*golden*.84;
         }
     }
+#ifdef GAMMA_VAULT
+    if(kind==3){colour=.024;a=mask*p.data.z*pow(saturate(1-dot(q,q)),2)*(.28+.54*seed);}
+#endif
     float3 lampDirection;
     colour*=lerp(float3(.35,.47,.70),float3(1,1,1),cycle.x);
     float lampEnergy=0;
@@ -305,6 +314,9 @@ float4 speckPS(AirPixel p,out float4 coverage:SV_Target1):SV_Target0{
             lampEnergy+=dot(flux,float3(.28,.58,.14));
             scatter=(.37+.62*alignment*alignment)/(1+.24*lampEnergy);
         }
+#ifdef GAMMA_VAULT
+        if(kind==3)scatter=.51+.67*saturate(dot(normalize(p.delta),lampDirection));
+#endif
         colour+=flux*scatter;
     }
     if(kind<2){

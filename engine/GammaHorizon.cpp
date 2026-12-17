@@ -408,8 +408,9 @@ struct Renderer {
         dx(device->CreateRasterizerState(&rs,&raster));
         std::string shader;
         for(auto section:shaderSections)shader+=section;
-        D3D_SHADER_MACRO switches[3]{};
+        D3D_SHADER_MACRO switches[4]{};
         UINT define=0;
+        if(underground)switches[define++]={"GAMMA_VAULT","1"};
         if(GetEnvironmentVariableW(L"GAMMA_RIGID_TIPS",nullptr,0))switches[define++]={"GAMMA_RIGID_TIPS","1"};
 #ifdef GAMMA_INLINE_DXR
         if(native&&rayRequested&&withScene&&earlyDepth)switches[define++]={"GAMMA_DXR_CONTACT","1"};
@@ -2801,6 +2802,35 @@ static int run(bool probe,bool airTest,bool film){
         r.render(cam,.95f);
         check(r.weather.lights.count>=20,"vault light grid");
         check(r.probes.ready,"vault probes");
+        // Same geometry, same clock, same direct lighting. Only the air
+        // changes. Do not count particles, temporal history or lens blur.
+        {
+            Camera arch=cam;
+            arch.x=-74.49;arch.z=-774.2;arch.y=1.55f;
+            arch.yaw=.129f;arch.pitch=.044f;arch.lens=.51f;
+            bool oldTaa=useTAA;
+            useTAA=false;r.weather.isolateAir=true;
+            r.update(arch,true);
+            auto capture=[&](bool enabled){
+                showMist=enabled;
+                r.weather.historyValid=r.weather.mirrorValid=false;
+                r.render(arch,.97f);
+                r.snapshot(enabled?"vault-air.bmp":"vault-clear.bmp");
+                return r.pixels(true);
+            };
+            const auto clear=capture(false),mist=capture(true);
+            size_t warm=0,cool=0;
+            for(size_t i=0;i<clear.size();i++){
+                int red=int(mist[i]&255)-int(clear[i]&255);
+                int blue=int((mist[i]>>16)&255)-int((clear[i]>>16)&255);
+                warm+=red>blue+9&&red>12;
+                cool+=blue>red+7&&blue>10;
+            }
+            check(warm>clear.size()/100&&cool>clear.size()/200,"vault warm/cool volumetric separation");
+            useTAA=oldTaa;r.weather.isolateAir=false;
+            r.weather.historyValid=r.weather.mirrorValid=false;
+            r.update(cam,true);
+        }
         for(double z:{9.93,28.98}){
             Camera edge=cam;edge.x=-75.81;edge.z=-780+z+.08;
             tour.walk(edge,-75.81,-780+z);

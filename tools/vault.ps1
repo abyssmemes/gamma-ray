@@ -47,7 +47,9 @@ try {
     if($Verify){
         Invoke-VaultCheck '--810p' -Smoke
         Invoke-VaultCheck '--verify'
-        Move-Item -LiteralPath "$out/vault-water.bmp" -Destination "$build/vault-water.bmp" -Force
+        foreach($view in 'water','air','clear'){
+            Move-Item -LiteralPath "$out/vault-$view.bmp" -Destination "$build/vault-$view.bmp" -Force
+        }
         Invoke-VaultCheck '--sound-check'
     }
     if($Benchmark){
