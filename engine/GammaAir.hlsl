@@ -289,6 +289,68 @@ float3 combineOrders(float2 nearOrders,float transmit,float tau,float3 ray,float
     float fraction=saturate(nearOrders.y/max(1e-7,1-transmit));
     return scatteredRadiance(nearOrders.x)+diffuseOrders(tau,ray,sky)*(1-fraction);
 }
+#ifdef GAMMA_DXR_CONTACT
+cbuffer TransportOptions:register(b8){uint rtFlags;}
+Texture2D<float4> rtImage:register(t48);
+Texture2D<float4> rtGrid:register(t49);
+Texture2D<float> rtLamps:register(t50);
+float volumeVisibility(int i,float3 v,float raster){
+    [branch]if((rtFlags&4)==0)return raster;
+    float d=length(v);
+    if(d<.15||d>=lampPos[i].w)return raster;
+    float3 a=v/max(1e-5,dot(abs(v),1));
+    if(a.z<0)a.xy=(1-abs(a.yx))*float2(a.x>=0?1:-1,a.y>=0?1:-1);
+    float2 coord=clamp((a.xy*.5+.5)*384-.5,0,382.999);
+    int2 p=int2(coord)+int2(0,i*384);
+    float2 f=frac(coord);
+    float4 depths=float4(rtLamps[p],rtLamps[p+int2(1,0)],rtLamps[p+int2(0,1)],rtLamps[p+1]);
+    float4 visible=smoothstep(d-.055,d+.015,depths);
+    return lerp(raster,lerp(lerp(visible.x,visible.y,f.x),lerp(visible.z,visible.w,f.x),f.y),.88);
+}
+float sunMedium(float3 p,float visibility){
+    if((rtFlags&4)==0||daylight.w<=0)return visibility;
+    float3 toward=normalize(sun);
+    float3 u=normalize(cross(abs(toward.y)>.97?float3(1,0,0):float3(0,1,0),toward));
+    float3 local=p+frac(camera.xzy);
+    float2 xy=float2(dot(local,u),dot(local,cross(toward,u)));
+    float depth=20-dot(local,toward);
+    float fade=(1-smoothstep(12,15.9,max(abs(xy.x),abs(xy.y))))*(1-smoothstep(13,17,abs(depth-20)));
+    if(fade<=0)return visibility;
+    float2 pxy=clamp((xy+16)*12-.5,0,382.999);
+    int2 tap=int2(pxy)+int2(0,1536);
+    float4 z=float4(rtLamps[tap],rtLamps[tap+int2(1,0)],rtLamps[tap+int2(0,1)],rtLamps[tap+1]);
+    float4 lit=smoothstep(depth-.16,depth+.03,z);
+    float2 f=frac(pxy);
+    float clear=lerp(lerp(lit.x,lit.y,f.x),lerp(lit.z,lit.w,f.x),f.y);
+    // Keep alpha-tested canopy and terrain visibility from the cascades.
+    return min(visibility,1-.82*fade*(1-clear));
+}
+float3 tracedBounce(float3 pos,float3 n){
+    float3 q=pos+frac(camera.xzy)+float3(11.5,3.5,11.5)+n*.38;
+    float3 edge=min(q,float3(23,7,23)-q);
+    float fade=saturate(min(edge.x,min(edge.y,edge.z)));
+    if(fade<=0)return 0;
+    float2 uv=(q.xz+.5+float2(0,24*floor(q.y)))/float2(24,192);
+    return fade*lerp(rtGrid.SampleLevel(frameFilter,uv,0).rgb,
+        rtGrid.SampleLevel(frameFilter,uv+float2(0,.125),0).rgb,frac(q.y));
+}
+float3 waterRay(float3 pos,float3 r,float3 fallback){
+    float4 clipPos=project(pos);
+    float2 uv=(clipPos.xy/clipPos.w+jitter.xy)*float2(.5,-.5)+.5;
+    float3 flat=normalize(pos)*float3(1,-1,1);
+    float3 offset=(r-flat)*.19;
+    uv+=float2(dot(offset,rightAxis.xyz),-dot(offset,upAxis.xyz))/float2(rightAxis.w,upAxis.w);
+    float4 sum=0;
+    float2 spacing=float2(2.35,3.1)*clamp(viewport.y/960.,.88,1.32);
+    [unroll]for(int j=-2;j<=2;j++)[unroll]for(int i=-2;i<=2;i++){
+        float4 v=rtImage.SampleLevel(frameFilter,halfUV(uv+float2(i,j)*spacing/viewport.xy),0);
+        sum+=float4(v.rgb,1)*saturate(-v.a)*(3-abs(i))*(3-abs(j));
+    }
+    return lerp(fallback,sum.rgb/max(.01,sum.w),saturate(sum.w/72)*(1-smoothstep(19,26,length(pos))));
+}
+#else
+float volumeVisibility(int i,float3 v,float raster){return raster;}
+#endif
 #ifdef GAMMA_VAULT
 // Enclosed air has no cloud deck or solar column. Integrate the suspended
 // moisture to the first receiver, then integrate each fixture on its own chord.
@@ -346,7 +408,7 @@ float4 vaultAir(float3 ray,float end,float phase,int steps,bool refine){
             float beam=saturate(-v.y*rsqrt(dot(v,v)+.03));
             float pattern=i==0?.14+1.18*smoothstep(.58,.97,beam):fixtureProfile(i,v);
             if(i==1)pattern*=1.05+.27*max(0,-dot(ray,v)*rsqrt(dot(v,v)+.01));
-            float shadow=lampVisibility(i,v,false);
+            float shadow=volumeVisibility(i,v,lampVisibility(i,v,false));
             float transfer=lerp(shadow,1,scattering.x>0?.13:.04);
             float haze=1-loss*smoothstep(cloudAt-.5,cloudAt+.5,t);
             power+=sigma*edge*edge*pattern*transfer*haze*exp(-average*t);
@@ -446,6 +508,9 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
             float3 right=ray*(next-ds*(.23-.22*phase));
             visible=visible*.5+.25*(exposureAt(left)+exposureAt(right));
         }
+#ifdef GAMMA_DXR_CONTACT
+        visible=sunMedium(d,visible);
+#endif
         float exposed=visible*lerp(cloudNear,cloudFar,t/max(.001,end));
         float3 ambient=lerp(lerp(diffuse,overcast,altitude),bankColour,thick/max(.000001,thin+thick));
         // Higher contrast through broken canopy. A broad dark-adapted
@@ -524,7 +589,7 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
                 float extinction=fogLayer.x+fogLayer.y*(mist.x+.64*mist.y);
                 float edge=saturate(1-dot(v,v)/(lampPos[lamp].w*lampPos[lamp].w));
                 float coverage=saturate((end-a)/max(.0001,limit-a));
-                flux+=edge*edge*coverage*extinction*exp(-tau-extinction*(t-a))*lampVisibility(lamp,v,true);
+                flux+=edge*edge*coverage*extinction*exp(-tau-extinction*(t-a))*volumeVisibility(lamp,v,lampVisibility(lamp,v,true));
                 tau+=extinction*(limit-a);
                 a=limit;angle+=stepAngle;
             }
@@ -926,6 +991,10 @@ float3 vaultWater(float3 ray,float dist,float column,float3 bed){
     [branch]if(climate.w>=3){
         float3 fill=0;
         [branch]if(reflectionControl.x>0)fill=localEnvironment(origin,r,0,2.4);
+#ifdef GAMMA_DXR_CONTACT
+        [branch]if(rtFlags&1)reflection=waterRay(origin,r,fill);
+        else
+#endif
         reflection=waterMirror(fill,origin,r);
         // Do not let a one-pixel SSR hit from a thin grille or bulb
         // replace the rough planar lobe. Only add nearby contact detail.
@@ -1005,6 +1074,9 @@ float3 reflectedWater(float3 ray,float dist){
         [branch]if(hybrid)colour=lerp(colour,localEnvironment(origin,r,colour,1.15),localWeight);
         [branch]if(dist<38)colour=lerp(waterMirror(colour,origin,r),farWater,smoothstep(21,38,dist));
         else colour=farWater;
+#ifdef GAMMA_DXR_CONTACT
+        [branch]if((rtFlags&1)&&dist<26)colour=waterRay(origin,r,colour);
+#endif
         [branch]if(hybrid){
             float4 hit=traceLocal(origin,r,.068);
             colour=lerp(colour,hit.rgb,.68*hit.a*localWeight);
@@ -1338,6 +1410,14 @@ float3 reflectFilm(float3 c,float3 pos,float3 n,float3 ray,float dist,float coat
         float4 hit=traceLocal(pos+.028*n,reflected,.065);
         radiance=lerp(radiance,hit.rgb,hit.a*nearWeight*coat);
     }
+#ifdef GAMMA_DXR_CONTACT
+    [branch]if(rtFlags&1){
+        float4 cp=project(pos);
+        float4 v=rtImage.SampleLevel(frameFilter,halfUV(cp.xy/cp.w*float2(.5,-.5)+.5),0);
+        float match=1-smoothstep(.008,.06,abs(v.w*cp.w/.15-1));
+        radiance=lerp(radiance,v.rgb,match*coat);
+    }
+#endif
     float grazing=pow(1-saturate(dot(-ray,n)),4);
     float weight=coat*(.042+.29*grazing)*(1-smoothstep(16,26,dist));
     return lerp(c,radiance,weight);
@@ -1382,6 +1462,12 @@ float4 composePS(Sky input):SV_Target{
         if(shaft.z==2)return float4(contact.aaa,1);
         if(shaft.z==3)return float4(displayRGB(96*contact.rgb),1);
     }else if(solid)c=c*contactVisibility(p,z)+bounceLight(p,pos,normal,c);
+#ifdef GAMMA_DXR_CONTACT
+    [branch]if((rtFlags&2)&&solid&&d<21){
+        float3 tint=shaft.w>0?diffuseTint(rawSurface.a):saturate(sqrt(max(0,c)));
+        c+=tint*tracedBounce(pos,normal);
+    }
+#endif
     // Reflection quality is independent of whether the user enables GTAO.
     [branch]if(solid&&rawSurface.a<0)c=reflectFilm(c,pos,normal,ray,d,filmResponse(rawSurface.a));
     if(z>0&&camera.z>0&&camera.z+ray.y*d<-.002){
@@ -1483,12 +1569,24 @@ float4 temporalPS(Sky input):SV_Target{
     // the surface. Keep the plane depth for waves, highlights and sky.
     // Rotation alone needs no depth adjustment.
     [branch]if(pond&&climate.w>=3&&dot(eyeStep.xyz,eyeStep.xyz)>1e-8){
+#if defined(GAMMA_VAULT) && defined(GAMMA_DXR_CONTACT)
+        [branch]if(rtFlags&1){
+            // Travel from the reflected eye to the virtual image includes
+            // the eye-to-water segment. The planar depth is stale in RT mode.
+            float hit=rtImage.Load(int3(pixel/2,0)).w;
+            float travel=max(0,(-hit-1)*16);
+            float wetDistance=length(dir)*.15/max(z,1e-7);
+            reprojectionZ*=lerp(1,wetDistance/(wetDistance+travel),.86);
+        }else
+#endif
+        {
         float4 plane=mirrorProject(dir*(.15/max(z,1e-7)));
         float2 at=plane.xy/max(.001,plane.w)*float2(.5,-.5)+.5;
         float reflectedZ=mirrorZ.SampleLevel(frameFilter,halfUV(at),0);
         float ratio=saturate(plane.w*reflectedZ/.15);
         float strength=.86*mirrorCoverage(at)*smoothstep(.04,.23,ratio);
         reprojectionZ*=lerp(1,ratio,strength);
+        }
     }
     float3 prior=dir+stepToOld*(reprojectionZ/.15);
     float forward=dot(prior,oldForward.xyz);

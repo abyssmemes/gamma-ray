@@ -9,9 +9,13 @@ function Build-GammaRayQuery([string]$Output){
         Set-Content -LiteralPath $file -Encoding ascii -Value '// DXR unavailable'
         return
     }
-    & $compiler.FullName -T cs_6_5 -E main -O3 -Qstrip_debug -Qstrip_reflect -Vn gammaShadowQuery -Fh "$file.tmp" "$PSScriptRoot/../engine/GammaRayQuery.hlsl"
-    if($LASTEXITCODE){throw 'DXR shadow query compilation failed'}
-    $code="#define GAMMA_INLINE_DXR 1`n"+(Get-Content -Raw -LiteralPath "$file.tmp")
+    $code="#define GAMMA_INLINE_DXR 1`n"
+    foreach($entry in 'main','reflectScene','bounceGrid','lampDepth'){
+        $symbol=if($entry -eq 'main'){'gammaShadowQuery'}else{"gamma_$entry"}
+        & $compiler.FullName -T cs_6_5 -E $entry -O3 -Qstrip_debug -Qstrip_reflect -Vn $symbol -Fh "$file.tmp" "$PSScriptRoot/../engine/GammaRayQuery.hlsl"
+        if($LASTEXITCODE){throw "DXR $entry compilation failed"}
+        $code+=(Get-Content -Raw -LiteralPath "$file.tmp")+"`n"
+    }
     if(!(Test-Path $file) -or (Get-Content -Raw -LiteralPath $file) -ne $code){
         Set-Content -LiteralPath $file -Encoding ascii -NoNewline -Value $code
     }

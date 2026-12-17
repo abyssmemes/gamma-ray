@@ -291,7 +291,7 @@ struct Renderer {
     // reflection to FP16 and adding the packed HDR composite.
     // Full-res HDR + composite (12), GTAO (8), TAA (12), motion (4)
     // and four half-res buffers (7), including the previous mist. Include two tiled visibility grids.
-    const UINT hdrExtra=ScatterVolume::bytes+sizeof(GammaAtmosphere::Table)+17*sizeof(Weather::Row)+8*Weather::cubeBytes+sizeof(GammaLighting::Grid)+Forest::cacheBytes+Weather::wetBytes+(29+GammaContact::Trail::capacity)*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
+    const UINT hdrExtra=ScatterVolume::bytes+sizeof(GammaAtmosphere::Table)+17*sizeof(Weather::Row)+8*Weather::cubeBytes+sizeof(GammaLighting::Grid)+Forest::cacheBytes+Weather::wetBytes+(32+GammaContact::Trail::capacity)*sizeof(Weather::Row)+CloudLayer::bytes+width*height*43+((width+7)/8)*((height+7)/8)*8+sizeof(float)+2*Weather::grassBytes+Weather::rippleBytes+18*sizeof(Weather::Row)+UINT(LampShadows::cost.video);
     GammaMemory::Ledger budget{{2*1024*1024,46*1024*1024+hdrExtra}};
     GpuBudget effects;
     MarshHud hud;
@@ -307,10 +307,12 @@ struct Renderer {
     StaticScene scene{budget};
     bool rayRequested=RayShadows::requested(),rayFailed=false;
     std::unique_ptr<RayShadows> rays;
+    ComPtr<ID3D11Buffer> rayControl;
+    UINT lastRayFlags=~0u;
     void disableRays(const char* reason=nullptr){
         if(reason)OutputDebugStringA(reason);
         rays.reset();rayFailed=reason!=nullptr;scene.trackRays=false;
-        for(auto& c:scene.cells){c.rayVertices.reset();c.rayCount=c.rayVersion=0;}
+        for(auto& c:scene.cells){c.rayVertices.reset();c.raySurfaces.reset();c.rayCount=c.rayVersion=0;}
     }
     bool forestReady=false;
     bool allocated=false;
@@ -475,6 +477,7 @@ struct Renderer {
         if(native&&rayRequested&&withScene&&earlyDepth){
             try{
                 rays=std::make_unique<RayShadows>(*native,device.Get(),width,height);
+                buffer(&rayControl,16,D3D11_BIND_CONSTANT_BUFFER);
                 scene.trackRays=true;
             }catch(const std::exception& error){disableRays(error.what());}
         }
@@ -639,7 +642,13 @@ struct Renderer {
         // Keep shadow cameras, simulation and streamed visibility stable.
         weather.temporalView(view,context.Get(),constants.Get(),forestReady||scene.textures.wind||scene.poseCount>0||scene.skin.count>0,scene.lodRevision);
         if(weather.measure)context->End(weather.mirrorStart.Get());
-        weather.reflectScene(context.Get(),scene,view,constants.Get(),earlyDepth?readOnlyDepth.Get():nullptr,zstate.Get());
+        UINT flags=rays&&rayRequested&&!view.debug&&view.viewport[2]==0?rays->features:0;
+        if(weather.data.reflectionControl.x<=0)flags&=~1u;
+        if(underground&&(flags&1)&&rays->traced){
+            weather.mirrorValid=false;
+            context->UpdateSubresource(constants.Get(),0,nullptr,&view,0,0);
+        }else weather.reflectScene(context.Get(),scene,view,constants.Get(),earlyDepth?readOnlyDepth.Get():nullptr,zstate.Get());
+        UINT activeRays=0;
         if(weather.measure)context->End(weather.mirrorEnd.Get());
         weather.viewport(context.Get(),weather.drawW,weather.drawH);
         context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
@@ -667,7 +676,9 @@ struct Renderer {
                 try{
                     if(!scene.trackRays)throw std::runtime_error("DXR host memory exhausted");
                     auto* mask=rays->trace(scene,view,weather.data.sunDir,depth.Get(),
-                        weather.data.lampPos,LampShadows::enabled?UINT(weather.data.cycle.z):0u);
+                        weather.data.lampPos,LampShadows::enabled?UINT(weather.data.cycle.z):0u,
+                        weather.data.lampRGB,flags);
+                    if(mask)activeRays=flags;
                     context->PSSetShaderResources(46,1,&mask);
                 }catch(const std::exception& error){disableRays(error.what());}
             }
@@ -714,8 +725,24 @@ struct Renderer {
         context->OMSetRenderTargets(1,target.GetAddressOf(),zview.Get());
         context->VSSetShader(skyVS.Get(),nullptr,0);context->PSSetShader(skyPS.Get(),nullptr,0);
         context->Draw(3,0);
+        if(rayControl){
+            if(lastRayFlags!=activeRays){
+                const UINT opts[4]={activeRays};
+                context->UpdateSubresource(rayControl.Get(),0,nullptr,opts,0,0);
+                lastRayFlags=activeRays;
+            }
+            context->PSSetConstantBuffers(8,1,rayControl.GetAddressOf());
+        }
+        if(activeRays){
+            ID3D11ShaderResourceView* fields[]={rays->lighting[0].Get(),rays->lighting[1].Get(),rays->lighting[2].Get()};
+            context->PSSetShaderResources(48,3,fields);
+        }
         weather.outputView=view;
         weather.finish(context.Get(),skyVS.Get(),constants.Get(),!cam.debug&&view.viewport[2]<=0&&!weather.contactDebug(),cam.materialMode==9);
+        if(activeRays){
+            ID3D11ShaderResourceView* none[3]{};
+            context->PSSetShaderResources(48,3,none);
+        }
         scene.finishMovement();
         if(swap&&tour.enabled)hud.draw(context.Get(),weather,skyVS.Get(),cam.materialMode==9);
         effects.finish(context.Get());
@@ -848,6 +875,7 @@ static void applyVideo(Renderer& r,HWND window,const GammaVideo::Settings& s){
     CloudLayer::enabled=s.v[Clouds]!=0;LampShadows::enabled=s.v[Shadows]!=0;
     r.rayRequested=s.v[Shadows]==2;
     if(!r.rayRequested&&r.rays)r.disableRays();
+    if(r.rays)r.rays->features=s.rayFlags();
     contactView=s.v[Contacts]?0:1;useTAA=s.v[Taa]!=0;
     showPlantMotion=false;walkAutoFocus=s.v[Autofocus]!=0;
     tour.focusMix=0;tour.lampFocus=false;
@@ -1714,7 +1742,19 @@ static void filmTake(Renderer& r,bool stationary,bool orbit){
             cam.x=-74.16+.34*slide;cam.z=-769.67+1.18*slide;
             cam.y=1.64f;cam.yaw=.09f*std::sin(6.2831853f*slide);
             cam.pitch=-.79f+.51f*slide;cam.lens=.535f;
-            cam.hasBody=true;cam.bodyAnchor={float(cam.x),0,float(cam.z)};
+            if(r.weather.neonTake){
+                float a=seconds/8,travel=a*a*(3-2*a);
+                float close=std::clamp((seconds-2.1f)/3.1f,0.f,1.f);
+                close=close*close*(3-2*close);
+                float settle=std::clamp((seconds-5.2f)/2.6f,0.f,1.f);
+                settle=settle*settle*(3-2*settle);
+                cam.x=-74.63+.99*travel;cam.z=-769.6+4.96*travel;
+                cam.y=1.21f+.33f*travel;
+                cam.pitch=-.091f+.38f*close+.113f*settle;
+                cam.yaw=.096f-.104f*close-.197f*settle;
+                cam.lens=.605f-.248f*close+.036f*settle;
+                cam.hasBody=false;
+            }else{cam.hasBody=true;cam.bodyAnchor={float(cam.x),0,float(cam.z)};}
         }else if(r.weather.waterDemo){
             // Drizzle builds into rain when the lens reaches the foreground.
             tour.choice=i<68?2:3;
@@ -2738,7 +2778,8 @@ static int run(bool probe,bool airTest,bool film){
             r.weather.airDemo=tour.enabled=tour.lampFocus=true;
             tour.choice=1;tour.hour=18.65f;--argc;
         }
-        if(film&&argc>2&&wcscmp(args[argc-1],L"--water")==0){
+        if(film&&argc>2&&(!wcscmp(args[argc-1],L"--water")||!wcscmp(args[argc-1],L"--neon"))){
+            r.weather.neonTake=underground&&!wcscmp(args[argc-1],L"--neon");
             r.weather.waterDemo=tour.enabled=true;tour.choice=2;--argc;
         }
         if(film&&argc>2&&wcscmp(args[argc-1],L"--mist")==0){

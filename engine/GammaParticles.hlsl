@@ -135,7 +135,43 @@ struct AirPixel {
     nointerpolation float4 spray:TEXCOORD3;
     nointerpolation float defocus:TEXCOORD4;
 };
+#ifdef GAMMA_VAULT
+// Analytic trajectories use world time. The same packet of metal droplets
+// follows the arc on every frame, even during a camera pan or a pause.
+AirPixel dischargeVS(uint v,uint id){
+    AirPixel o=(AirPixel)0;
+    o.clip=float4(-3,-3,0,1);
+    uint sampleID=id+53*uint(floor(camera.w-arcSource.w+.5));
+    float seed=pick(sampleID,4);
+    float age=arcSource.w-(id%3==1?.102:0)-.036*pick(sampleID,8);
+    float life=.31+.52*pick(sampleID,3);
+    if(id==0){age=arcSource.w;life=.19;}
+    if(age<0||age>=life)return o;
+    float theta=6.283185*pick(sampleID,9);
+    float speed=.43+1.53*seed;
+    float3 velocity=float3(cos(theta)*speed,-1.82+2.96*pick(sampleID,5),sin(theta)*speed-.41);
+    if(id==0)velocity=0;
+    float3 d=arcSource.xyz-camera.xzy+age*velocity;
+    if(id!=0){d.y-=4.905*age*age;velocity.y-=9.81*age;}
+    float z=dot(d,forwardAxis.xyz);
+    if(z<.18||d.y+camera.z<.105||z>19)return o;
+    float2 q=float2(v==1||v==4||v==5?1:-1,v==2||v==3||v==5?1:-1);
+    float2 projected=float2(dot(velocity,rightAxis.xyz),dot(velocity,upAxis.xyz));
+    float2 tangent=normalize(projected+float2(.00001,0));
+    float w=max(.004,.00145*upAxis.w*z);
+    float len=w+length(projected)*.009;
+    if(id==0){w=.135;len=.135;}
+    float2 xy=tangent*q.y*len+float2(tangent.y,-tangent.x)*q.x*w;
+    o.clip=project(d+rightAxis.xyz*xy.x+upAxis.xyz*xy.y);
+    o.clip.xy+=jitter.xy*o.clip.w;
+    o.coord=q;o.delta=d;o.data=float4(id==0?7:6,age,1-age/life,z);
+    return o;
+}
+#endif
 AirPixel speckVS(uint v:SV_VertexID,uint id:SV_InstanceID){
+#ifdef GAMMA_VAULT
+    if(id<42&&arcSource.w<.98)return dischargeVS(v,id);
+#endif
     Speck s=visibleSpecks[id];
     AirPixel o=(AirPixel)0;
     o.clip=float4(-3,-3,0,1);
@@ -246,6 +282,22 @@ float4 speckPS(AirPixel p,out float4 coverage:SV_Target1):SV_Target0{
     float2 q=p.coord;
     float a=mask*p.data.z;
     float seed=p.data.y;
+#ifdef GAMMA_VAULT
+    if(kind>=6){
+        float t=p.data.y;
+        float3 intensity=lerp(float3(7.3,3.2,.71),float3(1.5,.16,.008),saturate(2.4*t));
+        a*=exp2(-4*q.x*q.x-2*q.y*q.y);
+        if(kind==7){
+            float r2=dot(q,q);
+            float spark=exp(-t*29)+.76*exp(-abs(t-.102)*55);
+            a=mask*spark*(exp(-r2*83)+.26*exp(-r2*5));
+            intensity=float3(3.5,5.7,9.5);
+        }
+        a*=exp(-.077*p.data.w);
+        coverage=float4(1,0,0,saturate(a));
+        return float4(intensity,saturate(a));
+    }
+#endif
     float light=exposureAt(p.delta)*cloudTransmission(p.delta);
     float back=pow(saturate(dot(normalize(p.delta),sun)),5);
     float3 colour;

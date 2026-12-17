@@ -10,7 +10,9 @@ struct StaticScene {
     static constexpr UINT mib=1024*1024,maxVertices=196608;
     static constexpr UINT limit=44*mib; // GRM2 can need another 6 MiB during a swap
     bool trackRays=false;
+    struct RaySurface {UINT normal,base,emission;float intensity;};
     struct Cell {
+        std::unique_ptr<RaySurface[]> raySurfaces;
         std::unique_ptr<Vec[]> rayVertices;
         UINT rayCount=0,rayVersion=0;
         Entry index{};
@@ -192,7 +194,7 @@ struct StaticScene {
             c.reuse.Reset();check(groupOwner.release({0,c.reuseBytes}),"index cache release");
             c.reuseBytes=0;
         }
-        c.rayVertices.reset();c.rayCount=c.rayVersion=0;
+        c.rayVertices.reset();c.raySurfaces.reset();c.rayCount=c.rayVersion=0;
         c.mesh.Reset();
         c.runs.reset();
         check(owner.release({sizeof(Run)*c.runCount,c.bytes(c.current)}),"scene eviction");
@@ -230,7 +232,7 @@ struct StaticScene {
         }
     }
     // GRM3 vertex data is linear even when the raster path builds a secondary
-    // index cache. Bound the optional XYZ copy by 12/32 of the 44 MiB mesh pool.
+    // index cache. Keep XYZ plus 16 bytes of shading data per triangle.
     void captureCasters(Cell& c,const Mapped* vertices){
         if(!trackRays||regions.empty())return;
         auto opaque=[&](const Run& run){return !(textures.all[run.material].d.flags&(64|128|256));};
@@ -238,10 +240,29 @@ struct StaticScene {
         for(UINT j=0;j<c.runCount;j++)if(opaque(c.runs[j]))n+=c.runs[j].count;
         if(!n)return;
         c.rayVertices.reset(new(std::nothrow) Vec[n]);
-        if(!c.rayVertices){trackRays=false;return;}
+        c.raySurfaces.reset(new(std::nothrow) RaySurface[n/3]);
+        if(!c.rayVertices||!c.raySurfaces){trackRays=false;return;}
+        auto byte=[](float v){return UINT(std::clamp(v,0.f,1.f)*255+.5f);};
         for(UINT j=0;j<c.runCount;j++){
             const auto& run=c.runs[j];
-            if(opaque(run))for(UINT i=0;i<run.count;i++)c.rayVertices[c.rayCount++]=vertices[run.first+i].v.p;
+            if(!opaque(run))continue;
+            const auto& m=textures.all[run.material];
+            const float intensity=std::max({.001f,m.d.emission[0],m.d.emission[1],m.d.emission[2]});
+            for(UINT i=0;i<run.count;i+=3){
+                const auto* tri=vertices+run.first+i;
+                auto& surface=c.raySurfaces[c.rayCount/3];
+                Vec u=tri[1].v.p+tri[0].v.p*(-1),v=tri[2].v.p+tri[0].v.p*(-1);
+                Vec a{u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
+                a=a*(.5f/std::sqrt(std::max(a.dot(a),1e-24f)));
+                surface={byte(a.x+.5f)|(byte(a.y+.5f)<<8)|(byte(a.z+.5f)<<16),0,0,intensity};
+                for(int k=0;k<3;k++){
+                    c.rayVertices[c.rayCount++]=tri[k].v.p;
+                    float tint=0;
+                    for(int t=0;t<3;t++)tint+=float((tri[t].v.rgb>>(8*k))&255)/765;
+                    surface.base|=byte(std::sqrt(m.preview[k]*tint))<<(8*k);
+                    surface.emission|=byte(m.d.emission[k]*m.glow[k]/intensity)<<(8*k);
+                }
+            }
         }
         c.rayVersion=uploads;
     }

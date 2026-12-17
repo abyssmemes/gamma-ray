@@ -3,7 +3,7 @@
 namespace GammaVideo {
 struct Menu {
     enum Page { Closed, Pause, Options, Confirm } page=Closed;
-    enum { Maximum=Count,Apply,Cancel };
+    enum { Maximum=Count,Apply,Cancel,Rows=(Count+1)/2,Pitch=43 };
     Settings current,draft;
     bool dirty=true,commit=false,finish=false,restore=false,notice=false;
     bool vault=false;
@@ -12,8 +12,10 @@ struct Menu {
     const wchar_t* scaleHint()const{
         if(draft.v[Shadows]==2&&!rayReady){
             if(rayFailed)return L"DXR недоступен. Сохранены обычные тени.";
-            return L"Для контактных теней DXR сохраните и перезапустите с DX12.";
+            return L"Для DXR сохраните и перезапустите с DX12.";
         }
+        if(draft.v[Shadows]==2&&draft.v[RayReflection]&&draft.v[Reflections]!=2)
+            return L"Для RT-отражений выберите «Гибрид».";
         if(draft.v[Dynamic]<IntelXeSS)return L"";
         if(!draft.v[Taa])return L"Включите временное сглаживание.";
         if(unavailable)return L"Режим недоступен. Используется исходное разрешение.";
@@ -69,10 +71,10 @@ struct Menu {
             if(x>=740&&x<933)return Cancel;
             if(x>=954&&x<1194)return Apply;
         }
-        if(y<177||y>=562||(y-177)%55>=48)return -1;
-        int row=(y-177)/55;
+        if(y<177||y>=177+Pitch*Rows||(y-177)%Pitch>=38)return -1;
+        int row=(y-177)/Pitch;
         if(x>=86&&x<622)return row;
-        if(x>=658&&x<1194&&row+7<Count)return row+7;
+        if(x>=658&&x<1194&&row+Rows<Count)return row+Rows;
         return -1;
     }
     void action(int dir=1){
@@ -85,7 +87,10 @@ struct Menu {
         }else if(selected==Apply)commit=true;
         else if(selected==Maximum)draft.maximum();
         else if(selected==Cancel){page=Pause;selected=1;}
-        else draft.change(selected,dir);
+        else if(selected>=RayReflection&&selected<=RayFog&&draft.v[Shadows]!=2&&draft.v[selected]){
+            draft.v[Shadows]=2;
+            if(selected==RayReflection)draft.v[Reflections]=2;
+        }else draft.change(selected,dir);
     }
     void key(UINT code){
         dirty=true;
@@ -111,7 +116,7 @@ struct Menu {
         if(row<0)return;
         if(row!=selected){dirty=true;selected=row;}
         if(click){
-            int left=row<7?86:658;
+            int left=row<Rows?86:658;
             bool minus=page==Options&&row<Count&&x>=left+275&&x<left+335;
             action(back||minus?-1:1);
         }
@@ -127,6 +132,9 @@ struct Menu {
         case Limit:return std::to_wstring(draft.cap())+L" FPS";
         case Effects:return quality[n];
         case Reflections:return reflect[n];
+        case RayReflection:case RayGI:case RayFog:
+            return !n?L"Выкл":draft.v[Shadows]!=2?L"Нужен DXR":
+                row==RayReflection&&draft.v[Reflections]!=2?L"Нужен гибрид":L"Вкл";
         case Shadows:return n==2?L"Фонарь + DXR":n?L"Фонарь":L"Выкл";
         case Volume:return std::to_wstring(n*10)+L"%";
         default:return n?L"Вкл":L"Выкл";
@@ -206,15 +214,16 @@ struct Menu {
             label(1194,119,L"←  →   Изменить       Enter   Выбрать       Esc   Назад",16,sub,500,TA_RIGHT);
             static const wchar_t* names[]={L"Разрешение",L"Режим экрана",L"Предел кадров",L"Вертикальная синхр.",
                 L"Масштабирование",L"Туман и затенение",L"Отражения",L"Объёмные облака",
-                L"Дополнительные тени",L"Контактный свет GTAO",L"Сглаживание TAA",L"Автофокус",L"Громкость",L"Многократное рассеяние"};
+                L"Дополнительные тени",L"Контактный свет GTAO",L"Сглаживание TAA",L"Автофокус",L"Громкость",L"Многократное рассеяние",
+                L"RT-отражения",L"Непрямой свет RTGI",L"Тени в тумане RT"};
             for(int i=0;i<Count;i++){
-                int x=i<7?86:658,y=177+(i%7)*55;
+                int x=i<Rows?86:658,y=177+(i%Rows)*Pitch;
                 bool hot=i==selected;
-                box(x,y,536,48,hot?mint:panel);
-                label(x+16,y+12,names[i],18,hot?ink:white,500);
-                label(x+304,y+7,L"‹",23,hot?ink:sub,600,TA_CENTER);
-                label(x+409,y+12,value(i),18,hot?ink:mint,600,TA_CENTER);
-                label(x+514,y+7,L"›",23,hot?ink:sub,600,TA_CENTER);
+                box(x,y,536,38,hot?mint:panel);
+                label(x+16,y+7,names[i],18,hot?ink:white,500);
+                label(x+304,y+2,L"‹",23,hot?ink:sub,600,TA_CENTER);
+                label(x+409,y+7,value(i),18,hot?ink:mint,600,TA_CENTER);
+                label(x+514,y+2,L"›",23,hot?ink:sub,600,TA_CENTER);
             }
             label(1194,568,L"Для смены экрана потребуется подтверждение.",16,sub,500,TA_RIGHT);
             if(notice)label(86,568,L"Не удалось сменить разрешение. Выберите другой режим.",17,mint);

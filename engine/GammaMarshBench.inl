@@ -6,7 +6,7 @@ static void inspectVaultWater(Renderer& r){
     FILE* raw=nullptr;
     check(!fopen_s(&raw,"vault-water.csv","w"),"water log");
     std::unique_ptr<FILE,decltype(&fclose)> log(raw,fclose);
-    fprintf(raw,"view,luma,peak,secondRms,spikesPerMillion,updates\n");
+    fprintf(raw,"view,luma,peak,secondRms,spikesPerMillion,updates,rtUpdates\n");
     for(int shot=0;shot<4;shot++){
         const bool distant=shot>=2,pan=shot&1;
         const char* name=distant?(pan?"far-pan":"far"):(pan?"near-pan":"near");
@@ -18,7 +18,7 @@ static void inspectVaultWater(Renderer& r){
         w.mirrorValid=w.historyValid=false;w.reset=true;
         r.update(eye,true);
         double error=0,light=0;
-        UINT peak=0,spikes=0,count=0,updates=0;
+        UINT peak=0,spikes=0,count=0,updates=0,rtUpdates=0;
         constexpr int nx=160,ny=40;
         std::vector<double> prev(nx*ny),older(nx*ny);
         for(int frame=-16;frame<40;frame++){
@@ -27,6 +27,7 @@ static void inspectVaultWater(Renderer& r){
             if(frame<0)continue;
             if(frame==0){
                 updates=w.mirrorBuilds;
+                rtUpdates=r.rays?r.rays->reflections:0;
                 r.snapshot((std::string("vault-")+name+".bmp").c_str());
             }
             const auto pixels=r.pixels(true);
@@ -55,8 +56,12 @@ static void inspectVaultWater(Renderer& r){
                 older[k]=prev[k];prev[k]=val;
             }
         }
-        fprintf(raw,"%s,%.2f,%u,%.4f,%.2f,%u\n",name,light/count,peak,std::sqrt(error/count),
-            1e6*spikes/count,w.mirrorBuilds-updates);
+        fprintf(raw,"%s,%.2f,%u,%.4f,%.2f,%u,%u\n",name,light/count,peak,std::sqrt(error/count),
+            1e6*spikes/count,w.mirrorBuilds-updates,r.rays?r.rays->reflections-rtUpdates:0);
+        if(RayShadows::requested()){
+            check(r.rays&&r.rays->traced,"DXR water fallback");
+            if(r.rays->features&1)check(r.rays->reflections-rtUpdates==39,"missing RT water frames");
+        }
     }
 }
 
@@ -763,6 +768,8 @@ static void inspectMarshPerformance(Renderer& r){
         }
         using Clock=std::chrono::steady_clock;
         const auto broad=r.forest->broadBuilds,mirrors=w.mirrorBuilds;
+        const UINT traced=r.rays?r.rays->traced:0,refl=r.rays?r.rays->reflections:0;
+        if(r.native)r.native->drain();
         const auto begin=Clock::now();
         for(unsigned i=0;i<frames;i++){
             auto& s=batch[i];
@@ -773,7 +780,18 @@ static void inspectMarshPerformance(Renderer& r){
         read(batch.back().q[passes+1].Get(),&clock,sizeof clock);
         UINT64 complete=0;
         read(batch.back().q[passes].Get(),&complete,sizeof complete);
+        if(r.native)r.native->drain();
         const double seconds=std::chrono::duration<double>(Clock::now()-begin).count();
+        if(RayShadows::requested()){
+            check(r.native&&r.rays&&r.rays->traced-traced==frames,"benchmark DXR fallback");
+            if(r.rays->features&1)check(r.rays->reflections-refl==frames,"RT reflections inactive");
+            if(r.rays->features&2)check(r.rays->bounces>0,"RTGI inactive");
+            if((r.rays->features&4)&&underground)check(r.rays->fogBuilds>0,"RT fog inactive");
+            material+=",\"rayFrames\":"+std::to_string(r.rays->traced-traced)+
+                ",\"rayReflections\":"+std::to_string(r.rays->reflections-refl)+
+                ",\"giBuildsTotal\":"+std::to_string(r.rays->bounces)+
+                ",\"lampAtlasBuildsTotal\":"+std::to_string(r.rays->fogBuilds);
+        }
         double totals[passes]{},sum=0;
         std::vector<double> times;
         for(auto& s:batch){

@@ -169,6 +169,9 @@ material('bark',[.094,.062,.038],.46,.05,[],'map_Kd rust.png\nnorm plaster-n.png
 material('peat',[.16,.12,.055],.7,0,[],'map_Kd plaster.png\nnorm paint-n.png\n');
 material('humus',[.12,.103,.061],.36,0,[],'map_Kd paint.png\nnorm plaster-n.png\n');
 material('mycelium',[.39,.47,.32],.31,0,[.005,.016,.014]);
+material('neon',[.48,.036,.79],.24,.04,[4.8,.105,9.8]);
+material('enamel',[.015,.011,.023],.35,.56);
+material('copper',[.57,.204,.072],.31,.68);
 write('vault.mtl',mtl);
 function ring(m,c,r,a,b,k=20){
   let prev;
@@ -528,6 +531,49 @@ part('repairs',()=>{
     for(let i of [-1,1])box('iron',[s*2.7,2.604,z+.64*i],.1,.7,.052);
   }
 });
+// Suspended pump-house lettering. Tube centre lines are in local sign
+// coordinates. Standoffs, backing, ceramic caps and conductors have depth.
+part('pump-sign',()=>{
+  const cx=-.34,y=2.87,z=18;
+  const P=(u,v,d=0)=>[cx+u,y+v,z+d];
+  box('iron',P(0,0,.098),2.87,.66,.123);
+  box('enamel',P(0,0,.028),2.81,.61,.036);
+  for(const s of [-1,1]){
+    box('rust',P(0,.307*s,.008),2.85,.027,.052);
+    box('rust',P(1.41*s,0,.008),.031,.62,.052);
+    rod('iron',P(.94*s,.31,.11),P(.94*s,1.31,.11),.018,.018,8);
+    box('rust',P(.94*s,.34,.11),.12,.083,.17);
+    for(const t of [-1,1])rod('brass',P(s*1.34,t*.23,.016),P(s*1.34,t*.23,-.017),.017,.017,8);
+  }
+  const letters={
+    'Н':[[[0,0],[0,1]],[[1,0],[1,1]],[[0,.49],[1,.49]]],
+    'А':[[[0,0],[.424,.99],[.57,.99],[1,0]],[[.2,.37],[.8,.37]]],
+    'С':[[[1,.88],[.84,1],[.2,1],[0,.85],[0,.15],[.19,0],[.84,0],[1,.12]]],
+    'О':[Array.from({length:21},(_,i)=>[.5+.5*Math.sign(cos(i*PI/10))*Math.abs(cos(i*PI/10))**.63,
+      .5+.5*Math.sign(sin(i*PI/10))*Math.abs(sin(i*PI/10))**.63])],
+    'Я':[[[1,0],[1,1],[.24,1],[0,.86],[0,.64],[.23,.51],[.96,.51]],[[.59,.5],[0,0]]]
+  };
+  [...'НАСОСНАЯ'].forEach((letter,i)=>{
+    const x=-1.235+i*.32;
+    for(const path of letters[letter]){
+      const line=path.map(([u,v])=>P(x+.225*u,.37*v-.185,-.058));
+      for(let j=1;j<line.length;j++)rod('neon',line[j-1],line[j],.012,.012,8);
+      for(const q of [line[0],line.at(-1)])rod('joint',q,add(q,Z,.075),.016,.021,7);
+    }
+  });
+  for(const y of [-.25,.25])rod('neon',P(-1.23,y,-.045),P(1.23,y,-.045),.005,.005,6);
+  box('pump',P(1.57,.06,.04),.253,.29,.214);
+  for(const v of [-.024,.038,.1,.162])box('iron',P(1.57,v,-.077),.19,.021,.021);
+  cable('joint',[[1.59,3.67,18.46],[1.59,3.39,18.44],[1.48,3.17,18.28],[1.23,3.05,18.04]],.032,.89,9);
+  // Match the arc emitter in VaultEvents.
+  cable('joint',[[1.21,2.81,18],[1.204,2.63,17.94],[1.12,2.47,17.9],[1.045,2.42,17.87]],.025,.76,8);
+  cable('oxide',[[1.46,2.86,18.06],[1.53,2.68,17.94],[1.47,2.42,17.83],[1.29,2.33,17.845],[1.16,2.35,17.86]],.021,.83,8);
+  for(let k=0;k<4;k++){
+    rod('copper',[1.045,2.42,17.87],[1.073,2.38+.011*k,17.86-.005*k],.003);
+    rod('copper',[1.16,2.35,17.86],[1.104,2.356+.009*k,17.85+.004*k],.003);
+  }
+});
+for(const x of [-1.43,-.34,.75])lamp(x,2.83,17.69,3.9,[.64,.035,1],1.75);
 write('vault.json',JSON.stringify({version:3,objects}));
 const temp=mkdtempSync(join(src,'packed-'));
 const scene=join(temp,'marsh.grm');

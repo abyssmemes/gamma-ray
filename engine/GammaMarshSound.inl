@@ -4,7 +4,7 @@ static bool soundMuted=false,soundReady=false;
 static int soundLevel=7;
 struct MarshSound {
     enum Clip:UINT { Canopy,Rain,Drizzle,Water,Frogs,Reeds,Crow,Drip,Growl,Thunder,Roll,
-                     Brush,Wood,Dry=Wood+4,Mud=Dry+4,Gun=Mud+4,Count=Gun+1 };
+                     Brush,Wood,Dry=Wood+4,Mud=Dry+4,Gun=Mud+4,Arc=Gun+1,Count=Arc+1 };
     static constexpr UINT loops=8,channels=24,rate=24000;
     struct Channel {
         IXAudio2SourceVoice* voice=nullptr;
@@ -90,6 +90,22 @@ struct MarshSound {
             pcm[i]=short(std::tanh(1.55f*attack+early)*30500.f*(1-t));
         }
     }
+    void buildArc(){
+        // Short broadband electrical snap with a second, weaker discharge
+        // and three reflections from the masonry.
+        auto& pcm=bank[Arc];pcm.resize(rate/2);
+        unsigned seed=0x17ad;float previous=0;
+        for(UINT i=0;i<pcm.size();i++){
+            seed=1664525u*seed+1013904223u;
+            float noise=float(seed>>8)/8388608.f-1;
+            float t=i/float(rate);
+            float burst=std::exp(-65*t)+.47f*std::exp(-110*std::abs(t-.102f));
+            float value=(noise-.74f*previous)*burst;
+            previous=noise;
+            for(UINT delay:{427u,691u,1383u})if(i>=delay)value+=.215f*pcm[i-delay]/32768;
+            pcm[i]=short(29400*std::tanh(1.23f*value)*(1-2*t));
+        }
+    }
     bool load(){
         FILE* raw=nullptr;
         if(fopen_s(&raw,"marsh.sfx","rb"))return false;
@@ -104,7 +120,7 @@ struct MarshSound {
             clip.resize(n);
             if(fread(clip.data(),2,n,raw)!=n)return false;
         }
-        if(underground)buildReport();
+        if(underground){buildReport();buildArc();}
         return fgetc(raw)==EOF;
     }
     bool submit(Channel& c,UINT id,float pitch,bool loop){
@@ -241,6 +257,7 @@ struct MarshSound {
                 shot(Growl,.42f,.59f+.14f*random(),1.8f,z>16?13.f:19.f,11.f);
                 waitGrowl=22+random()*22;
             }
+            if(vault.crack)shot(Arc,.72f,1.f,VaultEvents::arc.x,VaultEvents::arc.z,10.f);
             if(vault.shot)shot(Gun,.79f,.93f+.09f*random(),.12f,0);
             return;
         }
@@ -320,6 +337,12 @@ static void verifyMarshSound(){
             s.update(eye,body,d,.03f);
         }
         check(s.events[s.Drip]==before+1,"leak event repeated or missing");
+        eye.z=-763;
+        for(float t:{2.90f,2.94f,2.94f,2.98f}){
+            vault.advance(t,0,false);
+            s.update(eye,body,d,.03f);
+        }
+        check(s.events[s.Arc]==1,"arc event repeated or missing");
         s.pause(true);s.pause(false);
         return;
     }

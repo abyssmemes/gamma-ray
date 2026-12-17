@@ -6,8 +6,8 @@ import {statSync,existsSync,mkdirSync,mkdtempSync,unlinkSync,rmdirSync} from 'no
 import {once} from 'node:events';
 import {pipeline} from 'node:stream/promises';
 const [folder,file,resolution='1080',option]=process.argv.slice(2);
-const h=Number(resolution),w=h*16/9,scout=option==='--scout',water=option==='--water';
-if(!folder||!file||![720,810,900,1080,1440].includes(h)||(option&&!scout&&!water))throw Error('node tools/record-demo.mjs <folder> <output.mp4|sheet.jpg> [height] [--scout|--water]');
+const h=Number(resolution),w=h*16/9,scout=option==='--scout',water=option==='--water'||option==='--neon';
+if(!folder||!file||![720,810,900,1080,1440].includes(h)||(option&&!scout&&!water))throw Error('node tools/record-demo.mjs <folder> <output.mp4|sheet.jpg> [height] [--scout|--water|--neon]');
 const root=resolve(folder),dest=resolve(file);
 const exe=join(root,existsSync(join(root,'Vault.exe'))?'Vault.exe':'Marsh.exe');
 const ffmpeg=resolve(process.env.GAMMA_FFMPEG||'.build/media/node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe');

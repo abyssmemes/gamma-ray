@@ -61,7 +61,8 @@ struct Forest {
             auto same=[](Vec a,Vec b){return a.x==b.x&&a.y==b.y&&a.z==b.z;};
             return same(eye,k.eye)&&same(axis,k.axis)&&version==k.version&&detail==k.detail&&materials==k.materials;
         }
-    } previousKey{};
+    } previousKey{},nearKey{};
+    float nearStamp=-1;
     bool cacheEnabled=true,haveKey=false,haveDepth=false;
     UINT cacheHits=0,cacheWrites=0;
 #ifdef GAMMA_MARSH_DEMO
@@ -234,7 +235,7 @@ struct Forest {
         const Vec eye{view.camX,view.alt,view.camZ};
         const Vec axis{data.sunDir.x,data.sunDir.y,data.sunDir.z};
         Vec turn=axis+broadAxis*(-1),travel=eye+broadOrigin*(-1);
-        const bool redraw=!detail||broadStamp<0||view.time<broadStamp||view.time-broadStamp>=.05f||
+        const bool redraw=!detail||broadStamp<0||view.time<broadStamp||view.time-broadStamp>=(weather.effectLevel>=1?.096f:.05f)||
             turn.dot(turn)>1.5e-3f*1.5e-3f||travel.dot(travel)>.25f*.25f||
             data.clock.y>0||data.pulse.w>0||broadVersion!=weather.revision||
             broadDetail!=scene.modelSwitches||broadMaterials!=scene.textures.bytesRead;
@@ -246,12 +247,26 @@ struct Forest {
         data.broadLight={broadAxis.x,broadAxis.y,broadAxis.z,1};
         data.broadEye={broadOrigin.x,broadOrigin.y,broadOrigin.z,0};
         if(redraw&&!holdCascades)draw(0,shadowSize,lightTarget.Get(),nullptr);
-        if(detail&&holdCascades<2){
+        // Wind can move between depth updates. Keep projection and origin
+        // paired and invalidate on cuts, sun motion, LOD or residency changes.
+        const auto& tex=scene.textures;
+        const ShadowKey key{eye,axis,weather.revision,scene.detailChanges,tex.loads+tex.shrinks+tex.evictions};
+        const Vec nearShift=eye+nearKey.eye*(-1),nearTurn=axis+nearKey.axis*(-1);
+        const bool carry=cacheEnabled&&detail&&weather.effectLevel>=1&&nearStamp>=0&&
+            view.time>=nearStamp&&view.time-nearStamp<(weather.effectLevel>=2?.032f:.021f)&&
+            key.version==nearKey.version&&key.detail==nearKey.detail&&key.materials==nearKey.materials&&
+            nearShift.dot(nearShift)<.015625f&&nearTurn.dot(nearTurn)<1e-6f&&
+            !data.clock.y&&!data.pulse.w&&!scene.poseCount&&!scene.skin.count;
+        if(!carry){
+            nearKey=key;
+            nearStamp=detail&&holdCascades<2?view.time:-1;
+        }
+        data.nearEye={nearKey.eye.x,nearKey.eye.y,nearKey.eye.z,0};
+        data.nearLight={nearKey.axis.x,nearKey.axis.y,nearKey.axis.z,1};
+        if(detail&&holdCascades<2&&!carry){
             StaticScene::ShadowVolume close{eye,{data.sunDir.x,data.sunDir.y,data.sunDir.z},17.1f,-192,192};
             // Keep the normal single pass while travelling or advancing
             // solar time. Split only after two identical projections.
-            const auto& tex=scene.textures;
-            ShadowKey key{eye,axis,weather.revision,scene.detailChanges,tex.loads+tex.shrinks+tex.evictions};
             const bool eligible=cacheEnabled&&!scene.regions.empty();
             if(eligible&&haveKey&&key.matches(previousKey)){
                 if(haveDepth){
@@ -268,7 +283,7 @@ struct Forest {
                 draw(2,nearSize,nearTarget.Get(),&close);
             }
             previousKey=key;haveKey=eligible;
-        }else haveKey=haveDepth=false;
+        }else if(!carry)haveKey=haveDepth=false;
         data.clock.z=0;
         weather.bind(ctx);
         ID3D11ShaderResourceView* fine=detail?nearDepth.Get():nullptr;

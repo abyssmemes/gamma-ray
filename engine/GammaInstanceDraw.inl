@@ -90,7 +90,7 @@ void prepareGroups(ID3D11DeviceContext* ctx,const View& view,UINT revision){
         }
     }
     const Vec eye{view.camX,view.alt,view.camZ};
-    const float lensScale=view.ty/.66f;
+    const float lensScale=view.ty/.66f*std::clamp(1080.f/std::max(1.f,view.viewport[1]),1.f,1.4f);
     const Vec mirrorEye{view.camX,-view.alt,view.camZ};
     const View mirror=view.mirrorFrustum();
     const bool trimMirror=view.culling>0&&view.alt>0&&view.alt<=32;
@@ -350,8 +350,9 @@ void drawGroups(ID3D11DeviceContext* ctx,int pass,bool indirect=false,bool mirro
         ID3D11Buffer* vb[]={c->mesh.Get(),indirect?gpu.output.Get():gpu.source.Get()};
         ctx->IASetVertexBuffers(0,2,vb,strides,offsets);
         bool masked=false;
-        if(light)for(UINT j=0;j<c->runCount;++j)masked|=(textures.all[c->runs[j].material].d.flags&192)!=0;
-        if(light&&!masked&&!span.fading&&!textures.wind&&layer==AllCasters){
+        const bool solidDepth=depthOnly&&!mirrored&&!indirect&&textures.all.size()<=256;
+        if(light||solidDepth)for(UINT j=0;j<c->runCount;++j)masked|=(textures.all[c->runs[j].material].d.flags&192)!=0;
+        if((light||solidDepth)&&!masked&&!span.fading&&!textures.wind&&layer==AllCasters&&!materialFilter){
             ctx->PSSetShader(nullptr,nullptr,0);
             draw(c->index.count[0],0);
         }else for(UINT j=0;j<c->runCount;++j){

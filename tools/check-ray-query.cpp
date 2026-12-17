@@ -43,7 +43,7 @@ int wmain()try{
     auto& span=scene.sets[0].pass[StaticScene::Light];span.count=1;
     scene.earlyCount=1;scene.records[0]=StaticScene::makeInstance(cell.index,{0,{7,0,5},1,0});
     assert(!view.sees(scene.records[0].center,scene.records[0].radius));
-    auto trace=[&](){return shadows.trace(scene,view,{1,0,0,1},depth.Get());};
+    auto trace=[&](){return shadows.trace(scene,view,{1,0,0,1},depth.Get(),nullptr,0,nullptr,0);};
     std::vector<float> bits;
     auto measure=[&](bool compare=false){
         if(compare)assert(bits.size()==size_t(w)*h);
@@ -100,7 +100,7 @@ int wmain()try{
     // The blocker is at x=7. Only the light beyond it may be occluded.
     auto lamp=[&](float x){
         Weather::Row points[2]={{0,30,0,1},{x,0,5,11}};
-        assert(shadows.trace(scene,view,{0,1,0,0},depth.Get(),points,2));
+        assert(shadows.trace(scene,view,{0,1,0,0},depth.Get(),points,2,points,0));
         context->CopyResource(read.Get(),shadows.result.Get());
         D3D11_MAPPED_SUBRESOURCE map{};
         dx(context->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
@@ -143,6 +143,14 @@ int wmain()try{
     UINT64* values;dx(times->Map(0,nullptr,(void**)&values));
     const double us=(values[1]-values[0])*1e6/(12*freq);
     times->Unmap(0,nullptr);
+    // Camera-independent fields survive panning. Power changes invalidate
+    // radiance only. Moving a light invalidates both lighting caches.
+    Weather::Row position{8,0,5,11},power{1,.5f,.2f,2};
+    auto full=[&](){assert(shadows.trace(scene,view,{0,1,0,0},depth.Get(),&position,1,&power,7));};
+    full();full();
+    assert(shadows.bounces==1&&shadows.fogBuilds==1&&shadows.reflections==2);
+    power.w=3;full();assert(shadows.bounces==2&&shadows.fogBuilds==1);
+    position.x=9;full();assert(shadows.bounces==3&&shadows.fogBuilds==2);
     scene.records[0].runs=0x8000;assert(!trace());scene.records[0].runs=0;
     context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,0,0);
     assert(measure()==0);

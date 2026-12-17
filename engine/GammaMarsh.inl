@@ -9,6 +9,11 @@ struct VaultEvents {
     static constexpr Leak leaks[]={
         {-.62f,12.43f,1.84f,.19f,.56f},{.46f,15.07f,2.41f,.82f,.48f},
         {-.46f,17.69f,2.79f,1.33f,.62f}};
+    // Relative to the pump house datum, in metres. The arc can retrigger
+    // only once per contact. Rendering, positional sound and FX use this clock.
+    static constexpr Vec arc{1.09f,2.38f,17.86f};
+    float arcAge=10,arcPower=0;
+    bool crack=false;
     float lastTick=-1;
     unsigned drips=0;
     float lastShot=-100,lastDust=-100,flash=0,surge=0;
@@ -24,6 +29,11 @@ struct VaultEvents {
                     std::floor((lastTick-leak.delay)/leak.period))drips|=1u<<i;
             }
         }
+        constexpr float period=8.4f;
+        const float phase=std::fmod(std::max(0.f,t),period);
+        arcAge=phase>=7.18f?phase-7.18f:phase>=2.93f?phase-2.93f:phase+period-7.18f;
+        crack=lastTick>=0&&t>lastTick&&t-lastTick<=.25f&&arcAge<t-lastTick;
+        arcPower=std::exp(-arcAge*21.f)+.64f*std::exp(-std::abs(arcAge-.102f)*42.f);
         lastTick=t;
         shot=firing&&t-lastShot>=.146f;
         if(shot)lastShot=t;

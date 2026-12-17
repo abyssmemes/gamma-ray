@@ -5,7 +5,7 @@
 // Stable settings indices shared by the pause screen, config and headless tests.
 namespace GammaVideo {
 enum Option { Resolution,Fullscreen,Limit,Vsync,Dynamic,Effects,Reflections,Clouds,
-              Shadows,Contacts,Taa,Autofocus,Volume,MultipleScatter,Count };
+              Shadows,Contacts,Taa,Autofocus,Volume,MultipleScatter,RayReflection,RayGI,RayFog,Count };
 enum ScaleMode { NativeSize, AdaptiveSize, IntelXeSS, NvidiaDLSS, AmdFSR };
 inline const wchar_t* scaleName(int mode){
     switch(mode){
@@ -18,15 +18,17 @@ inline const wchar_t* scaleName(int mode){
 }
 inline constexpr unsigned heights[]={720,810,900,1080,1440};
 inline constexpr unsigned caps[]={30,60,75,90,100,120,144};
-inline constexpr int maxima[]={4,1,6,1,4,3,2,1,2,1,1,1,10,1};
+inline constexpr int maxima[]={4,1,6,1,4,3,2,1,2,1,1,1,10,1,1,1,1};
 inline constexpr const wchar_t* keys[]={L"Resolution",L"Fullscreen",L"Limit",L"Vsync",L"Dynamic",
-    L"Effects",L"Reflections",L"Clouds",L"Shadows",L"Contacts",L"TAA",L"Autofocus",L"Volume",L"MultipleScatter"};
+    L"Effects",L"Reflections",L"Clouds",L"Shadows",L"Contacts",L"TAA",L"Autofocus",L"Volume",L"MultipleScatter",
+    L"RayReflection",L"RayGI",L"RayFog"};
 // Client size in 16:9 units. Reserve the caption, frame and taskbar.
 inline int fitWindow(int wantedHeight,int freeWidth,int freeHeight){
     return std::max(1,std::min({wantedHeight/9,freeWidth/16,freeHeight/9}));
 }
 struct Settings {
-    int v[Count]={3,0,6,1,0,1,2,1,1,1,1,1,7,1};
+    int v[Count]={3,0,6,1,0,1,2,1,1,1,1,1,7,1,1,1,1};
+    unsigned rayFlags()const{return v[Shadows]==2?unsigned(v[RayReflection]|(v[RayGI]<<1)|(v[RayFog]<<2)):0;}
     void set(int key,int value){
         if(key>=0&&key<Count&&value>=0&&value<=maxima[key])v[key]=value;
     }
@@ -46,6 +48,10 @@ struct Settings {
         if(key==Volume)v[key]=std::clamp(v[key]+direction,0,maxima[key]);
         else v[key]=(v[key]+direction+maxima[key]+1)%(maxima[key]+1);
         if(key==Dynamic&&v[Dynamic]>=IntelXeSS)v[Taa]=1;
+        if(key>=RayReflection&&key<=RayFog&&v[key]){
+            v[Shadows]=2;
+            if(key==RayReflection)v[Reflections]=2;
+        }
         normalizeScale();
     }
     void maximum(){

@@ -16,6 +16,8 @@ struct TextureBank {
     };
     struct Material {
         Descriptor d{};
+        ComPtr<ID3D11Buffer> parameters;
+        int published=-1;
         long long offset=0;
         UINT tail[13]{};
         int levels=0,wanted=missing;
@@ -77,12 +79,17 @@ struct TextureBank {
         UINT n=0;
         check(!_fseeki64(io.file,offset,SEEK_SET)&&fread(&n,4,1,io.file)==1&&n&&n<=4096,"GRM2 material count");
         offset+=4;
-        const GammaMemory::Amount directory{n*(sizeof(Material)+sizeof(Material*)),sizeof(SurfaceConstants)};
+        const GammaMemory::Amount directory{n*(sizeof(Material)+sizeof(Material*)),(1+std::min(256u,n))*sizeof(SurfaceConstants)};
         check(owner.ensure(directory),"material directory budget");
         all.resize(n);requests.reserve(n);
         D3D11_BUFFER_DESC cb{};
         cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.ByteWidth=sizeof(SurfaceConstants);
-        dx(device->CreateBuffer(&cb,nullptr,&constants));
+        SurfaceConstants rigid{};
+        D3D11_SUBRESOURCE_DATA initial{rigid,0,0};
+        dx(device->CreateBuffer(&cb,&initial,&constants));
+        // A shared UpdateSubresource per draw serializes D3D11On12. Cache
+        // small material directories and update only on residency changes.
+        for(UINT i=0;i<std::min(256u,n);i++)dx(device->CreateBuffer(&cb,nullptr,&all[i].parameters));
         check(owner.commit(directory),"material directory accounting");
         D3D11_SAMPLER_DESC filter{};
         filter.Filter=D3D11_FILTER_ANISOTROPIC;filter.MaxAnisotropy=8;
@@ -258,7 +265,7 @@ struct TextureBank {
         }while(sync);
     }
     UINT resident()const{
-        return all.empty()?0:UINT(owner.snapshot().live.video)-sizeof(SurfaceConstants);
+        return all.empty()?0:UINT(owner.snapshot().live.video)-(1+std::min<size_t>(256,all.size()))*sizeof(SurfaceConstants);
     }
     // Exercise only the small end of a real chain. This keeps author probes bounded.
     bool inspect(ID3D11Device* device,ID3D11DeviceContext* ctx){
@@ -304,7 +311,13 @@ struct TextureBank {
             param[0]*=m.rough;param[1]*=m.metal;
             for(UINT j=0;j<3;++j)param[4+j]*=m.glow[j];
         }
-        ctx->UpdateSubresource(constants.Get(),0,nullptr,param,0,0);
+        auto* buffer=m.parameters?m.parameters.Get():constants.Get();
+        if(!m.parameters||m.published!=m.live.top){
+            ctx->UpdateSubresource(buffer,0,nullptr,param,0,0);
+            m.published=m.live.top;
+        }
+        ctx->VSSetConstantBuffers(1,1,&buffer);
+        ctx->PSSetConstantBuffers(1,1,&buffer);
         ID3D11ShaderResourceView* maps[]={m.live.view[0].Get(),m.live.view[1].Get(),m.live.view[2].Get()};
         ctx->PSSetShaderResources(7,3,maps);
     }

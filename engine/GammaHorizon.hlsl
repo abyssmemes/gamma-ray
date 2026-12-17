@@ -121,7 +121,7 @@ cbuffer Weather : register(b3){
     float4 footsteps[8]; // water impacts from body contacts, independent of rain slots
     float4 cubeCentre[8],cubeHalf[8],scattering;
     float4 airWalls,doorStart[12],doorEnd[12];
-    float4 previousBody; // previous foot position and crouch, independent of eye lean
+    float4 previousBody,nearEye,nearLight,arcSource; // previous foot position and crouch, independent of eye lean
 };
 #define sun daylight.xyz
 Texture2D<float4> mirrorColour:register(t13);

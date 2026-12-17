@@ -162,6 +162,10 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     float zoom=saturate((.66-upAxis.w)*4);
     float cheap=viewport.w>0?smoothstep(8*8,13*13,range2):
         smoothstep(24*24,lerp(32*32,40*40,zoom),range2);
+#ifndef GAMMA_VAULT
+    if(simulation.y>1&&thinSurface)
+        cheap=max(cheap,smoothstep(6*6,13*13,range2)*(1-zoom));
+#endif
     if(viewport.z!=0||forwardAxis.w>0||(marsh.x>0&&any(emission.rgb>0)))cheap=0;
     float3 farLight=0;
     // Evaluate gradients before the divergent return. Distant geometry and
@@ -371,6 +375,23 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
         if(forwardAxis.w>0)thin=lerp(thin,float3(1,.32,.68),.48);
         return surfaceData(lerp(thin,farLight,cheap),geometric,p.delta,(diffuseEnv+bounce+window)*albedo,albedo,true,surface);
     }
+#ifdef GAMMA_VAULT
+    // The enclosed volume has no direct sky, cloud shadow, or solar lobe.
+    // Retain the normal-mapped dielectric, local lamps and probe response.
+    float nv=max(.001,saturate(dot(n,v)));
+    float3 nx=ddx(n),ny=ddy(n);
+    float variance=climate.w>=2?min(.055,.12*(dot(nx,nx)+dot(ny,ny))):0;
+    float3 direct=0;
+    float3 ambient=solar.w*float3(.46,.56,.69)*(.59+.41*n.y);
+    float3 diffuseSky=ambient*albedo*(1-metal);
+    float3 reflected=reflect(-v,n);
+    float3 f0=lerp(.04,albedo,metal);
+    float3 skyF=f0+(max(f0,1-rough)-f0)*pow(1-nv,5);
+    float horizon=saturate(1+dot(reflected,geometric));
+    float specVisibility=smoothstep(0,.16,dot(n,v))*horizon*horizon;
+    float3 indirect=(ambient*.45+bounce*.24)*skyF*(1-.55*rough)*specVisibility;
+    indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
+#else
     float3 h=(v+l)*rsqrt(max(1e-8,dot(v+l,v+l)));
     float nl=saturate(dot(n,l)),nv=max(.001,saturate(dot(n,v))),nh=saturate(dot(n,h));
     float3 f0=lerp(.04,albedo,metal);
@@ -438,6 +459,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     indirect+=metal*albedo*solar.w*(.18+.48*saturate(n.y))*(1-.33*rough);
     // Broad diffuse light is less sensitive to a narrow hole in the canopy.
     if(clay)direct=albedo*(1.3*nl*sunlight()*shade*cloud);
+#endif
 #ifdef GAMMA_DXR_CONTACT
     int blockedLamp=-1;
     if(viewport.w==0&&daylight.w<=0&&cycle.z>0&&p.clip.z>.15/26)

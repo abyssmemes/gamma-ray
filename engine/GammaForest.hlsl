@@ -177,8 +177,9 @@ Texture2D<float> nearCanopy : register(t15);
 float3 sunProjection(float3 d,bool detail){
     // Cached depth is always sampled in the basis in which it was drawn.
     bool cached=!detail&&broadLight.w>0;
-    float3 axis=cached?broadLight.xyz:sun;
-    float3 eye=cached?broadEye.xyz:camera.xzy;
+    bool useNear=detail&&nearLight.w>0;
+    float3 axis=cached?broadLight.xyz:useNear?nearLight.xyz:sun;
+    float3 eye=cached?broadEye.xyz:useNear?nearEye.xyz:camera.xzy;
     d+=camera.xzy-eye;
     float3 x=normalize(float3(axis.z,0,-axis.x)),y=cross(axis,x);
     float2 origin=float2(dot(eye,x),dot(eye,y));
@@ -259,7 +260,8 @@ float surfaceSun(float3 delta,float3 normal){
     float3 plane=receiverPlane(normal);
     if(blend<1){
         float3 p=sunProjection(delta,false);
-        if(climate.w>=3)broad=softSun(canopyZ,p,plane,false);
+        if(simulation.y>1)broad=canopyZ.SampleCmpLevelZero(shadowFilter,p.xy*float2(.5,-.5)+.5,p.z+.00028);
+        else if(climate.w>=3)broad=softSun(canopyZ,p,plane,false);
         else{
             float2 uv=p.xy*float2(.5,-.5)+.5;
             [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i)
@@ -268,7 +270,13 @@ float surfaceSun(float3 delta,float3 normal){
     }
     if(blend>0){
         float3 p=sunProjection(delta,true);
-        if(climate.w>=3)fine=softSun(nearCanopy,p,plane,true);
+        if(simulation.y>1){
+            float2 at=p.xy*float2(.5,-.5)+.5;
+            [unroll]for(int i=0;i<4;i++){
+                float2 tap=float2(i&1,i>>1)*1.5-.75;
+                fine+=.25*nearCanopy.SampleCmpLevelZero(shadowFilter,at+tap/1024,p.z+(.008+(24./1024.)*(plane.z+dot(plane.xy,tap)))/384);
+            }
+        }else if(climate.w>=3)fine=softSun(nearCanopy,p,plane,true);
         else{
             float2 uv=p.xy*float2(.5,-.5)+.5;
             [unroll]for(int j=-1;j<=1;++j)[unroll]for(int i=-1;i<=1;++i){

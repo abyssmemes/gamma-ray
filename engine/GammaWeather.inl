@@ -102,7 +102,7 @@ struct Weather:WeatherProfile {
         Row roomMin[LocalAir::maxRooms],roomMax[LocalAir::maxRooms],reflectionControl;
         GammaContact::Stamp footsteps[GammaContact::Trail::capacity];
         Row cubeCentre[8],cubeHalf[8],scattering;
-        Row airWalls,doorStart[LocalAir::maxPortals],doorEnd[LocalAir::maxPortals],previousBody;} data{};
+        Row airWalls,doorStart[LocalAir::maxPortals],doorEnd[LocalAir::maxPortals],previousBody,nearEye,nearLight,arcSource;} data{};
     ComPtr<ID3D11ShaderResourceView> scatteringTable;
     void initScattering(ID3D11Device* dev){
         using Table=GammaAtmosphere::Table;
@@ -210,7 +210,7 @@ struct Weather:WeatherProfile {
             lightUpload=false;
         }
     }
-    bool airDemo=false,dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
+    bool airDemo=false,dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false,neonTake=false;
     float hour=0;
     // The simulation may restore an absolute hour and phase before drawing.
     // A negative phase releases ownership to the local demonstration clock.
@@ -507,6 +507,16 @@ struct Weather:WeatherProfile {
         data.cover={snap(v.camX),snap(v.alt),snap(v.camZ),32};
         if(underground){
             vault.advance(v.time,tour.showTime,tour.showcase);
+            const auto wire=VaultEvents::arc;
+            data.arcSource={wire.x-74,wire.y,wire.z-780,vault.arcAge};
+            // At the entrance keep the overhead tube if the muzzle needs
+            // the fourth slot. Inside the bay that tube is out of range.
+            if(vault.arcPower>.008f&&!isolateAir&&(vault.flash<=.025f||v.camZ> -770.8f)){
+                const int slot=vault.flash>.025f?0:3;
+                data.lampPos[slot]={data.arcSource.x,data.arcSource.y,data.arcSource.z,3.85f};
+                data.lampRGB[slot]={.53f,.77f,1,7.6f*vault.arcPower};
+                data.cycle.z=4;
+            }
             Vec muzzle=Vec{v.camX,v.alt-.14f,v.camZ}+v.forward*.83f+v.right*.14f;
             if(vault.flash>.025f){
                 data.lampPos[3]={muzzle.x,muzzle.y,muzzle.z,5.2f};
@@ -946,9 +956,10 @@ struct Weather:WeatherProfile {
         const bool steady=!underground||(step.dot(step)<1e-10f&&
             turn.dot(turn)<1e-10f&&roll.dot(roll)<1e-10f&&
             planar.tx==mirrorView.tx&&planar.ty==mirrorView.ty&&data.marsh.z==mirrorBlink);
+        const bool reuseLonger=!underground&&effectLevel>=1;
         if(steady&&enabled&&cacheMirror&&mirrorValid&&temporalActive&&v.jitter[3]>0&&
-            mirrorAge<2&&v.time>=mirrorView.time&&v.time-mirrorView.time<=.035f&&
-            v.forward.dot(mirrorView.forward)>.99992f&&v.up.dot(mirrorView.up)>.99992f&&step.dot(step)<.05f*.05f&&
+            mirrorAge<(reuseLonger?4u:2u)&&v.time>=mirrorView.time&&v.time-mirrorView.time<=(reuseLonger?.069f:.035f)&&
+            v.forward.dot(mirrorView.forward)>(reuseLonger?.99975f:.99992f)&&v.up.dot(mirrorView.up)>.99992f&&step.dot(step)<.05f*.05f&&
             std::abs(planar.tx-mirrorView.tx)<.005f*planar.tx&&std::abs(planar.ty-mirrorView.ty)<.005f*planar.ty&&
             data.clock.y==0&&data.pulse.w==0&&
             revision==mirrorVersion&&scene.modelSwitches==mirrorLod&&scene.textures.bytesRead==mirrorTextures){

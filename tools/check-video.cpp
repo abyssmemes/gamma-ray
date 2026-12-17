@@ -47,7 +47,18 @@ int main(int argc,char** argv){
  m.draft.change(Dynamic,-1);assert(m.draft.provider()==NvidiaDLSS&&m.value(Dynamic)==L"NVIDIA DLSS");
  m.draft.v[Taa]=0;m.draft.normalizeScale();assert(m.draft.v[Dynamic]==NativeSize);
  m.draft.change(Dynamic,-1);m.draft.maximum();assert(!m.draft.provider()&&m.draft.v[Taa]);
- m.pointer(1168,531,true,false);assert(!m.draft.v[MultipleScatter]);
+ assert(!m.draft.rayFlags());
+ m.pointer(1168,177+Menu::Pitch*(RayReflection-Menu::Rows)+17,true,false);
+ assert(m.draft.rayFlags()==7&&m.draft.v[Shadows]==2);
+ for(int key=RayReflection;key<=RayFog;key++){
+  const int y=177+Menu::Pitch*(key-Menu::Rows)+17;
+  assert(m.hit(1168,y)==key);
+  m.pointer(1168,y,true,false);assert(!m.draft.v[key]);
+  m.pointer(1168,y,true,false);assert(m.draft.rayFlags()==7);
+  m.draft.change(key,1);assert(m.draft.rayFlags()==(7u^(1u<<(key-RayReflection))));
+  m.draft.change(key,1);
+ }
+ m.pointer(1168,177+Menu::Pitch*(MultipleScatter-Menu::Rows)+17,true,false);assert(!m.draft.v[MultipleScatter]);
  m.pointer(122,642,true,false);assert(m.draft.v[MultipleScatter]);
  m.key(VK_ESCAPE);assert(m.page==Menu::Pause&&!m.commit);
  m.key(VK_RETURN);

@@ -68,7 +68,7 @@ try {
             if([double]$sample.peak -lt 55 -or [double]$sample.peak -le [double]$sample.luma+8){
                 throw "Lamp lost in $($sample.view)"
             }
-            if($sample.view.EndsWith('-pan') -and [int]$sample.updates -ne 39){
+            if($sample.view.EndsWith('-pan') -and ([int]$sample.updates+[int]$sample.rtUpdates) -ne 39){
                 throw 'Stale moving reflection'
             }
         }
