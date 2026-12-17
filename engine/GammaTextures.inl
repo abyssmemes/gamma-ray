@@ -3,6 +3,7 @@
 struct TextureBank {
     static constexpr UINT MiB=1048576,limit=96*MiB,stripe=2*MiB;
     static constexpr int missing=99;
+    using SurfaceConstants=float[20];
     struct Descriptor {
         UINT width,height,flags;
         float roughness,metallic,emission[3];
@@ -76,11 +77,11 @@ struct TextureBank {
         UINT n=0;
         check(!_fseeki64(io.file,offset,SEEK_SET)&&fread(&n,4,1,io.file)==1&&n&&n<=4096,"GRM2 material count");
         offset+=4;
-        const GammaMemory::Amount directory{n*(sizeof(Material)+sizeof(Material*)),64};
+        const GammaMemory::Amount directory{n*(sizeof(Material)+sizeof(Material*)),sizeof(SurfaceConstants)};
         check(owner.ensure(directory),"material directory budget");
         all.resize(n);requests.reserve(n);
         D3D11_BUFFER_DESC cb{};
-        cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.ByteWidth=64;
+        cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.ByteWidth=sizeof(SurfaceConstants);
         dx(device->CreateBuffer(&cb,nullptr,&constants));
         check(owner.commit(directory),"material directory accounting");
         D3D11_SAMPLER_DESC filter{};
@@ -257,7 +258,7 @@ struct TextureBank {
         }while(sync);
     }
     UINT resident()const{
-        return all.empty()?0:UINT(owner.snapshot().live.video)-64;
+        return all.empty()?0:UINT(owner.snapshot().live.video)-sizeof(SurfaceConstants);
     }
     // Exercise only the small end of a real chain. This keeps author probes bounded.
     bool inspect(ID3D11Device* device,ID3D11DeviceContext* ctx){
@@ -294,10 +295,11 @@ struct TextureBank {
         auto& m=all[id];
         const bool ready=m.live.top!=missing;
         const bool cutout=(m.d.flags&64)!=0;
-        float param[16]={m.d.roughness,m.d.metallic,ready?(cutout?2.f:1.f):(cutout?-1.f:0.f),ready?float(m.live.top):-1.f,
+        SurfaceConstants param={m.d.roughness,m.d.metallic,ready?(cutout?2.f:1.f):(cutout?-1.f:0.f),ready?float(m.live.top):-1.f,
             m.d.emission[0],m.d.emission[1],m.d.emission[2],ready&&m.planes()==3?1.f:0.f,
             m.preview[0],m.preview[1],m.preview[2],m.preview[3],
-            (m.d.flags&128)?1.f:0.f,(m.d.flags&256)?1.f:0.f,(m.d.flags&512)?1.f:0.f,(m.d.flags&1024)?1.f:0.f};
+            (m.d.flags&128)?1.f:0.f,(m.d.flags&256)?1.f:0.f,(m.d.flags&512)?1.f:0.f,(m.d.flags&1024)?1.f:0.f,
+            m.d.roughness*m.rough,m.d.metallic*m.metal,0,0};
         if(!ready){
             param[0]*=m.rough;param[1]*=m.metal;
             for(UINT j=0;j<3;++j)param[4+j]*=m.glow[j];

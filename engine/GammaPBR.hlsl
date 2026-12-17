@@ -8,6 +8,7 @@ cbuffer Surface : register(b1) {
     float4 emission;
     float4 averageColour;
     float4 response; // wind, canopy, porous, grass
+    float4 farFactors; // scaled roughness and metalness from the always available mip tail
 };
 // Stable complementary 8x8 coverage. Both instances use the same pixel
 // coordinates in each projection, including depth-only and shadow views.
@@ -43,9 +44,7 @@ SurfacePixel mappedVS(Building v,float2 uv:TEXCOORD){
     o.uv=uv;
     return o;
 }
-float3 mappedNormal(float3 normal,float3 delta,float2 uv,float2 xy){
-    float3 dx=ddx(delta),dy=ddy(delta);
-    float2 a=ddx(uv),b=ddy(uv);
+float3 mappedNormal(float3 normal,float3 dx,float3 dy,float2 a,float2 b,float2 xy){
     float det=a.x*b.y-a.y*b.x;
     float3 t=(dx*b.y-dy*a.y)*sign(det);
     float3 v=(dy*a.x-dx*b.x)*sign(det);
@@ -100,13 +99,22 @@ float3 wetEnvironment(float3 env,float3 bounce,float3 p,float3 ray,float film,fl
 // The far bank contributes a small, blurred footprint to the water.
 // Skip normal reconstruction, PCSS and wet microdetail there. The two
 // materials use the same alpha test, world lighting and cloud shadow.
-float3 bankLighting(SurfacePixel p,float3 albedo,float3 glow,float3 n,bool thin){
+float3 bankLighting(SurfacePixel p,float3 albedo,float3 glow,float3 n,bool thin,float ao,float waterLoad){
     float3 uvz=sunProjection(p.delta,false);
     float shadow=focus.w>0?canopyZ.SampleCmpLevelZero(shadowFilter,uvz.xy*float2(.5,-.5)+.5,uvz.z+.00028):1;
     float diffuse=thin?.24+.76*abs(dot(n,sun)):saturate(dot(n,sun));
     float3 direct=sunlight()*cloudTransmission(p.delta)*shadow*diffuse;
-    float3 sky=solar.w*float3(.38,.47,.56)*(.67+.33*n.y);
-    return (sky+direct+lampDiffuse(p.delta,n,thin))*albedo*(1-.18*climate.y)+glow;
+    float3 sky=solar.w*float3(.46,.56,.69)*(.59+.41*n.y);
+    float3 local=lampDiffuse(p.delta,n,thin);
+    float metal=thin?0:saturate(farFactors.y);
+    float moisture=waterLoad*(thin?(factors.z>1.5?.3:1)*(.56+.44*abs(n.y)):
+        lerp(.28,1,smoothstep(.24,.9,n.y)));
+    float3 base=albedo*(1-.26*moisture*(1-metal));
+    // Integrate unresolved metal highlights as a broad tinted sky lobe.
+    // AO belongs to indirect light only. A cutout's alpha is coverage.
+    float3 diffuseLight=(sky*ao+direct*(thin?1:1.25)+local)*(1-metal);
+    float3 conductor=metal*(sky*ao*(1-.55*farFactors.x)+.22*(direct+local));
+    return (diffuseLight+conductor)*base+glow;
 }
 // SV_Position.w is reciprocal view depth in both raster passes. Use
 // the projected world footprint so zoom brings texture detail back.
@@ -145,22 +153,27 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     float zoom=saturate((.66-upAxis.w)*4);
     float cheap=viewport.w>0?smoothstep(8*8,13*13,range2):
         smoothstep(24*24,lerp(32*32,40*40,zoom),range2);
-    if(viewport.z!=0||forwardAxis.w>0||any(glow>0))cheap=0;
+    if(viewport.z!=0||forwardAxis.w>0||(marsh.x>0&&any(emission.rgb>0)))cheap=0;
     float3 farLight=0;
     // Evaluate gradients before the divergent return. Distant geometry and
     // clipped transparent texels do not fetch roughness/normal textures.
-    float2 uvDx=ddx(uv),uvDy=ddy(uv);
+    float2 du=ddx(p.uv),dv=ddy(p.uv);
+    float2 uvDx=du*float2(1,-1),uvDy=dv*float2(1,-1);
+    float2 footprintUV=abs(du)+abs(dv);
+    float3 dpDx=ddx(p.delta),dpDy=ddy(p.delta);
+    float3 restWidth=thinSurface?fwidth(p.rest):0;
+    float plantWidth=max(restWidth.x,restWidth.z)+.5*restWidth.y;
+    float occlusion=cutout?1:base.a;
+    float waterLoad=localWetness(p.delta);
     [branch]if(cheap>0){
         float3 face=dot(geometric,eyeRay)>0?-geometric:geometric;
-        farLight=bankLighting(p,albedo,glow,face,thinSurface);
+        farLight=bankLighting(p,albedo,glow,face,thinSurface,occlusion,waterLoad);
         if(cheap>=1)return float4(farLight,1);
     }
     [branch]if(factors.z>0)packed=normalSurface.SampleGrad(tiled,uv,uvDx,uvDy);
-    float occlusion=cutout?1:base.a;
     float dryRough=clamp(factors.x*packed.b,.055,1);
     float metal=saturate(factors.y*packed.a);
     float2 reliefNormal=packed.rg*2-1;
-    float2 footprintUV=fwidth(p.uv);
     if(response.w>0&&response.z==0&&climate.w>=2){
         // A folded blade has a raised midrib and fine fibres along its length.
         // Fade the two scales independently before they become subpixel.
@@ -169,7 +182,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
         float fibres=sin(103*u+sin(7*p.uv.y))*.042*(1-smoothstep(.012,.058,footprintUV.x));
         reliefNormal.x+=rib+fibres;
     }
-    float3 n=mappedNormal(geometric,p.delta,p.uv,reliefNormal);
+    float3 n=mappedNormal(geometric,dpDx,dpDy,du,dv,reliefNormal);
     // The Marsh bulb follows the same dusk fade as its point light.
     if(marsh.x>0&&any(glow>0)){
         float bulb=cycle.z>0?saturate(lampRGB[0].w):0;
@@ -188,14 +201,13 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     // A normal map describes microrelief, not a surface that holds a puddle.
     // Water darkens a draining surface without polishing away its roughness.
     float catchment=smoothstep(.24,.9,geometric.y);
-    float waterLoad=localWetness(p.delta);
     float moisture=waterLoad*lerp(.28,1,catchment);
     float film=moisture*catchment;
     if(thinSurface){
         // Sample the undeformed plant, so streaks of water follow the blade.
         // Very rough fibres (seed heads, woody twigs) retain a matte finish.
         float2 grain=p.rest.xz*13+float2(p.rest.y*4,-p.rest.y*6);
-        float streak=noise(grain);
+        float streak=lerp(noise(grain),.5,smoothstep(.28,.95,13*plantWidth));
         float retention=1-smoothstep(.77,.98,dryRough);
         moisture=waterLoad*(cutout?.3:1)*(.56+.44*abs(geometric.y));
         film=cutout?0:waterLoad*retention*smoothstep(.22,.79,streak);
@@ -271,7 +283,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
             // Sun through a blade favours the thinner edges. Average the
             // rib across its footprint as a blade narrows below a pixel.
             float across=abs(frac(p.uv.x)-.5)*2;
-            float footprint=fwidth(p.uv.x);
+            float footprint=footprintUV.x;
             float rib=1-smoothstep(.04,.18+footprint,across);
             float thickness=lerp(1+.42*rib-.39*across*across,.94,smoothstep(.14,.75,footprint));
             float through=saturate(-dot(n,l));
@@ -300,7 +312,9 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
             if(response.w>0&&response.z==0){
                 float rim=pow(1-facing,3)*smoothstep(.015,.15,facing);
                 float edge=smoothstep(.65,.99,abs(frac(p.uv.x)-.5)*2);
-                float gleam=waterLoad*height*(.42+.58*noise(p.rest.xz*18+p.rest.y*6));
+                float grainLight=lerp(noise(p.rest.xz*18+p.rest.y*6),.5,smoothstep(.28,.95,18*plantWidth));
+                float gleam=waterLoad*height*(.42+.58*grainLight);
+                edge=lerp(edge,.175,smoothstep(.14,.75,footprintUV.x));
                 float3 edgeLight=window+sunlight()*sunlit*.31;
                 reflectedLight+=edgeLight*gleam*rim*(.62+1.84*edge);
             }
@@ -313,7 +327,7 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
                 float2 beadUV=p.uv*float2(1,34);
                 float seed=random2(floor(beadUV));
                 float2 q=frac(beadUV)-float2(.12+.76*seed,.28+.42*seed);
-                float footprint=max(length(ddx(beadUV)),length(ddy(beadUV)));
+                float footprint=max(length(du*float2(1,34)),length(dv*float2(1,34)));
                 float radius2=.11*.11;
                 float area=radius2+.18*footprint*footprint;
                 float drop=exp(-dot(q,q)*2/area)*radius2/area;
@@ -375,10 +389,13 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     // A thin wet coat picks up the broad sky opening even on dark timber.
     float sheen=pow(1-saturate(dot(geometric,v)),3);
     float2 wetUV=(p.delta.xz+camera.xy)*float2(1,2.2);
-    float footprint=max(length(ddx(wetUV)),length(ddy(wetUV)));
-    float3 resolved=1-smoothstep(.38,1.1,footprint*float3(4,32,116));
+    float footprint=max(length(dpDx.xz*float2(1,2.2)),length(dpDy.xz*float2(1,2.2)));
+    float3 resolved=1-smoothstep(.18,.78,footprint*float3(4,32,116));
     float3 filmNoise=float3(noise(wetUV*4),noise(wetUV*32),noise(wetUV*116));
+    // Thresholding a prefiltered mask restores the very frequencies that
+    // were removed. Average the resulting coverage as well as its inputs.
     float pool=smoothstep(.47,.71,.5+dot((filmNoise-.5)*resolved,float3(.38,.32,.30)));
+    pool=lerp(.23,pool,resolved.x*resolved.x);
     float relief=saturate(length(packed.rg-.5)*19);
     float reflection=filteredHighlight(dot(reflected,normalize(float3(-.24,.49,.84))),34,variance);
     // Intermittent specular from the broad real sky window, modulated
