@@ -117,7 +117,13 @@ sealed class Inspector : StudioWindow {
             }
         });
         Studio.Action(this,"Без объектов",210,358,191,()=>{objects=null;dirty=true;UpdateLabel();});
-        Studio.Action(this,"Свет и погода…",430,358,298,()=>{
+        Studio.Action(this,"Источники",412,358,140,()=>{
+            if(objects==null)throw new InvalidOperationException("Выберите файл GRM для привязки источников.");
+            if(!ProjectFiles.Same(data.ScenePath,objects))
+                throw new InvalidOperationException("Сохраните проект с выбранным GRM, чтобы редактировать его копию.");
+            using(var form=new ClusterLights(objects+".lights"))form.ShowDialog(this);
+        });
+        Studio.Action(this,"Свет и погода…",563,358,165,()=>{
             using(var form=new Atmosphere(data.Weather)){
                 if(form.ShowDialog(this)==DialogResult.OK)Save(true);
             }

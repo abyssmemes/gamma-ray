@@ -218,7 +218,7 @@ sealed class GammaProject {
             if(!ProjectFiles.Same(modelPath,modelTarget)&&File.Exists(modelTarget))
                 throw new IOException("Сцена с таким именем уже есть в проекте. Выберите её или переименуйте исходный файл.");
         }
-        string copiedHeight=null,copiedScene=null,copiedProbes=null;
+        string copiedHeight=null,copiedScene=null,copiedProbes=null,copiedLights=null;
         try{
             if(!String.IsNullOrEmpty(height)){
                 var src=Path.GetFullPath(height);
@@ -247,6 +247,12 @@ sealed class GammaProject {
                 Directory.CreateDirectory(Path.GetDirectoryName(modelTarget));
                 File.Copy(modelPath,modelTarget,false);
                 copiedScene=modelTarget;
+                if(File.Exists(modelTarget+".lights"))throw new IOException("В проекте уже есть источники с таким именем.");
+                if(File.Exists(modelPath+".lights")){
+                    LightDocument.Read(modelPath+".lights");
+                    File.Copy(modelPath+".lights",modelTarget+".lights",false);
+                    copiedLights=modelTarget+".lights";
+                }
                 if(File.Exists(modelTarget+".gri"))throw new IOException("В проекте уже есть файл проб с таким именем.");
                 if(File.Exists(modelPath+".gri")){
                     File.Copy(modelPath+".gri",modelTarget+".gri",false);
@@ -257,6 +263,7 @@ sealed class GammaProject {
             ProjectFiles.Write(FileName,disk,false);
         }catch{
             if(copiedHeight!=null)File.Delete(copiedHeight);
+            if(copiedLights!=null)File.Delete(copiedLights);
             if(copiedProbes!=null)File.Delete(copiedProbes);
             if(copiedScene!=null)File.Delete(copiedScene);
             throw;

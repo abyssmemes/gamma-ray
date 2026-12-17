@@ -158,13 +158,42 @@ struct Weather:WeatherProfile {
     GammaLighting::Grid lights;
     ComPtr<ID3D11Buffer> lightBuffer;
     bool lightUpload=true;
+    std::filesystem::path lightPath;
+    FILETIME lightStamp{};
+    DWORD lightSize=0;
+    float lightPoll=-1;
+    bool lightPresent=false;
+    bool refreshLights(float now){
+        if(lightPath.empty()||(now>=lightPoll&&now-lightPoll<.5f))return true;
+        lightPoll=now;
+        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+        if(!GetFileAttributesExW(lightPath.c_str(),GetFileExInfoStandard,&attributes)){
+            if(GetLastError()!=ERROR_FILE_NOT_FOUND)return false;
+            if(lightPresent){lights={};lightUpload=true;lightPresent=false;}
+            return true;
+        }
+        if(attributes.nFileSizeHigh||attributes.nFileSizeLow>1024*1024)return false;
+        if(lightPresent&&lightSize==attributes.nFileSizeLow&&
+            !CompareFileTime(&lightStamp,&attributes.ftLastWriteTime))return true;
+        std::ifstream input(lightPath);
+        // Grid::read commits only after parsing the complete list.
+        if(!input||!lights.read(input))return false;
+        lightStamp=attributes.ftLastWriteTime;lightSize=attributes.nFileSizeLow;
+        lightUpload=lightPresent=true;
+        return true;
+    }
     void readLights(const wchar_t* scene){
-        std::filesystem::path filename(scene);
-        filename+=L".lights";
-        if(!std::filesystem::exists(filename))return;
-        std::ifstream input(filename);
-        check(input&&lights.read(input),"invalid .grm.lights (expected up to 64 rows of x y z radius r g b power)");
-        lightUpload=true;
+        lightPath=std::filesystem::path(scene);lightPath+=L".lights";
+        lightPoll=-1;lightPresent=false;lights={};lightUpload=true;
+        check(refreshLights(0),"invalid .grm.lights (expected up to 64 rows of x y z radius r g b power)");
+    }
+    void updateLights(ID3D11DeviceContext* ctx,const View& v){
+        refreshLights(v.time);
+        if((lightUpload||lights.count)&&lights.rebuild(v.camX,v.alt,v.camZ,lightUpload)){
+            // Publish an empty grid too, so deleting the last light takes effect.
+            ctx->UpdateSubresource(lightBuffer.Get(),0,nullptr,&lights,0,0);
+            lightUpload=false;
+        }
     }
     bool airDemo=false,dayDemo=false,lanternDemo=false,mistDemo=false,waterDemo=false;
     float hour=0;
@@ -768,10 +797,7 @@ struct Weather:WeatherProfile {
         const auto old=data.cover;
         prepare(v);
         refreshLut(ctx,v.time);
-        if(lights.count&&lights.rebuild(v.camX,v.alt,v.camZ,lightUpload)){
-            ctx->UpdateSubresource(lightBuffer.Get(),0,nullptr,&lights,0,0);
-            lightUpload=false;
-        }
+        updateLights(ctx,v);
         // Keep the warm afterglow on the solar side when the shadow
         // caster switches to the moon. The water glint itself sets at dusk.
         const float altitude=data.sunDir.y*(data.skyScale.w>0?-1.f:1.f);

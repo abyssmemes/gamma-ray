@@ -1,15 +1,16 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$CreateShortcut)
+param([switch]$Verify,[switch]$CreateShortcut,[switch]$BuildOnly)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $folder=if($Verify){"$root\.build\projects-test"}else{"$root\.build\projects"}
 $null=New-Item -ItemType Directory -Force -Path $folder
 $exe=Join-Path $folder 'GammaProjects.exe'
-& $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/win32icon:$root\branding\gamma-ray.ico" "/out:$exe" "/resource:$root\engine\GammaWeather.inc,GammaWeather.inc" "$root\editor\ProjectCatalog.cs" "$root\editor\ProjectManager.cs" "$root\editor\Extensions.cs" "$root\editor\Atmosphere.cs" "$root\editor\ColourTable.cs"
+& $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/win32icon:$root\branding\gamma-ray.ico" "/out:$exe" "/resource:$root\engine\GammaWeather.inc,GammaWeather.inc" "$root\editor\ProjectCatalog.cs" "$root\editor\ProjectManager.cs" "$root\editor\Extensions.cs" "$root\editor\Atmosphere.cs" "$root\editor\ColourTable.cs" "$root\editor\ClusterLights.cs"
 if($LASTEXITCODE){throw 'Project manager compilation failed'}
 Copy-Item -LiteralPath "$root\third_party\godot\LICENSE.txt" -Destination "$folder\Godot-LICENSE.txt"
+if($BuildOnly){return}
 $argsLine='"'+$root+'"'
 if($Verify){
     $argsLine+=' "'+$folder+'"'

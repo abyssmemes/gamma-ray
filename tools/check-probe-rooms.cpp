@@ -148,5 +148,27 @@ void checkCS(uint k:SV_GroupIndex){
         std::fill_n(air.opaqueWalls,3,true);
     }
     puts("Contact RGB across a coplanar boundary: full and half-resolution resolve guarded");
+    // Observe the exact constant buffer, including removal of the last light.
+    auto lightCopy=buffer(sizeof(GammaLighting::Grid),0);
+    auto refresh=[&](float time,UINT expected){
+        v.time=time;weather.updateLights(ctx.Get(),v);
+        ctx->CopyResource(lightCopy.Get(),weather.lightBuffer.Get());
+        D3D11_MAPPED_SUBRESOURCE info{};dx(ctx->Map(lightCopy.Get(),0,D3D11_MAP_READ,0,&info));
+        auto* grid=static_cast<const GammaLighting::Grid*>(info.pData);
+        assert(grid->count==expected);
+        if(!expected)for(auto& mask:grid->cells)assert(!mask.bits[0]&&!mask.bits[1]);
+        ctx->Unmap(lightCopy.Get(),0);
+    };
+    auto write=[](const char* text){
+        std::ofstream f("reload.grm.lights",std::ios::trunc);
+        f<<text;f.close();assert(f);
+    };
+    write("1 2 3 8 1 0 0 4\n");weather.readLights(L"reload.grm");refresh(0,1);
+    write("1 2 3 8 1 0 0 4\n0 0 0 6 .1 .5 1 2\n");refresh(.1f,1);refresh(.6f,2);
+    write("1 2 3 8 1 0 0 4\ninvalid\n");refresh(1.2f,2);
+    write("");refresh(1.8f,0);
+    write("0 4 0 2 0 0 1 3\n");refresh(2.4f,1);
+    std::filesystem::remove(L"reload.grm.lights");refresh(3,0);
+    puts("Live light grid: coalescing, reload, rejected partial update, empty list and removal OK");
     ctx->ClearState();return 0;
 }catch(const std::exception& e){fprintf(stderr,"%s\n",e.what());return 1;}
