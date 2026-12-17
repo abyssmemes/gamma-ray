@@ -49,13 +49,49 @@ float airVisibility(float3 d,float t){
     }
     return lerp(broad,fine,nearWeight);
 }
-float3 directionalMist(float3 ray){
-    // Normalized Henyey-Greenstein shape, softened in overcast weather.
-    float g=lerp(.56,.30,saturate(climate.z));
-    float denom=max(.08,1+g*g-2*g*dot(ray,sun));
-    float phase=(1-g*g)*rsqrt(denom)/denom;
+// Single-scatter energy before authored colour, exposure and shaft gain.
+// The phase integrates to one over the sphere. Haze and droplets share
+// extinction, so changing their ratio only redistributes the scattered flux.
+static const float inverseSphere=0.079577471546;
+static const float fogAlbedo=.90;
+float airPhase(float cosine,float haze,float mist,float clouds){
+    float mu=clamp(cosine,-1,1);
+    float rayleigh=.75*(1+mu*mu);
+    float g=lerp(.56,.30,saturate(clouds));
+    float q=1+g*g-2*g*mu;
+    float droplets=(1-g*g)*rsqrt(q)/q;
+    float diffuseShare=.18+.45*haze/max(.000001,haze+mist);
+    return inverseSphere*lerp(droplets,rayleigh,saturate(diffuseShare));
+}
+// Mean of the height profile on a segment in either direction. Use the
+// same floor and ceiling as the local density, including both plateaus.
+static const float minLogDensity=-3.688879454; // ln(.025)
+float meanAirDensity(float initial,float drop){
+    float start=initial-min(0,drop),x=abs(drop);
+    float dense=clamp(start-1,0,x);
+    float thin=clamp(x-start+minLogDensity,0,x);
+    float slope=max(0,x-dense-thin);
+    float density=exp(clamp(start,minLogDensity,1));
+    float integral=dense*exp(1.)+density*(1-exp(-slope))+thin*.025;
+    return x<.002?exp(clamp(start-.5*x,minLogDensity,1)):integral/max(x,.00001);
+}
+// Limit the slant distance at the horizon to the outdoor fog range.
+float airSunDepth(float height,float elevation,float4 layer){
+    float mu=saturate(elevation);
+    float falloff=max(1,layer.w);
+    float span=min(150.,24./max(.001,mu));
+    float mean=meanAirDensity((layer.z-height)/falloff,span*mu/falloff);
+    return span*max(0,layer.x+layer.y*mean);
+}
+float singleAirSource(float cosine,float height,float elevation,float4 layer,float clouds){
+    float depth=airSunDepth(height,elevation,layer);
+    return fogAlbedo*exp(-depth)*airPhase(cosine,layer.x,layer.y,clouds);
+}
+float3 directionalMist(float3 ray,float height){
+    float source=singleAirSource(dot(ray,sun),height,sun.y,fogLayer,climate.z);
     float3 tint=lerp(1,mistRGB.rgb,.45);
-    return sunlight()*mistRGB.w*tint*(.23+.33*min(phase,6.));
+    // Convert physical phase units to the existing GRW shaft scale.
+    return sunlight()*mistRGB.w*tint*(source*(.56/(inverseSphere*fogAlbedo)));
 }
 // Forward scattering by suspended droplets. Both lobes follow the actual
 // celestial direction. Their energy is integrated only along lit segments.
@@ -69,7 +105,8 @@ float3 canopyForward(float3 ray){
     float3 low=lerp(float3(.95,1.05,.91),float3(2.37,.87,.46),horizon);
     low=lerp(low,float3(1.04,.96,1.58),saturate(reflectionControl.z)*(1-skyScale.w));
     float strength=smoothstep(.53,.92,mu)*(.92+.33*climate.z);
-    return sunlight()*mistRGB.w*tint*lerp(low,float3(3.95,3.04,2.55),skyScale.w)*
+    float incident=exp(-airSunDepth(camera.z,sun.y,fogLayer));
+    return sunlight()*incident*mistRGB.w*tint*lerp(low,float3(3.95,3.04,2.55),skyScale.w)*
         dot(phase,float2(.88,1.35))*strength;
 }
 // The volume stores premultiplied radiance and optical depth. Reconstruct
@@ -86,9 +123,7 @@ float airEnd(float2 pixel){
 // profile over a segment, including nearly horizontal rays. A single
 // slow weather band replaces the per-step eddies and canopy sampling.
 float2 distantMist(float3 origin,float3 ray,float span){
-    float start=clamp((fogLayer.z-origin.y)/fogLayer.w,-8,1);
-    float stop=clamp((fogLayer.z-origin.y-ray.y*span)/fogLayer.w,-8,1);
-    float integral=abs(stop-start)<.001?exp(.5*(stop+start)):(exp(stop)-exp(start))/(stop-start);
+    float integral=meanAirDensity((fogLayer.z-origin.y)/fogLayer.w,ray.y*span/fogLayer.w);
     float3 centre=origin+ray*(.5*span);
     float bank=noise((centre.xz-driftTime()*breeze.xy*.16)*.086);
     float height=centre.y-fogLayer.z;
@@ -106,7 +141,7 @@ float2 mistDensity(float3 world){
     float fold=noise(fast*float2(.25,.18)+h*float2(.19,-.13)+.46*bank);
     float detail=noise(fast*float2(.46,.68)+float2(.42,.83)*h+fold*.61);
     float top=-.72+1.48*(bank-.5)+.82*(fold-.5)+.48*(detail-.5);
-    float height=clamp(exp(-h/fogLayer.w),.025,2.8);
+    float height=exp(clamp(-h/fogLayer.w,minLogDensity,1));
     float vapor=.58*bank+.28*fold+.14*detail;
     float base=height*(.25+1.22*smoothstep(.22,.8,vapor));
     float layer=exp2(-abs(h-top)*2.5)*(.17+2.6*smoothstep(.28,.73,vapor));
@@ -160,7 +195,7 @@ float4 localMedia(float3 ray,float end,bool directOnly){
             tau+=mass*mass*smoothstep(.19,.77,curl);
         }
         tau*=(b-a)*airMedium[i].x*.55;
-        float3 light=directionalMist(ray)*airVisibility(q,length(q))*cloudTransmission(q);
+        float3 light=directionalMist(ray,camera.z+q.y)*airVisibility(q,length(q))*cloudTransmission(q);
         if(!directOnly)light+=solar.w*float3(.21,.24,.27)*canopyOpenness(q);
         [loop]for(int k=0;k<(directOnly?0:int(cycle.z));k++){
             float3 axis;
@@ -195,7 +230,7 @@ void scatterDensityCS(uint3 id:SV_DispatchThreadID){
     float thin=m.x*(1+1.65*undergrowth+.72*altitude+4.5*mistPocket(world));
     float sigma=fogLayer.x+fogLayer.y*(thin+3.45*m.y);
     float transmit=exp(-1.5*max(0,sigma));
-    float collision=.90*(1-transmit);
+    float collision=fogAlbedo*(1-transmit);
     float sunlightHere=exposureAt(d)*cloudTransmission(d);
     scatterWrite[id]=float4(transmit,collision,collision*sunlightHere,1.5*max(0,sigma));
 }
@@ -351,7 +386,7 @@ float2 orderWeight(float3 delta,float opacity){
     return value;
 }
 float3 scatteredRadiance(float incoming){
-    return sunlight()*(.90*.07957747*incoming)*lerp(1,mistRGB.rgb,.35);
+    return sunlight()*(fogAlbedo*inverseSphere*incoming)*lerp(1,mistRGB.rgb,.35);
 }
 #include "GammaFlux.hlsl"
 // Tabulated higher orders only. The ray march already includes direct
@@ -392,7 +427,7 @@ float4 marchAir(float3 ray,float end,float phaseOffset,int steps,bool refine){
         diffuse+=fill;overcast+=fill*.7;bankColour+=fill*.73;
         gapLight=lerp(gapLight,sunsetTone()*facing*.55,saturate(weight));
     }
-    float3 solarLight=directionalMist(ray);
+    float3 solarLight=directionalMist(ray,camera.z);
     float3 forwardLight=canopyForward(ray);
     float column=0,litColumn=0;
     float2 higher=0;
@@ -685,8 +720,7 @@ float3 mirrorAir(float3 colour,float3 origin,float3 r,float distance){
     float2 higher=0;
     float3 tint=linearRGB(mistRGB.rgb)*skyScale.rgb;
     if(reflectionControl.z>0)tint+=sunsetTone()*reflectionControl.z*(.10+.55*pow(sunsetFacing(r),8));
-    float3 direct=sunlight()*mistRGB.w*(.28+.82*pow(saturate(dot(r,sun)),8))*
-        lerp(1,mistRGB.rgb,.55)*cloudTransmission(origin+r*(span*.5));
+    float3 direct=directionalMist(r,camera.z+origin.y)*cloudTransmission(origin+r*(span*.5));
     float3 light=0;
     float through=1;
     [loop]for(int i=0;i<4;i++){
