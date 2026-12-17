@@ -62,7 +62,7 @@ struct TextureBank {
     Chain next;
     UINT cursor=0,readSize=0,frame=0,loads=0,shrinks=0,evictions=0,cancelled=0,peakRead=0;
     unsigned long long bytesRead=0;
-    bool settled=true,aging=false,wind=false,grass=false;
+    bool settled=true,aging=false,wind=false,grass=false,neon=false;
     explicit TextureBank(GammaMemory::Ledger& ledger):owner(ledger,4){}
     ~TextureBank(){
         worker.close();
@@ -108,14 +108,15 @@ struct TextureBank {
                 return (bits&0x7f800000)!=0x7f800000&&v>=0&&v<=hi;
             };
             auto dim=[](UINT v){return v&&v<=2048&&!(v&(v-1));};
-            check(d.flags<2048&&(!(d.flags&1024)||(d.flags&(128|256))==128)&&
+            check(d.flags<4096&&(!(d.flags&1024)||(d.flags&(128|256))==128)&&
                 (!(d.flags&(128|256|512))||(d.flags&1))&&(!(d.flags&64)||((d.flags&1)&&!(d.flags&16)))&&
-                (d.flags?dim(d.width)&&dim(d.height):!d.width&&!d.height)&&
+                ((d.flags&63)?dim(d.width)&&dim(d.height):!d.width&&!d.height)&&
                 valid(d.roughness,1)&&valid(d.metallic,1),"invalid GRM2 material");
             for(float v:d.emission)check(valid(v,64),"invalid GRM2 emission");
             wind|=(d.flags&(128|256))!=0;
             grass|=(d.flags&1024)!=0;
-            if(!d.flags)continue;
+            neon|=(d.flags&2048)!=0;
+            if(!(d.flags&63))continue;
             mapped=true;
             for(UINT k=std::max(d.width,d.height);k;k>>=1)++m.levels;
             for(int i=m.levels-1;i>=0;--i)m.tail[i]=m.tail[i+1]+m.width(i)*m.height(i)*4*m.planes();
@@ -306,7 +307,7 @@ struct TextureBank {
             m.d.emission[0],m.d.emission[1],m.d.emission[2],ready&&m.planes()==3?1.f:0.f,
             m.preview[0],m.preview[1],m.preview[2],m.preview[3],
             (m.d.flags&128)?1.f:0.f,(m.d.flags&256)?1.f:0.f,(m.d.flags&512)?1.f:0.f,(m.d.flags&1024)?1.f:0.f,
-            m.d.roughness*m.rough,m.d.metallic*m.metal,0,0};
+            m.d.roughness*m.rough,m.d.metallic*m.metal,(m.d.flags&2048)?1.f:0.f,0};
         if(!ready){
             param[0]*=m.rough;param[1]*=m.metal;
             for(UINT j=0;j<3;++j)param[4+j]*=m.glow[j];

@@ -349,6 +349,21 @@ struct StaticScene {
         return view.sees(center,half+Vec{.02f,.02f,.02f});
     }
     UINT lastView=0,lastMesh=0;
+    // prepareGroups has already applied frustum and LOD selection. A
+    // light-only placement behind the eye needs no image-space glow.
+    bool drawsTubes()const{
+        if(!textures.neon)return false;
+        for(const auto* cell:selection){
+            if(cell->current<0)continue;
+            if(!regions.empty()){
+                const auto& set=sets[cell->index.key];
+                if(!set.pass[Early].count&&!set.pass[Late].count)continue;
+            }
+            for(UINT j=0;j<cell->runCount;j++)
+                if(textures.all[cell->runs[j].material].d.flags&2048)return true;
+        }
+        return false;
+    }
     void streamTextures(ID3D11Device* dev,ID3D11DeviceContext* ctx,const View& view,bool sync,UINT revision){
         if(!transfer.materials)return;
         if(!regions.empty()){

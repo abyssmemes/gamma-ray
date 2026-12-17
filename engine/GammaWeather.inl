@@ -263,7 +263,9 @@ struct Weather:WeatherProfile {
     ComPtr<ID3D11Texture2D> eye;
     ComPtr<ID3D11DepthStencilView> roofDepth,mirrorDepth;
     ComPtr<ID3D11SamplerState> filter;
-    ComPtr<ID3D11BlendState> blend;
+    bool tubeGlare=false;
+    ComPtr<ID3D11BlendState> blend,addGlare;
+    ComPtr<ID3D11PixelShader> extractGlare,spreadGlareX,spreadGlareY,resolveGlare;
     ComPtr<ID3D11PixelShader> smoothAir,integrate,compose,speck,develop,upscaleInputs,lensPrefilter,lens;
     bool focused=false,tracking=false;
     ComPtr<ID3D11ComputeShader> focusMeter;
@@ -623,6 +625,17 @@ struct Weather:WeatherProfile {
         ps("smoothAirPS",&smoothAir);
         ps("airPS",&integrate);ps("composePS",&compose);ps("speckPS",&speck);
         ps("contactPS",&contacts);
+        {
+            ps("extractGlarePS",&extractGlare);ps("spreadGlareXPS",&spreadGlareX);
+            ps("spreadGlareYPS",&spreadGlareY);ps("resolveGlarePS",&resolveGlare);
+            D3D11_BLEND_DESC desc{};
+            auto& target=desc.RenderTarget[0];
+            target.BlendEnable=TRUE;target.SrcBlend=target.DestBlend=D3D11_BLEND_ONE;
+            target.BlendOp=target.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+            target.SrcBlendAlpha=D3D11_BLEND_ONE;target.DestBlendAlpha=D3D11_BLEND_ZERO;
+            target.RenderTargetWriteMask=7;
+            dx(dev->CreateBlendState(&desc,&addGlare));
+        }
         ps("lensPrefilterPS",&lensPrefilter);ps("lensPS",&lens);
         ps("upscalePS",&upscaleInputs);
         ps("developPS",&develop);ps("temporalPS",&temporal);
@@ -896,6 +909,7 @@ struct Weather:WeatherProfile {
         }
         contactResources(ctx,v);
         if(measure){ctx->Begin(disjoint.Get());ctx->End(timing[0].Get());}
+        tubeGlare=scene.drawsTubes();
         updateGrass(ctx,v,view,scene.textures.grass||scene.textures.wind,walk,feet,crouch);
         if(data.grassGrid.w)ctx->VSSetShaderResources(18,1,grassRead.GetAddressOf());
         if(measure)ctx->End(grassEnd.Get());
@@ -1076,6 +1090,27 @@ struct Weather:WeatherProfile {
         lastExposure=data.grade.x;lastLod=lod;
         hadSurface=surfaceRead!=nullptr;historyStamp=historyRevision;historyValid=true;lastFlash=data.marsh.y;historyView=v;
         ctx->UpdateSubresource(view,0,nullptr,&v,0,0);
+    }
+    void glare(ID3D11DeviceContext* ctx){
+        // Geometry colour is dead after composition. The lens scratch is
+        // free between the fog pass and DOF. Neither overlaps motion history.
+        if(!extractGlare||!lensScratch||data.grade.w<=0)return;
+        auto pass=[&](ID3D11PixelShader* shader,ID3D11ShaderResourceView* input,ID3D11RenderTargetView* output){
+            ctx->OMSetRenderTargets(1,&output,nullptr);
+            ctx->PSSetShaderResources(11,1,&input);
+            ctx->PSSetShader(shader,nullptr,0);
+            ctx->Draw(3,0);
+            ID3D11ShaderResourceView* empty=nullptr;
+            ctx->PSSetShaderResources(11,1,&empty);
+        };
+        viewport(ctx,(drawW+3)/4,(drawH+3)/4);
+        pass(extractGlare.Get(),radiance.Get(),lensScratch.Get());
+        pass(spreadGlareX.Get(),lensRead.Get(),raw.Get());
+        pass(spreadGlareY.Get(),source.Get(),lensScratch.Get());
+        viewport(ctx,drawW,drawH);
+        ctx->OMSetBlendState(addGlare.Get(),nullptr,UINT_MAX);
+        pass(resolveGlare.Get(),lensRead.Get(),lit.Get());
+        ctx->OMSetBlendState(nullptr,nullptr,UINT_MAX);
     }
     void resolveTemporal(ID3D11DeviceContext* ctx){
         // The original geometry colour is dead after composition. Reuse its
@@ -1444,6 +1479,7 @@ struct Weather:WeatherProfile {
         }
         ctx->PSSetShaderResources(22,1,none);
         if(measure)ctx->End(temporalStart.Get());
+        if(show&&tubeGlare&&outputView.viewport[2]==0&&!contactDebug())glare(ctx);
         if(nativeTaa())resolveTemporal(ctx);
         else if(temporalActive&&surfaceRead){
             // Contacts still need last frame's surface when the temporal SDK owns colour history.

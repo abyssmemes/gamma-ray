@@ -1801,6 +1801,45 @@ float4 lensPS(Sky input):SV_Target{
     }
     return float4(lerp(c,sum/weight,smoothstep(.55,2,radius)),1);
 }
+// Scatter a small share of the strongest HDR emitters into the optical
+// halo. Work after occlusion and fog, before TAA, focus and tone mapping.
+float4 extractGlarePS(Sky input):SV_Target{
+    float2 centre=input.clip.xy*4;
+    float3 sum=0;
+    [unroll]for(int y=-1;y<=1;y+=2)[unroll]for(int x=-1;x<=1;x+=2){
+        float3 c=sceneColour.SampleLevel(frameFilter,frameUV((centre+float2(x,y))/viewport.xy),0).rgb;
+        float peak=max(c.r,max(c.g,c.b));
+        float3 chroma=c/max(.001,peak);
+        // A white-hot centre is surrounded by a saturated gas envelope.
+        float3 hue=chroma*chroma;
+        // Retain the tint of a saturated shoulder around a pale core.
+        hue*=lerp(1,chroma,saturate(2*(1-min(chroma.r,min(chroma.g,chroma.b)))));
+        sum+=hue*(max(0,peak-.82)/(1+.073*peak));
+    }
+    return float4(sum*.25,1);
+}
+float3 glareTap(float2 p,float scale){
+    float2 uv=clamp(p,.5,ceil(viewport.xy*.25)-.5)*scale/frame.xy;
+    return sceneColour.SampleLevel(frameFilter,uv,0).rgb;
+}
+float4 spreadGlare(float2 p,float2 dir,float scale){
+    float3 c=glareTap(p,scale)*.16;
+    [unroll]for(int i=1;i<=6;i++){
+        float x=i*1.55-.52;
+        float weight=.132*exp(-x*x*.045)+.011;
+        c+=(glareTap(p+dir*x,scale)+glareTap(p-dir*x,scale))*weight;
+    }
+    return float4(c,1);
+}
+float4 spreadGlareXPS(Sky input):SV_Target{return spreadGlare(input.clip.xy,float2(1,0),2);}
+float4 spreadGlareYPS(Sky input):SV_Target{return spreadGlare(input.clip.xy,float2(0,1),1);}
+float4 resolveGlarePS(Sky input):SV_Target{
+    float2 p=input.clip.xy*.25;
+    float3 blur=glareTap(p,2);
+    float3 broad=glareTap(p+float2(4,0),2)+glareTap(p-float2(4,0),2)+
+        glareTap(p+float2(0,4),2)+glareTap(p-float2(0,4),2);
+    return float4((blur*.39+broad*.025)*grade.w,0);
+}
 Texture3D<float4> displayLut:register(t38);
 float4 developPS(Sky input):SV_Target{
     float2 texel=1/viewport.xy;

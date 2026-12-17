@@ -53,6 +53,28 @@ test('porosity is a material flag and does not allocate another texture plane',t
   assert.equal(b.readUInt32LE(pos+8),512|1|4);
   assert.equal(b.length-pos-32,3*8);
 });
+test('Neon uses a standalone untextured emission descriptor',t=>{
+  const {write,pack,out}=setup(t);
+  const pos=8+2*36+6*32+4;
+  const neon='newmtl brick\ngr_neon 1\n';
+  write('wall.mtl',neon);
+  assert.throws(pack,/nonzero emission/);
+  write('wall.mtl',neon+'Ke 12 0.1 16');
+  pack();
+  const b=readFileSync(out);
+  assert.equal(b.readUInt32LE(pos+8),2048);
+  assert.equal(b.readFloatLE(pos+28),16);
+  assert.equal(b.length,pos+32);
+});
+test('Neon with a radiance map keeps its mip chain',t=>{
+  const {write,pack,out}=setup(t);
+  const pos=8+2*36+6*32+4;
+  write('wall.mtl','newmtl brick\ngr_neon 1\nmap_Ke e.png');
+  pack();
+  const c=readFileSync(out);
+  assert.equal(c.readUInt32LE(pos+8),2048|32);
+  assert.equal(c.length-pos-32,3*12);
+});
 test('GRM3 grass packs per-stem pivots in local centimetres and reserves zero for unmarked meshes',t=>{
   const {pack,out,write,obj}=setup(t);
   write('source.json',JSON.stringify({version:3,objects:[{mesh:'wall.obj',position:[4,0,2],yaw:45,scale:2,proxy:false}]}));

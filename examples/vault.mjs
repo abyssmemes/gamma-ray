@@ -169,7 +169,8 @@ material('bark',[.094,.062,.038],.46,.05,[],'map_Kd rust.png\nnorm plaster-n.png
 material('peat',[.16,.12,.055],.7,0,[],'map_Kd plaster.png\nnorm paint-n.png\n');
 material('humus',[.12,.103,.061],.36,0,[],'map_Kd paint.png\nnorm plaster-n.png\n');
 material('mycelium',[.39,.47,.32],.31,0,[.005,.016,.014]);
-material('neon',[.48,.036,.79],.24,.04,[4.8,.105,9.8]);
+material('neon',[.48,.036,.79],.24,.04,[12.6,.089,16.4],'gr_neon 1\n');
+material('pilot',[.013,.54,.66],.21,.05,[.10,5.25,7.35],'gr_neon 1\n');
 material('enamel',[.015,.011,.023],.35,.56);
 material('copper',[.57,.204,.072],.31,.68);
 write('vault.mtl',mtl);
@@ -545,23 +546,72 @@ part('pump-sign',()=>{
     box('rust',P(.94*s,.34,.11),.12,.083,.17);
     for(const t of [-1,1])rod('brass',P(s*1.34,t*.23,.016),P(s*1.34,t*.23,-.017),.017,.017,8);
   }
+  // Bend a continuous glass tube on the face of the panel. Use radial
+  // normals across each section so the hot core follows the view angle.
+  function glass(m,path,r=.0105,depth=-.067){
+    let previous;
+    for(let i=0;i<path.length;i++){
+      const [x,y]=path[i];
+      const [dx,dy]=unit([...add(path[Math.min(i+1,path.length-1)],path[Math.max(i-1,0)],-1),0]);
+      const ring=Array.from({length:12},(_,j)=>{
+        const a=tau*j/12,n=[-dy*cos(a),dx*cos(a),sin(a)];
+        return [add(P(x,y,depth),n,r),n];
+      });
+      if(previous)for(let j=0;j<ring.length;j++){
+        const k=(j+1)%ring.length;
+        const [a,b,c,d]=[previous[j],previous[k],ring[k],ring[j]];
+        tri(m,a[0],b[0],c[0],undefined,[a[1],b[1],c[1]]);
+        tri(m,a[0],c[0],d[0],undefined,[a[1],c[1],d[1]]);
+      }
+      previous=ring;
+    }
+    for(const [x,y] of [path[0],path.at(-1)]){
+      rod('iron',P(x,y,.025),P(x,y,depth+.007),.018,r,7);
+      rod('enamel',P(x,y,depth+.015),P(x,y,depth),r*1.28,r*1.18,8);
+    }
+  }
+  function rounded(path){
+    const out=[path[0]];
+    for(let i=1;i<path.length-1;i++){
+      const p=path[i],a=add(path[i-1],p,-1),b=add(path[i+1],p,-1);
+      const radius=Math.min(.035,hypot(...a)*.42,hypot(...b)*.42);
+      for(let j=0;j<=5;j++){
+        const t=j/5;
+        out.push(add(add(p,a,radius*(1-t)**2/hypot(...a)),b,radius*t*t/hypot(...b)));
+      }
+    }
+    out.push(path.at(-1));
+    return out;
+  }
   const letters={
-    'Н':[[[0,0],[0,1]],[[1,0],[1,1]],[[0,.49],[1,.49]]],
-    'А':[[[0,0],[.424,.99],[.57,.99],[1,0]],[[.2,.37],[.8,.37]]],
-    'С':[[[1,.88],[.84,1],[.2,1],[0,.85],[0,.15],[.19,0],[.84,0],[1,.12]]],
-    'О':[Array.from({length:21},(_,i)=>[.5+.5*Math.sign(cos(i*PI/10))*Math.abs(cos(i*PI/10))**.63,
-      .5+.5*Math.sign(sin(i*PI/10))*Math.abs(sin(i*PI/10))**.63])],
-    'Я':[[[1,0],[1,1],[.24,1],[0,.86],[0,.64],[.23,.51],[.96,.51]],[[.59,.5],[0,0]]]
+    'Н':[[[0,1],[0,0]],[[1,.01],[1,.99]],[[.12,.47],[.88,.47]]],
+    'А':[[[0,0],[.03,.79],[.31,1],[.99,1],[.99,0]],[[.12,.414],[.86,.414]]],
+    'С':[[[1,.82],[1,.97],[.33,.97],[0,.76],[0,.10],[.18,0],[.96,0],[1,.13]]],
+    'О':[[[.59,.98],[.29,.98],[0,.79],[0,.10],[.18,0],[.71,0],[1,.19],[1,.89],[.84,.98],[.73,.98]]],
+    'Я':[[[1,0],[1,.98],[.28,.98],[0,.82],[0,.54],[.21,.43],[.86,.43]],[[.61,.37],[.02,0]]]
   };
+  for(let i=0;i<16;i++)box('iron',P(-1.18+i*.157,0,-.001),.006,.53,.011);
   [...'НАСОСНАЯ'].forEach((letter,i)=>{
-    const x=-1.235+i*.32;
+    const x=-1.147+i*.287;
     for(const path of letters[letter]){
-      const line=path.map(([u,v])=>P(x+.225*u,.37*v-.185,-.058));
-      for(let j=1;j<line.length;j++)rod('neon',line[j-1],line[j],.012,.012,8);
-      for(const q of [line[0],line.at(-1)])rod('joint',q,add(q,Z,.075),.016,.021,7);
+      const line=rounded(path.map(([u,v])=>[x+.195*u+.047*v,.323*v-.137]));
+      glass('neon',line);
     }
   });
-  for(const y of [-.25,.25])rod('neon',P(-1.23,y,-.045),P(1.23,y,-.045),.005,.005,6);
+  // One broken luminous rail and a cool pair of wayfinding chevrons.
+  glass('neon',[[-1.18,-.213],[-.39,-.213],[-.31,-.19],[.74,-.19]],.0055);
+  for(let i=0;i<3;i++)glass('pilot',[[.823+.075*i,-.214],[.857+.075*i,-.18]],.006);
+  for(let i=0;i<2;i++)glass('pilot',rounded([[-1.32+i*.067,.13],[-1.265+i*.067,.04],[-1.32+i*.067,-.05]]),.009);
+  for(const u of [-1.34,-.92,-.4,.25,.92,1.32]){
+    box('iron',P(u,.293,-.017),.074,.051,.033);
+    rod('brass',P(u,.295,-.04),P(u,.295,-.022),.009,.009,7);
+  }
+  for(let i=0;i<4;i++){
+    const u=1.16+.05*i;
+    cable('joint',[P(u,.17,-.02),P(u+.01,.092,-.037),P(u+.06,.031-i*.035,-.048),P(1.49,.02-i*.037,-.07)],.007,1);
+  }
+  cable('joint',[P(-1.21,.33,.03),P(-1.34,.51,.01),P(-1.16,.81,-.017),P(-.91,.85,-.02),P(-.85,.64,.017),P(-.94,.43,.038)],.013,1);
+  for(const s of [-1,1])box('iron',P(1.436*s,0,.018),.035,.47,.205);
   box('pump',P(1.57,.06,.04),.253,.29,.214);
   for(const v of [-.024,.038,.1,.162])box('iron',P(1.57,v,-.077),.19,.021,.021);
   cable('joint',[[1.59,3.67,18.46],[1.59,3.39,18.44],[1.48,3.17,18.28],[1.23,3.05,18.04]],.032,.89,9);
@@ -573,7 +623,8 @@ part('pump-sign',()=>{
     rod('copper',[1.16,2.35,17.86],[1.104,2.356+.009*k,17.85+.004*k],.003);
   }
 });
-for(const x of [-1.43,-.34,.75])lamp(x,2.83,17.69,3.9,[.64,.035,1],1.75);
+for(const x of [-1.43,-.34,.75])lamp(x,2.83,17.69,3.9,[.81,.014,1],2.12);
+lamp(-1.73,2.88,17.79,1.46,[.014,.58,.94],.69);
 write('vault.json',JSON.stringify({version:3,objects}));
 const temp=mkdtempSync(join(src,'packed-'));
 const scene=join(temp,'marsh.grm');

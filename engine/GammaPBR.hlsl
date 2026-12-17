@@ -8,7 +8,7 @@ cbuffer Surface : register(b1) {
     float4 emission;
     float4 averageColour;
     float4 response; // wind, canopy, porous, grass
-    float4 farFactors; // scaled roughness and metalness from the always available mip tail
+    float4 farFactors; // tail roughness, tail metalness, luminous tube, reserved
 };
 void detailClip(float2 position,uint packed){
     if((packed&0x6000u)==0)return;
@@ -153,6 +153,19 @@ float4 mappedPS(SurfacePixel p,out uint motion:SV_Target1,out uint surface:SV_Ta
     if(factors.z<0)discard;
     if(cutout)clip(base.a-.38);
     float3 geometric=normalize(p.normal);
+    // The luminous column is narrower than the glass envelope. Resolve
+    // its bright centre from the smooth cylindrical normal. Average it
+    // over the pixel footprint when the tube is only a few pixels wide.
+    [branch]if(farFactors.z>0){
+        float3 sight=p.delta;
+        if(viewport.w>0)sight.y+=2*camera.z;
+        float facing=abs(dot(geometric,normalize(sight)));
+        float core=pow(saturate(facing),14);
+        float aa=smoothstep(.13,.8,length(fwidth(geometric)));
+        core=lerp(core,.32,aa);
+        float peak=max(glow.r,max(glow.g,glow.b));
+        glow=glow*(.13+.78*facing)+core*(.74*peak+.26*glow);
+    }
     bool thinSurface=cutout||response.x>0;
     float3 eyeRay=p.delta;
     if(viewport.w>0)eyeRay.y+=2*camera.z;
