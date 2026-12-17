@@ -49,6 +49,71 @@ static void openEdge(CDB::MODEL* m,Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
     memcpy(triangles,t,sizeof(CDB::TRI)*nt);memcpy(triangles+nt,extra.data(),sizeof(CDB::TRI)*extra.size());
     CFREE(v);CFREE(t);v=vertices;t=triangles;nv+=int(points.size());nt+=int(extra.size());
 }
+// A vertical probe can fall exactly on a diagonal shared by two triangles.
+// Compute barycentrics in double precision from the actual CDB vertices.
+// Rows have constant z and strictly increasing x, including the tapered ends.
+static bool vertical(const CDB::MODEL& m,const Fvector& o,float length,CDB::RESULT& hit){
+    const int rows=m.get_verts_count()/width-1;
+    const auto* v=m.get_verts();
+    if(rows<1||o.z>v[0].z||o.z<v[rows*width].z)return false;
+    int low=0,high=rows;
+    while(high-low>1){
+        const int mid=(low+high)/2;
+        if(v[mid*width].z>=o.z)low=mid;else high=mid;
+    }
+    const int row=low;
+    const auto* a=v+row*width;
+    const auto* b=a+width;
+    const double t=(double(a->z)-o.z)/(double(a->z)-b->z);
+    auto x=[&](int i){return double(a[i].x)+t*(double(b[i].x)-a[i].x);};
+    low=0;high=width-1;
+    if(o.x<x(low)||o.x>x(high))return false;
+    while(high-low>1){
+        const int mid=(low+high)/2;
+        if(x(mid)<=o.x)low=mid;else high=mid;
+    }
+    const double split=double(a[high].x)+t*(double(b[low].x)-a[high].x);
+    const bool second=o.x>split;
+    const int id=(row*(width-1)+low)*2+int(second);
+    const auto& tri=m.get_tris()[id];
+    const double u=second?1-t:(o.x-x(low))/(double(a[high].x)-a[low].x);
+    const double w=second?(o.x-split)/(double(b[high].x)-b[low].x):t;
+    const auto& p=v[tri.verts[0]];
+    const auto& q=v[tri.verts[1]];
+    const auto& r=v[tri.verts[2]];
+    const double d=double(o.y)-(p.y*(1-u-w)+q.y*u+r.y*w);
+    if(d<=0||d>length)return false;
+    hit.id=id;hit.u=float(u);hit.v=float(w);hit.range=float(d);
+    hit.verts[0]=p;hit.verts[1]=q;hit.verts[2]=r;hit.dummy=tri.dummy;
+    return true;
+}
+static void probe(const CDB::MODEL& m){
+    CDB::COLLIDER raw;raw.ray_options(CDB::OPT_ONLYNEAREST);
+    const auto* v=m.get_verts();
+    unsigned missed=0,checked=0;
+    for(int i=0;i<m.get_tris_count();i+=2){
+        const auto& f=m.get_tris()[i];
+        const auto& a=v[f.verts[0]];
+        const auto& b=v[f.verts[1]];
+        const auto& c=v[f.verts[2]];
+        for(float mix:{0.f,.25f,.5f,.75f}){
+            Fvector o;o.lerp(b,c,mix);
+            // A rounded diagonal midpoint can lie just outside a sloping bank.
+            if(o.x<=std::min(a.x,c.x)||i%(2*(width-1))==2*(width-2))continue;
+            o.y+=.5f;
+            CDB::RESULT hit{};
+            R_ASSERT2(vertical(m,o,2.f,hit),"Uncovered causeway edge");
+            Fvector p;p.mul(hit.verts[0],1-hit.u-hit.v).mad(hit.verts[1],hit.u).mad(hit.verts[2],hit.v);
+            R_ASSERT2(_abs(o.x-p.x)<.001f&&_abs(o.z-p.z)<.001f&&_abs(o.y-p.y-hit.range)<.001f&&
+                hit.u>=0&&hit.v>=0&&hit.u+hit.v<=1.00001f,"Bad causeway barycentrics");
+            raw.ray_query(&m,o,Fvector{0,-1,0},2.f);
+            if(!raw.r_count())++missed;
+            else R_ASSERT2(_abs(raw.r_begin()->range-hit.range)<.001f,"Causeway height mismatch");
+            ++checked;
+        }
+    }
+    Msg("* Gamma vertical: %u edge probes, %u BVH misses",checked,missed);
+}
 static void build(GammaSpatial::Part& dst,int base,const GammaSpatial::Part& north,
                   const GammaSpatial::Part& south,Fvector start,Fvector end){
     const float length=start.z-end.z;
@@ -128,6 +193,7 @@ static void build(GammaSpatial::Part& dst,int base,const GammaSpatial::Part& nor
         }
     }
     dst.model.build(vertices.data(),int(vertices.size()),faces.data(),int(faces.size()),nullptr,nullptr,false);
+    if(strstr(Core.Params,"-gamma_trail_check"))probe(dst.model);
     Msg("* Gamma crossing: %u rows %u faces sectors %u %u ends %.3f %.3f",rows,unsigned(faces.size()),
         sector[0],sector[1],heights.front()-start.y,heights.back()-end.y);
 }

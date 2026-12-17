@@ -384,6 +384,7 @@ if($Smoke){
         if([int]$samples[-1].row -ne [int]$samples[-1].total -or $samples[-1].package -ne '2'){throw 'Trail stalled before Pripyat'}
         $last=$null
         foreach($entry in $samples){
+            if($entry.package -eq '-99'){throw "Missing ground at crossing tick $($entry.tick)"}
             if($last -and ($last.actor -ne $entry.actor -or [Math]::Abs([double]$entry.z-[double]$last.z) -gt 1)){throw 'Unexpected crossing discontinuity'}
             $last=$entry
         }

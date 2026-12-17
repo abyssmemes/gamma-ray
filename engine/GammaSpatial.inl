@@ -255,7 +255,11 @@ void ray(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const Fvector& o,c
         if(!area.intersect(p.bounds))continue;
         CDB::COLLIDER q;
         q.ray_options(nearest?mode&~CDB::OPT_ONLYFIRST:mode);
-        q.ray_query(&p.model,o,d,length);append(out,q,p.base,nearest);
+        if(i==5&&partCount==6&&nearest&&d.x==0&&d.z==0&&d.y==-1.f){
+            CDB::RESULT hit{};
+            if(GammaCauseway::vertical(p.model,o,length,hit))q.r_add()=hit;
+        }else q.ray_query(&p.model,o,d,length);
+        append(out,q,p.base,nearest);
     }
 }
 void box(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const Fvector& centre,const Fvector& radius){
