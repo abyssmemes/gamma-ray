@@ -9,6 +9,7 @@
 #include "GammaReplace.inl"
 #include "GammaAtlas.h"
 #include "GammaPass.inl"
+#include "GammaCauseway.inl"
 
 namespace GammaSpatial {
 static CDB::MODEL* pending=nullptr;
@@ -174,6 +175,7 @@ void bindRoom(CDB::MODEL* owner,int sector,int firstPortal){
 }
 static void replaceTerrain(CDB::MODEL* owner,Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
     GammaPass::cut(owner,v,nv,t,nt);
+    GammaCauseway::openEdge(owner,v,nv,t,nt);
     if(owner!=pending||root||!strstr(Core.Params,"-gamma_land"))return;
     GammaLand::Mesh mesh[3];
     std::unique_ptr<Part[]> ready(new Part[3]);
