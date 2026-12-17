@@ -156,6 +156,178 @@ static void coverage(ID3D11Device* dev,ID3D11DeviceContext* ctx){
     }
     ctx->Unmap(read.Get(),0);
     puts("DX11: all 63 masks, 4032 pixels exactly once, exact coverage");
+    // Rasterize the production procedural pine and its material. Project
+    // a fixed size so only the change of representation affects the mask.
+    code+=R"(
+    [numthreads(64,1,1)]
+    void binTestCS(uint id:SV_DispatchThreadID){
+        float seed=(id%64+.5)/64;
+        float2 t=pineThresholds(seed);
+        uint row=id/64;
+        float d=row<3?t.x+(int(row)-1)*8:t.y+(int(row)-4)*24;
+        if(row==6)d=pineLimit(seed);
+        appendPine(float4(0,0,d,seed),d);
+    }
+    TreePixel treeTestVS(uint vertex:SV_VertexID){
+        uint level=uint(focus.x);
+        TreePixel p=pine(vertex,0,level);
+        float3 local=p.delta-trees[0].xyz;
+        float h=8+14*trees[0].w;
+        p.clip=float4(local.x*4/h,local.y*1.9/h-.95,.5,1);
+        return p;
+    }
+    float4 treeTestPS(TreePixel p):SV_Target{
+        uint motion,surface;
+        float4 shaded=pinePS(p,motion,surface);
+        return float4(1,p.level,shaded.x,shaded.w);
+    }
+    )";
+    compile("forestCS","cs_5_0");
+    compile("pinePS","ps_5_0");
+    auto bins=compile("binTestCS","cs_5_0");
+    ComPtr<ID3D11ComputeShader> binTest;
+    dx(dev->CreateComputeShader(bins->GetBufferPointer(),bins->GetBufferSize(),nullptr,&binTest));
+    Forest::Storage lists[3];
+    ID3D11UnorderedAccessView* outputs[3]{};
+    for(UINT i=0;i<3;i++){
+        lists[i].init(dev,16,384,true,true);
+        outputs[i]=lists[i].output.Get();
+    }
+    UINT initial[3]{};ctx->CSSetShader(binTest.Get(),nullptr,0);
+    ctx->CSSetUnorderedAccessViews(1,3,outputs,initial);
+    ctx->Dispatch(7,1,1);
+    ID3D11UnorderedAccessView* empty[3]{};
+    ctx->CSSetUnorderedAccessViews(1,3,empty,nullptr);
+    D3D11_BUFFER_DESC counterDesc{};counterDesc.ByteWidth=12;
+    ComPtr<ID3D11Buffer> counters,totals;dx(dev->CreateBuffer(&counterDesc,nullptr,&counters));
+    counterDesc.Usage=D3D11_USAGE_STAGING;counterDesc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    dx(dev->CreateBuffer(&counterDesc,nullptr,&totals));
+    for(UINT i=0;i<3;i++)ctx->CopyStructureCount(counters.Get(),4*i,outputs[i]);
+    ctx->CopyResource(totals.Get(),counters.Get());
+    D3D11_MAPPED_SUBRESOURCE countsMap{};dx(ctx->Map(totals.Get(),0,D3D11_MAP_READ,0,&countsMap));
+    constexpr UINT counts[]={128,320,192};
+    assert(!memcmp(countsMap.pData,counts,sizeof counts));
+    ctx->Unmap(totals.Get(),0);
+    for(UINT i=0;i<3;i++){
+        D3D11_BUFFER_DESC desc{};lists[i].buffer->GetDesc(&desc);
+        desc.MiscFlags=desc.StructureByteStride=desc.BindFlags=0;
+        desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Buffer> staging;dx(dev->CreateBuffer(&desc,nullptr,&staging));
+        ctx->CopyResource(staging.Get(),lists[i].buffer.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};dx(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m));
+        // Lower boundary and centre of the first band go to the near
+        // bin. The middle bin spans five rows, the last spans all three
+        // far rows. Verify every seed, including the exact endpoints.
+        bool seen[6][64]{};
+        for(UINT k=0;k<counts[i];k++){
+            auto* record=static_cast<const float*>(m.pData)+4*k;
+            float z=record[2],seed=record[3];int column=int(seed*64);
+            int row=z<300?1+int(std::round((z-140-48*seed)/8)):4+int(std::round((z-455-105*seed)/24));
+            assert(row>=0&&row<6&&column>=0&&column<64&&!seen[row][column]);
+            seen[row][column]=true;
+        }
+        ctx->Unmap(staging.Get(),0);
+        for(int row=0;row<6;row++)for(int col=0;col<64;col++)
+            assert(seen[row][col]==(i==0?row<2:i==1?row<5:row>=3));
+    }
+    puts("Forest GPU bins: 448 inputs, both LOD bands and far cutoff OK");
+    auto treeVS=compile("treeTestVS","vs_5_0"),treePS=compile("treeTestPS","ps_5_0");
+    ComPtr<ID3D11VertexShader> treeVertex,shadow;
+    ComPtr<ID3D11PixelShader> treePixel;
+    dx(dev->CreateVertexShader(treeVS->GetBufferPointer(),treeVS->GetBufferSize(),nullptr,&treeVertex));
+    auto canopy=compile("canopyVS","vs_5_0");
+    dx(dev->CreateVertexShader(canopy->GetBufferPointer(),canopy->GetBufferSize(),nullptr,&shadow));
+    dx(dev->CreatePixelShader(treePS->GetBufferPointer(),treePS->GetBufferSize(),nullptr,&treePixel));
+    Forest::Storage pine;
+    pine.init(dev,16,1,false,false);
+    ctx->VSSetShaderResources(5,1,pine.view.GetAddressOf());
+    View view{};view.right={1,0,0};view.up={0,1,0};view.forward={0,0,1};
+    view.viewport[2]=8;view.tx=view.ty=1;
+    Weather::Data atmosphere{};
+    atmosphere.sunDir={0,0,1,1};atmosphere.clock.z=7;
+    atmosphere.lampPos[0]={0,6,-16,60};
+    auto uniform=[&](UINT slot,void* ptr,UINT size){
+        D3D11_BUFFER_DESC b{};b.ByteWidth=size;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SUBRESOURCE_DATA src{ptr,0,0};ComPtr<ID3D11Buffer> buffer;
+        dx(dev->CreateBuffer(&b,&src,&buffer));
+        ctx->VSSetConstantBuffers(slot,1,buffer.GetAddressOf());
+        ctx->PSSetConstantBuffers(slot,1,buffer.GetAddressOf());return buffer;
+    };
+    auto viewBuffer=uniform(0,&view,sizeof view);
+    auto weather=uniform(3,&atmosphere,sizeof atmosphere);
+    const UINT side=128;
+    D3D11_TEXTURE2D_DESC td{};td.Width=td.Height=side;td.ArraySize=td.MipLevels=td.SampleDesc.Count=1;
+    td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;td.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> mask,download;
+    dx(dev->CreateTexture2D(&td,nullptr,&mask));
+    ComPtr<ID3D11RenderTargetView> rt;dx(dev->CreateRenderTargetView(mask.Get(),nullptr,&rt));
+    td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;td.BindFlags=0;
+    dx(dev->CreateTexture2D(&td,nullptr,&download));
+    D3D11_VIEWPORT crop{0,0,side,side,0,1};ctx->RSSetViewports(1,&crop);
+    ctx->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+    ctx->PSSetShader(treePixel.Get(),nullptr,0);
+    auto projectTree=[&](float seed,float distance,int start,int end,bool cast=false){
+        const float root[]={0,0,distance,seed},black[4]{};
+        ctx->UpdateSubresource(pine.buffer.Get(),0,nullptr,root,0,0);
+        view.camZ=-distance;view.alt=5;
+        ctx->ClearRenderTargetView(rt.Get(),black);
+        ctx->OMSetRenderTargets(1,rt.GetAddressOf(),nullptr);
+        ctx->VSSetShader(cast?shadow.Get():treeVertex.Get(),nullptr,0);
+        for(int level=start;level<=end;level++){
+            view.fx=float(level);
+            ctx->UpdateSubresource(viewBuffer.Get(),0,nullptr,&view,0,0);
+            ctx->Draw(Forest::vertices[level],0);
+        }
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->CopyResource(download.Get(),mask.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};dx(ctx->Map(download.Get(),0,D3D11_MAP_READ,0,&m));
+        std::vector<unsigned char> pixels(side*side);
+        for(UINT y=0;y<side;y++)for(UINT x=0;x<side;x++)
+            pixels[y*side+x]=*((unsigned char*)m.pData+m.RowPitch*y+4*x);
+        ctx->Unmap(download.Get(),0);
+        return pixels;
+    };
+    int worstChange=0;
+    for(float seed:{.125f,.5f,.875f}){
+        UINT bits;memcpy(&bits,&seed,sizeof bits);
+        bits^=bits>>16;bits*=0x7feb352du;bits^=bits>>15;
+        float limit=float(1170u+(((bits&65535u)*207u)>>16));
+        auto silhouette=projectTree(seed,limit-64,2,2);
+        assert(std::count(silhouette.begin(),silhouette.end(),255)>400);
+        for(int i=1;i<=64;i++){
+            auto next=projectTree(seed,limit-64+i,2,2);
+            for(UINT j=0;j<next.size();j++)assert(next[j]<=silhouette[j]);
+            silhouette=std::move(next);
+        }
+        assert(std::count(silhouette.begin(),silhouette.end(),255)==0);
+        auto fixed=projectTree(seed,130,1,1,true);
+        assert(std::count(fixed.begin(),fixed.end(),255)>20);
+        assert(projectTree(seed,200,1,1,true)==fixed);
+        for(int band=0;band<2;band++){
+            float mid=band==0?140+48*seed:455+105*seed;
+            float radius=band==0?8:24;
+            auto nearMask=projectTree(seed,mid-radius,band,band);
+            auto farMask=projectTree(seed,mid+radius,band+1,band+1);
+            assert(nearMask!=farMask);
+            auto previous=nearMask;
+            for(int step=0;step<=64;step++){
+                auto next=projectTree(seed,mid+radius*(step/32.f-1),band,band+1);
+                int changes=0,coverage=0;
+                for(UINT i=0;i<side*side;i++){
+                    if(nearMask[i]==farMask[i])assert(next[i]==nearMask[i]);
+                    coverage+=next[i]!=0;changes+=next[i]!=previous[i];
+                }
+                assert(coverage>400&&changes<side*side/16);
+                worstChange=std::max(worstChange,changes);
+                previous=std::move(next);
+            }
+            assert(previous==farMask);
+        }
+    }
+    printf("Procedural pine: 390 LOD silhouettes and 195 far masks, peak changed pixels %d / %u, stable shadow OK\n",
+        worstChange,side*side);
+    ctx->RSSetViewports(1,&vp);ctx->VSSetShader(v.Get(),nullptr,0);
+
     // Reuse the tiny target to exercise the actual R4 material function.
     code=
 #include "GammaBridge.inc"

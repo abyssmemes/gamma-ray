@@ -118,6 +118,24 @@ bool placePine(int2 cell,out float4 tree){
     tree=float4(delta.x,rootY,delta.y,seed);
     return true;
 }
+// An overlap fits the original append capacities, including both
+// representations of every tree in the transition. No CPU fade state.
+float2 pineThresholds(float seed){return float2(140,455)+float2(48,105)*seed;}
+static const float2 pineBand=float2(8,24);
+float pineLimit(float seed){
+    // CS uses strict arithmetic and VS may fuse multiply-adds. Avoid
+    // reconstructing a lattice hash from floating-point world positions.
+    uint bits=asuint(seed);
+    bits^=bits>>16;bits*=0x7feb352du;bits^=bits>>15;
+    return float(1170u+(((bits&65535u)*207u)>>16));
+}
+void appendPine(float4 tree,float distanceM){
+    if(distanceM>=pineLimit(tree.w))return;
+    float2 limits=pineThresholds(tree.w);
+    if(distanceM<limits.x+pineBand.x)closeSet.Append(tree);
+    if(distanceM>=limits.x-pineBand.x&&distanceM<limits.y+pineBand.y)midSet.Append(tree);
+    if(distanceM>=limits.y-pineBand.y)farSet.Append(tree);
+}
 [numthreads(8,8,1)]
 void forestCS(uint3 id:SV_DispatchThreadID){
     int2 cell=int2(floor(camera.xy/8))+int2(id.xy)-176;
@@ -125,12 +143,9 @@ void forestCS(uint3 id:SV_DispatchThreadID){
     if(!placePine(cell,tree))return;
     float seed=tree.w;
     float distanceM=length(tree.xyz);
-    if(distanceM>1170+206*random2(cell+223))return;
     float h=8+seed*14;
     if(focus.z>0&&!visibleTree(tree.xyz,h))return;
-    if(distanceM<140+48*seed)closeSet.Append(tree);
-    else if(distanceM<455+105*seed)midSet.Append(tree);
-    else farSet.Append(tree);
+    appendPine(tree,distanceM);
 }
 
 // Light-space visibility is independent of camera-space visibility.
@@ -267,6 +282,17 @@ float surfaceSun(float3 delta,float3 normal){
 
 float canopyLight(float3 delta){return surfaceSun(delta,sun);}
 
+// Each level owns a half-open interval in one 8x8 mask. The same root
+// and seed produce the exact same cut for adjacent levels.
+uint2 pineCoverage(float4 tree,uint level){
+    float d=length(tree.xyz);
+    float2 centre=pineThresholds(tree.w);
+    uint2 cut=uint2(round(64*smoothstep(centre-pineBand,centre+pineBand,d)));
+    if(level==0)return uint2(cut.x,64);
+    if(level==1)return uint2(cut.y,cut.x);
+    float limit=pineLimit(tree.w);
+    return uint2(round(64*smoothstep(limit-64,limit,d)),cut.y);
+}
 struct TreePixel {
     float4 clip : SV_Position;
     float3 rgb : COLOR;
@@ -275,6 +301,7 @@ struct TreePixel {
     nointerpolation float seed : TEXCOORD2;
     nointerpolation uint level : TEXCOORD3;
     float3 motion : TEXCOORD4;
+    nointerpolation uint2 coverage : TEXCOORD5;
 };
 TreePixel pine(uint v,uint instance,uint level){
     float4 tree=trees[instance];
@@ -344,6 +371,7 @@ TreePixel pine(uint v,uint instance,uint level){
     o.motion=motion*h;
     o.clip=project(o.delta);
     o.uv=uv;o.rgb=color*shade;o.seed=seed;o.level=level;
+    o.coverage=pineCoverage(tree,level);
     return o;
 }
 TreePixel pineVS(uint v:SV_VertexID,uint instance:SV_InstanceID){return pine(v,instance,0);}
@@ -352,11 +380,13 @@ TreePixel distantVS(uint v:SV_VertexID,uint instance:SV_InstanceID){return pine(
 TreePixel canopyVS(uint v:SV_VertexID,uint instance:SV_InstanceID){
     TreePixel p=pine(v,instance,1);
     p.clip=shadowClip(p.delta);
+    p.coverage=uint2(0,64); // independent of the observer's LOD
     return p;
 }
 float4 pinePS(TreePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     motion=packPlantMotion(p.motion,3u);
+    float3 plane=cross(ddx(p.delta),ddy(p.delta));
     if(p.level==2){
         float y=p.uv.y;
         float unresolved=smoothstep(.22,.9,9*fwidth(y));
@@ -370,6 +400,10 @@ float4 pinePS(TreePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2
         float branch=noise(uv)+.45*noise(uv*2.6);
         clip(branch+.95*p.uv.y-.5);
         p.rgb*=.67+.51*branch;
+    }
+    if(p.coverage.x>0||p.coverage.y<64){
+        uint rank=detailRank(uint2(p.clip.xy))^uint(p.seed*63);
+        if(rank<p.coverage.x||rank>=p.coverage.y)discard;
     }
     float sunVisible=canopyLight(p.delta);
     if(viewport.z==8)return float4(sunVisible.xxx,1);
@@ -387,7 +421,6 @@ float4 pinePS(TreePixel p,out uint motion:SV_Target1,out uint surface:SV_Target2
     rgb+=p.rgb*sunlight()*sunVisible*.72*pow(saturate(dot(p.delta/distanceM,sun)),9);
     if(forwardAxis.w>0||viewport.z>0)rgb=displayRGB(rgb);
     if(forwardAxis.w>0)rgb=lerp(rgb,p.level==0?float3(1,.52,.18):p.level==1?float3(.17,.88,.77):float3(.71,.73,1),.65);
-    float3 plane=cross(ddx(p.delta),ddy(p.delta));
     plane*=rsqrt(max(1e-18,dot(plane,plane)));
     return surfaceData(rgb,plane,p.delta,ambient*reflectance,reflectance,p.uv.y>=0,surface);
 }

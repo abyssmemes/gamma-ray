@@ -10,13 +10,6 @@ cbuffer Surface : register(b1) {
     float4 response; // wind, canopy, porous, grass
     float4 farFactors; // scaled roughness and metalness from the always available mip tail
 };
-// Stable complementary 8x8 coverage. Both instances use the same pixel
-// coordinates in each projection, including depth-only and shadow views.
-uint detailRank(uint2 p){
-    uint2 q=uint2(p.x^p.y,p.y);
-    return ((q.x&1)<<5)|((q.y&1)<<4)|((q.x&2)<<2)|((q.y&2)<<1)|
-        ((q.x&4)>>1)|((q.y&4)>>2);
-}
 void detailClip(float2 position,uint packed){
     if((packed&0x6000u)==0)return;
     bool farPixel=detailRank(uint2(position))<(packed>>26);

@@ -30,6 +30,13 @@ struct Pixel {
     float2 uv : TEXCOORD2;
     nointerpolation float level : TEXCOORD3;
 };
+// Stable complementary 8x8 coverage. Both instances use the same pixel
+// coordinates in each projection, including depth-only and shadow views.
+uint detailRank(uint2 p){
+    uint2 q=uint2(p.x^p.y,p.y);
+    return ((q.x&1)<<5)|((q.y&1)<<4)|((q.x&2)<<2)|((q.y&2)<<1)|
+        ((q.x&4)>>1)|((q.y&4)>>2);
+}
 float4 project(float3 d) {
     float z=dot(d,forwardAxis.xyz);
     float2 p=float2(dot(d,rightAxis.xyz)/rightAxis.w,dot(d,upAxis.xyz)/upAxis.w);
