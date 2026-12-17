@@ -29,8 +29,25 @@ export function patchAir(patch,r4){
     [/for\(int i = 0; i < l_cartridge.param_s.buckShot; \+\+i\)/,s=>
       'if(strstr(Core.Params,"-gamma_scatter"))GammaAirApi::fire(P,D);\n    '+s]
   ]);
+  patch(r4+'r4_rendertarget.cpp',[
+    [/CRenderTarget::~CRenderTarget\s*\(\s*\)\s*\{/,s=>s+'\n    extern void GammaReleaseVolume();GammaReleaseVolume();']
+  ]);
+  patch(r4+'r4_rendertarget_accum_direct.cpp',[
+    [/#include "..\/..\/xrEngine\/environment.h"/,s=>s+'\n#include "GammaVolumeHostR4.inl"'],
+    [/void CRenderTarget::accum_direct\s*\([\s\S]+/,s=>{
+      let count=0;
+      const changed=s.replace(/m_shadow.mul\s*\(xf_project,\s*xf_invview\);/g,m=>{
+        count++;
+        return m+'\n            if(sub_phase==SE_SUN_NEAR&&strstr(Core.Params,"-gamma_scatter")&&RImplementation.o.HW_smap)\n'+
+          '                GammaVolumeR4::host().update(&xf_project,rt_smap_depth->pTexture->get_SRView(),&fuckingsun->direction);';
+      });
+      if(count!==3)throw Error('Expected three shadow paths');
+      return changed;
+    }]
+  ]);
   patch(r4+'r4_rendertarget_phase_combine.cpp',[
-    [/#include "stdafx.h"/,s=>s+'\n#include "GammaAirBindR4.inl"'],
+    [/#include "..\/..\/xrEngine\/environment.h"/,s=>s+'\n#include "GammaAirBindR4.inl"'],
+    [/RCache.set_Element\s*\(s_combine->E\[0\]\s*\);/,s=>'GammaVolumeR4::Binding gammaVolume;\n        '+s],
     ...['s_combine','s_combine_msaa\\[0\\]','s_combine_msaa\\[i\\]'].map(name=>[
       new RegExp('RCache\\.set_Element\\s*\\(\\s*'+name+'->E\\[0\\]\\s*\\);'),s=>s+'\n        bindGammaAir();'])
   ]);

@@ -1,10 +1,12 @@
 #include "../../xrEngine/GammaAirApi.h"
+#include "GammaVolumeHostR4.inl"
+void GammaReleaseVolume(){GammaVolumeR4::host()=GammaVolumeR4::Host{};}
 static void bindGammaAir(){
     if(!strstr(Core.Params,"-gamma_scatter"))return;
     GammaAirApi::Frame f{};
-    GammaAirApi::frame(f);
-    RCache.set_c("gammaLocalCount",float(f.count),0,0,0);
-    if(!f.count)return;
+    GammaAirApi::frameV2(f);
+    RCache.set_c("gammaLocalCount",float(f.count),GammaVolumeR4::host().valid?1.f:0.f,f.walls.x,0);
+    if(!f.count&&!f.walls.x)return;
     auto upload=[](const char* key,const GammaAirApi::Row* rows,unsigned count){
         for(unsigned i=0;i<count;i++){
             const auto& r=rows[i];

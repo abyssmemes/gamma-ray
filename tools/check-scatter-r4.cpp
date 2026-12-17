@@ -6,11 +6,56 @@
 #include <wrl/client.h>
 #include <fstream>
 #include <vector>
+#include <DirectXPackedVector.h>
+#include "../engine/GammaVolumeR4.h"
 #include <cstdio>
 #include <cassert>
 #include "../engine/GammaScatterR4.h"
 using Microsoft::WRL::ComPtr;
 using namespace GammaScatterR4;
+static void fieldTest(ID3D11Device* dev,ID3D11DeviceContext* ctx){
+    GammaVolumeR4::Field field;
+    assert(field.init(dev));
+    GammaVolumeR4::Params p{};
+    p.sun={0,1,0,1};p.air={.038f,0,0,0};
+    p.shadow[0]=1.f/48;p.shadow[12]=p.shadow[13]=p.shadow[14]=.5f;
+    p.shadow[15]=1;
+    float image[64]{};
+    for(int i=32;i<64;i++)image[i]=1;
+    D3D11_TEXTURE2D_DESC imageDesc{};imageDesc.Width=64;imageDesc.Height=1;
+    imageDesc.ArraySize=imageDesc.MipLevels=imageDesc.SampleDesc.Count=1;
+    imageDesc.Format=DXGI_FORMAT_R32_FLOAT;imageDesc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA values{image,sizeof image,0};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> shadow;
+    assert(SUCCEEDED(dev->CreateTexture2D(&imageDesc,&values,&texture)));
+    assert(SUCCEEDED(dev->CreateShaderResourceView(texture.Get(),nullptr,&shadow)));
+    ctx->PSSetShaderResources(45,1,shadow.GetAddressOf());
+    assert(!field.update(ctx,p,nullptr));
+    ComPtr<ID3D11Resource> result;field.read[0]->GetResource(&result);
+    D3D11_TEXTURE3D_DESC td{};td.Width=td.Depth=32;td.Height=16;td.MipLevels=1;
+    td.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;td.Usage=D3D11_USAGE_STAGING;
+    ComPtr<ID3D11Texture3D> read;assert(SUCCEEDED(dev->CreateTexture3D(&td,nullptr,&read)));
+    auto sample=[&](int x,int channel=3){
+        assert(field.update(ctx,p,p.sun.w?shadow.Get():nullptr));
+        ComPtr<ID3D11ShaderResourceView> saved;ctx->PSGetShaderResources(45,1,&saved);
+        assert(saved.Get()==shadow.Get());
+        ctx->CopyResource(read.Get(),result.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};assert(SUCCEEDED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map)));
+        auto row=(unsigned short*)((char*)map.pData+16*map.DepthPitch+8*map.RowPitch);
+        float value=DirectX::PackedVector::XMConvertHalfToFloat(row[x*4+channel]);
+        ctx->Unmap(read.Get(),0);assert(std::isfinite(value));return value;
+    };
+    float lit=sample(24),shade=sample(7);
+    assert(lit>.01f&&shade<lit*.05f);
+    p.sun.w=0;assert(std::abs(sample(7)-lit)<.001f);
+    float dry=sample(16,0);p.air.w=1;assert(sample(16,0)<dry);
+    p.air.w=0;p.wind.z=1;assert(sample(24)<lit);
+    p.wind.z=0;p.walls={1,0,0,0};p.low[0]={-20,-10,-20,0};p.high[0]={20,10,20,0};
+    assert(sample(16)<.00001f);
+    ctx->ClearState();
+    printf("R4 near field: lit %.5f, shadow %.5f, rain, cloud, closed room and state restoration OK\n",lit,shade);
+}
 static std::string bodyForInclude;
 struct includer {
     HRESULT Open(D3D_INCLUDE_TYPE,LPCSTR name,LPCVOID,LPCVOID* bytes,UINT* size){
@@ -39,6 +84,7 @@ int main(int argc,char** argv){
     bodyForInclude=body;
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;
     assert(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx)));
+    fieldTest(dev.Get(),ctx.Get());
     std::string untouched="custom source",expanded;
     assert(!prepare((const DWORD*)untouched.data(),UINT(untouched.size()),expanded));
     for(bool msaa:{false,true}){
@@ -54,6 +100,8 @@ int main(int argc,char** argv){
         assert(SUCCEEDED(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel)));
         ComPtr<ID3D11ShaderReflection> reflect;
         assert(SUCCEEDED(D3DReflect(code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&reflect))));
+        D3D11_SHADER_INPUT_BIND_DESC grid{};
+        assert(SUCCEEDED(reflect->GetResourceBindingDescByName("gammaVolumeGrid",&grid))&&grid.BindPoint==45);
         printf("Actual R4 combine compiled, MSAA %d, %zu bytes\n",msaa,code->GetBufferSize());
     }
     auto kernel=compile(shader()+R"(
@@ -94,10 +142,22 @@ void main(uint id:SV_DispatchThreadID){
         lit+=got>0;
     }
     ctx->Unmap(read.Get(),0);
+    GammaVolumeR4::Field volume;
+    assert(volume.init(dev.Get()));
+    GammaVolumeR4::Params params{};
+    params.sun={0,1,0,0};params.air={.04f,0,0,0};
+    params.walls={1,0,0,0};params.low[0]={-20,-8,-120,0};params.high[0]={.2f,8,120,0};
+    assert(volume.update(ctx.Get(),params,nullptr));
     auto local=compile(shader()+R"(
+SamplerState gammaLinear:register(s2);
 RWStructuredBuffer<float> results:register(u0);
-[numthreads(4,1,1)]
+[numthreads(8,1,1)]
 void main(uint id:SV_DispatchThreadID){
+    if(id>=4){
+        float3 eye=float3((id&1)?.21:.19,0,0);
+        results[id]=gammaVolumeLight(1,eye,float3(0,0,id>=6?100:8),1,1,gammaLinear).x;
+        return;
+    }
     float3 origin=id==3?float3(0,0,3):0;
     float3 path=id==0?float3(0,0,1):id==1?float3(0,4,0):float3(0,0,6);
     results[id]=gammaLocalLight(1,origin,path,0).x;
@@ -113,11 +173,18 @@ void main(uint id:SV_DispatchThreadID){
         assert(SUCCEEDED(cb->GetVariableByName(name)->GetDesc(&v)));
         float value[]={x,y,z,w};memcpy(data.data()+v.StartOffset,value,16);
     };
-    field("gammaLocalCount",1,0,0,0);
+    field("gammaLocalCount",1,1,1,0);
     field("gammaLocalSphere",0,0,3,1);
-    field("gammaLocalMaterial",1,2,0,0);
-    field("gammaLocalMin",-4,-4,3,0);
-    field("gammaLocalMax",4,4,6,0);
+    field("gammaLocalMaterial",1,2,0,1);
+    auto bounds=[&](const char* name,const GammaAirApi::Row* r){
+        D3D11_SHADER_VARIABLE_DESC v{};
+        assert(SUCCEEDED(cb->GetVariableByName(name)->GetDesc(&v)));
+        memcpy(data.data()+v.StartOffset+16,r,16);
+    };
+    GammaAirApi::Row lo{-4,-4,3,0},hi{4,4,6,0};
+    bounds("gammaLocalMin",&lo);bounds("gammaLocalMax",&hi);
+    field("gammaLocalMin",-20,-8,-120,0);
+    field("gammaLocalMax",.2f,8,120,0);
     D3D11_SUBRESOURCE_DATA src{data.data()};
     desc={};desc.ByteWidth=layout.Size;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
     ComPtr<ID3D11Buffer> globals;
@@ -126,10 +193,14 @@ void main(uint id:SV_DispatchThreadID){
     assert(SUCCEEDED(dev->CreateComputeShader(local->GetBufferPointer(),local->GetBufferSize(),nullptr,&cs)));
     ctx->CSSetShader(cs.Get(),nullptr,0);ctx->CSSetConstantBuffers(0,1,globals.GetAddressOf());
     ctx->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
+    ctx->CSSetShaderResources(45,1,volume.read[0].GetAddressOf());
+    ctx->CSSetSamplers(2,1,volume.linear.GetAddressOf());
     ctx->Dispatch(1,1,1);ctx->CSSetUnorderedAccessViews(0,1,&none,nullptr);
     ctx->CopyResource(read.Get(),output.Get());
     assert(SUCCEEDED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map)));
     auto values=(const float*)map.pData;
+    printf("Off-grid wall, 8m %.6f/%.6f, 100m %.6f/%.6f\n",values[4],values[5],values[6],values[7]);
+    assert(values[4]<1e-6f&&values[5]>0&&values[6]<1e-6f&&values[7]>.7f);
     assert(values[0]==1&&values[1]==1);
     for(int i=2;i<4;i++)assert(std::abs(values[i]-std::exp(-.64f*2/3))<.00001f);
     ctx->Unmap(read.Get(),0);

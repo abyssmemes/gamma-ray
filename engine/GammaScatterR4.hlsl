@@ -1,7 +1,48 @@
 #include "GammaFlux.hlsl"
+Texture3D<float4> gammaVolumeGrid:register(t45);
 float4 gammaLocalCount;
-float4 gammaLocalSphere[12],gammaLocalMaterial[12];
 float4 gammaLocalMin[9],gammaLocalMax[9];
+#include "GammaRoomFootprint.hlsl"
+float gammaOutsideSpan(float3 eye,float3 ray,float begin,float reach){
+    float outside=reach-begin;
+    uint mask=uint(gammaLocalCount.z);
+    float3 inv=(step(0,ray)*2-1)/max(abs(ray),1e-7);
+    [loop]while(mask){
+        uint i=firstbitlow(mask);mask&=mask-1;
+        float3 low=gammaLocalMin[i].xyz,high=gammaLocalMax[i].xyz;
+        bool3 parallel=abs(ray)<1e-7;
+        if(any(parallel&((eye<low)|(eye>=high))))continue;
+        float3 a=(low-eye)*inv,b=(high-eye)*inv;
+        float3 l=lerp(min(a,b),-1e8,float3(parallel)),h=lerp(max(a,b),1e8,float3(parallel));
+        float from=max(begin,max(l.x,max(l.y,l.z))),to=min(reach,min(h.x,min(h.y,h.z)));
+        outside-=max(0,to-from);
+    }
+    return max(0,outside);
+}
+float3 gammaVolumeLight(float3 farLight,float3 eye,float3 path,float3 sunRGB,float3 tint,SamplerState linearClamp){
+    float reach=length(path);
+    if(reach<.01)return farLight;
+    float3 ray=path/reach;
+    float3 extent=float3(16,8,16);
+    float3 size=2*extent;
+    float3 start=extent+frac(eye/1.5+.5)-.5;
+    float3 edge=(extent-2)*1.5/max(abs(ray),.00001);
+    float lengthNear=min(reach,min(edge.x,min(edge.y,edge.z)));
+    float stride=lengthNear/6;
+    float trans=1,flux=0;
+    [loop]for(int i=0;i<6;i++){
+        float3 p=start+ray*((i+.5)*stride/1.5);
+        float3 sampleGrid=p;
+        if(gammaLocalCount.z>0&&!roomFootprint(p,eye/1.5-start,1.5,sampleGrid))continue;
+        float4 cell=gammaVolumeGrid.SampleLevel(linearClamp,sampleGrid/size,0);
+        float loss=1-pow(max(cell.x,.0001),stride/1.5);
+        flux+=trans*loss*cell.w;
+        trans*=1-loss;
+    }
+    float3 nearLight=max(0,sunRGB)*lerp(1,saturate(tint),.35)*(.92*.07957747*flux);
+    return farLight*(gammaOutsideSpan(eye,ray,lengthNear,reach)/reach)+nearLight;
+}
+float4 gammaLocalSphere[12],gammaLocalMaterial[12];
 // Integrate a quadratic radial density on the visible segment only.
 // Room slabs clip smoke at walls, even when its radius exceeds the room.
 float3 gammaLocalLight(float3 rgb,float3 eye,float3 path,float3 ambient){

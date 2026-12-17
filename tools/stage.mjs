@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {horizonShaders,bridgeShaders,scatterR4Shaders} from './horizon-shaders.mjs';
+import {horizonShaders,bridgeShaders,scatterR4Shaders,volumeR4Shaders} from './horizon-shaders.mjs';
 import {patchAir,airHeader,airWorld,saveAir,loadAir} from './patch-air.mjs';
 import {patchPhysics} from './patch-physics.mjs';
 
@@ -517,7 +517,9 @@ for(const name of ['GammaScattering.h','GammaScatterR4.h','GammaScatterR4.inl'])
   put(r4+name,readFileSync('engine/'+name));
 for(const file of ['GammaAirApi.h','GammaAirRuntime.h','GammaAirHost.inl','GammaAirConfig.cpp'])
   put(file,readFileSync('engine/'+file));
-put(r4+'GammaAirBindR4.inl',readFileSync('engine/GammaAirBindR4.inl'));
+put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
+for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
+  put(r4+file,readFileSync('engine/'+file));
 patchAir(patch,r4);
 patch(r4+'r4_rendertarget_phase_scene.cpp',[
   [/#include "stdafx.h"/,s=>s+'\n#include "../../xrEngine/IGame_Level.h"\n#include "GammaDraw.inl"'],

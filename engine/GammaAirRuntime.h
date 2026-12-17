@@ -72,6 +72,14 @@ struct Runtime {
             out.low[i]={r.lo.x,r.lo.y,r.lo.z,0};
             out.high[i]={r.hi.x,r.hi.y,r.hi.z,0};
         }
+        unsigned mask=0;
+        for(unsigned i=0;i<air.count;i++)if(air.opaqueWalls[i])mask|=1u<<i;
+        out.walls={float(mask),float(air.doorCount),0,0};
+        for(unsigned i=0;i<air.doorCount;i++){
+            const auto& d=air.doors[i];
+            out.doors[i]={d.start.x,d.start.y,d.start.z,float(d.a+16*d.b)};
+            out.ends[i]={d.end.x,d.end.y,d.end.z,d.open};
+        }
         for(const auto& c:air.clouds)if(c.mass>0&&nearby(c.p)){
             // Trim an outdoor sphere to the nearest authored wall. The
             // interior uses exact ray/box clipping in the combine shader.

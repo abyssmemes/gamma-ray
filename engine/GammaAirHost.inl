@@ -32,7 +32,7 @@ unsigned snapshot(unsigned* dst){
     if(!state.empty())memcpy(dst,state.data(),state.size()*4);
     return unsigned(state.size());
 }
-void frame(Frame& out){
+void frameV2(Frame& out){
     std::lock_guard<std::mutex> lock(guard);
     if(active)world.frame(out);else out={};
 }
