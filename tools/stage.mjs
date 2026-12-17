@@ -608,13 +608,38 @@ for(const [query,args] of [['ray','r_start,r_dir,r_range'],['box','b_center,b_di
 put('gamma-ray.ico',readFileSync('branding/gamma-ray.ico'));
 put('GammaSplash.inl',readFileSync('engine/GammaSplash.inl'));
 put('gamma-splash.png',readFileSync('branding/splash.png'));
+// Optional x64 SDKs for the Horizon translation unit only. AXR links the DLL CRT.
+const vendor='$(ProjectDir)../../../vendor';
+const temporal=[],includes=[],runtime=[];
+if(existsSync('.build/vendor/DLSS/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib')&&existsSync('.build/vendor/DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll')){
+  temporal.push('GAMMA_DLSS_SDK');
+  includes.push('DLSS/include');
+  runtime.push('DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll');
+}
+if(existsSync('.build/vendor/FSR/signedbin/amd_fidelityfx_upscaler_dx12.dll')&&existsSync('.build/vendor/FSR/signedbin/amd_fidelityfx_loader_dx12.dll')){
+  temporal.push('GAMMA_FSR_SDK');
+  includes.push('FSR');
+  runtime.push('FSR/signedbin/amd_fidelityfx_loader_dx12.dll','FSR/signedbin/amd_fidelityfx_upscaler_dx12.dll');
+}
+if(existsSync('.build/vendor/XeSS/bin/libxess.dll')){
+  runtime.push('XeSS/bin/libxess.dll');
+  includes.push('XeSS/inc');
+}
+const x64='Condition="\'$(Configuration)|$(Platform)\'==\'Release|x64\'"';
+const srCompile='<PreprocessorDefinitions '+x64+'>'+temporal.join(';')+';%(PreprocessorDefinitions)</PreprocessorDefinitions>'+
+  '<AdditionalIncludeDirectories '+x64+'>'+includes.map(s=>vendor+'/'+s).join(';')+';%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>';
+const srLink=temporal.includes('GAMMA_DLSS_SDK')?'<ItemDefinitionGroup '+x64+'><Link><AdditionalDependencies>'+vendor+
+  '/DLSS/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies></Link></ItemDefinitionGroup>':'';
+const srCopy=runtime.length?'<Target Name="GammaTemporal" AfterTargets="Build" '+x64+'><Copy SourceFiles="'+runtime.map(s=>vendor+'/'+s).join(';')+
+  '" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" /></Target>':'';
 patch('xrEngine.vcxproj',[
+  [/<\/Project>\s*$/,s=>srLink+srCopy+'\n'+s],
   [/<ClCompile Include="IGame_Level\.cpp" \/>/,s=>s+'\n    <ClCompile Include="GammaAirConfig.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>'],
   [/<Image Include="advanced_xray_splash\.bmp" \/>/,()=>'<ClInclude Include="GammaSplash.inl" />'],
   [/<Image Include="advanced_xray_splash\.png" \/>/,()=>'<Image Include="gamma-splash.png" />'],
   [/<ClCompile Include="device\.cpp" \/>/,s=>s+['GammaDiagnostics','GammaHorizon'].map(name=>
     '\n    <ClCompile Include="'+name+'.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader>'+
-    (name==='GammaHorizon'?'<ExceptionHandling>Sync</ExceptionHandling>':'')+'</ClCompile>').join('')],
+    (name==='GammaHorizon'?'<ExceptionHandling>Sync</ExceptionHandling>'+srCompile:'')+'</ClCompile>').join('')],
   [/<Image Include="stalker_cs\.ico" \/>/,()=>'<Image Include="gamma-ray.ico" />']
 ]);
 patch('resource.rc',[

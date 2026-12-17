@@ -8,12 +8,12 @@ struct Menu {
     bool dirty=true,commit=false,finish=false,restore=false,notice=false;
     bool dx12=false,unavailable=false,profileAllowed=true;
     const wchar_t* scaleHint()const{
-        if(draft.v[Dynamic]!=IntelXeSS)return L"";
-        if(!draft.v[Taa])return L"Для XeSS включите временное сглаживание.";
-        if(unavailable)return L"XeSS недоступен. Используется исходное разрешение.";
-        if(!dx12)return L"Для XeSS сохраните настройки и перезапустите с DX12.";
-        if(!profileAllowed)return L"XeSS требует максимального профиля погоды.";
-        return L"XeSS заменяет TAA и использует фиксированный масштаб.";
+        if(draft.v[Dynamic]<IntelXeSS)return L"";
+        if(!draft.v[Taa])return L"Включите временное сглаживание.";
+        if(unavailable)return L"Режим недоступен. Используется исходное разрешение.";
+        if(!dx12)return L"Сохраните настройки и перезапустите с DX12.";
+        if(!profileAllowed)return L"Требуется максимальный профиль погоды.";
+        return L"Реконструкция заменяет TAA и использует фиксированный масштаб.";
     }
     int selected=0,seconds=0;
     ULONGLONG deadline=0;
@@ -117,7 +117,7 @@ struct Menu {
         switch(row){
         case Resolution:return std::to_wstring(draft.height()*16/9)+L" × "+std::to_wstring(draft.height());
         case Fullscreen:return n?L"Без рамки":L"Окно";
-        case Dynamic:return n==IntelXeSS?L"Intel XeSS":n==AdaptiveSize?L"Авто (DRS)":L"Исходное";
+        case Dynamic:return scaleName(n);
         case Limit:return std::to_wstring(draft.cap())+L" FPS";
         case Effects:return quality[n];
         case Reflections:return reflect[n];

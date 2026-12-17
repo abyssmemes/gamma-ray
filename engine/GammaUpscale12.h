@@ -1,6 +1,17 @@
 #pragma once
 #include "GammaBackend12.h"
+#include "GammaVideo.h"
+#include <chrono>
 #include <memory>
+#ifdef GAMMA_DLSS_SDK
+#include <nvsdk_ngx_helpers.h>
+#include <nvsdk_ngx_helpers_d3d.h>
+#endif
+#ifdef GAMMA_FSR_SDK
+#include <api/include/ffx_api_loader.h>
+#include <api/include/dx12/ffx_api_dx12.h>
+#include <upscalers/include/ffx_upscale.h>
+#endif
 #include <string>
 #include <cmath>
 #include <algorithm>
@@ -53,7 +64,16 @@ struct Upscale {
         // retains the signed surface depth consumed by fog and GTAO.
         check(dev->CreateShaderResourceView(images[0].Get(),nullptr,&previous));
     }
+    float frameMs=16.67f,fov=1.17f;
+    std::chrono::steady_clock::time_point last{};
+    void account(UINT64 memory){
+        if(!memory||memory>(384ull<<20))throw std::runtime_error("Unexpected temporal SDK memory usage: "+std::to_string(memory));
+        bytes=UINT64(w)*h*17+UINT64(outW)*outH*8+memory;
+    }
     bool execute(float jx,float jy,bool reset){
+        auto now=std::chrono::steady_clock::now();
+        frameMs=reset||pendingReset?16.67f:std::clamp(std::chrono::duration<float,std::milli>(now-last).count(),1.f,100.f);
+        last=now;
         Backend::Loans loans(b);
         ComPtr<ID3D12Resource> keep[5];ID3D12Resource* gpu[5]{};
         for(int i=0;i<5;i++){keep[i]=loans.borrow(images[i].Get());gpu[i]=keep[i].Get();}
@@ -74,28 +94,48 @@ struct Upscale {
         pendingReset=false;
         return true;
     }
-    static std::wstring library(){
+    static std::wstring library(int mode=GammaVideo::IntelXeSS){
         wchar_t path[32768]{};
         auto n=GetModuleFileNameW(nullptr,path,32768);
         if(!n||n>=32768)return {};
         std::wstring file(path,n);
         file.resize(file.find_last_of(L"\\/")+1);
+        if(mode==GammaVideo::NvidiaDLSS)return file+L"nvngx_dlss.dll";
+        if(mode==GammaVideo::AmdFSR)return file+L"amd_fidelityfx_loader_dx12.dll";
         return file+L"libxess.dll";
     }
-    static bool installed(){
+    static bool installed(int mode=GammaVideo::IntelXeSS){
+        auto exists=[](const std::wstring& path){
+            DWORD flags=GetFileAttributesW(path.c_str());
+            return flags!=INVALID_FILE_ATTRIBUTES&&!(flags&FILE_ATTRIBUTE_DIRECTORY);
+        };
+        switch(mode){
 #ifdef GAMMA_XESS_SDK
-        DWORD flags=GetFileAttributesW(library().c_str());
-        return flags!=INVALID_FILE_ATTRIBUTES&&!(flags&FILE_ATTRIBUTE_DIRECTORY);
-#else
-        return false;
+            case GammaVideo::IntelXeSS:return exists(library(mode));
 #endif
+#ifdef GAMMA_DLSS_SDK
+            case GammaVideo::NvidiaDLSS:return exists(library(mode));
+#endif
+#ifdef GAMMA_FSR_SDK
+            case GammaVideo::AmdFSR:{
+                auto path=library(mode);
+                return exists(path)&&exists(path.substr(0,path.find_last_of(L"\\/")+1)+L"amd_fidelityfx_upscaler_dx12.dll");
+            }
+#endif
+            default:return false;
+        }
     }
-    static bool requested(){
+    static int requested(){
         wchar_t name[16]{};
-        static const bool selected=GetEnvironmentVariableW(L"GAMMA_UPSCALER",name,16)==4&&!_wcsicmp(name,L"xess");
-        return selected;
+        DWORD size=GetEnvironmentVariableW(L"GAMMA_UPSCALER",name,16);
+        if(size&&size<16){
+            if(!_wcsicmp(name,L"xess"))return GammaVideo::IntelXeSS;
+            if(!_wcsicmp(name,L"dlss"))return GammaVideo::NvidiaDLSS;
+            if(!_wcsicmp(name,L"fsr"))return GammaVideo::AmdFSR;
+        }
+        return GammaVideo::NativeSize;
     }
-    static std::unique_ptr<Upscale> open(Backend&,UINT,UINT);
+    static std::unique_ptr<Upscale> open(Backend&,UINT,UINT,int mode=GammaVideo::IntelXeSS);
 };
 #ifdef GAMMA_XESS_SDK
 struct XeSS final:Upscale {
@@ -159,13 +199,145 @@ struct XeSS final:Upscale {
     }
 };
 #endif
-inline std::unique_ptr<Upscale> Upscale::open(Backend& b,UINT w,UINT h){
-#ifdef GAMMA_XESS_SDK
-    auto sr=std::make_unique<XeSS>(b);
-    sr->start(w,h);
-    return sr;
-#else
-    throw std::runtime_error("Horizon built without XeSS headers");
+#ifdef GAMMA_FSR_SDK
+struct FSR final:Upscale {
+    using Upscale::Upscale;
+    HMODULE module=nullptr;
+    ffxFunctions api{};
+    ffxContext handle=nullptr;
+    ffxCreateBackendDX12Desc backend{};
+    ffxCreateContextDescUpscale desc{};
+    static void require(ffxReturnCode_t code){
+        if(code!=FFX_API_RETURN_OK)throw std::runtime_error("FSR error "+std::to_string(code));
+    }
+    void start(UINT width,UINT height){
+        const auto path=library(GammaVideo::AmdFSR);
+        module=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!module)throw std::runtime_error("FSR loader unavailable");
+        ffxLoadFunctions(&api,module);
+        if(!api.CreateContext||!api.DestroyContext||!api.Dispatch||!api.Query)throw std::runtime_error("FSR ABI");
+        outW=width;outH=height;
+        // Quality, 1.5x. Half-resolution passes require an even, exact 16:9 input.
+        const UINT steps=UINT(std::round(height/27.f));
+        w=32*steps;h=18*steps;
+        backend.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+        backend.device=b.device.Get();
+        desc.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+        desc.header.pNext=&backend.header;
+        desc.flags=FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE|FFX_UPSCALE_ENABLE_AUTO_EXPOSURE|
+            FFX_UPSCALE_ENABLE_DEPTH_INVERTED|FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
+        desc.maxRenderSize={w,h};desc.maxUpscaleSize={outW,outH};
+        require(api.CreateContext(&handle,&desc.header,nullptr));
+        FfxApiEffectMemoryUsage memory{};
+        ffxQueryDescUpscaleGetGPUMemoryUsage query{};
+        query.header.type=FFX_API_QUERY_DESC_TYPE_UPSCALE_GPU_MEMORY_USAGE;
+        query.gpuMemoryUsageUpscaler=&memory;
+        require(api.Query(&handle,&query.header));
+        account(memory.totalUsageInBytes);
+    }
+    bool record(ID3D12Resource* const* tex,float x,float y,bool reset)override{
+        ffxDispatchDescUpscale args{};
+        args.header.type=FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+        args.commandList=b.cmd.Get();
+        args.color=ffxApiGetResourceDX12(tex[0]);
+        args.motionVectors=ffxApiGetResourceDX12(tex[1]);
+        args.depth=ffxApiGetResourceDX12(tex[2]);
+        args.reactive=ffxApiGetResourceDX12(tex[4]);
+        args.output=ffxApiGetResourceDX12(tex[3],FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        args.renderSize={w,h};args.upscaleSize={outW,outH};
+        args.jitterOffset={x,y};args.motionVectorScale={1,1};
+        args.reset=reset;args.preExposure=1;args.frameTimeDelta=frameMs;
+        args.cameraFovAngleVertical=fov;
+        args.cameraNear=FLT_MAX;args.cameraFar=.15f;args.viewSpaceToMetersFactor=1;
+        return api.Dispatch(&handle,&args.header)==FFX_API_RETURN_OK;
+    }
+    ~FSR(){
+        if(handle){
+            try{b.drain();}catch(...){OutputDebugStringA("FSR device shutdown failure");}
+            api.DestroyContext(&handle,nullptr);
+        }
+        if(module)FreeLibrary(module);
+    }
+};
 #endif
+#ifdef GAMMA_DLSS_SDK
+struct DLSS final:Upscale {
+    using Upscale::Upscale;
+    NVSDK_NGX_Parameter* params=nullptr;
+    NVSDK_NGX_Handle* handle=nullptr;
+    bool initialized=false;
+    std::wstring folder;
+    const wchar_t* dir=nullptr;
+    NVSDK_NGX_FeatureCommonInfo config{};
+    static void require(NVSDK_NGX_Result code){
+        if(NVSDK_NGX_FAILED(code))throw std::runtime_error("NGX error "+std::to_string(unsigned(code)));
+    }
+    void start(UINT width,UINT height){
+        folder=library(GammaVideo::NvidiaDLSS);
+        folder.resize(folder.find_last_of(L"\\/")+1);
+        dir=folder.c_str();config.PathListInfo={&dir,1};
+        require(NVSDK_NGX_D3D12_Init_with_ProjectID("915cccec-e1e7-4944-a065-58f58173628c",
+            NVSDK_NGX_ENGINE_TYPE_CUSTOM,"Gamma-Ray 1.0",dir,b.device.Get(),&config));
+        initialized=true;
+        require(NVSDK_NGX_D3D12_GetCapabilityParameters(&params));
+        int available=0;
+        require(params->Get(NVSDK_NGX_Parameter_SuperSampling_Available,&available));
+        if(!available)throw std::runtime_error("DLSS not supported by this device");
+        constexpr auto quality=NVSDK_NGX_PerfQuality_Value_MaxQuality;
+        UINT bestX=0,bestY=0,hiX=0,hiY=0,loX=0,loY=0;
+        float sharp=0;
+        require(NGX_DLSS_GET_OPTIMAL_SETTINGS(params,width,height,quality,&bestX,&bestY,&hiX,&hiY,&loX,&loY,&sharp));
+        const UINT low=std::max((loY+17)/18,(loX+31)/32),high=std::min(hiY/18,hiX/32);
+        if(low>high||!high||!bestY)throw std::runtime_error("DLSS input size");
+        const UINT steps=std::clamp(UINT(std::round(bestY/18.f)),low,high);
+        w=32*steps;h=18*steps;outW=width;outH=height;
+        NVSDK_NGX_DLSS_Create_Params desc{};
+        desc.Feature.InWidth=w;desc.Feature.InHeight=h;
+        desc.Feature.InTargetWidth=width;desc.Feature.InTargetHeight=height;
+        desc.Feature.InPerfQualityValue=quality;
+        desc.InFeatureCreateFlags=NVSDK_NGX_DLSS_Feature_Flags_IsHDR|NVSDK_NGX_DLSS_Feature_Flags_MVLowRes|
+            NVSDK_NGX_DLSS_Feature_Flags_DepthInverted|NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+        UINT slot=b.begin();
+        const auto result=NGX_D3D12_CREATE_DLSS_EXT(b.cmd.Get(),1,1,&handle,params,&desc);
+        if(NVSDK_NGX_FAILED(result)){check(b.cmd->Close());require(result);}
+        b.execute(slot);b.drain();
+        unsigned long long memory=0;
+        require(NGX_DLSS_GET_STATS(params,&memory));
+        account(memory);
+    }
+    bool record(ID3D12Resource* const* tex,float x,float y,bool reset)override{
+        NVSDK_NGX_D3D12_DLSS_Eval_Params args{};
+        args.Feature.pInColor=tex[0];args.Feature.pInOutput=tex[3];
+        args.pInMotionVectors=tex[1];args.pInDepth=tex[2];args.pInBiasCurrentColorMask=tex[4];
+        args.InRenderSubrectDimensions={w,h};
+        args.InJitterOffsetX=x;args.InJitterOffsetY=y;args.InMVScaleX=args.InMVScaleY=1;
+        args.InReset=reset;args.InPreExposure=args.InExposureScale=1;
+        args.InFrameTimeDeltaInMsec=frameMs;
+        return NVSDK_NGX_SUCCEED(NGX_D3D12_EVALUATE_DLSS_EXT(b.cmd.Get(),handle,params,&args));
+    }
+    ~DLSS(){
+        if(initialized){
+            try{b.drain();}catch(...){OutputDebugStringA("NGX device shutdown failure");}
+            if(handle)NVSDK_NGX_D3D12_ReleaseFeature(handle);
+            if(params)NVSDK_NGX_D3D12_DestroyParameters(params);
+            NVSDK_NGX_D3D12_Shutdown1(b.device.Get());
+        }
+    }
+};
+#endif
+inline std::unique_ptr<Upscale> Upscale::open(Backend& b,UINT w,UINT h,int mode){
+    if(!installed(mode))throw std::runtime_error("Temporal runtime or SDK unavailable");
+    switch(mode){
+#ifdef GAMMA_DLSS_SDK
+        case GammaVideo::NvidiaDLSS:{auto sr=std::make_unique<DLSS>(b);sr->start(w,h);return sr;}
+#endif
+#ifdef GAMMA_FSR_SDK
+        case GammaVideo::AmdFSR:{auto sr=std::make_unique<FSR>(b);sr->start(w,h);return sr;}
+#endif
+#ifdef GAMMA_XESS_SDK
+        case GammaVideo::IntelXeSS:{auto sr=std::make_unique<XeSS>(b);sr->start(w,h);return sr;}
+#endif
+        default:throw std::runtime_error("Unknown upscaler");
+    }
 }
 }

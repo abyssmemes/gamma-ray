@@ -1088,10 +1088,10 @@ struct Weather:WeatherProfile {
         check(upscaleOwner.release({0,bytes}),"upscale release");
         upscaleFrame=historyValid=false;
     }
-    void configureUpscale(Gamma12::Backend& backend,ID3D11Device* dev){
+    void configureUpscale(Gamma12::Backend& backend,ID3D11Device* dev,int mode=GammaVideo::IntelXeSS){
         if(upscale||upscaleFailed)return;
         try{
-            auto next=Gamma12::Upscale::open(backend,displayW,displayH);
+            auto next=Gamma12::Upscale::open(backend,displayW,displayH,mode);
             next->bytes+=UINT64(width)*height;
             const GammaMemory::Amount cost{0,next->bytes};
             check(upscaleOwner.ensure(cost),"upscale memory limit");
@@ -1123,6 +1123,7 @@ struct Weather:WeatherProfile {
         for(UINT i:{2u,11u,27u,44u})ctx->PSSetShaderResources(i,1,&clear);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         const auto& j=outputView.jitter;
+        if(outputView.ty>0)upscale->fov=2*std::atan(outputView.ty);
         return upscale->execute(j[0],j[1],!temporalActive||j[3]==0);
     }
     ID3D11ShaderResourceView* rateSurface()const{
@@ -1376,7 +1377,7 @@ struct Weather:WeatherProfile {
         if(measure)ctx->End(temporalStart.Get());
         if(nativeTaa())resolveTemporal(ctx);
         else if(temporalActive&&surfaceRead){
-            // Contacts still need last frame's surface when XeSS owns colour history.
+            // Contacts still need last frame's surface when the temporal SDK owns colour history.
             surfaceRead.Swap(priorSurfaceRead);surfaceTarget.Swap(priorSurface);
         }
         ctx->PSSetShaderResources(24,1,none);

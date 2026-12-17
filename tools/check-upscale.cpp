@@ -3,6 +3,7 @@
 #include <cassert>
 #include <DirectXPackedVector.h>
 using namespace Gamma12;
+static int mode=GammaVideo::IntelXeSS;
 static void vectors(Backend& b,ID3D11Device* d){
     using GammaHorizon::Weather;
     using GammaHorizon::View;
@@ -10,8 +11,8 @@ static void vectors(Backend& b,ID3D11Device* d){
     Weather weather(ledger);
     auto ctx=b.context.Get();
     weather.width=weather.displayW=1920;weather.height=weather.displayH=1080;
-    weather.configureUpscale(b,d);
-    if(!weather.upscale)throw std::runtime_error("XeSS unavailable");
+    weather.configureUpscale(b,d,mode);
+    if(!weather.upscale)throw std::runtime_error("Temporal provider unavailable");
     auto& sr=*weather.upscale;
     weather.drawW=sr.w;weather.drawH=sr.h;
     std::string shader;for(auto section:GammaHorizon::shaderSections)shader+=section;
@@ -70,7 +71,7 @@ static void vectors(Backend& b,ID3D11Device* d){
     const float alpha[]={.35f,0,0,0};ctx->ClearRenderTargetView(sr.coverage.Get(),alpha);
     auto frame=[&](){
         ctx->UpdateSubresource(buffer.Get(),0,nullptr,&v,0,0);
-        if(!weather.reconstruct(ctx,sky.Get(),input.Get()))throw std::runtime_error("XeSS frame");
+        if(!weather.reconstruct(ctx,sky.Get(),input.Get()))throw std::runtime_error("Temporal frame");
     };
     frame();
     assert(sample(4,1,0)==1&&std::abs(sample(4,3,0)-.35f)<.01f);
@@ -87,7 +88,7 @@ static void vectors(Backend& b,ID3D11Device* d){
     assert(weather.upscaleBudget.snapshot().total.empty());
 }
 static void exercise(Backend& b,ID3D11Device* d,UINT w,UINT h){
-    auto sr=Upscale::open(b,w,h);
+    auto sr=Upscale::open(b,w,h,mode);
     sr->allocate(d,w,h);
     auto ctx=b.context.Get();
     for(int i=0;i<6;i++){
@@ -119,7 +120,7 @@ static void exercise(Backend& b,ID3D11Device* d,UINT w,UINT h){
             }
         }
         ctx->Unmap(read.Get(),0);
-        printf("XeSS %ux%u -> %ux%u, frame %d, worst %.5f, budget %llu\n",sr->w,sr->h,w,h,i,worst,sr->bytes);
+        printf("Mode %d %ux%u -> %ux%u, frame %d, worst %.5f, budget %llu\n",mode,sr->w,sr->h,w,h,i,worst,sr->bytes);
         if(worst>.05f)throw std::runtime_error("Unexpected HDR output");
     }
 }
@@ -127,16 +128,19 @@ int wmain(int argc,wchar_t** argv)try{
     Backend b;ComPtr<ID3D11Device> dev;
     b.open(nullptr,1920,1080,dev);
     if(argc==2&&!wcscmp(argv[1],L"--missing")){
-        assert(!Upscale::installed());
+        for(int absent:{GammaVideo::IntelXeSS,GammaVideo::NvidiaDLSS,GammaVideo::AmdFSR}){
+        assert(!Upscale::installed(absent));
         GammaMemory::Ledger ledger({0,0});GammaHorizon::Weather w(ledger);
         w.width=w.displayW=1920;w.height=w.displayH=1080;w.temporalActive=true;
-        w.configureUpscale(b,dev.Get());w.configureUpscale(b,dev.Get());
+        w.configureUpscale(b,dev.Get(),absent);w.configureUpscale(b,dev.Get(),absent);
         assert(w.upscaleFailed&&!w.upscale&&!w.upscaleFrame&&w.nativeTaa());
         assert(w.upscaleBudget.snapshot().total.empty());
-        puts("XeSS missing, native TAA and empty budget OK");
+        }
+        puts("All three runtimes missing, native TAA and empty budget OK");
         return 0;
     }
-    assert(Upscale::installed());
+    if(Upscale::requested())mode=Upscale::requested();
+    assert(Upscale::installed(mode));
     vectors(b,dev.Get());
     for(UINT rows:GammaVideo::heights)exercise(b,dev.Get(),rows*16/9,rows);
     return 0;
