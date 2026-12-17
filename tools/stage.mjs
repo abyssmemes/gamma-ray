@@ -96,7 +96,7 @@ put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));
 put('GammaNature.inl',readFileSync('engine/GammaNature.inl'));
-for(const name of ['GammaWeather.inc','GammaRayShadows.inl','GammaWeather.inl','GammaClouds.inl','GammaScatterVolume.inl','GammaLocalAir.inl','GammaAirEvents.inl','GammaMarsh.inl','GammaWalk.inl','GammaHud.inl','GammaGpuBudget.inl','GammaProbes.inl','GammaLampShadows.inl'])put(name,readFileSync('engine/'+name));
+for(const name of ['GammaWeather.inc','GammaRayShadows.inl','GammaWeather.inl','GammaClouds.inl','GammaScatterVolume.inl','GammaLocalAir.inl','GammaAirProfile.inl','GammaAirEvents.inl','GammaMarsh.inl','GammaWalk.inl','GammaHud.inl','GammaGpuBudget.inl','GammaProbes.inl','GammaLampShadows.inl'])put(name,readFileSync('engine/'+name));
 for(const name of ['GammaGroups.inl','GammaInstanceDraw.inl'])put(name,readFileSync('engine/'+name));
 put('GammaHorizon.inc',horizonShaders());
 put('GammaThreadTrace.inl',readFileSync('engine/GammaThreadTrace.inl'));

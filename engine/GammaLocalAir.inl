@@ -162,6 +162,18 @@ struct LocalAir {
         }
         exchange(dt);
     }
+    float visibleRadius(const Puff& c)const{
+        // Trim an outdoor sphere to the nearest authored wall. The
+        // interior uses exact ray/box clipping in the combine shader.
+        float radius=c.r;
+        if(c.room==exterior)for(unsigned j=0;j<exterior;j++){
+            const auto r=bounds(j);
+            Vec delta{std::clamp(c.p.x,r.lo.x,r.hi.x)-c.p.x,
+                std::clamp(c.p.y,r.lo.y,r.hi.y)-c.p.y,std::clamp(c.p.z,r.lo.z,r.hi.z)-c.p.z};
+            radius=std::min(radius,std::sqrt(delta.dot(delta)));
+        }
+        return radius;
+    }
     template<class Data> void publish(Data& d,const View& view,bool enabled)const{
         d.airMin={lo.x,lo.y,lo.z,0};
         d.airMax={hi.x,hi.y,hi.z,float(count)};
@@ -183,8 +195,10 @@ struct LocalAir {
         for(const auto& c:clouds)if(c.mass>0){
             Vec delta=c.p+Vec{-view.camX,-view.alt,-view.camZ};
             if(delta.dot(delta)>48*48)continue;
+            float radius=visibleRadius(c);
+            if(radius<.001f)continue;
             const unsigned i=unsigned(d.airMin.w++);
-            d.airShape[i]={c.p.x,c.p.y,c.p.z,c.r};
+            d.airShape[i]={c.p.x,c.p.y,c.p.z,radius};
             d.airMedium[i]={c.mass/(.12f+c.r*c.r*c.r),float(c.kind),c.age,float(c.room)};
         }
     }

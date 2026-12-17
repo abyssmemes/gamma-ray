@@ -21,6 +21,24 @@ static void hostTest(){
         "surface ground/sand sand 0.75\r\nsurface metal dust 0\r\n"
         "room -4 0 -4 0 3 4 1\r\nroom 0 0 -4 5 3 4 0\r\n"
         "door 0 1 0 0 0 -1 0 2 1 0.7 2\r\n";
+    {
+        GammaMemory::Ledger ledger({0,0});
+        Weather host(ledger);
+        {std::ofstream file("test.grm.air");file<<profile;}
+        host.readAir(L"test.grm");
+        auto& air=host.localAir;
+        assert(air.count==3&&air.exterior==2&&air.doors[0].open==.7f);
+        air.spawn({5.1f,1,1},LocalAir::Smoke,1);
+        Weather::Data data{};View view{};
+        air.publish(data,view,true);
+        assert(data.airWalls.x==3&&data.airMedium[0].w==2);
+        assert(data.airShape[0].w>.09f&&data.airShape[0].w<.11f);
+        {std::ofstream file("test.grm.air");file<<"room 0 0 0 1 1 1 0\ndoor 0 2";}
+        bool rejected=false;
+        try{host.readAir(L"test.grm");}catch(const std::runtime_error&){rejected=true;}
+        assert(rejected&&air.count==3&&air.doorCount==1);
+        puts("Horizon .grm.air profile, portal, clipped exterior and rejected partial file OK");
+    }
     GammaAirHost::Runtime w;
     assert(w.configure("test",profile));
     auto rev=w.revision;

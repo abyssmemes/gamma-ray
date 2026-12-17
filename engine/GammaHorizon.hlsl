@@ -116,7 +116,7 @@ cbuffer Weather : register(b3){
     float4 optics;      // focal metres, blur pixels (-1 = GPU autofocus), sheltered wetness, clouds
     float4 airMin,airMax,airShape[12],airMedium[12],wetWindow,simulation;
     float4 broadLight,broadEye;
-    float4 roomMin[8],roomMax[8];
+    float4 roomMin[9],roomMax[9];
     float4 reflectionControl; // hybrid, probe mask, twilight, sun above horizon
     float4 footsteps[8]; // water impacts from body contacts, independent of rain slots
     float4 cubeCentre[8],cubeHalf[8],scattering;

@@ -2719,6 +2719,7 @@ static int run(bool probe,bool airTest,bool film){
         if(objects){
             r.probes.open(objects);
             r.weather.readLights(objects);
+            r.weather.readAir(objects);
         }
         r.init(wnd,objects!=nullptr);
         if(terrain)r.stream.source.open(terrain,r.owner);

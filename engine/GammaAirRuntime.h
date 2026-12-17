@@ -20,21 +20,12 @@ struct View {float camX,alt,camZ;};
 inline void check(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
 static constexpr unsigned airRoomCapacity=9; // eight authored rooms and open air
 #include "GammaLocalAir.inl"
-struct Runtime {
+#include "GammaAirProfile.inl"
+struct Runtime:AirLayout {
     using Cause=LocalAir::Cause;
-    struct Surface {std::string name;LocalAir::Kind kind;float gain;};
-    std::vector<Surface> materials;
-    LocalAir air;
     unsigned revision=0;
     float clock=0,rain=0,wet=0;
     Vec eye{},wind{};
-    static std::string key(std::string s){
-        for(char& c:s){
-            if(c>='A'&&c<='Z')c+=32;
-            if(c=='\\')c='/';
-        }
-        return s;
-    }
     bool configure(const std::string& level,const std::string& bytes)noexcept;
     bool nearby(Vec p)const{Vec d=p+eye*(-1);return d.dot(d)<48*48;}
     bool contact(Vec p,const char* material,float strength,bool gust=false){
@@ -81,15 +72,7 @@ struct Runtime {
             out.ends[i]={d.end.x,d.end.y,d.end.z,d.open};
         }
         for(const auto& c:air.clouds)if(c.mass>0&&nearby(c.p)){
-            // Trim an outdoor sphere to the nearest authored wall. The
-            // interior uses exact ray/box clipping in the combine shader.
-            float radius=c.r;
-            if(c.room==air.exterior)for(unsigned j=0;j<air.exterior;j++){
-                const auto r=air.bounds(j);
-                Vec delta{std::clamp(c.p.x,r.lo.x,r.hi.x)-c.p.x,
-                    std::clamp(c.p.y,r.lo.y,r.hi.y)-c.p.y,std::clamp(c.p.z,r.lo.z,r.hi.z)-c.p.z};
-                radius=std::min(radius,std::sqrt(delta.dot(delta)));
-            }
+            float radius=air.visibleRadius(c);
             if(radius<.001f)continue;
             unsigned k=out.count++;
             out.p[k]={c.p.x,c.p.y,c.p.z,radius};

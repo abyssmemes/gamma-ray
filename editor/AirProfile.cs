@@ -83,7 +83,7 @@ sealed class AirProfile : StudioWindow {
             "# surface имя тип сила\r\n# room x0 y0 z0 x1 y1 z1 крыша(0/1)\r\n"+
             "# door откуда куда ось x0 y0 z0 x1 y1 z1 открытие(0..1) поток(-20..20)\r\n";
         Controls.Add(box);
-        Studio.Text(this,"Сохраните gamma.air в проекте и положите его в папку уровня R4. Ключ запуска -gamma_scatter.",26,416,798,48,10,Studio.Faint);
+        Studio.Text(this,"Для R4 положите gamma.air в папку уровня и включите -gamma_scatter. Для Horizon сохраните рядом с моделью как имя.grm.air.",26,416,798,48,10,Studio.Faint);
         Studio.Action(this,"Материал",26,484,135,()=>box.AppendText("\r\nsurface ground/sand sand 1\r\n"));
         Studio.Action(this,"Проверить",171,484,129,()=>{
             Validate(box.Text);MessageBox.Show(this,"Формат профиля корректен.","Gamma-Ray");

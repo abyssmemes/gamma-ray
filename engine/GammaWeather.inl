@@ -44,8 +44,9 @@ static UINT historyRevision=0;
 static int contactView=0; // lit, previous filter, visibility, bounced light
 #include "GammaClouds.inl"
 #include "GammaScatterVolume.inl"
-static constexpr unsigned airRoomCapacity=8;
+static constexpr unsigned airRoomCapacity=9; // eight authored rooms and exterior
 #include "GammaLocalAir.inl"
+#include "GammaAirProfile.inl"
 struct Weather:WeatherProfile {
     CloudLayer clouds;
     ScatterVolume scatter;
@@ -182,6 +183,18 @@ struct Weather:WeatherProfile {
         lightStamp=attributes.ftLastWriteTime;lightSize=attributes.nFileSizeLow;
         lightUpload=lightPresent=true;
         return true;
+    }
+    void readAir(const wchar_t* scene){
+        auto file=std::filesystem::path(scene);
+        file+=L".air";
+        if(!std::filesystem::exists(file))return;
+        std::ifstream input(file,std::ios::binary|std::ios::ate);
+        auto size=input.tellg();
+        check(size>=0&&size<=65536,"invalid .grm.air size");
+        std::string text(size_t(size),'\0');
+        input.seekg(0);
+        check(bool(input.read(text.data(),text.size())),"cannot read .grm.air");
+        localAir=AirLayout::parse(text).air;
     }
     void readLights(const wchar_t* scene){
         lightPath=std::filesystem::path(scene);lightPath+=L".lights";
