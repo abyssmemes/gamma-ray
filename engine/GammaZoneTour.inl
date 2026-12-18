@@ -1,5 +1,6 @@
 // Diagnostic camera cuts only. Do not use these placements for travel.
 #include "GammaTransit.inl"
+#include "GammaDoorSurvey.inl"
 namespace GammaZoneTour {
 static bool enabled(){return strstr(Core.Params,"-gamma_zone_tour")!=nullptr;}
 static bool done=false;
@@ -81,8 +82,15 @@ static void walk(CObject* actor){
     if(!moving)g_pGameLevel->IR_OnKeyboardPress(DIK_W);
     moving=true;g_pGameLevel->IR_OnKeyboardHold(DIK_W);
 }
+#include "GammaStairWalk.inl"
 static void step(CObject* actor){
     if(done)return;
+    if(strstr(Core.Params,"-gamma_stair_check")){stairs(actor);return;}
+    if(strstr(Core.Params,"-gamma_door_survey")){
+        static unsigned samples=0;
+        if(++samples==1)GammaDoorSurvey::run();
+        done=samples>=130;return;
+    }
     if(strstr(Core.Params,"-gamma_through_movie")){
         auto& frames=filmLength;
         static Fvector previous=actor->Position();

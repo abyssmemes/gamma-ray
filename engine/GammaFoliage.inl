@@ -63,7 +63,7 @@ static void plantTrail(){
     Msg("* Gamma trail: %u native vegetation instances",unsigned(canopy.size()));
 }
 bool sheltered(){
-    return atlas&&cameraZone()>=GammaAtlas::Underpass;
+    return atlas&&(atlas->shaft.contains(Device.vCameraPosition)||cameraZone()>=GammaAtlas::Underpass);
 }
 void mountDetails(CRender& r){
     if(!active||!atlas||!r.Details)return;
@@ -86,8 +86,36 @@ void mountDetails(CRender& r){
     }
     if(foliage[1])Msg("* Gamma atlas: foliage %u %u exterior %u %u",unsigned(r.Details->objects.size()),unsigned(foliage[1]->objects.size()),outside[0],outside[1]);
 }
+// Keep just the nearest landings lit. Anchor lamps to the building even
+// when the active sector changes halfway through the shaft.
+static ref_light stairLamps[4];
+static void stairLight(CRender& r){
+    const auto& s=atlas->shaft;
+    if(!s.flights)return;
+    const auto& eye=Device.vCameraPosition;
+    const float dy=(s.top-s.bottom)/s.flights;
+    const int first=int(floorf((s.top-eye.y+2.25f)/dy))-1;
+    for(int i=0;i<4;i++){
+        auto& lamp=stairLamps[i];
+        const int k=first+i;
+        const bool nearDoor=_abs(eye.x-s.x)<8&&eye.z>s.z-7&&eye.z<s.z+s.depth+3;
+        if(!nearDoor||k<0||k>int(s.flights)){
+            if(lamp)lamp->set_active(false);
+            continue;
+        }
+        if(!lamp){
+            lamp=r.light_create();
+            lamp->set_type(IRender_Light::POINT);lamp->set_shadow(false);lamp->set_range(5.7f);
+        }
+        Fvector anchor{s.x,s.top+2.25f-dy*k,s.z+(k%2?s.depth-1.f:1.f)};
+        lamp->set_position(anchor);
+        if(k%4==0)lamp->set_color(1.75f,1.05f,.56f);else lamp->set_color(.62f,.93f,.99f);
+        lamp->set_active(true);
+    }
+}
 void selectDetails(CRender& r){
     if(!atlas||!r.Details)return;
+    stairLight(r);
     const unsigned zone=cameraZone();
     if(stream)stream->update(*atlas,zone);
     if(meshes)meshes->update(zone);
@@ -98,6 +126,7 @@ void selectDetails(CRender& r){
     Msg("* Gamma atlas: details %s",next==0?"Zaton":next==1?"Jupiter":atlas->zones[next].name);
 }
 void unloadDetails(CRender& r){
+    for(auto& lamp:stairLamps)if(lamp){lamp->set_active(false);lamp.destroy();}
     if(foliage[0]){
         if(r.Details)r.Details->WaitAsync();
         r.Details=foliage[0];foliage[0]=nullptr;

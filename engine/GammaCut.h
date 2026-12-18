@@ -1,8 +1,8 @@
 #pragma once
-// Four planes, also used by the R4 loader before uploading the level buffers.
+// XZ rectangle or XYZ volume, also used by the R4 loader before uploading the level buffers.
 namespace GammaCut {
 constexpr float limits[]={208,288,392,552};
-inline float axis(const Fvector& p,int side){return side<2?p.x:p.z;}
+inline float axis(const Fvector& p,int side){return side<2?p.x:(side<4?p.z:p.y);}
 inline float along(const Fvector& p,int side){return side<2?p.z:p.x;}
 struct Polygon {
     Fvector v[10];
@@ -22,15 +22,16 @@ struct Polygon {
     }
 };
 struct Slice {
-    Polygon inside,outside[4];
-    bool split(const Fvector& a,const Fvector& b,const Fvector& c,const float* planes=limits,bool vertical=false){
-        for(int s=0;s<4;s++){
+    Polygon inside,outside[6];
+    bool split(const Fvector& a,const Fvector& b,const Fvector& c,const float* planes=limits,bool vertical=false,bool volume=false){
+        const int count=volume?6:4;
+        for(int s=0;s<count;s++){
             const float sign=s%2?-1.f:1.f;
             if((axis(a,s)-planes[s])*sign<=0 && (axis(b,s)-planes[s])*sign<=0 &&
                (axis(c,s)-planes[s])*sign<=0)return false;
         }
         inside={ {a,b,c},3 };
-        for(int s=0;s<4;s++){
+        for(int s=0;s<count;s++){
             Polygon keep;
             auto& rest=outside[s];
             for(int i=0;i<inside.n;i++){
@@ -46,7 +47,8 @@ struct Slice {
                     if(d>0)r.lerp(p,q,d/(d-e));else r.lerp(q,p,e/(e-d));
                     if(p.x==q.x)r.x=p.x;
                     if(p.z==q.z)r.z=p.z;
-                    (s<2?r.x:r.z)=planes[s];
+                    if(p.y==q.y)r.y=p.y;
+                    (s<2?r.x:(s<4?r.z:r.y))=planes[s];
                     keep.v[keep.n++]=rest.v[rest.n++]=r;
                 }
             }

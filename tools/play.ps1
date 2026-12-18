@@ -19,6 +19,9 @@ param(
     [ValidateSet(720,1080,1440)][int]$Height=720,
     [switch]$TrailCheck,
     [switch]$ThroughCheck,
+    [switch]$DoorSurvey,
+    [switch]$X8Stairs,
+    [switch]$StairCheck,
     [switch]$ThroughMovie,
     [switch]$JupiterCheck,
     [switch]$TrailMovie,
@@ -86,6 +89,20 @@ if($Preset -and !($ZoneTiming -or $ZoneTour -or $Movie)){throw 'Preset requires 
 if($ZoneTiming){
     if($Movie -or $TrailMovie -or $TrailCheck -or $Capture){throw 'Timing must run without capture or trail controls'}
     $ZoneTour=$true
+}
+if($StairCheck){
+    if($DoorSurvey -or $ThroughCheck -or $ThroughMovie -or $JupiterCheck -or $TrailCheck -or $TrailMovie -or $ZoneTour -or $Movie -or $ZoneTiming -or $Capture){throw 'Run -StairCheck separately'}
+    $X8Stairs=$true
+    $Smoke=$true
+}
+if($X8Stairs){
+    if($DoorSurvey){throw 'Survey the original landing before enabling stairs'}
+    $Unified=$true
+}
+if($DoorSurvey){
+    if($ThroughCheck -or $ThroughMovie -or $JupiterCheck -or $TrailCheck -or $TrailMovie -or $ZoneTour -or $Movie -or $ZoneTiming -or $Capture){throw 'Run -DoorSurvey separately'}
+    $Unified=$true
+    $Smoke=$true
 }
 if($ThroughMovie){$ThroughCheck=$true}
 if($ThroughCheck -or $JupiterCheck){
@@ -196,6 +213,10 @@ if($Unified){
     node "$root/tools/zone-build.mjs" "$root/.build/cop/gamma-regions.csv" "$work/gamma-zones.gru"
     if($LASTEXITCODE){throw 'Run -ZoneIndex -Smoke first or inspect the survey'}
 }
+if($X8Stairs){
+    node "$root/tools/zone-stairs.mjs" "$work/gamma-zones.gru" "$work/gamma-door-samples.csv" "$work/gamma-stairs.grs"
+    if($LASTEXITCODE){throw 'Run -DoorSurvey first or inspect the landing samples'}
+}
 $cfg=if($Smoke){'gamma-smoke.ltx'}else{'user.ltx'}
 if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
     $display=@('renderer renderer_r4')
@@ -256,6 +277,9 @@ if($Unified){$arguments+=' -gamma_unified'}
 if($HorizonR4){$arguments+=' -gamma_scatter'}
 if($Movie){$arguments+=' -gamma_movie'}
 if($TrailMovie){$arguments+=' -gamma_trail_film'}
+if($X8Stairs){$arguments+=' -gamma_stairs'}
+if($StairCheck){$arguments+=' -gamma_zone_tour -gamma_stair_check -ss_jpg'}
+if($DoorSurvey){$arguments+=' -gamma_zone_tour -gamma_door_survey'}
 if($ThroughMovie){$arguments+=' -gamma_through_movie'}
 if($ThroughCheck -or $JupiterCheck){$arguments+=' -gamma_through'}
 if($JupiterCheck){$arguments+=' -gamma_jupiter_check'}
@@ -370,6 +394,31 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($StairCheck){
+        $trace=Get-Item "$work/gamma-stair-walk.csv"
+        if($trace.LastWriteTimeUtc -lt $started){throw 'Missing stair trace'}
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
+        if($log.LastWriteTimeUtc -lt $started){throw 'Missing stair log'}
+        node "$root/tools/verify-stair.mjs" $trace.FullName $log.FullName
+        if($LASTEXITCODE){throw 'Stair verification failed'}
+        $out="$root/.build/zone-tours/stairs-$($started.ToString('yyyyMMdd-HHmmss'))"
+        $null=New-Item -ItemType Directory -Force $out
+        Copy-Item -LiteralPath $log.FullName -Destination "$out/engine.log"
+        Copy-Item -LiteralPath $trace.FullName -Destination "$out/walk.csv"
+        foreach($id in 8005,8016,8042,8150,8250){
+            $photo=Get-Item "$work/mfs_userdata/screenshots/gr-zone-$id.jpg"
+            if($photo.LastWriteTimeUtc -lt $started){throw "No fresh stair frame $id"}
+            Copy-Item -LiteralPath $photo.FullName -Destination $out
+        }
+        Write-Host "Stair report $out"
+        return
+    }
+    if($DoorSurvey){
+        $survey=Get-Item "$work/gamma-door-samples.csv"
+        if($survey.LastWriteTimeUtc -lt $started -or $survey.Length -lt 1000){throw 'Missing threshold survey'}
+        Write-Host "Door survey $($survey.FullName)"
+        return
+    }
     if($ThroughCheck -or $JupiterCheck){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
         $middle=Get-Item "$work/gamma-transit.csv"

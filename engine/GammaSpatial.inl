@@ -10,6 +10,7 @@
 #include "GammaAtlas.h"
 #include "GammaPass.inl"
 #include "GammaCauseway.inl"
+#include "GammaShaft.inl"
 #include "GammaCollisionPages.inl"
 
 namespace GammaSpatial {
@@ -178,6 +179,7 @@ void bindRoom(CDB::MODEL* owner,int sector,int firstPortal){
 static void replaceTerrain(CDB::MODEL* owner,Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
     GammaPass::cut(owner,v,nv,t,nt);
     GammaCauseway::openEdge(owner,v,nv,t,nt);
+    GammaShaft::open(v,nv,t,nt);
     if(owner!=pending||root||!strstr(Core.Params,"-gamma_land"))return;
     GammaLand::Mesh mesh[3];
     std::unique_ptr<Part[]> ready(new Part[3]);
@@ -257,7 +259,7 @@ void ray(CDB::COLLIDER& out,const CDB::MODEL* m,unsigned mode,const Fvector& o,c
         if(!area.intersect(p.bounds))continue;
         CDB::COLLIDER q;
         q.ray_options(nearest?mode&~CDB::OPT_ONLYFIRST:mode);
-        if(i==5&&partCount==6&&nearest&&d.x==0&&d.z==0&&d.y==-1.f){
+        if(i==5&&partCount>=6&&nearest&&d.x==0&&d.z==0&&d.y==-1.f){
             CDB::RESULT hit{};
             if(GammaCauseway::vertical(p.model,o,length,hit))q.r_add()=hit;
         }else q.ray_query(&p.model,o,d,length);

@@ -48,7 +48,22 @@ Targets PS(V v){
         base=lerp(float3(.16,.22,.2),float3(.49,.225,.096),smoothstep(.31,.65,weather));
     }else if(v.mat==3)base=float3(.93,.59,.14);
     base*=.69+.48*weather+.15*grit;
-    if(v.mat>=6){
+    if(v.mat>=10){
+        float2 st=abs(v.n.y)>.8?v.world.xz:float2(abs(v.n.x)>.6?v.world.z:v.world.x,v.world.y);
+        float footprint=max(length(ddx(st)),length(ddy(st)));
+        float stain=terrainBand(st*float2(1.7,.43),1,footprint,0);
+        float chips=terrainBand(st,17,footprint,0);
+        float3 cement=float3(.47,.46,.42)*(.54+.45*stain+.37*chips+.12*grit);
+        float wear=smoothstep(.26,.66,stain+.25*chips);
+        float band=frac((v.weights.x-1.45)/4.006);
+        base=cement;
+        if(v.mat==11) {
+            base*=lerp(1,float3(.27,.55,.53),smoothstep(.285,.30,band)*wear);
+            base*=1-.45*dashCoverage(band-.30,.016,fwidth(band));
+        }
+        if(v.mat==13)base=lerp(.39*cement,float3(.64,.41,.13),wear*.67);
+        if(v.mat==12)base*=.79;
+    }else if(v.mat>=6){
         float2 uvLand=v.world.xz;
         float footprint=max(length(ddx(uvLand)),length(ddy(uvLand)));
         float flecks=terrainBand(uvLand,25.5,footprint,0);

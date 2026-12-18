@@ -12,10 +12,24 @@ struct Region {
     Fvector global(Fvector local)const{return local.add(offset);}
     Fvector local(Fvector global)const{return global.sub(offset);}
 };
+struct Shaft {
+    float x=0,z=0,top=0,bottom=0;
+    unsigned flights=0,upper=0,lower=0;
+    static constexpr float half=2.6f,depth=11.2f,landing=2.7f;
+    // Keep the classification plane off the flat landing and its contact tolerance.
+    float seam()const{return (top+bottom)*.5f+.65f;}
+    bool contains(const Fvector& p)const{
+        return flights&&_abs(p.x-x)<=half&&p.z>=z&&p.z<=z+depth&&p.y>=bottom-.2f&&p.y<=top+2.9f;
+    }
+    void planes(float* q)const{
+        q[0]=x-half;q[1]=x+half;q[2]=z;q[3]=z+depth;q[4]=bottom-.2f;q[5]=top+2.9f;
+    }
+};
 struct World {
     Region zones[capacity]{};
     unsigned count=0;
     unsigned region(const Fvector& p)const{
+        if(shaft.contains(p))return p.y>shaft.seam()?Pripyat:Lab;
         for(unsigned i=Underpass;i<count;++i){
             const auto& box=zones[i].bounds;
             if(p.y<=box.max.y+4&&p.y>=box.min.y-4&&p.x>=box.min.x-4&&p.x<=box.max.x+4&&p.z>=box.min.z-4&&p.z<=box.max.z+4)return i;
@@ -35,6 +49,8 @@ struct World {
     unsigned linkCount=0;
     unsigned approach(unsigned current,const Fvector& eye,const Fvector& ahead,float distance)const{
         unsigned mask=0;
+        if(shaft.contains(eye)||shaft.contains(ahead))
+            mask=((1u<<Lab)|(1u<<Pripyat))&~(1u<<current);
         for(unsigned i=0;i<linkCount;++i){
             const auto& t=links[i];
             if(t.a!=current&&t.b!=current)continue;
@@ -49,6 +65,7 @@ struct World {
     unsigned sectorBase,sectors;
     Fvector global(Fvector local)const{return local.add(offset);}
     Fvector local(Fvector global)const{return global.sub(offset);}
+    Shaft shaft{};
 };
 XRCDB_API const World* current(const CDB::MODEL* owner);
 XRCDB_API void streamPhysics(const CDB::MODEL* owner,const Fvector& position,float dt,unsigned now);

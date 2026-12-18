@@ -97,6 +97,7 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
         next+=data[1].model.get_tris_count();++parts;
     }
     if(unified){
+        GammaShaft::read(w.shaft);
         std::ifstream index("gamma-zones.gru");
         std::string magic;unsigned version=0;
         index>>magic>>version;
@@ -134,6 +135,12 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
                 package.base=next;package.bounds=zone.bounds;
                 struct Context {Region* zone;CDB::build_callback* materials;} ctx{&zone,callback};
                 GammaPages::expect(&package.model,i);
+                if(w.shaft.flights&&(i==Pripyat||i==Lab)){
+                    const unsigned sector=i==Pripyat?w.shaft.upper:w.shaft.lower;
+                    const Fvector start{w.shaft.x,i==Pripyat?w.shaft.top:w.shaft.bottom,w.shaft.z};
+                    R_ASSERT2(sector>=sectors&&sector<sectors+count&&zone.bounds.contains(start),"Stale stair landing");
+                    GammaShaft::cutting=&w.shaft;
+                }
                 if(i==Pripyat)GammaCauseway::cutting=&package.model;
                 package.model.build(points,hdr.vertcount,(CDB::TRI*)tris,hdr.facecount,[](Fvector* v,int nv,CDB::TRI* t,int nt,void* raw){
                     const auto& b=*static_cast<Context*>(raw);
@@ -141,6 +148,7 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
                     for(int k=0;k<nv;k++)v[k].add(b.zone->offset);
                     for(int k=0;k<nt;k++)t[k].sector+=b.zone->sectorBase;
                 },&ctx);
+                GammaShaft::cutting=nullptr;
                 GammaCauseway::cutting=nullptr;
                 FS.r_close(reader);
                 sectors+=count;next+=package.model.get_tris_count();
@@ -173,7 +181,11 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
         }
         Msg("* Gamma thresholds: %u bidirectional pairs",w.linkCount);
         GammaCauseway::build(data[parts],next,data[0],data[w.zones[Pripyat].package],a,b);
-        ++parts;
+        next+=data[parts].model.get_tris_count();++parts;
+        if(w.shaft.flights){
+            R_ASSERT(parts==6);
+            GammaShaft::build(data[parts++],next,w.shaft);
+        }
     }
     world=w;
     GammaSpatial::publish(owner,data.release(),parts);

@@ -45,12 +45,27 @@ struct Range {unsigned vb,first,count;};
 static std::vector<Range> trees;
 static unsigned counts[GammaAtlas::capacity][12]{};
 static unsigned active=0;
+static bool editingStair(){
+    return atlas&&atlas->shaft.flights&&(mounting==GammaAtlas::Pripyat||mounting==GammaAtlas::Lab);
+}
 static void inspect(IReader* visuals){
     for(unsigned i=0;;i++){
         auto* chunk=visuals->open_chunk(i);
         if(!chunk)break;
         ogf_header h{};
         chunk->r_chunk_safe(OGF_HEADER,&h,sizeof h);
+        if(editingStair()&&(h.type==MT_NORMAL||h.type==MT_PROGRESSIVE)){
+            Fbox box;box.set(h.bb.min,h.bb.max);
+            box.min.add(loading->offset);box.max.add(loading->offset);
+            const auto* shaft=GammaSpatial::part(g_pGameLevel->ObjectSpace.GetStaticModel(),6);
+            if(shaft&&box.intersect(shaft->bounds)){
+                GammaCutR4::collect(chunk,0);
+                if(h.type==MT_PROGRESSIVE)GammaCutR4::fixed.push_back(i);
+                if(auto* fast=chunk->open_chunk(OGF_FASTPATH)){
+                    GammaCutR4::collect(fast,1);fast->close();
+                }
+            }
+        }
         if((h.type==MT_TREE_ST||h.type==MT_TREE_PM)&&chunk->find_chunk(OGF_GCONTAINER))
             trees.push_back({chunk->r_u32(),chunk->r_u32(),chunk->r_u32()});
         chunk->close();
@@ -77,6 +92,35 @@ static void vertices(bool alt,unsigned id,BYTE* data,unsigned count,unsigned str
         if(alt&&shadows)shadows->vertexHash(data,count*stride);
         if(!alt&&meshes)meshes->vertexHash(data,count*stride);
     }
+}
+static void cutStair(bool alt,unsigned id,u16* data,unsigned count){
+    if(!editingStair())return;
+    float q[6];atlas->shaft.planes(q);
+    std::vector<unsigned> cuts;
+    for(const auto& r:GammaCutR4::ranges[alt])if(r.ib==id){
+        R_ASSERT(r.start<=count&&r.length<=count-r.start&&r.count==r.positions.size());
+        for(unsigned i=r.start;i+2<r.start+r.length;i+=3){
+            auto* f=data+i;
+            if(f[0]>=r.count||f[1]>=r.count||f[2]>=r.count||f[0]==f[1])continue;
+            GammaCut::Slice clip;
+            if(!clip.split(r.positions[f[0]],r.positions[f[1]],r.positions[f[2]],q,true,true))continue;
+            f[1]=f[2]=f[0];cuts.push_back(i);
+            if(!alt)for(auto& piece:clip.outside)piece.triangles([](Fvector a,Fvector b,Fvector c){
+                auto& rim=GammaCutR4::stairRim;
+                rim.insert(rim.end(),{a,b,c});
+            });
+        }
+    }
+    if(cuts.empty())return;
+    Msg("* Gamma stair: %s %s IB%u trimmed %u",loading->name,alt?"shadow":"main",id,unsigned(cuts.size()));
+    auto remember=[&](auto* stream){
+        if(!stream)return;
+        auto& block=stream->regions[mounting].blocks.back();
+        R_ASSERT(!block.vertex&&block.size==count*sizeof(u16));
+        if(block.check)block.crc=crc32(data,block.size);
+        block.cuts=std::move(cuts);
+    };
+    if(alt)remember(shadows);else remember(meshes);
 }
 template<class Base> struct Tree final : Paged<Base> {
     void Load(LPCSTR name,IReader* reader,u32 flags) override{
@@ -190,6 +234,10 @@ template<class Loader> void mount(CRender& r,Loader load){
     auto* visuals=file->open_chunk(fsL_VISUALS);
     inspect(visuals);
     load(file,geom,fast,visuals);
+    if(editingStair()){
+        for(auto& batch:GammaCutR4::ranges)batch.clear();
+        GammaCutR4::fixed.clear();
+    }
     if(mounting==1&&GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel())){
         GammaCutR4::finish(true);GammaCutR4::fixed.clear();
     }

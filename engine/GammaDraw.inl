@@ -7,7 +7,7 @@
 #include "../../xrEngine/GammaRegionPlan.h"
 #include "../../xrEngine/GammaHeadroom.h"
 #include <wrl/client.h>
-namespace GammaCutR4 { extern std::vector<Fvector> fragments; }
+namespace GammaCutR4 { extern std::vector<Fvector> fragments,stairRim; }
 namespace GammaDraw {
 using Microsoft::WRL::ComPtr;
 static const char shader[]=
@@ -80,13 +80,13 @@ struct Bridge {
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
-    ComPtr<ID3D11Buffer> vb[3],constants;
+    ComPtr<ID3D11Buffer> vb[4],constants;
     ComPtr<ID3D11DepthStencilState> depth;
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11Query> coverage;
     bool sampled=false,confirmed=false;
-    unsigned count[3]{};
-    Fbox bounds[3];
+    unsigned count[4]{};
+    Fbox bounds[4];
     bool compile(const char* stage,const char* target,ID3DBlob** out){
         ComPtr<ID3DBlob> err;
         HRESULT hr=D3DCompile(shader,sizeof(shader)-1,"GammaBridge",nullptr,nullptr,stage,target,
@@ -112,9 +112,44 @@ struct Bridge {
         b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;b.ByteWidth=sizeof(Frame);b.Usage=D3D11_USAGE_DEFAULT;
         if(FAILED(dev->CreateBuffer(&b,nullptr,constants.GetAddressOf())))return false;
         auto* route=GammaPass::road(model);
-        for(int i=0;i<3;i++){
+        for(int i=0;i<4;i++){
             std::vector<Vertex> vertices;
-            if(route)passGeometry(*route,*GammaSpatial::part(model,1),i,vertices,bounds[i]);
+            if(i==3){
+                const auto* p=GammaSpatial::part(model,6);
+                if(!p)break;
+                bounds[i]=p->bounds;
+                auto tri=[&](Fvector a,Fvector b,Fvector c,unsigned id){
+                    Fvector n;n.mknormal(a,b,c);
+                    for(auto point:{a,b,c}){
+                        bounds[i].modify(point);
+                        vertices.push_back(Vertex{point,n,id,bounds[i].max.y-point.y,0});
+                    }
+                };
+                const auto* v=p->model.get_verts();
+                for(int j=0;j<p->model.get_tris_count();++j){
+                    const auto* t=p->model.get_tris()[j].verts;
+                    if(p->surfaces[j]!=12){tri(v[t[0]],v[t[1]],v[t[2]],p->surfaces[j]);continue;}
+                    // Two triangles per collision ramp. Visual treads straddle
+                    // its plane, so the controller never bounces on the nosing.
+                    const auto &a=v[t[0]],&b=v[t[1]],&c=v[t[2]];
+                    const float dy=(b.y-a.y)/14.f,dz=(b.z-a.z)/14.f;
+                    auto strip=[&](float z0,float y0,float z1,float y1,unsigned id){
+                        Fvector p0{a.x,y0,z0},p1{a.x,y1,z1},p2{c.x,y1,z1},p3{c.x,y0,z0};
+                        tri(p0,p1,p2,id);tri(p0,p2,p3,id);
+                    };
+                    for(int k=0;k<14;k++){
+                        float y=a.y+dy*(k+.5f),z=a.z+dz*k;
+                        strip(z,k?y-dy:a.y,z,y,13);
+                        strip(z,y,z+dz,y,12);
+                        if(k==13)strip(b.z,y,b.z,b.y,13);
+                    }
+                    ++j;
+                }
+                const auto& rim=GammaCutR4::stairRim;
+                for(size_t j=0;j<rim.size();j+=3)tri(rim[j],rim[j+1],rim[j+2],14);
+                Msg("* Gamma stair: R4 %u triangles, %u rim",unsigned(vertices.size()/3),unsigned(rim.size()/3));
+            }
+            else if(route)passGeometry(*route,*GammaSpatial::part(model,1),i,vertices,bounds[i]);
             else {
             auto* p=GammaSpatial::part(model,i);
             bounds[i]=p->bounds;
@@ -204,7 +239,8 @@ struct Bridge {
         CFrustum f;f.CreateFromMatrix(Device.mFullTransform,FRUSTUM_P_ALL);
         const bool measure=!sampled&&!confirmed;
         if(measure)ctx->Begin(coverage.Get());
-        for(int i=0;i<3;i++){
+        for(int i=0;i<4;i++){
+            if(!count[i])continue;
             u32 mask=f.getMask();
             if(!f.testAABB(&bounds[i].min.x,mask))continue;
             ctx->IASetVertexBuffers(0,1,vb[i].GetAddressOf(),&stride,&offset);

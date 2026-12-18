@@ -11,6 +11,7 @@ template<bool reduced> struct GeometryStream {
         u32 crc;
         std::vector<bool> local;
         ComPtr<ID3D11Buffer> gpu;
+        std::vector<unsigned> cuts;
     };
     struct Binding {
         Fvisual* owner;
@@ -105,6 +106,10 @@ template<bool reduced> struct GeometryStream {
                         memcpy(data.data()+i,&p,sizeof p);
                     }
                 }
+                if(!b.cuts.empty()){
+                    auto* f=reinterpret_cast<u16*>(data.data());
+                    for(auto i:b.cuts)f[i+1]=f[i+2]=f[i];
+                }
                 if(b.check&&crc32(data.data(),b.size)!=b.crc)return;
                 D3D11_BUFFER_DESC desc{};
                 desc.BindFlags=b.vertex?D3D11_BIND_VERTEX_BUFFER:D3D11_BIND_INDEX_BUFFER;
@@ -128,7 +133,7 @@ template<bool reduced> struct GeometryStream {
     void record(bool vertex,unsigned end,unsigned size,unsigned stride,const BYTE* data){
         auto& r=regions[mounting];
         const bool check=strstr(Core.Params,"-gamma_zone_tour")!=nullptr;
-        r.blocks.push_back({end-size,size,stride,vertex,check,check&&!vertex?crc32(data,size):0,{},{}});
+        r.blocks.push_back({end-size,size,stride,vertex,check,check&&!vertex?crc32(data,size):0,{},{},{}});
         r.bytes+=size;
     }
     void vertexHash(const BYTE* data,u32 size){
