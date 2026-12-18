@@ -8,10 +8,9 @@ if(!(Test-Path -LiteralPath $mount)){throw 'Prepare the local X-Ray mount first'
 $lab=Join-Path $root ('.build/blueprints-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 Write-Host $lab
 $null=New-Item -ItemType Directory -Force "$lab/addons/gamma_core","$lab/addons/probe"
+Copy-Item -LiteralPath "$root/sdk/branding" -Destination $lab -Recurse
 'config_version=5'|Set-Content "$lab/project.godot" -Encoding ascii
-foreach($name in "r4_world","r4_object","r4_spawn","environment","environment_preset","horizon_world"){
-    Copy-Item -LiteralPath "$root/sdk/addons/gamma_core/$name.gd" -Destination "$lab/addons/gamma_core"
-}
+Copy-Item -Path "$root/sdk/addons/gamma_core/*" -Destination "$lab/addons/gamma_core" -Recurse -Force
 & "$root/tools/install-gre-orchestrator.ps1" -Target $lab
 Copy-Item -LiteralPath "$root/tools/godot-mcp/blueprint-ui-test.gd" -Destination "$lab/addons/probe/plugin.gd"
 @"
@@ -27,19 +26,23 @@ function Invoke-GammaBlueprintCheck([string]$Stage,[string[]]$Options){
     $p=Start-Process -FilePath $Exe -WorkingDirectory $lab -WindowStyle Hidden -PassThru -ArgumentList (@('--audio-driver','Dummy','--path',('"' + $lab + '"'),'--log-file',('"' + $log + '"'))+$Options)
     if(!$p.WaitForExit(90000)){$p.Kill();throw "Timeout in $Stage"}
     $text=Get-Content -Raw -LiteralPath $log
-    if($p.ExitCode -or $text -match 'ERROR:|SCRIPT ERROR:' -or ($Stage -eq 'game' -and $text -notmatch 'GRAPH RESULT 0.75 0.5') -or ($Stage -eq 'editor' -and $text -notmatch 'BLUEPRINT EDITOR visible nodes 9')){
+    $markers=@{systems='BLUEPRINT SYSTEMS OK';gameplay='GRE GAMEPLAY OK';game='GRAPH RESULT 0.75 0.5';editor='BLUEPRINT EDITOR visible nodes 9';reopen='GRE AUTHOR PLAY OK'}
+    if($p.ExitCode -or $text -match 'ERROR:|SCRIPT ERROR:' -or ($markers.ContainsKey($Stage) -and !$text.Contains($markers[$Stage]))){
         throw "$Stage failed ($($p.ExitCode)). See $log"
     }
     Get-Content -LiteralPath $log -Tail 3
 }
 Invoke-GammaBlueprintCheck 'import' @('--headless','--import')
+Invoke-GammaBlueprintCheck 'systems' @('--headless','--max-fps','90','--script',('"' + $root + '/tools/godot-mcp/blueprint-systems-test.gd"'))
+Invoke-GammaBlueprintCheck 'gameplay' @('--headless','--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-gameplay-test.gd"'),'--',('"' + $mount + '"'))
 Invoke-GammaBlueprintCheck 'game' @('--headless','--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-r4-test.gd"'),'--',('"' + $mount + '"'))
 @"
 
 [editor_plugins]
-enabled=PackedStringArray("res://addons/probe/plugin.cfg")
+enabled=PackedStringArray("res://addons/gamma_core/plugin.cfg", "res://addons/probe/plugin.cfg")
 "@ | Add-Content -LiteralPath "$lab/project.godot" -Encoding ascii
 $editor=@('--editor','--rendering-method','gl_compatibility','--resolution','1600x900')
 if(!$Capture){$editor+='--headless'}
 Invoke-GammaBlueprintCheck 'editor' $editor
+Invoke-GammaBlueprintCheck 'reopen' @('--headless','--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-roundtrip-test.gd"'),'--',('"' + $mount + '"'))
 if($Capture){Copy-Item -LiteralPath "$lab/graph.png" -Destination "$root/out/GRE-Blueprints.png" -Force}

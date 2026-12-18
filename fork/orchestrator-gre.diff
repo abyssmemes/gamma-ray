@@ -193,6 +193,24 @@ index 5f225ac..ad8ff54 100644
      return ClassDB::class_get_integer_constant_list(p_class_name, true);
  }
  
+diff --git a/src/orchestration/nodes/constants.h b/src/orchestration/nodes/constants.h
+index c04f04b..be499cb 100644
+--- a/src/orchestration/nodes/constants.h
++++ b/src/orchestration/nodes/constants.h
+@@ -111,6 +111,13 @@ class OScriptNodeTypeConstant : public OScriptNodeConstant {
+ 
+     static Vector<Variant::Type> _types;
+     static HashMap<Variant::Type, HashMap<StringName, Variant>> _type_constants;
++public:
++    // GRE keeps the module mapped until exit. Release pooled values while Godot is alive.
++    static void release_constants() {
++        _type_constants.clear();
++        _types.clear();
++    }
++private:
+ 
+     Variant::Type _type = Variant::NIL;   //! Constant basic type
+     String _constant_name;                //! Constant name
 diff --git a/src/orchestration/nodes/print_string.cpp b/src/orchestration/nodes/print_string.cpp
 index 1702bd2..b0b7d20 100644
 --- a/src/orchestration/nodes/print_string.cpp
@@ -206,6 +224,18 @@ index 1702bd2..b0b7d20 100644
      create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("PrintToLog", Variant::BOOL), true);
      create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("TextColor", Variant::COLOR), Color(1, 1, 1));
      create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("Duration", Variant::FLOAT), 2);
+diff --git a/src/orchestration/register_orchestration_types.cpp b/src/orchestration/register_orchestration_types.cpp
+index 3fc072c..1a85427 100644
+--- a/src/orchestration/register_orchestration_types.cpp
++++ b/src/orchestration/register_orchestration_types.cpp
+@@ -166,6 +166,7 @@ void register_orchestration_node_types() {
+ }
+ 
+ void unregister_orchestration_node_types() {
++    OScriptNodeTypeConstant::release_constants(); // GRE shutdown before Variant teardown
+ 
+ }
+ 
 diff --git a/src/script/language.cpp b/src/script/language.cpp
 index 08cf422..2e7270d 100644
 --- a/src/script/language.cpp

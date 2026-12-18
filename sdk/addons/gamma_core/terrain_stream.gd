@@ -204,3 +204,30 @@ func apply_batch(batch: Dictionary, desired: Array[Vector2i]):
 func _exit_tree():
     if _thread.is_started():
         _thread.wait_to_finish()
+
+func follow_observer(observer: Node3D) -> void:
+    target = observer
+    _tracking = false
+    _clock = 0
+    if is_instance_valid(terrain) and observer:
+        terrain.set_collision_target(observer)
+
+func configure_streaming(radius_cells: int, ahead_cells: int, region_limit: int, budget_mib: int, batch: int) -> bool:
+    if radius_cells<1 or radius_cells>5 or ahead_cells<0 or ahead_cells>2 or region_limit<1 or region_limit>128 or budget_mib<1 or budget_mib>2048 or batch<1 or batch>8 or budget_mib*1048576<region_size*region_size*12:
+        return false
+    radius = radius_cells
+    lookahead = ahead_cells
+    max_regions = region_limit
+    map_budget = budget_mib
+    batch_size = batch
+    _clock = 0
+    return true
+
+func cell_at(world_point: Vector3) -> Vector2i:
+    return Vector2i((Vector2(world_point.x,world_point.z)/(vertex_spacing*region_size)).floor())
+
+func is_region_ready(cell: Vector2i) -> bool:
+    return loaded.has(cell)
+
+func loaded_region_count() -> int:
+    return loaded.size()

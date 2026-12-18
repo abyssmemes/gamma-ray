@@ -25,3 +25,28 @@ Rendering options
 Horizon uses D3D11 for its raster path. On compatible hardware the D3D12 path can use ray-traced shadows, reflections, indirect light and fog. The standard viewport and the native view have different lighting implementations. Hardware support, optional provider libraries and the selected mode determine availability. A setting alone does not enable a missing upscaler.
 
 First use can compile shaders for several minutes. If the view closes, check the viewport and Horizon logs. Check that both package paths exist and that the camera is in bounds.
+
+Environment blueprints
+----------------------
+
+Select GammaEnvironment and click the weather blueprint button. Call select_weather with a preset index of 0–4 and a duration in seconds. Use transition_to for a custom profile. Listen to profile_changed for updates and transition_finished to chain another action. Display settings change at the end of a transition.
+
+.. list-table::
+   :widths: 30 70
+
+   * - Sun, sky and clock
+     - ``configure_sun``, ``configure_sky``, ``configure_clock``
+   * - Fog and local lighting
+     - ``configure_fog``, ``configure_mist_volume``, ``configure_lamp``, ``configure_light_opening``
+   * - Weather and particles
+     - ``configure_weather_front``, ``configure_wind``, ``configure_precipitation``, ``configure_particles``
+   * - Grading and horizon
+     - ``configure_color_grade``, ``configure_horizon_glow``
+   * - Display and graphics
+     - ``configure_display``, ``configure_image_quality``, ``configure_shadows_and_rays``
+
+Use lamp slots 1–4 and GRE local positions in metres. configure_display accepts heights of 720, 810, 900, 1080 or 1440 and frame limits of 30, 60, 75, 90, 100, 120 or 144 FPS. Set upscaler to 0 for native, 1 for automatic selection, 2 for XeSS, 3 for DLSS or 4 for FSR. Set shadow_mode to 0 for off, 1 for raster or 2 for DXR.
+
+Read values with parameters, keys with parameter_names and bounds with parameter_limits. Pass a dictionary of changes to apply_parameters for validation using the inspector rules. save_profile and load_profile use slots 0–99 in ``user://gamma_profile_<slot>.json``.
+
+Assign GammaR4World to R4 World to forward supported sunlight, day cycle, cloud cover, wind, rain, mist and wetness settings. Selecting DXR or an upscaler in a Horizon profile does not enable it in R4.

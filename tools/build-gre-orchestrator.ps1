@@ -34,7 +34,7 @@ if($LASTEXITCODE){
     git -C $src apply $patch
     if($LASTEXITCODE){throw 'GRE patch failed'}
 }
-Copy-Item -LiteralPath "$root/engine/blueprints/gamma_r4.ini","$root/engine/blueprints/gamma_r4.torch" -Destination "$src/src/script/templates/Node" -Force
+Get-ChildItem -LiteralPath "$root/engine/blueprints" -File | Where-Object Extension -in ".ini",".torch" | Copy-Item -Destination "$src/src/script/templates/Node" -Force
 $dump=Join-Path $root '.build/gre-orch-api'
 $null=New-Item -ItemType Directory -Path $dump -Force
 Push-Location $dump

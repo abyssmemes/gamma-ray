@@ -1,0 +1,65 @@
+extends SceneTree
+
+func _initialize():
+    run.call_deferred()
+
+func run():
+    var stage := load("res://author.tscn").instantiate() as Node3D
+    var world := stage.get_node("World") as GammaR4World
+    var weather := stage.get_node("Weather") as GammaEnvironment
+    var progress := stage.get_node("Weather/Progress") as GammaProgress
+    var patrol := stage.get_node("Weather/Patrol") as GammaDistrictPatrol
+    var marker := world.get_node("Stalker") as GammaR4Spawn
+    var supply := world.get_node("Supply") as GammaR4Spawn
+    var game := world.get_node("Gameplay") as GammaR4Gameplay
+    var reward := []
+    var alife := []
+    world.filesystem = OS.get_cmdline_user_args()[0]
+    world.take_input = false
+    world.alife_resolved.connect(func(_token,id,section,_p,_online,_g,_cell,_parent): alife.append([id,section]))
+    game.wallet_changed.connect(func(_token,total): reward.append(total))
+    root.add_child(stage)
+    current_scene = stage
+    var start := Time.get_ticks_msec()
+    while (reward.is_empty() or alife.is_empty() or weather.parameters().Leaves!=70) and Time.get_ticks_msec()-start<40000:
+        await process_frame
+    var zone := world.get_node("Trigger") as Area3D
+    var r4_progress := world.get_node("Progress") as GammaProgress
+    var r4_patrol := world.get_node("Patrol") as GammaDistrictPatrol
+    var track := world.get_node("PlayerLink") as GammaR4Object
+    print("LINK ",track.online," ",track.global_position," ",zone.collision_mask)
+    var was_locked := r4_patrol.closed==1 and r4_progress.counter("supplies")==0
+    var start_point := track.global_position
+    var forward := world.look_direction()
+    forward.y = 0
+    var key := InputEventKey.new()
+    key.physical_keycode = KEY_W
+    key.pressed = true
+    world.take_input = true
+    world._focused = true
+    world.capture_mouse = false
+    world._input(key)
+    var walk := Time.get_ticks_msec()
+    while r4_patrol.closed!=0 and Time.get_ticks_msec()-walk<5000:
+        await process_frame
+    world.set_player_input(false,false)
+    var travelled := start_point.distance_to(track.global_position)
+    print("WALK ",travelled," ",forward.normalized())
+    for i in 8:
+        await physics_frame
+    var unlocked := travelled>0.9 and r4_patrol.closed==0 and r4_progress.counter("supplies")==1
+    print("R4 ZONE ",was_locked," -> ",unlocked)
+    var visitor := CharacterBody3D.new()
+    var shape := CollisionShape3D.new()
+    shape.shape = BoxShape3D.new()
+    visitor.add_child(shape)
+    stage.add_child(visitor)
+    for i in 6:
+        await physics_frame
+    var valid := was_locked and unlocked and reward.size()==1 and alife.has([supply.spawned_id,"bandage"]) and marker.spawned_id>0 and world.sunlight==0.75 and world.fog_density==0.5
+    valid = valid and progress.patrol==patrol and patrol.closed==0 and progress.objective_state("outpost")==2 and progress.counter("supplies")==1 and weather.parameters().Rain==65 and weather.parameters().Leaves==70
+    print("REOPEN ",reward," ",alife," NPC ",marker.spawned_id," gate ",patrol.closed," supplies ",progress.counter("supplies"))
+    world.shutdown()
+    if valid:
+        print("GRE AUTHOR PLAY OK")
+    quit(0 if valid else 2)

@@ -210,3 +210,27 @@ func _physics_process(delta: float):
                 loaded.erase(id)
                 body.queue_free()
                 region_unloaded.emit(id)
+
+func follow_observer(observer: Node3D, prefetch_m: float, retention_m: float, ahead_seconds: float) -> bool:
+    if not Vector3(prefetch_m,retention_m,ahead_seconds).is_finite() or prefetch_m<0 or prefetch_m>256 or retention_m<0 or retention_m>128 or ahead_seconds<0 or ahead_seconds>5:
+        return false
+    target = observer
+    prefetch = prefetch_m
+    retention = retention_m
+    lookahead = ahead_seconds
+    _last = Vector3.INF
+    return true
+
+func regions_at(world_point: Vector3) -> PackedStringArray:
+    var local := to_local(world_point)
+    var ids := PackedStringArray()
+    for id in regions:
+        if regions[id].bounds.has_point(local):
+            ids.append(id)
+    return ids
+
+func has_region_collision(id: String, world_point: Vector3) -> bool:
+    return loaded.has(id) and loaded[id].covers_point(world_point) and regions[id].bounds.has_point(to_local(world_point))
+
+func mounted_regions() -> PackedStringArray:
+    return PackedStringArray(loaded.keys())

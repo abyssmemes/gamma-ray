@@ -1,0 +1,123 @@
+[orchestration type="OScript" load_steps=12 format=4]
+
+[obj type="OScriptFunction" id="F0"]
+guid = "_GUID1_"
+method = {"name": &"_ready", "flags": 8}
+id = 0
+
+[obj type="OScriptGraph" id="G0"]
+graph_name = &"EventGraph"
+flags = 8
+nodes = Array[int]([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+functions = Array[int]([0])
+
+[obj type="OScriptNodeEvent" id="N0"]
+function_id = "_GUID1_"
+id = 0
+position = Vector2(40, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecOut", "dir": 1, "flags": 4}])
+
+[obj type="OScriptNodeSceneNode" id="N1"]
+node_path = NodePath("..")
+target_class_name = "GammaEnvironment"
+id = 1
+position = Vector2(250, 510)
+pin_data = Array[Dictionary]([{"pin_name": &"..", "type": 24, "dir": 1, "flags": 2050, "target_class": "GammaEnvironment"}])
+
+[obj type="OScriptNodeCallMemberFunction" id="N2"]
+function_name = &"select_weather"
+target_class_name = "GammaEnvironment"
+target_type = 24
+flags = 520
+method = {"name": &"select_weather", "return": {"type": 1}, "args": [{"name": &"index", "type": 2}, {"name": &"seconds", "type": 3}]}
+chain = false
+id = 2
+position = Vector2(250, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
+{"pin_name": &"ExecOut", "dir": 1, "flags": 4},
+{"pin_name": &"target", "type": 24, "flags": 2050, "label": "GammaEnvironment", "target_class": "GammaEnvironment"},
+{"pin_name": &"index", "type": 2, "flags": 2, "dv": 2},
+{"pin_name": &"seconds", "type": 3, "flags": 2, "dv": 2.5},
+{"pin_name": &"return_value", "type": 1, "dir": 1, "flags": 1026}])
+
+[obj type="OScriptNodeBranch" id="N3"]
+id = 3
+position = Vector2(630, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 516, "label": "if [condition]"},
+{"pin_name": &"condition", "type": 1, "flags": 2},
+{"pin_name": &"true", "dir": 1, "flags": 516},
+{"pin_name": &"false", "dir": 1, "flags": 516}])
+
+[obj type="OScriptNodeSceneNode" id="N4"]
+node_path = NodePath("..")
+target_class_name = "GammaEnvironment"
+id = 4
+position = Vector2(905, 510)
+pin_data = Array[Dictionary]([{"pin_name": &"..", "type": 24, "dir": 1, "flags": 2050, "target_class": "GammaEnvironment"}])
+
+[obj type="OScriptNodeAwaitSignal" id="N5"]
+id = 5
+position = Vector2(905, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
+{"pin_name": &"target", "type": 24, "flags": 2, "target_class": "Object"},
+{"pin_name": &"signal_name", "type": 4, "flags": 2, "dv": "transition_finished"},
+{"pin_name": &"ExecOut", "dir": 1, "flags": 4},
+{"pin_name": &"result", "dir": 1, "flags": 2, "usage": 131078}])
+
+[obj type="OScriptNodeSceneNode" id="N6"]
+node_path = NodePath("..")
+target_class_name = "GammaEnvironment"
+id = 6
+position = Vector2(1285, 510)
+pin_data = Array[Dictionary]([{"pin_name": &"..", "type": 24, "dir": 1, "flags": 2050, "target_class": "GammaEnvironment"}])
+
+[obj type="OScriptNodeCallMemberFunction" id="N7"]
+function_name = &"configure_wind"
+target_class_name = "GammaEnvironment"
+target_type = 24
+flags = 520
+method = {"name": &"configure_wind", "return": {"type": 1}, "args": [{"name": &"degrees", "type": 2}, {"name": &"tenths_m_per_s", "type": 2}, {"name": &"gusts", "type": 2}, {"name": &"turbulence", "type": 2}]}
+chain = false
+id = 7
+position = Vector2(1285, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
+{"pin_name": &"ExecOut", "dir": 1, "flags": 4},
+{"pin_name": &"target", "type": 24, "flags": 2050, "label": "GammaEnvironment", "target_class": "GammaEnvironment"},
+{"pin_name": &"degrees", "type": 2, "flags": 2, "dv": 75},
+{"pin_name": &"tenths_m_per_s", "type": 2, "flags": 2, "dv": 35},
+{"pin_name": &"gusts", "type": 2, "flags": 2, "dv": 84},
+{"pin_name": &"turbulence", "type": 2, "flags": 2, "dv": 30},
+{"pin_name": &"return_value", "type": 1, "dir": 1, "flags": 1026}])
+
+[obj type="OScriptNodeSceneNode" id="N8"]
+node_path = NodePath("..")
+target_class_name = "GammaEnvironment"
+id = 8
+position = Vector2(1665, 510)
+pin_data = Array[Dictionary]([{"pin_name": &"..", "type": 24, "dir": 1, "flags": 2050, "target_class": "GammaEnvironment"}])
+
+[obj type="OScriptNodeCallMemberFunction" id="N9"]
+function_name = &"configure_particles"
+target_class_name = "GammaEnvironment"
+target_type = 24
+flags = 520
+method = {"name": &"configure_particles", "return": {"type": 1}, "args": [{"name": &"leaves", "type": 2}, {"name": &"dust", "type": 2}, {"name": &"pollen", "type": 2}, {"name": &"air_impulse", "type": 2}, {"name": &"particle_quality", "type": 2}]}
+chain = false
+id = 9
+position = Vector2(1665, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
+{"pin_name": &"ExecOut", "dir": 1, "flags": 4},
+{"pin_name": &"target", "type": 24, "flags": 2050, "label": "GammaEnvironment", "target_class": "GammaEnvironment"},
+{"pin_name": &"leaves", "type": 2, "flags": 2, "dv": 70},
+{"pin_name": &"dust", "type": 2, "flags": 2, "dv": 5},
+{"pin_name": &"pollen", "type": 2, "flags": 2, "dv": 0},
+{"pin_name": &"air_impulse", "type": 2, "flags": 2, "dv": 38},
+{"pin_name": &"particle_quality", "type": 2, "flags": 2, "dv": 3},
+{"pin_name": &"return_value", "type": 1, "dir": 1, "flags": 1026}])
+
+[resource]
+base_type = &"Node"
+functions = Array[OScriptFunction]([SubResource("F0")])
+connections = Array[int]([1,0,2,1, 0,0,2,0, 2,1,3,1, 2,0,3,0, 4,0,5,1, 3,0,5,0, 6,0,7,1, 5,0,7,0, 8,0,9,1, 7,0,9,0])
+nodes = Array[OScriptNode]([SubResource("N0"), SubResource("N1"), SubResource("N2"), SubResource("N3"), SubResource("N4"), SubResource("N5"), SubResource("N6"), SubResource("N7"), SubResource("N8"), SubResource("N9")])
+graphs = Array[OScriptGraph]([SubResource("G0")])

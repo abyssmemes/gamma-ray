@@ -14,6 +14,9 @@ class_name GammaHorizonWorld
 @export var collision_target: Node3D
 @export_flags_3d_physics var collision_layer := 1
 signal ground_ready(center: Vector3)
+signal view_started
+signal view_stopped
+signal view_failed(reason: String)
 const Model = preload("res://addons/gamma_core/environment.gd")
 var _view: RefCounted
 var _frame: ImageTexture
@@ -159,9 +162,12 @@ func _process(_delta: float):
         return
     if layers.is_empty():
         return
+    var first_frame := not is_instance_valid(_surface)
     _surface = present_layers(self,_surface,layers)
     _frame = _surface.get_meta(&"gamma_color")
     _depth = _surface.get_meta(&"gamma_z_texture")
+    if first_frame:
+        view_started.emit()
 
 static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictionary) -> MeshInstance3D:
     var linear: bool = layers.get("linear_depth",false)
@@ -210,8 +216,10 @@ func _fail_view(message: String):
     push_error(message)
     _close_view()
     set_process(false)
+    view_failed.emit(message)
 
 func _close_view():
+    var had_frame := is_instance_valid(_surface)
     if _view:
         _view.stop()
         _view = null
@@ -220,6 +228,8 @@ func _close_view():
     _surface = null
     _depth = null
     _frame = null
+    if had_frame and is_inside_tree():
+        view_stopped.emit()
 
 func _exit_tree():
     _close_view()
@@ -241,3 +251,29 @@ func package_files() -> PackedStringArray:
             return PackedStringArray()
         files.append(ProjectSettings.globalize_path(path).simplify_path())
     return files
+
+func start_view() -> bool:
+    if Engine.is_editor_hint() or not is_inside_tree() or DisplayServer.get_name()=="headless" or not ClassDB.class_exists("GammaWorldRuntime"):
+        return false
+    var files := package_files()
+    if files.size()!=2:
+        return false
+    if files!=_assets:
+        _close_view()
+    _assets = files
+    render_in_game = true
+    set_process(true)
+    return true
+
+func stop_view() -> void:
+    if not Engine.is_editor_hint():
+        render_in_game = false
+        set_process(false)
+        _close_view()
+
+func view_ready() -> bool:
+    return is_instance_valid(_surface) and _frame!=null
+
+func follow_ground(observer: Node3D) -> bool:
+    collision_target = observer
+    return _ground!=null

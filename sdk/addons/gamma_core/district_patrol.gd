@@ -6,6 +6,12 @@ class_name GammaDistrictPatrol
 const Blueprint = preload("res://addons/gamma_core/patrol_blueprint.gd")
 signal resident_entered(id: int, actor: Node3D)
 signal resident_left(id: int)
+signal gate_changed(index: int, locked: bool)
+signal resident_crossed(id: int, previous_region: int, region: int)
+signal patrol_restored
+var _last_regions := {}
+var _poll := 0.0
+var _speed := 1.0
 
 @export var survey: Node3D
 @export var target: Node3D
@@ -39,6 +45,8 @@ func initialize() -> bool:
     if not next.configure(curve.get_baked_points(),gates_m,code):
         return false
     simulation = next
+    _last_regions.clear()
+    _poll = 0
     _remainder = 0.0
     set_physics_process(true)
     return true
@@ -52,13 +60,24 @@ func _physics_process(delta: float):
         if local.distance_squared_to(curve.get_closest_point(local))<=radius*radius:
             var at := curve.get_closest_offset(local)
             observer = 0 if at<gates_m.x else (1 if at<gates_m.y else 2)
-    _remainder += delta*1000
+    _remainder += delta*1000*_speed
     var ms := mini(floori(_remainder),1000)
     _remainder -= ms
     if not simulation.advance(ms,observer,closed):
         push_error("Invalid district step")
         set_physics_process(false)
         return
+    _poll += delta
+    if _poll>=0.1 and not resident_crossed.get_connections().is_empty():
+        _poll = 0.0
+        var snapshot: Dictionary = simulation.residents()
+        for i in snapshot.ids.size():
+            var id: int = snapshot.ids[i]
+            var region: int = snapshot.regions[i]
+            var prev: int = _last_regions.get(id,region)
+            _last_regions[id] = region
+            if region!=prev:
+                resident_crossed.emit(id,prev,region)
     if actor_scene or not actors.is_empty():
         update_actors(local)
 
@@ -93,3 +112,56 @@ func update_actors(local: Vector3):
             resident_entered.emit(id,actor)
         else:
             actor.position = p
+
+func set_gate_locked(index: int, locked: bool) -> bool:
+    if index<0 or index>1:
+        return false
+    var bit := 1<<index
+    if bool(closed&bit)!=locked:
+        closed = closed|bit if locked else closed&~bit
+        gate_changed.emit(index,locked)
+    return true
+
+func change_patrol_speed(multiplier: float) -> bool:
+    if not is_finite(multiplier) or multiplier<0 or multiplier>8:
+        return false
+    _speed = multiplier
+    return true
+
+func follow_observer(observer: Node3D, visible_m: float, keep_m: float) -> bool:
+    if not is_finite(visible_m) or visible_m<1 or visible_m>250 or not is_finite(keep_m) or keep_m<0 or keep_m>64:
+        return false
+    target = observer
+    radius = roundi(visible_m)
+    retention = roundi(keep_m)
+    return true
+
+func resident_ids() -> PackedInt32Array:
+    return simulation.residents().ids if simulation else PackedInt32Array()
+
+func resident_position(id: int) -> Vector3:
+    if simulation:
+        var data: Dictionary = simulation.residents()
+        var i: int = data.ids.find(id)
+        if i>=0:
+            return to_global(data.positions[i])
+    return Vector3.INF
+
+func resident_region(id: int) -> int:
+    if simulation:
+        var data: Dictionary = simulation.residents()
+        var i: int = data.ids.find(id)
+        if i>=0:
+            return data.regions[i]
+    return -1
+
+func snapshot_patrol() -> PackedByteArray:
+    return simulation.snapshot() if simulation else PackedByteArray()
+
+func restore_patrol(data: PackedByteArray) -> bool:
+    if not simulation or not simulation.restore(data):
+        return false
+    _remainder = 0.0
+    _last_regions.clear()
+    patrol_restored.emit()
+    return true

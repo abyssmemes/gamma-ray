@@ -131,3 +131,9 @@ func _exit_tree():
     if _worker.is_started():
         _worker.wait_to_finish()
     _reader = null
+
+func face_material(face_index: int) -> int:
+    return attributes[face_index]&0x3fff if face_index>=0 and face_index<attributes.size() else -1
+
+func face_sector(face_index: int) -> int:
+    return (attributes[face_index]>>16)&0xffff if face_index>=0 and face_index<attributes.size() else -1

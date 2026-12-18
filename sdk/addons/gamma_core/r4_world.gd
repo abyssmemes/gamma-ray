@@ -64,6 +64,8 @@ func _submit_placements():
 var runtime: RefCounted
 var texture: ImageTexture
 var current := {}
+var _eye := Vector3.ZERO
+var _forward := Vector3.ZERO
 var objects := {}
 var _screen: TextureRect
 var _surface: MeshInstance3D
@@ -225,6 +227,8 @@ func _apply_weather():
         _last_profile = profile
 
 func _present(frame: Dictionary):
+    _eye = frame.position
+    _forward = frame.forward
     var composite: bool = is_instance_valid(scene_camera) and frame.has("depth") and not current.is_empty() and frame.lens>0.01
     if composite and frame.forward.length_squared()>0.1 and frame.up.cross(frame.forward).length_squared()>0.01:
         var size: Vector2i = frame.size
@@ -329,6 +333,8 @@ func shutdown():
             _screen.texture = null
         texture = null
         current = {}
+        _eye = Vector3.ZERO
+        _forward = Vector3.ZERO
         objects = {}
         _lookups.clear()
         _placement_replies.clear()
@@ -338,3 +344,59 @@ func shutdown():
 
 func _exit_tree():
     shutdown()
+
+# Coordinates exposed by these helpers are in GRE world space.
+func has_active_object(id: int) -> bool:
+    return objects.has(id)
+
+func active_object_position(id: int) -> Vector3:
+    return to_global(objects[id].position) if objects.has(id) else Vector3.INF
+
+func active_object_section(id: int) -> String:
+    return objects[id].section if objects.has(id) else ""
+
+func nearby_objects(origin: Vector3, radius_m: float, section_filter: String) -> PackedInt32Array:
+    var ids := PackedInt32Array()
+    if not origin.is_finite() or not is_finite(radius_m) or radius_m<0:
+        return ids
+    for id in objects:
+        var item: Dictionary = objects[id]
+        if not section_filter.is_empty() and not item.section.matchn(section_filter):
+            continue
+        if origin.distance_squared_to(to_global(item.position))<=radius_m*radius_m:
+            ids.append(id)
+    return ids
+
+func nearest_object(origin: Vector3, radius_m: float, section_filter: String) -> int:
+    var best := -1
+    var distance := INF
+    for id in nearby_objects(origin,radius_m,section_filter):
+        var d := origin.distance_squared_to(active_object_position(id))
+        if d<distance or (d==distance and id<best):
+            best = id
+            distance = d
+    return best
+
+func set_player_input(active: bool, lock_pointer: bool) -> void:
+    take_input = active
+    capture_mouse = lock_pointer
+    if runtime and not active:
+        _release()
+
+func set_light_colors(direct: Color, ambient: Color, fog: Color) -> void:
+    sun_tint = direct
+    ambient_tint = ambient
+    fog_tint = fog
+
+func eye_position() -> Vector3:
+    return to_global(_eye) if not current.is_empty() else Vector3.INF
+
+func look_direction() -> Vector3:
+    return (global_basis*_forward).normalized() if not current.is_empty() else Vector3.ZERO
+
+func is_looking_at(point: Vector3, max_distance: float, half_angle_degrees: float) -> bool:
+    if current.is_empty() or not point.is_finite() or not is_finite(max_distance) or max_distance<=0 or half_angle_degrees<0 or half_angle_degrees>180:
+        return false
+    var delta := point-eye_position()
+    var direction := look_direction()
+    return direction!=Vector3.ZERO and delta.length_squared()<=max_distance*max_distance and direction.dot(delta.normalized())>=cos(deg_to_rad(half_angle_degrees))

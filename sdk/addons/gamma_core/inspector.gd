@@ -1,6 +1,7 @@
 @tool
 extends EditorInspectorPlugin
 
+const Blueprints = preload("res://addons/gamma_core/blueprint_factory.gd")
 const Stream = preload("res://addons/gamma_core/terrain_stream.gd")
 const Area = preload("res://addons/gamma_core/patrol_area.gd")
 const World = preload("res://addons/gamma_core/horizon_world.gd")
@@ -12,9 +13,25 @@ const Form = preload("res://addons/gamma_core/profile_panel.gd")
 var history: EditorUndoRedoManager
 
 func _can_handle(object: Object) -> bool:
-    return object is Stream or object is Component or object is Profile or object is World or object is Area
+    return object.get_script()==Blueprints.R4 or object is Stream or object is Component or object is Profile or object is World or object is Area
+
+func _graph_button(host: Node, label: String, title: String):
+    var button := Button.new()
+    button.text = label
+    button.icon = EditorInterface.get_editor_theme().get_icon("GraphEdit","EditorIcons")
+    button.pressed.connect(Blueprints.choose_file.bind(host,title,history))
+    add_custom_control(button)
 
 func _parse_begin(object: Object):
+    if object.get_script()==Blueprints.R4:
+        if Blueprints.language():
+            _graph_button(object,"Блюпринт встречи…","Gamma Stalker")
+            _graph_button(object,"Блюпринт предмета…","Gamma R4")
+            _graph_button(object,"Блюпринт блокпоста…","Gamma Outpost")
+        return
+    if object is Component and Blueprints.language():
+        _graph_button(object,"Блюпринт погоды…","Gamma Atmosphere")
+        _graph_button(object,"Блюпринт блокпоста…","Gamma Outpost")
     if object is Stream:
         var pick := Button.new()
         pick.text = "Настроить по региону Terrain3D…"
