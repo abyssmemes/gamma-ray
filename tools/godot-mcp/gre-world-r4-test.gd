@@ -74,6 +74,23 @@ func exercise() -> bool:
     var record:=game.alife_record(0)
     print("ALIFE ",rows.size()," ACTOR ",record," STEP ",step)
     if rows.size()!=32 or record.get("id")!=0 or not record.online:return false
+    var player:=actor.read_entity()
+    if not player or not player.is_actor() or not player.alive() or not player.has_inventory() or player.network_id()!=0:return false
+    if game.read_entity(-1) or game.read_entity(65535) or game.read_entity(0,-1):return false
+    var loaded:=0
+    var weapons:=0
+    var ammo:=0
+    while loaded<player.total():
+        var page:=game.read_entity(0,loaded)
+        if not page or page.first()!=loaded or page.inventory_ids().is_empty():return false
+        for id in page.inventory_ids():
+            var item:=game.read_entity(id)
+            if not item or item.parent_id()!=0 or not item.is_item() or not item.section():return false
+            if item.is_weapon():weapons+=1
+            if item.is_ammo():ammo+=1
+            loaded+=1
+    print("ENTITY ",player.section()," items ",loaded," weapons ",weapons," ammo ",ammo)
+    if loaded!=player.total() or not weapons or not ammo:return false
     var next_page:=game.alife_page(rows.back().id+1,32)
     if next_page.size()!=32 or next_page[0].id<=rows.back().id:return false
     var script:=game.invoke_lua("gre_emit('world.ready','awake') return level.get_time_hours()")
@@ -103,6 +120,7 @@ func exercise() -> bool:
                 prop_id=id
     print("ACTIVE SHELLS ",props)
     if prop_id<0 or not await contact_test(prop_id):return false
+    if not await ownership_test():return false
     var before:=camera.global_position
     var hit:=ground(before)
     print("LIVE WALL ",hit," XR POSITION ",actor.global_position)
@@ -125,14 +143,15 @@ func exercise() -> bool:
     print("GRE STATIC BOX ",gre_distance," X-RAY CDB ",r4_distance)
     if absf(gre_distance-2.5)>.002 or absf(r4_distance-gre_distance)>.002:return false
     if not await projection_test():return false
+    var count_before:=windows.size()
     camera.position=Vector3(270,-5.9,-274)
     for i in 180:
         await physics_frame
-        if windows.size()>1:break
+        if windows.size()>count_before:break
     await physics_frame
     var next:=ground(camera.global_position)
     print("MOVED ",next," OLD ",ground(before))
-    if windows.size()!=2 or not ground(before).is_empty() or next.get("key")!=&"Legacy/cform":return false
+    if windows.size()!=count_before+1 or not ground(before).is_empty() or next.get("key")!=&"Legacy/cform":return false
     if not game.configure_static_collision(2,8):return false
     await physics_frame
     await physics_frame
@@ -227,3 +246,83 @@ func projection_test() -> bool:
     await physics_frame
     print("ALIFE STREAM ",events," MANUAL ",world.get_entity("Legacy/xr/0"))
     return events==[[0,"actor"],[0,"left"],[0,"actor"],[0,"left"]] and stream.resident_ids().is_empty() and world.get_entity("Legacy/xr/0")==actor
+
+func ownership_test() -> bool:
+    if game.adopt_body(0)!=null or game.adopt_body(-1)!=null:return false
+    var info: Dictionary
+    var prop: int=-1
+    for id in game.objects:
+        info=game.inspect_body(id)
+        if info.is_empty() or game.alife_record(id).is_empty():continue
+        if info.size.length()>4 or info.transform.origin.y<-50:continue
+        prop=id
+        break
+    if prop<0:
+        print("NO MOVABLE PROP")
+        return false
+    var snapshot:=game.read_entity(prop)
+    if not snapshot or not snapshot.has_shell() or snapshot.is_actor():return false
+    var body:=game.adopt_body(prop,128,256)
+    if not body or game.get_body(prop)!=body or game.adopt_body(prop)!=null:return false
+    var key:=StringName("Legacy/physics/%d"%prop)
+    if world.get_entity(key)!=body or not game.runtime.physics_body(prop).is_empty():return false
+    body.gravity_scale=0
+    body.linear_damp_mode=RigidBody3D.DAMP_MODE_REPLACE
+    body.linear_damp=0
+    body.linear_velocity=Vector3.ZERO
+    body.angular_velocity=Vector3.ZERO
+    var orig:=body.global_position
+    var wall:=StaticBody3D.new()
+    var shape:=CollisionShape3D.new()
+    var box:=BoxShape3D.new()
+    box.size=Vector3(.2,10,10)
+    shape.shape=box
+    wall.add_child(shape)
+    wall.collision_layer=256
+    wall.collision_mask=0
+    var center:=body.to_global(info.center)
+    var size: Vector3=info.size
+    var width: float=body.global_basis.transposed().x.abs().dot(size)
+    wall.position=center+Vector3.RIGHT*(width*.5+.6)
+    root.add_child(wall)
+    print("TRANSFER ",prop," ",info," BOUNDS ",width," SURFACE ",body.get_child_count())
+    var response:=game.physics_body(prop,Vector3.RIGHT*body.mass*3)
+    if not response.get("scene_body",false):return false
+    for i in 18:await physics_frame
+    if not is_instance_valid(body) or not game.get_body(prop):
+        print("BODY RETIRED EARLY ",prop)
+        return false
+    var moved:=body.global_position-orig
+    var xr: Vector3=game.alife_record(prop).position
+    print("JOLT BODY ",prop," ",game.objects[prop].section," MOTION ",moved," LIVE ERROR ",xr.distance_to(body.global_position)," SPEED ",body.linear_velocity)
+    if moved.x<.1 or moved.x>.75 or xr.distance_to(body.global_position)>.12:return false
+    if not game.release_body(prop) or game.get_body(prop) or game.release_body(prop):return false
+    if game.runtime.physics_body(prop).is_empty():return false
+    wall.queue_free()
+    await physics_frame
+    if world.get_entity(key):return false
+    var saved:=camera.global_position
+    var candidates: Array[Vector3]=[]
+    for id in game.objects:
+        var candidate:=game.inspect_body(id)
+        if not candidate.is_empty():candidates.append(candidate.transform.origin)
+    candidates.sort_custom(func(a,b):return a.distance_squared_to(saved)<b.distance_squared_to(saved))
+    game.scene_body_limit=1
+    for pos in candidates.slice(0,4):
+        camera.global_position=pos
+        for i in 90:
+            await physics_frame
+            if game.local_body_count():break
+        if game.local_body_count():break
+    print("LOCAL BODY COUNT ", game.local_body_count()," observer ",camera.global_position)
+    var joined:=game.local_body_count()==1
+    camera.global_position+=Vector3(40,0,0)
+    await physics_frame
+    await physics_frame
+    var left:=game.local_body_count()==0
+    game.scene_body_limit=0
+    camera.global_position=saved
+    for i in 15:
+        await physics_frame
+        if game.get_static_collision().gamma_collision_ready(saved):break
+    return joined and left

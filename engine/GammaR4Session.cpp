@@ -253,6 +253,12 @@ unsigned residents(Session* s,unsigned first,GammaPlay::Resident* out,unsigned l
 bool body(Session* s,unsigned id,GammaPlay::Body& info,float x,float y,float z) noexcept{
     return service_ready(s)&&s->host.body&&s->host.body(id,&info,x,y,z);
 }
+bool entity(Session* s,unsigned id,unsigned first,GammaPlay::Entity& out) noexcept{
+    return service_ready(s)&&s->host.entity&&s->host.entity(id,first,&out);
+}
+bool transfer(Session* s,unsigned id,GammaPlay::Ownership mode,GammaPlay::Dynamics& pose) noexcept{
+    return service_ready(s)&&s->host.dynamics&&s->host.dynamics(id,mode,&pose);
+}
 bool direct(Session* s,const char* source,GammaPlay::Reply& out) noexcept{
     if(!service_ready(s)||!source||!*source||strlen(source)>=8192)return false;
     GammaPlay::Command request{};

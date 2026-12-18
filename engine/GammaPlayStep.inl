@@ -4,7 +4,7 @@ if(auto *host=GammaPlayActive){
     host->owner=GetCurrentThreadId();
     bool closing=false;
     while(!host->exiting){
-        host->residents=nullptr;host->script=nullptr;host->body=nullptr;
+        host->residents=nullptr;host->script=nullptr;host->body=nullptr;host->dynamics=nullptr;host->entity=nullptr;
         if(!closing && host->stopping(host->self) && g_loading_events.empty()){
             closing=true;
             Engine.Event.Defer("KERNEL:disconnect");

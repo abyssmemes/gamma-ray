@@ -82,7 +82,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
     }
     UINT64 textureBytes=0,uploadBytes=0;
     explicit FrameDriver(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& view):
-        Bridge(gpu,ctx,view.camera,true),w(view.camera.w),h(view.camera.h),detail(view.mode.detail),hdr(view.mode.peak>1.f){
+        Bridge(gpu,ctx,view.camera,true,view.present?static_cast<ID3D12CommandQueue*>(view.hostQueue):nullptr),w(view.camera.w),h(view.camera.h),detail(view.mode.detail),hdr(view.mode.peak>1.f){
         if(sizeof(code::worldVS)<4)throw E_NOINTERFACE;
         if(view.hostQueue&&view.present){
             auto* host=static_cast<ID3D12CommandQueue*>(view.hostQueue);
@@ -707,7 +707,7 @@ bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& view,GammaLig
     }
     if(failed||meshes.empty())return false;
     try{
-        if(native&&(native->w!=view.camera.w||native->h!=view.camera.h||native->detail!=view.mode.detail||(native->shared&&view.hostQueue!=native->queue.Get())))native.reset();
+        if(native&&(native->w!=view.camera.w||native->h!=view.camera.h||native->detail!=view.mode.detail||native->hdr!=(view.mode.peak>1.f)||(native->shared&&view.hostQueue!=native->queue.Get())))native.reset();
         if(!native){
             GammaLightR4::release();
             native=std::make_unique<FrameDriver>(gpu,ctx,view);

@@ -143,6 +143,8 @@ static int GammaPlayVertex(lua_State* vm){
 
 #include "PhysicsShellHolder.h"
 #include "../xrPhysics/PhysicsShell.h"
+#include "GammaPlayDynamics.inl"
+#include "GammaPlayEntity.inl"
 static int GammaPlayEvent(lua_State* vm){
     size_t n=0,m=0;
     const char* name=luaL_checklstring(vm,1,&n);
@@ -171,7 +173,7 @@ static unsigned GammaPlayResidents(unsigned from,GammaPlay::Resident* rows,unsig
     return n;
 }
 static bool GammaPlayBody(unsigned id,GammaPlay::Body* out,float x,float y,float z){
-    if(!g_pGameLevel||id>=65535||!out)return false;
+    if(!g_pGameLevel||id>=65535||!out||GammaDynamics::contains(id))return false;
     auto *o=smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(u16(id)));
     if(!o||o->getDestroy()||o->H_Parent())return false;
     auto* shell=o->PPhysicsShell();
@@ -263,6 +265,8 @@ static void GammaPlayPublish(CLevel& level){
     if(!GammaPlayActive || !level.bReady || !level.game || Device.dwPrecacheFrame)return;
     GammaPlayActive->residents=GammaPlayResidents;
     GammaPlayActive->body=GammaPlayBody;
+    GammaPlayActive->dynamics=GammaDynamics::transfer;
+    GammaPlayActive->entity=GammaPlayEntity;
     GammaPlayActive->script=[](const GammaPlay::Command* c,GammaPlay::Reply* r){
         if(!g_pGameLevel){r->status=-2;return;}
         GammaPlayCommand(*c,ai().get_alife(),ai().script_engine().lua(),r);

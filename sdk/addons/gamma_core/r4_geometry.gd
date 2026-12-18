@@ -1,0 +1,190 @@
+extends Node3D
+class_name GammaR4Geometry3D
+
+## Static MeshInstance3D surfaces on the GRE Direct3D 12 queue.
+## Keep moving objects and gameplay outside the source subtree.
+@export var source: Node3D
+@export var camera: Camera3D
+@export var sunlight: DirectionalLight3D
+@export var auto_start := true
+@export_group("Atmosphere")
+@export var sun_direction := Vector3(0.3,0.8,0.4)
+@export var sunlight_color := Color(1.0,0.94,0.87)
+@export var ambient := Color(0.25,0.29,0.34)
+@export var haze := Color(0.39,0.43,0.47)
+@export_range(0.0,0.1,0.0001) var fog := 0.001
+@export_range(0.0,1.0,0.01) var wetness := 0.0
+@export_group("Frame")
+@export_range(1,20000,1,"suffix:m") var distance := 800
+@export_range(1.0,16.0,0.1) var hdr_peak := 1.0
+@export var ray_tracing := false
+@export_range(0.0,500.0,0.1,"suffix:m") var focus := 0.0
+@export_range(0.0,1.0,0.01) var aperture := 0.0
+signal started
+signal stopped
+signal failed(reason: String)
+var _runtime: Object
+var _surface: MeshInstance3D
+var _originals: Array[MeshInstance3D] = []
+var _frame: Dictionary
+var _elapsed := 0.0
+
+func _ready():
+    if auto_start:
+        rebuild.call_deferred()
+
+func _exit_tree():
+    stop()
+
+func is_active() -> bool:
+    return _runtime != null and is_instance_valid(_surface)
+
+func frame_data() -> Dictionary:
+    return _frame.duplicate()
+
+func stop():
+    var was_running := is_active()
+    if is_instance_valid(_surface):
+        _surface.hide()
+        _surface.queue_free()
+    _surface = null
+    if was_running:
+        for item in _originals:
+            if is_instance_valid(item):
+                item.show()
+    _originals.clear()
+    _frame.clear()
+    if _runtime:
+        _runtime.stop()
+        _runtime = null
+    if was_running:
+        stopped.emit()
+
+func _reject(reason: String) -> bool:
+    stop()
+    failed.emit(reason)
+    return false
+
+func rebuild() -> bool:
+    stop()
+    if not is_inside_tree() or not is_instance_valid(source) or not source.is_inside_tree() or source.get_viewport()!=get_viewport():
+        return _reject("source")
+    if not ClassDB.class_exists(&"GammaR4Runtime") or not ClassDB.class_has_method(&"GammaR4Runtime",&"begin_geometry"):
+        return _reject("runtime")
+    _runtime = ClassDB.instantiate(&"GammaR4Runtime")
+    if not _runtime.begin_geometry():
+        return _reject("device_or_busy")
+    var nodes := source.find_children("*","MeshInstance3D",true,false)
+    if source is MeshInstance3D:
+        nodes.push_front(source)
+    for node in nodes:
+        var item := node as MeshInstance3D
+        if not item.is_visible_in_tree() or not item.mesh or item.mesh.get_surface_count()==0:
+            continue
+        if item.skin or item.get_blend_shape_count() or item.global_basis.determinant()==0:
+            return _reject("static_mesh_required")
+        for i in item.mesh.get_surface_count():
+            if not _upload(item,i):
+                return _reject("surface")
+        _originals.push_back(item)
+    if _originals.is_empty():
+        return _reject("empty")
+    return draw()
+
+func _upload(item: MeshInstance3D, index: int) -> bool:
+    var mesh := item.mesh
+    if mesh is ArrayMesh and mesh.surface_get_primitive_type(index)!=Mesh.PRIMITIVE_TRIANGLES:
+        return false
+    var mat := item.get_active_material(index)
+    if mat and not mat is BaseMaterial3D:
+        return false
+    var albedo := mat as BaseMaterial3D
+    var kind := 0
+    var image: Image
+    var tint := Color.WHITE
+    if albedo:
+        tint = albedo.albedo_color
+        if albedo.albedo_texture:
+            image = albedo.albedo_texture.get_image()
+            if not image or image.is_empty() or image.get_width()>4096 or image.get_height()>4096:
+                return false
+            if image.is_compressed() and image.decompress()!=OK:
+                return false
+            image.clear_mipmaps()
+            image.convert(Image.FORMAT_RGBA8)
+        if albedo.transparency!=BaseMaterial3D.TRANSPARENCY_DISABLED:
+            kind = 1 if albedo.transparency in [BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR,BaseMaterial3D.TRANSPARENCY_ALPHA_HASH] else 2
+    if not image:
+        image = Image.create(4,4,false,Image.FORMAT_RGBA8)
+        image.fill(tint)
+    elif tint!=Color.WHITE:
+        image = Image.create_from_data(image.get_width(),image.get_height(),false,Image.FORMAT_RGBA8,_multiply(image.get_data(),tint))
+    var arrays := mesh.surface_get_arrays(index)
+    if arrays.size()!=Mesh.ARRAY_MAX or arrays[Mesh.ARRAY_VERTEX]==null or arrays[Mesh.ARRAY_NORMAL]==null:
+        return false
+    var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+    var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+    var uv := PackedVector2Array()
+    var indices := PackedInt32Array()
+    if arrays[Mesh.ARRAY_TEX_UV]!=null:uv=arrays[Mesh.ARRAY_TEX_UV]
+    if arrays[Mesh.ARRAY_INDEX]!=null:indices=arrays[Mesh.ARRAY_INDEX]
+    var count := vertices.size() if indices.is_empty() else indices.size()
+    if count==0 or count>6000000 or count%3 or normals.size()!=vertices.size() or (uv.size() and uv.size()!=vertices.size()):
+        return false
+    var xf := item.global_transform
+    var nm := xf.basis.inverse().transposed()
+    var packed := PackedFloat32Array()
+    packed.resize(count*8)
+    for j in count:
+        var k := j if indices.is_empty() else indices[j]
+        if k<0 or k>=vertices.size():return false
+        var v := xf*vertices[k]
+        var n := (nm*normals[k]).normalized()
+        var t := uv[k] if uv.size() else Vector2.ZERO
+        var offset := j*8
+        packed[offset]=v.x
+        packed[offset+1]=v.y
+        packed[offset+2]=v.z
+        packed[offset+3]=n.x
+        packed[offset+4]=n.y
+        packed[offset+5]=n.z
+        packed[offset+6]=t.x
+        packed[offset+7]=t.y
+    return _runtime.add_geometry(packed,image.get_data(),image.get_size(),kind)
+
+func _multiply(pixels: PackedByteArray,tint: Color) -> PackedByteArray:
+    for i in pixels.size():
+        pixels[i]=clampi(roundi(pixels[i]*tint[i%4]),0,255)
+    return pixels
+
+func draw() -> bool:
+    if not _runtime:return false
+    var cam := camera if is_instance_valid(camera) else get_viewport().get_camera_3d()
+    if not cam or not cam.is_current() or cam.get_viewport()!=get_viewport() or cam.projection!=Camera3D.PROJECTION_PERSPECTIVE or cam.frustum_offset!=Vector2.ZERO:
+        return _reject("perspective_camera")
+    var size := Vector2i(get_viewport().get_visible_rect().size)
+    if size.x<=0 or size.y<=0:return true
+    var angle := cam.fov
+    if cam.keep_aspect==Camera3D.KEEP_WIDTH:
+        angle=rad_to_deg(2*atan(tan(deg_to_rad(angle)*0.5)*size.y/size.x))
+    var sun := sun_direction.normalized()
+    var color := sunlight_color
+    if is_instance_valid(sunlight):
+        sun = sunlight.global_basis.z.normalized()
+        color = sunlight.light_color*(sunlight.light_energy if sunlight.is_visible_in_tree() else 0.0)
+    var result: Dictionary = _runtime.draw_geometry(cam.get_camera_transform().orthonormalized(),angle,size,sun,color,ambient,haze,fog,wetness,_elapsed,distance,hdr_peak,ray_tracing,focus,aperture)
+    if result.is_empty():return _reject("render")
+    if result.get("pending",false):return true
+    var first := not is_active()
+    _frame = result
+    _surface = GammaHorizonWorld.present_layers(self,_surface,result)
+    if first:
+        for item in _originals:
+            if is_instance_valid(item):item.hide()
+        started.emit()
+    return true
+
+func _process(delta: float):
+    if _runtime:
+        _elapsed += delta
+        draw()

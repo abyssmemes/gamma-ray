@@ -14,6 +14,14 @@ signal collision_changed(cell: Vector3i, faces: int)
 signal collision_unavailable
 @export_enum("In GammaWorld3D", "Always", "Off") var static_collision := 0
 @export_flags_3d_physics var static_layer := 1
+## Opt in to transferring nearby unparented props into the local physics space.
+@export_range(0,256,1) var scene_body_limit := 0
+@export_range(1.0,12.0,0.5,"suffix:m") var scene_body_radius := 8.0
+@export_flags_3d_physics var scene_body_layer := 2
+@export_flags_3d_physics var scene_body_mask := 2
+var _local_bodies: Dictionary={}
+var _candidates: Array=[]
+var _cursor:=0
 ## Freeze the static shapes under this node into the matching X-Ray level at startup.
 @export var shared_static_root: Node3D
 @export var shared_level := ""
@@ -561,9 +569,53 @@ func alife_record(id: int) -> Dictionary:
 func invoke_lua(source: String) -> Dictionary:
     return runtime.invoke_lua(source) if runtime and not _resuming else {}
 
+## Eligible movable shells are integrated by the scene's PhysicsServer3D.
+## Releasing the body hands the current pose and velocities back to xrGame.
+## Live xrGame components, including inventory children absent from the visual list.
+## Positions are level local. Use alife_record for offline objects.
+func read_entity(id: int, first: int=0) -> GammaGameEntity:
+    if not runtime or _resuming or id<0 or id>=65535 or first<0 or first>=65535:
+        return null
+    return runtime.read_entity(id,first)
+
+func inspect_body(id: int) -> Dictionary:
+    if not runtime or _resuming:return {}
+    var info: Dictionary=runtime.inspect_body(id)
+    if not info.is_empty():
+        info.transform=global_transform*info.transform
+        info.linear_velocity=global_basis*info.linear_velocity
+        info.angular_velocity=global_basis*info.angular_velocity
+    return info
+
+func get_body(id: int) -> RigidBody3D:
+    return runtime.get_body(id) if runtime else null
+
+func adopt_body(id: int, layer: int=1, mask: int=1) -> RigidBody3D:
+    if not runtime or _resuming or layer<0 or layer>0xffffffff or mask<0 or mask>0xffffffff:
+        return null
+    var node: RigidBody3D=runtime.adopt_body(id,self,layer,mask)
+    if node and is_instance_valid(_world_root):
+        var key:=StringName("%s/physics/%d"%[_world_root.get_path_to(self),id])
+        if not _world_root.track_entity(key,node):
+            runtime.release_body(id)
+            return null
+    return node
+
+func release_body(id: int) -> bool:
+    return runtime!=null and runtime.release_body(id)
+
 func physics_body(id: int, impulse: Vector3 = Vector3.ZERO) -> Dictionary:
     if not runtime or _resuming or not impulse.is_finite():
         return {}
+    var body:=get_body(id)
+    if body:
+        if impulse.length_squared()>10000.0*10000.0:return {}
+        # The backend may still be installing shapes on the adoption tick.
+        # Apply the central impulse from the authoritative mass even then.
+        if not impulse.is_zero_approx():
+            body.sleeping=false
+            body.linear_velocity+=impulse/body.mass
+        return {"mass":body.mass,"velocity":body.linear_velocity,"scene_body":true}
     var axes := global_basis.orthonormalized()
     var state: Dictionary=runtime.physics_body(id,axes.transposed()*impulse)
     if not state.is_empty():
@@ -588,6 +640,7 @@ func _physics_process(delta: float):
                 script_event.emit(message.name,message.data)
     var enabled := static_collision==1 or (static_collision==0 and is_instance_valid(_world_root))
     if not enabled or not runtime or current.is_empty() or _resuming:
+        if not _resuming:release_local_bodies()
         _drop_collision()
         return
     if not is_instance_valid(_collision):
@@ -605,9 +658,74 @@ func _physics_process(delta: float):
             _world_root.track_entity(StringName("%s/cform"%_world_root.get_path_to(self)),_collision)
     _collision.collision_layer=static_layer
     var focus := _world_root.get_observer() if is_instance_valid(_world_root) else null
-    _collision.sync_runtime(focus.global_position if focus else to_global(_eye))
+    var eye:=focus.global_position if focus else to_global(_eye)
+    _collision.sync_runtime(eye)
+    if scene_body_limit or not _local_bodies.is_empty():
+        _update_local_bodies(eye,delta)
+
+func configure_scene_bodies(limit: int, radius: float, layer: int, mask: int) -> bool:
+    if limit<0 or limit>256 or not is_finite(radius) or radius<1.0 or radius>12.0:
+        return false
+    if layer<1 or layer>0xffffffff or mask<0 or mask>0xffffffff:return false
+    scene_body_limit=limit
+    scene_body_radius=radius
+    scene_body_layer=layer
+    scene_body_mask=mask
+    if limit==0:release_local_bodies()
+    return true
+
+func local_body_count() -> int:
+    return _local_bodies.size()
+
+func release_local_bodies():
+    for id in _local_bodies.keys():
+        if get_body(id)==_local_bodies[id].node:release_body(id)
+    _local_bodies.clear()
+    _candidates.clear()
+    _cursor=0
+
+func _covers_body(point: Vector3, radius: float) -> bool:
+    var margin:=Vector3.ONE*radius
+    return _collision.covers_point(point-margin) and _collision.covers_point(point+margin)
+
+func _update_local_bodies(eye: Vector3, delta: float):
+    var limit:=clampi(scene_body_limit,0,256) if scene_body_layer and static_layer else 0
+    var radius:=clampf(scene_body_radius,1.0,12.0)
+    # Release with hysteresis and a velocity margin before the static window moves.
+    for id in _local_bodies.keys():
+        var body:=get_body(id)
+        if not body or body!=_local_bodies[id].node:
+            _local_bodies.erase(id)
+            continue
+        var margin:float=_local_bodies[id].margin+body.linear_velocity.length()*delta*2.0
+        if _local_bodies.size()>limit or body.global_position.distance_to(eye)>radius+2.0 or not _covers_body(body.global_position,margin):
+            release_body(id)
+            _local_bodies.erase(id)
+        else:
+            body.collision_layer=scene_body_layer
+            body.collision_mask=scene_body_mask|static_layer
+    if _local_bodies.size()>=limit or not _collision.gamma_collision_ready(eye):return
+    if _cursor>=_candidates.size():
+        _candidates=objects.keys()
+        _cursor=0
+    var acquired:=0
+    # Bound both inspection and shape creation per tick. Manual ownership is independent.
+    for i in 32:
+        if _cursor>=_candidates.size() or _local_bodies.size()>=limit or acquired>=2:break
+        var id:int=_candidates[_cursor]
+        _cursor+=1
+        if not objects.has(id) or get_body(id) or to_global(objects[id].position).distance_to(eye)>radius:continue
+        var info:=inspect_body(id)
+        if info.is_empty():continue
+        var margin:float=info.size.length()*0.5+info.center.length()+0.5
+        if not _covers_body(info.transform.origin,margin+info.linear_velocity.length()*delta*2.0):continue
+        var body:=adopt_body(id,scene_body_layer,scene_body_mask|static_layer)
+        if body:
+            _local_bodies[id]={"node":body,"margin":margin}
+            acquired+=1
 
 func shutdown():
+    release_local_bodies()
     _watched.clear()
     last_step={}
     _drop_collision()

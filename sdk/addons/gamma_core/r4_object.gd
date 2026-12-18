@@ -104,7 +104,7 @@ func _process(delta: float):
         section = data.section
         if follow_position:
             global_position = world.to_global(data.position)
-    if present and trigger_layer!=0:
+    if present and trigger_layer!=0 and not world.get_body(id):
         _move_sensor(world.to_global(data.position))
     else:
         _disable_sensor()
@@ -143,6 +143,27 @@ func track(id: int) -> bool:
     object_id = id
     return true
 
+func read_entity(first: int=0) -> GammaGameEntity:
+    if not is_instance_valid(world) or _id!=tracked_id() or _id<0:
+        return null
+    var row:=world.read_entity(_id,first)
+    if not row or (not _expected.is_empty() and row.section()!=_expected):
+        return null
+    return row
+
+func adopt_body(layer: int=1, mask: int=1) -> RigidBody3D:
+    var row:=read_entity()
+    if not row or not row.has_shell():return null
+    var body:=world.adopt_body(_id,layer,mask)
+    if body:_disable_sensor()
+    return body
+
+func get_body() -> RigidBody3D:
+    return world.get_body(_id) if is_instance_valid(world) and _id>=0 and _id==tracked_id() else null
+
+func release_body() -> bool:
+    return get_body()!=null and world.release_body(_id)
+
 func apply_impulse(impulse: Vector3) -> bool:
     if not online or not is_instance_valid(world) or _id!=tracked_id() or not impulse.is_finite():
         return false
@@ -151,6 +172,7 @@ func apply_impulse(impulse: Vector3) -> bool:
 func _physics_process(_delta: float):
     if not contact_mask or not online or not is_instance_valid(world) or _id!=tracked_id() or world._resuming:
         return
+    if world.get_body(_id):return
     # Use the current server record instead of the throttled display snapshot.
     var record:=world.alife_record(_id)
     if not record.get("online",false) or record.section!=section:

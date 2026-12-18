@@ -14,6 +14,14 @@
 // Horizon's hybrid backend. Raster passes run on the D3D11On12 device,
 // native work uses its direct queue. Do not import this into AXR's DX11 HW.
 namespace Gamma12 {
+// Only the old Horizon rasterizer needs these entry points. Keep the
+// native GRE executable loadable without a D3D11 import descriptor.
+template<class T> inline T legacyRaster(const char* name){
+    static HMODULE module=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    auto address=module?GetProcAddress(module,name):nullptr;
+    if(!address)throw std::runtime_error("Legacy Horizon preview requires Direct3D 11");
+    return reinterpret_cast<T>(address);
+}
 using Microsoft::WRL::ComPtr;
 inline void check(HRESULT hr){
     if(FAILED(hr)){
@@ -77,7 +85,7 @@ struct Backend {
         check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
         IUnknown* queues[]={queue.Get()};
         D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
-        check(D3D11On12CreateDevice(device.Get(),D3D11_CREATE_DEVICE_BGRA_SUPPORT,&level,1,
+        check(legacyRaster<decltype(&D3D11On12CreateDevice)>("D3D11On12CreateDevice")(device.Get(),D3D11_CREATE_DEVICE_BGRA_SUPPORT,&level,1,
             queues,1,0,&raster,&context,nullptr));
         check(raster.As(&interop));
         check(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)));

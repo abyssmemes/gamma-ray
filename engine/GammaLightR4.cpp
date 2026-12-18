@@ -224,20 +224,27 @@ struct Bridge {
         ++report.resolves;
     }
     PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize=nullptr;
-    Bridge(ID3D11Device* gpu,ID3D11DeviceContext* context,const Params& p,bool standalone=false){
+    Bridge(ID3D11Device* gpu,ID3D11DeviceContext* context,const Params& p,bool standalone=false,ID3D12CommandQueue* direct=nullptr){
         static HMODULE library=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!library||sizeof(code::lighting12)<4)throw E_NOINTERFACE;
         const auto create=reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(library,"D3D12CreateDevice"));
         serialize=reinterpret_cast<PFN_D3D12_SERIALIZE_ROOT_SIGNATURE>(GetProcAddress(library,"D3D12SerializeRootSignature"));
         if(!create||!serialize)throw E_NOINTERFACE;
-        ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;
-        check(gpu->QueryInterface(IID_PPV_ARGS(&dx)));check(dx->GetAdapter(&adapter));
-        if(!standalone){
-            check(gpu->QueryInterface(IID_PPV_ARGS(&dev11)));check(context->QueryInterface(IID_PPV_ARGS(&ctx11)));
-        }
-        check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)));
         D3D12_COMMAND_QUEUE_DESC q={};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
+        if(standalone&&direct){
+            if(direct->GetDesc().Type!=q.Type)throw E_INVALIDARG;
+            check(direct->GetDevice(IID_PPV_ARGS(&device)));
+            queue=direct;
+        }else{
+            if(!gpu||(!standalone&&!context))throw E_INVALIDARG;
+            ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;
+            check(gpu->QueryInterface(IID_PPV_ARGS(&dx)));check(dx->GetAdapter(&adapter));
+            if(!standalone){
+                check(gpu->QueryInterface(IID_PPV_ARGS(&dev11)));check(context->QueryInterface(IID_PPV_ARGS(&ctx11)));
+            }
+            check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)));
+            check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
+        }
         for(auto& s:slots)check(device->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&s.alloc)));
         check(device->CreateCommandList(0,q.Type,slots[0].alloc.Get(),nullptr,IID_PPV_ARGS(&cmd)));
         check(cmd->Close());

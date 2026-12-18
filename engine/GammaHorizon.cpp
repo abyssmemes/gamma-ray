@@ -39,7 +39,7 @@
 #include "GammaBudget.h"
 #include "GammaHeightFile.h"
 #include "GammaGroundPages.h"
-#pragma comment(lib,"d3d11.lib")
+// The compatibility rasterizer resolves D3D11 on first use.
 #pragma comment(lib,"d3dcompiler.lib")
 
 #ifdef GAMMA_MARSH_DEMO
@@ -424,11 +424,11 @@ struct Renderer {
             }
         }
         if(!parent&&!native&&window){
-            dx(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
+            dx(Gamma12::legacyRaster<decltype(&D3D11CreateDeviceAndSwapChain)>("D3D11CreateDeviceAndSwapChain")(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
                 D3D11_SDK_VERSION,&chain,&swap,&device,nullptr,&context));
             dx(swap->GetBuffer(0,IID_PPV_ARGS(&color)));
         }else if(!parent&&!native){
-            dx(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
+            dx(Gamma12::legacyRaster<decltype(&D3D11CreateDevice)>("D3D11CreateDevice")(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,
                 D3D11_SDK_VERSION,&device,nullptr,&context));
         }
         D3D11_TEXTURE2D_DESC d{};

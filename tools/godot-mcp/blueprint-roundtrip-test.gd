@@ -108,6 +108,9 @@ func run():
     var valid: bool = bursts.size()==1 and remembered and formed and did_open and meds.size()==1 and meds[0][0]=="medkit" and not panel.is_open() and was_locked and unlocked and reward.size()==1 and alife.has([supply.spawned_id,"bandage"]) and marker.spawned_id>0 and world.sunlight==0.75 and world.fog_density==0.5
     valid = valid and progress.patrol==patrol and patrol.closed==0 and progress.objective_state("outpost")==2 and progress.counter("supplies")==1 and weather.parameters().Rain==65 and weather.parameters().Leaves==70
     print("REOPEN ",reward," ",alife," NPC ",marker.spawned_id," gate ",patrol.closed," supplies ",progress.counter("supplies"))
+    var player_state:=world.read_entity(0)
+    print("DYNAMICS GRAPH ",world.scene_body_limit," radius ",world.scene_body_radius," actor ",player_state!=null)
+    valid=valid and world.scene_body_limit==24 and world.scene_body_radius==8.0 and player_state and player_state.is_actor()
     var leader := world.get_node("CommanderLink") as GammaR4Object
     var follower := world.get_node("StalkerLink2") as GammaR4Object
     print("LINK TARGETS ",leader.tracked_id()," ",follower.tracked_id())

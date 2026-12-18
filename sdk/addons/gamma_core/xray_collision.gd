@@ -196,6 +196,6 @@ func gamma_face_flags(face_index: int) -> int:
 
 func gamma_collision_ready(point: Vector3) -> bool:
     if _live:
-        return _live_cell==Vector3i((to_local(point)/16.0).floor())
+        return _shape!=null and _shape.shape!=null and _live_cell==Vector3i((to_local(point)/16.0).floor())
     var local:=to_local(point)
     return absi(floori(local.x/32)-_previous.x)<=1 and absi(floori(local.z/32)-_previous.y)<=1

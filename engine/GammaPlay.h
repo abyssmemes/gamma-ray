@@ -2,7 +2,7 @@
 // The host and gameplay share a thread. Exchange values at the completed-frame
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaPlay {
-constexpr unsigned version=7, limit=4096;
+constexpr unsigned version=9, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -25,6 +25,23 @@ struct State {
 };
 struct Resident {unsigned id,parent,graph,node,online;float x,y,z;char section[64];};
 struct Body {float mass,vx,vy,vz;};
+enum Feature : unsigned {
+    Living=1,Actor=2,Stalker=4,Monster=8,Owner=16,Item=32,Weapon=64,
+    Ammo=128,Outfit=256,Artifact=512,Container=1024,Physics=2048
+};
+struct Entity {
+    unsigned id,features,parent,frame,alive,money,cost,quest;
+    int active,team,loaded,capacity,ammoType;
+    float x,y,z,health,weight,condition;
+    char section[64];
+    unsigned total,first,count,contents[64];
+};
+struct Dynamics {
+    unsigned token;
+    float mass;
+    float axis[9],origin[3],linear[3],angular[3],size[3],center[3];
+};
+enum Ownership : unsigned { Inspect, Acquire, Commit, Return, Cancel };
 struct Host {
     unsigned abi;
     void* self;
@@ -55,6 +72,8 @@ struct Host {
     void (*script)(const Command*,Reply*);
     void (*event)(void*,const char*,const char*);
     bool (*surface)(void*,void*,void*,void*,unsigned long long,const Camera*);
+    bool (*dynamics)(unsigned,Ownership,Dynamics*);
+    bool (*entity)(unsigned,unsigned,Entity*);
 };
 }
 #ifdef ENGINE_API

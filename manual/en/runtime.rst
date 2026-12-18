@@ -84,3 +84,12 @@ Build boundaries
 ----------------
 
 The Windows development build keeps the upstream OpenGL and Vulkan paths. Horizon selects D3D11 or D3D12 independently. Upstream export templates do not contain the GRE classes. The bundle includes the GRE Windows x64 release player. See :doc:`build` before following upstream platform and export instructions.
+
+Static R4 geometry without a game session
+-----------------------------------------
+
+Use Windows x64 Forward+ with the D3D12 driver on the main render thread. Add **GammaR4Geometry3D**, assign **Source** to a subtree containing static MeshInstance3D nodes and make a perspective Camera3D current. Optionally assign **Sunlight** to a DirectionalLight3D. No game data or X-Ray session is required. This path shares the GRE command queue, color target and depth with the rest of the viewport. Imported meshes keep their collision. Dynamic GRE meshes can occlude the R4 layer.
+
+Change fog, wetness, focus, aperture, distance or ray tracing on the node. **HDR Peak** above 1 selects FP16 output to GRE. This does not configure an HDR monitor. Query ``frame_data()`` for draw counts and ray geometry. Use the **started**, **failed** and **stopped** signals to drive a graph. Stop restores source visibility. Call ``rebuild()`` after changing static meshes or materials. It performs a synchronous upload.
+
+One active submission per process supports triangle surfaces with normals and base color, an optional RGBA texture, alpha cutout and alpha blending. Custom shaders, skinning and blend shapes are excluded. The DXR scene uses opaque triangles up to the backend budget. The existing **GammaR4World** game loader and legacy Horizon preview still require D3D11. The shared D3D12 path is independent of both.

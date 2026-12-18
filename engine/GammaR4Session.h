@@ -10,6 +10,8 @@ bool step(Session*,double,Tick&) noexcept;
 bool service_ready(Session*) noexcept;
 unsigned residents(Session*,unsigned,GammaPlay::Resident*,unsigned) noexcept;
 bool body(Session*,unsigned,GammaPlay::Body&,float,float,float) noexcept;
+bool entity(Session*,unsigned,unsigned,GammaPlay::Entity&) noexcept;
+bool transfer(Session*,unsigned,GammaPlay::Ownership,GammaPlay::Dynamics&) noexcept;
 bool direct(Session*,const char*,GammaPlay::Reply&) noexcept;
 bool pop_event(Session*,char (&)[96],char (&)[1024]) noexcept;
 bool running(Session*) noexcept;
