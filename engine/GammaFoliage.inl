@@ -5,36 +5,45 @@ static unsigned visited=0,detailZone=0;
 static unsigned cameraZone(){
     return atlas?atlas->region(Device.vCameraPosition):0;
 }
-// Instance native vegetation only while the source level resources exist.
-// Materials, index buffers, tree wind and slide windows stay shared with R4.
+// A Jupiter MT_LOD parent owns the complete tree. Selecting an individual
+// MT_TREE could place just the bark, a twig or a detached crown.
 template<class Base> struct Planted final : Base {
-    void place(dxRender_Visual* resource,Fvector foot){
+    void place(dxRender_Visual* resource,Fvector shift){
         this->Copy(resource);
-        auto& vis=this->vis;
-        Fvector center;center.lerp(vis.box.min,vis.box.max,.5f);
-        // Native tree origins are usually at the trunk. Fall back to the
-        // crown only for exported clusters with an external pivot.
-        const auto& pivot=this->xform.c;
-        if(pivot.x>=vis.box.min.x&&pivot.x<=vis.box.max.x&&pivot.z>=vis.box.min.z&&pivot.z<=vis.box.max.z)
-            center=pivot;
-        Fvector shift;shift.sub(foot,center);
-        shift.y=foot.y-vis.box.min.y-.18f;
         this->xform.c.add(shift);
+        auto& vis=this->vis;
         vis.box.min.add(shift);vis.box.max.add(shift);vis.sphere.P.add(shift);
     }
 };
+static Fmatrix treePose(dxRender_Visual* part){
+    return part->Type==MT_TREE_PM?static_cast<Tree<FTreeVisual_PM>*>(part)->pose():
+        static_cast<Tree<FTreeVisual_ST>*>(part)->pose();
+}
 static void plantTrail(){
     if(!atlas||!groves.empty()||atlas->count<5)return;
     auto* strip=GammaSpatial::part(g_pGameLevel->ObjectSpace.GetStaticModel(),5);
     if(!strip)return;
-    std::vector<dxRender_Visual*> trees,bushes;
+    std::vector<FLOD*> trees,bushes;
     for(auto* v:resident[1]->visuals){
-        if(v->Type!=MT_TREE_PM&&v->Type!=MT_TREE_ST)continue;
-        const auto& box=v->vis.box;
-        float h=box.max.y-box.min.y;
-        if(h>6&&h<21)trees.push_back(v);
-        else if(h>1&&h<3.6f)bushes.push_back(v);
+        if(v->Type!=MT_LOD)continue;
+        auto* group=static_cast<FLOD*>(v);
+        if(group->children.empty()||!std::all_of(group->children.begin(),group->children.end(),
+            [](dxRender_Visual* c){return c->Type==MT_TREE_PM||c->Type==MT_TREE_ST;}))continue;
+        // Hanging algae are exported as small tree groups as well. They
+        // belong on branches and cables, never planted upright on soil.
+        const bool hanging=std::any_of(group->children.begin(),group->children.end(),[](dxRender_Visual* c){
+            if(!c->shader||!c->shader->E[0]||!c->shader->E[0]->passes.size())return false;
+            auto& pass=c->shader->E[0]->passes[0];
+            return pass->T&&!pass->T->empty()&&strstr(pass->T->front().second->cName.c_str(),"trees_tina")!=nullptr;
+        });
+        if(hanging)continue;
+        const float h=v->vis.box.max.y-v->vis.box.min.y;
+        if(h>6&&h<21&&group->children.size()>1)trees.push_back(group);
+        else if(h>1&&h<3.6f)bushes.push_back(group);
     }
+    using Key=std::tuple<ID3D11Buffer*,ID3D11Buffer*,CTexture*,unsigned,unsigned,unsigned>;
+    std::map<Key,unsigned> ids;
+    bool supported=true;
     if(trees.empty())return;
     const auto* road=GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel());
     const auto* grid=strip->model.get_verts();
@@ -70,22 +79,50 @@ static void plantTrail(){
         auto key=std::make_pair(int(floorf(p.x/24)),int(floorf(p.z/24)));
         auto slot=cells.emplace(key,unsigned(groves.size()));
         if(slot.second){groves.emplace_back();groves.back().bounds.invalidate();}
-        auto& cell=groves[slot.first->second];
+        const unsigned cellID=slot.first->second;
+        auto& cell=groves[cellID];
         // The original mesh origin may be anywhere inside its bounds.
         // A full span on either side remains conservative without a clone.
         Fvector span;span.sub(v->vis.box.max,v->vis.box.min);
         cell.bounds.modify(Fvector{p.x-span.x,p.y-.18f,p.z-span.z});
         cell.bounds.modify(Fvector{p.x+span.x,p.y+span.y,p.z+span.z});
         float range=.63f+.37f*float(seed.seed&255u)/255.f;
-        cell.items.push_back({v,nullptr,p,seed.shrub,range});
-        if(!seed.shrub){
-            const auto& box=v->vis.box;
-            const float h=box.max.y-box.min.y;
-            const float x=std::clamp((box.max.x-box.min.x)*.48f,1.25f,4.8f);
-            const float z=std::clamp((box.max.z-box.min.z)*.48f,1.25f,4.8f);
-            crowns.push_back({{p.x,p.y,p.z,h},{x,z,float((seed.seed>>8)&255u)/255.f,range}});
+        const auto& box=v->vis.box;
+        Fvector center;box.getcenter(center);
+        const auto pivot=treePose(v->children.front()).c;
+        if(pivot.x>=box.min.x&&pivot.x<=box.max.x&&pivot.z>=box.min.z&&pivot.z<=box.max.z)center=pivot;
+        Fvector shift;shift.sub(p,center);shift.y=p.y-box.min.y-.18f;
+        Fvector sphere;sphere.add(v->vis.sphere.P,shift);
+        bool leader=true;
+        for(auto* child:v->children){
+            cell.items.push_back({child,nullptr,p,shift,seed.shrub,range});
+            if(seed.shrub)continue;
+            auto* m=static_cast<FTreeVisual*>(child);
+            if(m->rm_geom->vb_stride!=32||!m->shader||!m->shader->E[0]||
+                !m->shader->E[0]->passes.size()){supported=false;continue;}
+            auto& pass=m->shader->E[0]->passes[0];
+            if(!pass->T||pass->T->empty()){supported=false;continue;}
+            auto* tex=pass->T->front().second._get();
+            unsigned start=m->iBase,n=m->dwPrimitives*3;
+            if(child->Type==MT_TREE_PM){
+                auto* pm=static_cast<Tree<FTreeVisual_PM>*>(child);
+                start+=pm->firstIndex;n=pm->indexCount;
+            }
+            if(!tex||!n){supported=false;continue;}
+            Key key{m->p_rm_Vertices,m->p_rm_Indices,tex,start,n,m->vBase};
+            const auto slot=ids.emplace(key,unsigned(batches.size()));
+            if(slot.second)batches.push_back({m->p_rm_Vertices,m->p_rm_Indices,tex,start,n,m->vBase,0});
+            const unsigned batch=slot.first->second;
+            ++batches[batch].count;
+            auto pose=treePose(child);pose.c.add(shift);
+            stems.push_back({{pose.i.x,pose.i.y,pose.i.z,0},{pose.j.x,pose.j.y,pose.j.z,0},
+                {pose.k.x,pose.k.y,pose.k.z,0},{pose.c.x,pose.c.y,pose.c.z,p.y},
+                {sphere.x,sphere.y,sphere.z,v->vis.sphere.R+1.f},batch,0,unsigned(leader),cellID});
+            leader=false;
         }
     }
+    if(!supported){batches.clear();stems.clear();Msg("! Gamma canopy: unsupported source, using native groups");}
+    Msg("* Gamma stands: %u complete tree sources, %u bushes, %u mesh batches",unsigned(trees.size()),unsigned(bushes.size()),unsigned(batches.size()));
     foliageStats.placed=count;
     Msg("* Gamma trail: %u native vegetation instances in %u cells",count,unsigned(groves.size()));
 }
@@ -180,9 +217,9 @@ static void activate(Grove::Entry& item,Grove& cell){
     if(item.plant)return;
     auto* v=item.source;
     if(v->Type==MT_TREE_PM){
-        auto* plant=xr_new<Planted<FTreeVisual_PM>>();plant->place(v,item.root);item.plant=plant;
+        auto* plant=xr_new<Planted<FTreeVisual_PM>>();plant->place(v,item.shift);item.plant=plant;
     }else{
-        auto* plant=xr_new<Planted<FTreeVisual_ST>>();plant->place(v,item.root);item.plant=plant;
+        auto* plant=xr_new<Planted<FTreeVisual_ST>>();plant->place(v,item.shift);item.plant=plant;
     }
     ++cell.live;++foliageStats.live;++foliageStats.built;
     foliageStats.peak=std::max(foliageStats.peak,foliageStats.live);
@@ -191,7 +228,7 @@ static void pageGroves(){
     if(groves.empty()||foliageStats.stamp==Device.dwFrame)return;
     foliageStats.stamp=Device.dwFrame;
     const auto pressure=stream?stream->monitor.policy.level:0;
-    nearRange=pressure==2?49.f:pressure?61.f:78.f;
+    nearRange=92.f;
     const auto eye=Device.vCameraPosition;
     Fvector ahead=eye;
     if(stream){
@@ -202,6 +239,8 @@ static void pageGroves(){
     const float radius=nativeRadius();
     const float margin=pressure?6.f:15.f;
     const float radius2=(radius+margin)*(radius+margin);
+    static GammaStreaming::ViewCache cone;
+    updateCone(cone);
     unsigned warm=pressure?16:36,retire=pressure?132:72;
     for(auto& cell:groves){
         auto distance=[&](const Fvector& p){
@@ -209,13 +248,14 @@ static void pageGroves(){
             float dx=p.x-std::clamp(p.x,b.min.x,b.max.x),dz=p.z-std::clamp(p.z,b.min.z,b.max.z);
             return dx*dx+dz*dz;
         };
-        const bool nearNow=outdoor&&distance(eye)<=radius2;
-        if(nearNow||(outdoor&&distance(ahead)<=radius2)){
+        Fvector c;float rad;cell.bounds.getsphere(c,rad);
+        const bool facing=cone.warm(c.x-eye.x,c.y-eye.y,c.z-eye.z,rad);
+        if(outdoor&&((facing&&distance(eye)<=radius2)||distance(ahead)<=48.f*48.f)){
             cell.last=Device.dwFrame;
             if(!warm||cell.live==cell.items.size())continue;
             for(auto& item:cell.items){
-                if(item.plant)continue;
-                const float reach=(item.shrub?48.f:radius)*item.range+margin;
+                if(item.plant||(indirect&&!item.shrub))continue;
+                const float reach=(item.shrub?90.f:radius)*item.range+margin;
                 if(std::min(eye.distance_to_sqr(item.root),ahead.distance_to_sqr(item.root))>reach*reach)continue;
                 activate(item,cell);
                 if(!--warm)break;
@@ -281,8 +321,9 @@ void visible(CRender& r){
             if(dx*dx+dz*dz>radius*radius||!r.ViewBase.testAABB(&b.min.x,mask))continue;
             cell.last=Device.dwFrame;
             for(auto& item:cell.items){
+                if(indirect&&!item.shrub)continue;
                 const float dist=eye.distance_to_sqr(item.root);
-                const float limit=item.shrub?48.f*item.range:radius*item.range;
+                const float limit=item.shrub?90.f*item.range:radius*item.range;
                 if(dist>limit*limit)continue;
                 if(!item.plant){activate(item,cell);++foliageStats.demand;}
                 u32 plantMask=mask;

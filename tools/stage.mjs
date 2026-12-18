@@ -433,6 +433,8 @@ patch('../xrGame/Actor_Network.cpp',[
 put(r4+'GammaShadowStream.inl',readFileSync('engine/GammaShadowStream.inl'));
 put(r4+'GammaMapStream.inl',readFileSync('engine/GammaMapStream.inl'));
 put(r4+'GammaTrailR4.inl',readFileSync('engine/GammaTrailR4.inl'));
+put(r4+'GammaViewCache.h',readFileSync('engine/GammaViewCache.h'));
+put(r4+'GammaStand.h',readFileSync('engine/GammaStand.h'));
 put(r4+'GammaFarGroves.inl',readFileSync('engine/GammaFarGroves.inl'));
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
 put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
@@ -530,7 +532,7 @@ patch('../Layers/xrRenderDX10/dx10ResourceManager_Resources.cpp',[
 ]);
 patch('../Layers/xrRenderDX10/dx10Texture.cpp',[
   [/if \(FS.exist\(fn,"\$level\$",\s*fname,\s*".dds"\)\)/,s=>
-    'if(strstr(Core.Params,"-gamma_atlas")&&(!strcmp(fname,"terrain\\\\terrain_jupiter")||!strcmp(fname,"terrain\\\\terrain_pripyat"))){string_path scoped;xr_sprintf(scoped,sizeof(scoped),"%s\\\\%s",fname+16,fname);if(FS.exist(fn,"$game_levels$",scoped,".dds"))goto _DDS;}\n    if((!strncmp(fname,"jupiter\\\\lmap#",13)||!strncmp(fname,"pripyat\\\\lmap#",13)||!strncmp(fname,"labx8\\\\lmap#",11)||!strncmp(fname,"jupiter_underground\\\\lmap#",25))&&FS.exist(fn,"$game_levels$",fname,".dds"))goto _DDS;\n    '+s]
+    'if(strstr(Core.Params,"-gamma_atlas")&&(!strcmp(fname,"terrain\\\\terrain_jupiter")||!strcmp(fname,"terrain\\\\terrain_pripyat"))){string_path scoped;xr_sprintf(scoped,sizeof(scoped),"%s\\\\%s",fname+16,fname);if(FS.exist(fn,"$game_levels$",scoped,".dds"))goto _DDS;}\n    if((strstr(fname,"\\\\level_lods")||!strncmp(fname,"jupiter\\\\lmap#",13)||!strncmp(fname,"pripyat\\\\lmap#",13)||!strncmp(fname,"labx8\\\\lmap#",11)||!strncmp(fname,"jupiter_underground\\\\lmap#",25))&&FS.exist(fn,"$game_levels$",fname,".dds"))goto _DDS;\n    '+s]
 ]);
 put(r4+'GammaPortals.inl',readFileSync('engine/GammaPortals.inl'));
 put(r4+'GammaBridge.inc',bridgeShaders());

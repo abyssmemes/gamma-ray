@@ -6,6 +6,7 @@ struct Trail {
         Fbox bounds;
         ComPtr<ID3D11Buffer> vb;
         UINT count=0,want=0,live=0;
+        float grace=0;
     };
     std::vector<Tile> tiles;
     struct Job {
@@ -83,6 +84,7 @@ struct Trail {
     std::unique_ptr<GammaTasks::Batch> batch;
     GammaTasks::Pool worker;
     GammaStreaming::Motion prediction;
+    GammaStreaming::ViewCache cone;
     GammaMemoryMonitor monitor;
     unsigned uploads=0,drops=0,drawn=0;
     UINT stamp=~0u;
@@ -108,6 +110,7 @@ struct Trail {
             }
         }
         const auto eye=Device.vCameraPosition;
+        GammaAtlasR4::updateCone(cone);
         prediction.step(eye.x,eye.z,Device.fTimeDelta);
         Fvector ahead=eye;
         ahead.x+=prediction.vx*prediction.lead();ahead.z+=prediction.vz*prediction.lead();
@@ -125,9 +128,15 @@ struct Trail {
             const float radius=pressure==2?320.f:pressure?500.f:750.f;
             tile.want=d<65-12*pressure+(tile.live==1?15:0)?1:
                       d<185-30*pressure+(tile.live==2?25:0)?2:d<radius+(tile.live?40:0)?3:0;
+            Fvector c;float radiusTile;b.getsphere(c,radiusTile);
+            if(tile.want&&d>95.f&&!cone.retain(cone.warm(c.x-eye.x,c.y-eye.y,c.z-eye.z,radiusTile),
+                tile.grace,Device.fTimeDelta,pressure!=0))tile.want=3;
             if(!tile.want&&tile.live){tile.vb.Reset();tile.live=tile.count=0;++drops;}
             if(!tile.want||tile.want==tile.live)continue;
-            float priority=d+(tile.live?100.f:0);
+            Fvector centre;float rad;b.getsphere(centre,rad);
+            bool warm=cone.warm(centre.x-eye.x,centre.y-eye.y,centre.z-eye.z,rad);
+            // Keep a coarse floor behind the player for instant reversals.
+            float priority=d+(tile.live?100.f:0)+(warm?0.f:150.f);
             if(priority<best){request=i;best=priority;}
         }
         if(batch){

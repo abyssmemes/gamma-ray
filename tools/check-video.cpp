@@ -9,12 +9,26 @@
 #include "GammaVideo.h"
 #include "GammaHeadroom.h"
 #include "GammaRegionPlan.h"
+#include "GammaViewCache.h"
 #include "GammaDistrict.h"
 #include "GammaGroundPages.h"
 #include "GammaScattering.h"
 #include "GammaWaterTrail.h"
 #include "GammaPause.inl"
 static void checkStreaming(){
+ GammaStreaming::ViewCache cone;
+ cone.set(0,0,1,1,1.8f,350.f,.01f);
+ assert(cone.warm(350,194,350,0)); // far corner
+ assert(cone.warm(200,0,110,1)); // side prefetch
+ assert(!cone.warm(0,0,-180,7));
+ assert(cone.warm(0,0,-60,1));
+ assert(!cone.warm(0,0,900,5));
+ cone.set(0,0,-1,1,1.8f,350.f,.01f);
+ assert(cone.warm(0,0,-180,7)); // reversal applies before submission
+ float grace=0;
+ assert(cone.retain(true,grace,.01f,false));
+ assert(cone.retain(false,grace,.55f,false));
+ assert(!cone.retain(false,grace,.31f,false));
  using namespace GammaHorizon;
  struct Field{
     unsigned jobs=0;

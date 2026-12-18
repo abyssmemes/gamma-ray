@@ -21,6 +21,8 @@ param(
     [switch]$ThroughCheck,
     [switch]$DoorSurvey,
     [switch]$GroveSurvey,
+    [switch]$GroveDrive,
+    [switch]$GroveTurn,
     [switch]$GroveDay,
     [switch]$CpuGroves,
     [switch]$X8Stairs,
@@ -93,6 +95,8 @@ if($ZoneTiming){
     if($Movie -or $TrailMovie -or $TrailCheck -or $Capture){throw 'Timing must run without capture or trail controls'}
     $ZoneTour=$true
 }
+if($GroveTurn){$GroveDrive=$true}
+if($GroveDrive){$GroveSurvey=$true;$GroveDay=$true}
 if($GroveDay -and !$GroveSurvey){throw 'GroveDay only changes the diagnostic survey'}
 if($GroveSurvey){
     if($StairCheck -or $DoorSurvey -or $ThroughCheck -or $ThroughMovie -or $JupiterCheck -or $TrailCheck -or $TrailMovie -or $ZoneTour -or $Movie -or $ZoneTiming -or $Capture){throw 'Run -GroveSurvey separately'}
@@ -287,6 +291,8 @@ if($HorizonR4){$arguments+=' -gamma_scatter'}
 if($Movie){$arguments+=' -gamma_movie'}
 if($TrailMovie){$arguments+=' -gamma_trail_film'}
 if($X8Stairs){$arguments+=' -gamma_stairs'}
+if($GroveTurn){$arguments+=' -gamma_grove_turn'}
+if($GroveDrive){$arguments+=' -gamma_grove_drive'}
 if($GroveDay){$arguments+=' -gamma_grove_day'}
 if($CpuGroves){$arguments+=' -gamma_cpu_groves'}
 if($GroveSurvey){$arguments+=' -gamma_zone_tour -gamma_grove_survey -ss_jpg'}
@@ -409,7 +415,8 @@ if($Smoke){
     if($GroveSurvey){
         $out="$root/.build/zone-tours/groves-$($started.ToString('yyyyMMdd-HHmmss'))"
         $null=New-Item -ItemType Directory -Force $out
-        foreach($id in 8400..8411){
+        $ids=if($GroveDrive){8500..8739}else{8400..8411}
+        foreach($id in $ids){
             $photo=Get-Item "$work/mfs_userdata/screenshots/gr-zone-$id.jpg"
             if($photo.LastWriteTimeUtc -lt $started){throw "No fresh grove frame $id"}
             Copy-Item -LiteralPath $photo.FullName -Destination $out
@@ -417,6 +424,7 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
         Copy-Item -LiteralPath $log.FullName -Destination "$out/engine.log"
         $mode=if($CpuGroves){'--cpu'}else{'--gpu'}
+        if($GroveDrive){Write-Host "Grove drive $out";return}
         node "$root/tools/verify-groves.mjs" "$out/engine.log" --survey --paging $mode
         if($LASTEXITCODE){throw 'Grove inventory or gate failed'}
         Write-Host "Grove report $out"

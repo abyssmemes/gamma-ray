@@ -103,11 +103,25 @@ static void surveyGroves(CObject* actor){
         {461,0,1.6f,-.08f},{499,-.28f,56,-.34f},{629,0,6,-.14f},
         {680,0,38,-.23f},{759,0,1.6f,-.05f},{920,0,1.6f,-.05f},{948,0,1.6f,-.06f}};
     static int tick=0;
-    const int id=tick/85,frame=tick%85;
+    const bool drive=strstr(Core.Params,"-gamma_grove_drive")!=nullptr;
+    const int id=drive?6:tick/85,frame=drive?tick:tick%85;
+    if(drive&&tick>=322){done=true;return;}
     if(id>=int(std::size(views))){done=true;return;}
     if(!tick){Console->Execute("hud_weapon off");Console->Execute("hud_draw off");Console->Execute("hud_info off");}
     auto* base=g_pGameLevel->ObjectSpace.GetStaticModel();
-    const auto& scene=views[id];
+    auto scene=views[id];
+    const float t=std::clamp((frame-82)/239.f,0.f,1.f);
+    if(drive){
+        // Start exactly on survey 8406 and descend across the old LOD boundary.
+        float s=t*t*(3.f-2.f*t);
+        scene.lift-=52.f*s;scene.pitch+=.255f*s;scene.yaw+=.28f*s;
+    }
+    if(drive&&strstr(Core.Params,"-gamma_grove_turn")){
+        // Full turn in one frame, hold long enough to retire distant cells,
+        // return and compare the first presented view with the settled one.
+        scene.lift=14.f;scene.pitch=-.15f;
+        scene.yaw=frame>=122&&frame<252?PI:0.f;
+    }
     if(!tick&&strstr(Core.Params,"-gamma_grove_day")){
         auto& env=g_pGamePersistent->Environment();
         const u64 now=g_pGameLevel->GetEnvironmentGameTime();
@@ -131,6 +145,11 @@ static void surveyGroves(CObject* actor){
         const auto& mesh=GammaSpatial::part(base,5)->model;
         const int index=std::min(scene.row,mesh.get_verts_count()/GammaBiome::columns-1);
         point=mesh.get_verts()[index*GammaBiome::columns+GammaBiome::mid];
+        if(drive){
+            const auto end=mesh.get_verts()[(index+58)*GammaBiome::columns+GammaBiome::mid];
+            Fvector start=point;
+            point.lerp(start,end,strstr(Core.Params,"-gamma_grove_turn")?.45f:t);
+        }
     }
     if(!frame){
         auto pose=actor->XFORM();pose.c=point;pose.c.y+=.10f;actor->ForceTransform(pose);
@@ -140,7 +159,8 @@ static void surveyGroves(CObject* actor){
     stagedEye=Device.vCameraPosition;
     stagedRay=Device.vCameraDirection;
     stagedFrame=Device.dwFrame;
-    if(frame==82)shot=8400+id;
+    if(drive&&frame>=82)shot=8500+frame-82;
+    else if(frame==82)shot=8400+id;
     ++tick;
 }
 static void step(CObject* actor){

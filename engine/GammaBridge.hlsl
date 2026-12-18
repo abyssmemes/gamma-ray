@@ -8,60 +8,38 @@ V VS(In v) {
     o.world=v.p;o.n=v.n;o.mat=v.mat;o.weights=v.weights;
     return o;
 }
-// Atlas-space stand records are immutable. Only the GPU writes the visible list.
-struct Crown {float4 root;float4 shape;};
-StructuredBuffer<Crown> forest : register(t0);
-AppendStructuredBuffer<Crown> visibleCrowns : register(u0);
+// All visible stands use their authored vertex/index buffers, including PM
+// window zero. Compact instance indices directly into IA slot 1.
+struct Stem {float4 i,j,k,origin,sphere;uint batch,offset,leader,pad;};
+StructuredBuffer<Stem> forest : register(t0);
+RWByteAddressBuffer instances : register(u0);
+RWByteAddressBuffer commands : register(u1);
 [numthreads(64,1,1)]
 void CSCanopy(uint3 tid:SV_DispatchThreadID){
     if(tid.x>=(uint)eye.w)return;
-    Crown t=forest[tid.x];
-    float3 offset=t.root.xyz-eye.xyz;
-    float d2=dot(offset,offset);
-    float start=t.shape.w*clock.y-4;
-    if(d2<start*start||d2>clock.z*clock.z)return;
-    float3 center=t.root.xyz+float3(0,t.root.w*.5,0);
-    float4 h=mul(float4(center,1),vp);
-    float pad=(t.root.w*.5+max(t.shape.x,t.shape.y))*max(clock.w,1.0);
-    if(h.w < -pad || any(abs(h.xy)>h.w+pad))return;
-    visibleCrowns.Append(t);
+    Stem t=forest[tid.x];
+    float4 h=mul(float4(t.sphere.xyz,1),vp);
+    float pad=t.sphere.w*(1+clock.w);
+    if(h.w < -t.sphere.w || h.w>clock.z+t.sphere.w || any(abs(h.xy)>h.w+pad))return;
+    uint index;
+    commands.InterlockedAdd(t.batch*20+4,1,index);
+    instances.Store((t.offset+index)*4,tid.x);
+    if(t.leader)commands.InterlockedAdd((uint)clock.y,1,index);
 }
-// Low-cost crown volumes retain parallax when viewed from above.
-// Tapered and round canopies share a closed, two-ring hull. A small
-// deterministic offset keeps the skyline irregular at grazing angles.
-V VSCanopy(uint id:SV_VertexID,uint instance:SV_InstanceID){
-    Crown t=forest[instance];
-    float seed=t.shape.z;
-    float angle=seed*6.28;
-    float3 p,n;
-    float shade=1;
-    if(id<72){
-        uint k=id%12;
-        uint ring=(k==0)?3:(k==1||k==2||k==3||k==5||k==6)?2:k==10?0:1;
-        uint seg=id/12+((k==2||k==5||k==7||k==8||k==9)?1:0);
-        float a=angle+seg*1.04719755;
-        float2 dir=float2(cos(a),sin(a));
-        float pine=smoothstep(.52,.82,seed);
-        float r=ring==1?1.0:ring==2?.88-.49*pine:0;
-        r*=.87+.155*sin(a*2+seed*74)+.08*cos(a*3+seed*63);
-        float y=ring==3?1:ring==2?.86-.13*pine:ring==1?.48-.18*pine:.27-.12*pine;
-        y+=r*.098*sin(a*3+seed*38);
-        p=float3((dir.x*r+.27*y*sin(seed*53))*t.shape.x,t.root.w*y,dir.y*r*t.shape.y);
-        n=normalize(float3(dir.x*r,ring==0?-1:ring==1?-.13:.65,dir.y*r));
-        shade=.65+.54*y;
-    }else{
-        uint k=id%6;
-        float a=angle+((id%18)/6+((k==2||k==4||k==5)?1:0))*2.0943951;
-        float2 dir=float2(cos(a),sin(a));
-        p=float3(.19*dir.x,(k==1||k==3||k==4)?.52*t.root.w:-.17,.19*dir.y);
-        n=float3(dir.x,0,dir.y);
-        shade=.29;
-    }
-    p.x+=.072*sin(clock.x*.88+seed*35)*saturate(p.y/t.root.w);
+struct TreeIn {float3 p:POSITION;float4 n:NORMAL;int4 tc:TEXCOORD0;uint instance:TEXCOORD1;};
+V VSCanopy(TreeIn input){
+    Stem t=forest[input.instance];
+    float3 pos=t.origin.xyz+input.p.x*t.i.xyz+input.p.y*t.j.xyz+input.p.z*t.k.xyz;
+    float3 n=input.n.zyx*2-1;
+    float height=max(0,pos.y-t.origin.w);
+    float phase=dot(t.sphere.xz,float2(.041,.069));
+    float wave=sin(phase+clock.x*.83)+.35*sin(clock.x*1.57-phase);
+    pos.xz+=float2(.007,.003)*height*wave*saturate(input.tc.z/2048.);
     V o;
-    o.world=t.root.xyz+p;
-    o.h=mul(float4(o.world,1),vp);
-    o.n=n;o.mat=16;o.weights=float2(seed,shade);
+    o.world=pos;o.h=mul(float4(pos,1),vp);
+    o.n=normalize(n.x*t.i.xyz+n.y*t.j.xyz+n.z*t.k.xyz+float3(0,.19,.001));
+    o.mat=uint(lerp(95.,185.,saturate(height/9.)));
+    o.weights=input.tc.xy/2048.;
     return o;
 }
 float hash(float2 p){
@@ -77,17 +55,17 @@ float noise(float2 p){
 }
 #include "GammaMaterialFilter.hlsl"
 struct Targets {float4 pos:SV_Target0;float4 albedo:SV_Target1;};
-// Opaque crowns get early depth rejection even with a cutout water pass.
-// The full terrain shader (including clip and derivatives) is never run here.
-[earlydepthstencil]
+Texture2D treeBase : register(t1);
+SamplerState treeSampler : register(s0);
 Targets PSCanopy(V v){
-    float3 normal=normalize(mul(float4(v.n,0),view).xyz);
+    float4 base=treeBase.Sample(treeSampler,v.weights);
     float z=mul(float4(v.world,1),view).z;
-    float3 albedo=lerp(float3(.161,.204,.122),float3(.344,.309,.162),v.weights.x*v.weights.x);
+    clip(base.a-lerp(.44,.29,smoothstep(55.,210.,z)));
+    float3 normal=normalize(mul(float4(v.n,0),view).xyz);
     float2 packed=float2(atan2(normal.y,normal.x+.000001)/3.14159265,normal.z);
     Targets result;
-    result.pos=float4(packed,z,asfloat(0x44000000u|(181u<<13)|(5u<<21)));
-    result.albedo=float4(albedo*v.weights.y,.028);
+    result.pos=float4(packed,z,asfloat(0x44000000u|(v.mat<<13)|(5u<<21)));
+    result.albedo=float4(base.rgb,.025);
     return result;
 }
 Targets PS(V v){

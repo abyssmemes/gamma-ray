@@ -19,7 +19,16 @@ export function verifyGroves(log,{cpu=false,survey=false,paging=false}={}){
   const gpu=log.match(/Gamma canopy: (\d+) GPU crowns, (\d+) bytes/);
   const issued=log.match(/Gamma canopy: (\d+) submissions, peak (\d+) indirect trees/);
   if(!cpu){
-    assert(gpu&&+gpu[1]===trunks&&+gpu[2]===trunks*64+16,'GPU tree stream not resident');
+    const inventory=log.match(/Gamma stands: (\d+) complete tree sources, (\d+) bushes, (\d+) mesh batches/);
+    const layout=log.match(/Gamma canopy layout: (\d+) parts (\d+) commands/);
+    const resident=log.match(/Gamma canopy paging: (\d+) peak parts (\d+) updates (\d+) cells retired (\d+) shrinks/);
+    assert(inventory&&+inventory[1]>0&&+inventory[2]>0,'Missing complete native tree groups');
+    assert(layout&&+layout[1]>=trunks*2&&+layout[2]===+inventory[3]&&+layout[2]>0,'Missing mesh part or indirect command');
+    assert(gpu&&+gpu[1]===trunks&&+gpu[2]===+layout[1]*100+(+layout[2]*20+4),'Invalid GPU tree stream capacity');
+    if(paging){
+      assert(resident&&+resident[1]>0&&+resident[1]<=+layout[1]&&+resident[2]>0,'Invalid GPU resident set');
+      if(survey)assert(+resident[1]<+layout[1]&&+resident[3]>0,'No GPU stand eviction');
+    }
     assert(!log.includes('Gamma canopy: CPU fallback'));
     if(survey)assert(issued&&+issued[1]>0&&+issued[2]>0&&+issued[2]<=trunks,'No measured indirect draws');
   }else assert(!gpu,'CPU control used indirect crowns');

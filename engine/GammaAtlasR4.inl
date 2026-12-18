@@ -6,6 +6,8 @@
 extern "C" __declspec(dllimport) void GammaIdentifyGpu(ID3D11Device*);
 
 #include <map>
+#include <tuple>
+#include "GammaStand.h"
 #include <set>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -134,6 +136,8 @@ static void cutVolumes(bool alt,unsigned id,u16* data,unsigned count){
     if(alt)remember(shadows);else remember(meshes);
 }
 template<class Base> struct Tree final : Paged<Base> {
+    unsigned firstIndex=0,indexCount=0;
+    Fmatrix pose()const{return this->xform;}
     bool inGate=false;
     void Render(float lod)override{
         if(!inGate)Paged<Base>::Render(lod);
@@ -141,6 +145,12 @@ template<class Base> struct Tree final : Paged<Base> {
     void Load(LPCSTR name,IReader* reader,u32 flags) override{
         Base::Load(name,reader,flags);
         this->xform.c.add(loading->offset);
+        if(this->Type==MT_TREE_PM&&reader->find_chunk(OGF_SWICONTAINER)){
+            const auto* windows=RImplementation.getSWI(reader->r_u32());
+            if(windows&&windows->count){
+                firstIndex=windows->sw[0].offset;indexCount=windows->sw[0].num_tris*3;
+            }
+        }
         if(atlas->count==GammaAtlas::capacity&&mounting==GammaAtlas::Pripyat){
             auto b=this->vis.box;b.min.add(loading->offset);b.max.add(loading->offset);
             if(b.intersect(atlas->gate)){
@@ -181,6 +191,9 @@ static void relocate(dxRender_Visual* v,unsigned type){
     vis.box.min.add(loading->offset);vis.box.max.add(loading->offset);
     vis.sphere.P.add(loading->offset);
     if(type==MT_LOD){
+        // Delay the stock screen-area blend on outdoor atlas neighbours.
+        // R4 keeps both native meshes and authored cards in its blend band.
+        if(mounting<=GammaAtlas::Pripyat)static_cast<FLOD*>(v)->lod_factor*=2.25f;
         for(auto& f:static_cast<FLOD*>(v)->facets)
             for(auto& vertex:f.v)vertex.v.add(loading->offset);
     }
@@ -200,7 +213,8 @@ static void shaders(CRender& r,IReader* file){
             GammaCutR4::shaders.push_back(i);
         for(size_t start=0;start<textures.size();){
             const bool unique=textures.compare(start,5,"lmap#")==0;
-            if(unique){
+            const bool localLod=textures.compare(start,10,"level_lods")==0;
+            if(unique||localLod){
                 textures.insert(start,std::string(loading->name)+"\\");++mapped;
             }
             auto comma=textures.find(',',start);
@@ -221,13 +235,14 @@ struct GroveStats {
 };
 static GroveStats foliageStats;
 struct Grove {
-    struct Entry {dxRender_Visual *source,*plant;Fvector root;bool shrub;float range;};
+    struct Entry {dxRender_Visual *source,*plant;Fvector root,shift;bool shrub;float range;};
     unsigned live=0,last=0;
     Fbox bounds;
     std::vector<Entry> items;
 };
 static std::vector<Grove> groves;
-std::vector<GammaBiome::Crown> crowns;
+std::vector<Stem> stems;
+std::vector<StandBatch> batches;
 bool indirect=false;
 float nearRange=85.f;
 static void release(){
@@ -237,7 +252,7 @@ static void release(){
         item.plant->Release();xr_delete(item.plant);
     }
     foliageStats=GroveStats{};
-    groves.clear();std::vector<GammaBiome::Crown>().swap(crowns);indirect=false;
+    groves.clear();std::vector<Stem>().swap(stems);std::vector<StandBatch>().swap(batches);indirect=false;
     xr_delete(meshes);
     xr_delete(shadows);
     xr_delete(stream);

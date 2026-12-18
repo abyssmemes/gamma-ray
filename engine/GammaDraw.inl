@@ -7,11 +7,10 @@
 #include "../../xrEngine/GammaRegionPlan.h"
 #include "../../xrEngine/GammaHeadroom.h"
 #include <wrl/client.h>
+#include "GammaStand.h"
 namespace GammaCutR4 { extern std::vector<Fvector> fragments,stairRim,gateRim; }
 namespace GammaAtlasR4 {
-    extern std::vector<GammaBiome::Crown> crowns;
     extern bool indirect;
-    extern float nearRange;
     bool sheltered();
 }
 namespace GammaDraw {
@@ -121,7 +120,7 @@ struct Bridge {
         if(!compile("VS","vs_5_0",vert.GetAddressOf())||!compile("PS","ps_5_0",pix.GetAddressOf()))return false;
         if(FAILED(dev->CreateVertexShader(vert->GetBufferPointer(),vert->GetBufferSize(),nullptr,vs.GetAddressOf()))||
            FAILED(dev->CreatePixelShader(pix->GetBufferPointer(),pix->GetBufferSize(),nullptr,ps.GetAddressOf())))return false;
-        if(!GammaAtlasR4::crowns.empty()&&!strstr(Core.Params,"-gamma_cpu_groves")){
+        if(!GammaAtlasR4::stems.empty()&&!strstr(Core.Params,"-gamma_cpu_groves")){
             ComPtr<ID3DBlob> c,v,p;
             GammaAtlasR4::indirect=compile("CSCanopy","cs_5_0",c.GetAddressOf())&&
                 compile("VSCanopy","vs_5_0",v.GetAddressOf())&&compile("PSCanopy","ps_5_0",p.GetAddressOf())&&
@@ -269,8 +268,9 @@ struct Bridge {
         immediate->RSGetViewports(&num,&viewport);
         if(!num)return;
         const auto& eye=Device.vCameraPosition;
+        farTrees.prepare(ctx.Get(),trail.monitor.policy.level!=0);
         Frame frame{Device.mFullTransform,Device.mView,
-            {Device.fTimeGlobal,GammaAtlasR4::nearRange,560.f,std::max(Device.mProject._11,Device.mProject._22)},
+            {Device.fTimeGlobal,float(GammaAtlasR4::batches.size()*20),GammaAtlasR4::viewDepth()+4.f,std::max(Device.mProject._11,Device.mProject._22)},
             {eye.x,eye.y,eye.z,float(farTrees.size)}};
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
         ctx->OMSetRenderTargets(2,targets,z);ctx->OMSetDepthStencilState(depth.Get(),1);
