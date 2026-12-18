@@ -1,0 +1,262 @@
+extends Node3D
+class_name GammaR4World
+
+## A single native X-Ray session inside the GRE game process.
+## Use only trusted local projects. Lua runs in the live xrGame VM.
+signal world_ready
+signal object_entered(id: int, section: String)
+signal object_left(id: int)
+signal reply(token: int, result: Dictionary)
+signal stopped
+
+const Horizon = preload("res://addons/gamma_core/horizon_world.gd")
+const Model = preload("res://addons/gamma_core/environment.gd")
+const Profile = preload("res://addons/gamma_core/environment_preset.gd")
+@export var scene_camera: Camera3D
+@export_global_file("*.ltx") var filesystem := ""
+@export var take_input := true
+@export var capture_mouse := true
+@export_range(1,30,1,"suffix:Hz") var object_updates := 10
+@export_group("Lighting")
+@export var weather: Profile
+@export_range(0,4,0.01) var sunlight := 1.0
+@export_range(0,4,0.01) var fog_density := 1.0
+@export_color_no_alpha var sun_tint := Color.WHITE
+@export_color_no_alpha var ambient_tint := Color.WHITE
+@export_color_no_alpha var fog_tint := Color.WHITE
+@export_group("Lua")
+@export_file("*.lua","*.script") var on_start := ""
+@export_multiline var startup_lua := ""
+signal startup_finished(result: Dictionary)
+var _startup_token := 0
+
+var runtime: RefCounted
+var texture: ImageTexture
+var current := {}
+var objects := {}
+var _screen: TextureRect
+var _surface: MeshInstance3D
+var _last_profile := PackedByteArray()
+var _weather_tick := 0.0
+var _elapsed := 0.0
+var _keys := PackedByteArray()
+var _buttons := 0
+var _motion := Vector2.ZERO
+var _wheel := 0
+var _captured := false
+var _prior_mouse := Input.MOUSE_MODE_VISIBLE
+var _focused := true
+const SCANS = {
+    KEY_ESCAPE:1,KEY_1:2,KEY_2:3,KEY_3:4,KEY_4:5,KEY_5:6,KEY_6:7,KEY_7:8,KEY_8:9,KEY_9:10,KEY_0:11,
+    KEY_BACKSPACE:14,KEY_TAB:15,KEY_Q:16,KEY_W:17,KEY_E:18,KEY_R:19,KEY_T:20,KEY_Y:21,KEY_U:22,
+    KEY_I:23,KEY_O:24,KEY_P:25,KEY_ENTER:28,KEY_CTRL:29,KEY_A:30,KEY_S:31,KEY_D:32,KEY_F:33,
+    KEY_G:34,KEY_H:35,KEY_J:36,KEY_K:37,KEY_L:38,KEY_SHIFT:42,KEY_Z:44,KEY_X:45,KEY_C:46,
+    KEY_V:47,KEY_B:48,KEY_N:49,KEY_M:50,KEY_ALT:56,KEY_SPACE:57,KEY_CAPSLOCK:58,
+    KEY_F1:59,KEY_F2:60,KEY_F3:61,KEY_F4:62,KEY_F5:63,KEY_F6:64,KEY_F7:65,KEY_F8:66,KEY_F9:67,
+    KEY_F10:68,KEY_F11:87,KEY_F12:88,KEY_UP:200,KEY_LEFT:203,KEY_RIGHT:205,KEY_DOWN:208
+}
+
+func _ready():
+    _keys.resize(256)
+    set_process(false)
+    if filesystem.is_empty():
+        var local := OS.get_executable_path().get_base_dir().path_join("GammaXR/local.txt")
+        if FileAccess.file_exists(local):
+            filesystem = FileAccess.get_file_as_string(local).strip_edges()
+    if not ClassDB.class_exists("GammaR4Runtime") or not FileAccess.file_exists(filesystem):
+        push_error("Missing GRE R4 runtime or X-Ray filesystem configuration")
+        return
+    runtime = ClassDB.instantiate("GammaR4Runtime")
+    var error: int = runtime.start(ProjectSettings.globalize_path(filesystem))
+    if error:
+        runtime = null
+        push_error("R4 startup failed (%d)" % error)
+        return
+    runtime.set_depth(is_instance_valid(scene_camera))
+    _apply_weather()
+    var layer := CanvasLayer.new()
+    layer.layer = -1
+    add_child(layer,false,Node.INTERNAL_MODE_BACK)
+    _screen = TextureRect.new()
+    _screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    _screen.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    _screen.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+    layer.add_child(_screen)
+    _screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    _prior_mouse = Input.mouse_mode
+    set_process(true)
+
+func _release():
+    _keys.fill(0)
+    _buttons = 0
+    _motion = Vector2.ZERO
+    _wheel = 0
+    if _captured:
+        Input.mouse_mode = _prior_mouse
+        _captured = false
+    if runtime:
+        runtime.send_input(_keys,0,Vector2i.ZERO,0)
+
+func _notification(what: int):
+    if what==NOTIFICATION_APPLICATION_FOCUS_OUT:
+        _focused = false
+        _release()
+    elif what==NOTIFICATION_APPLICATION_FOCUS_IN:
+        _focused = true
+
+func _input(event: InputEvent):
+    if not runtime or not take_input or not _focused:
+        return
+    if event is InputEventKey and not event.echo:
+        var scan: int = SCANS.get(event.physical_keycode,0)
+        if scan:
+            _keys[scan] = int(event.pressed)
+    elif event is InputEventMouseMotion:
+        _motion += event.screen_relative
+    elif event is InputEventMouseButton:
+        if event.button_index>=1 and event.button_index<=3:
+            var bit: int = 1<<(event.button_index-1)
+            _buttons = _buttons|bit if event.pressed else _buttons&~bit
+        elif event.pressed:
+            if event.button_index==MOUSE_BUTTON_WHEEL_UP:
+                _wheel += 120
+            if event.button_index==MOUSE_BUTTON_WHEEL_DOWN:
+                _wheel -= 120
+
+func execute_lua(code: String) -> int:
+    return runtime.execute_lua(code) if runtime else 0
+
+func query_alife(id: int) -> int:
+    return runtime.query_alife(id) if runtime else 0
+
+func _refresh():
+    var snapshot: Dictionary = runtime.snapshot(true)
+    if snapshot.is_empty() or snapshot.population==0 or current.get("frame",0)==snapshot.frame:
+        return
+    var initial := current.is_empty()
+    current = snapshot
+    var next := {}
+    for i in snapshot.ids.size():
+        var id: int = snapshot.ids[i]
+        next[id] = {"section":snapshot.sections[i],"position":snapshot.positions[i]}
+    var old := objects
+    objects = next
+    for id in old:
+        if not next.has(id) or next[id].section!=old[id].section:
+            object_left.emit(id)
+    for id in next:
+        if not old.has(id) or old[id].section!=next[id].section:
+            object_entered.emit(id,next[id].section)
+    if initial:
+        if not on_start.is_empty() or not startup_lua.is_empty():
+            var source := FileAccess.get_file_as_string(on_start) if not on_start.is_empty() else startup_lua
+            _startup_token = execute_lua(source)
+            if not _startup_token:
+                push_error("Unable to queue the R4 startup script")
+        world_ready.emit()
+
+func _apply_weather():
+    var profile := PackedByteArray()
+    if weather:
+        if not Model.initialize():
+            return
+        var values := Model.profile_values(weather)
+        if not Model.validate(values).is_empty():
+            return
+        profile = Model.bytes(values,"weather")
+    if profile!=_last_profile and runtime.set_weather(profile):
+        _last_profile = profile
+
+func _present(frame: Dictionary):
+    var composite: bool = is_instance_valid(scene_camera) and frame.has("depth") and not current.is_empty() and frame.lens>0.01
+    if composite and frame.forward.length_squared()>0.1 and frame.up.cross(frame.forward).length_squared()>0.01:
+        var size: Vector2i = frame.size
+        var screen_size := get_viewport().get_visible_rect().size
+        var aspect := screen_size.aspect()
+        var crop := minf(1.0,float(size.x)/size.y/maxf(aspect,0.001))
+        scene_camera.keep_aspect = Camera3D.KEEP_HEIGHT
+        scene_camera.projection = Camera3D.PROJECTION_PERSPECTIVE
+        scene_camera.fov = clampf(rad_to_deg(2.0*atan(crop/frame.lens)),1,179)
+        scene_camera.look_at_from_position(to_global(frame.position),to_global(frame.position+frame.forward),global_basis*frame.up)
+        if not scene_camera.current:
+            scene_camera.make_current()
+        frame.linear_depth = true
+        _surface = Horizon.present_layers(self,_surface,frame)
+        texture = _surface.get_meta(&"gamma_color")
+        _screen.hide()
+        return
+    if is_instance_valid(_surface):
+        _surface.queue_free()
+        _surface = null
+        texture = null
+    _screen.show()
+    var img := Image.create_from_data(frame.size.x,frame.size.y,false,Image.FORMAT_RGBA8,frame.color)
+    if not texture:
+        texture = ImageTexture.create_from_image(img)
+        _screen.texture = texture
+    elif texture.get_size()!=Vector2(frame.size):
+        texture.set_image(img)
+    else:
+        texture.update(img)
+
+func _process(delta: float):
+    if not runtime.active():
+        shutdown()
+        return
+    _weather_tick += delta
+    if _weather_tick>=0.25:
+        _weather_tick = 0
+        _apply_weather()
+    runtime.set_depth(is_instance_valid(scene_camera))
+    runtime.set_lighting(sunlight,fog_density)
+    runtime.set_tint(sun_tint,ambient_tint,fog_tint)
+    if take_input and _focused:
+        if capture_mouse and not _captured and DisplayServer.get_name()!="headless":
+            Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+            _captured = true
+        if not capture_mouse and _captured:
+            _release()
+        var d := Vector2i(_motion)
+        _motion -= Vector2(d)
+        runtime.send_input(_keys,_buttons,d,_wheel)
+        _wheel = 0
+    else:
+        _release()
+    var frame: Dictionary = runtime.capture()
+    if not frame.is_empty():
+        _present(frame)
+    for i in 32:
+        var result: Dictionary = runtime.poll()
+        if result.is_empty():
+            break
+        if _startup_token==result.token:
+            _startup_token = 0
+            startup_finished.emit(result)
+            if not runtime:
+                return
+        reply.emit(result.token,result)
+        if not runtime:
+            return
+    _elapsed += delta
+    if _elapsed>=1.0/object_updates:
+        _elapsed = 0
+        _refresh()
+
+func shutdown():
+    set_process(false)
+    if runtime:
+        _release()
+        runtime.stop()
+        runtime = null
+        if is_instance_valid(_surface):
+            _surface.queue_free()
+            _surface = null
+        if is_instance_valid(_screen):
+            _screen.texture = null
+        texture = null
+        current = {}
+        objects = {}
+        stopped.emit()
+
+func _exit_tree():
+    shutdown()

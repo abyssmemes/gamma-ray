@@ -5,7 +5,8 @@ namespace GammaWeatherR4 {
 struct Adapter : WeatherProfile {
     bool ready=false,logged=false;
     float start=0;
-    Adapter(){
+    Adapter(bool live=false){
+        if(live)return;
         ready=read(L"gamma-weather.grw");
         start=Device.fTimeGlobal;
         if(!ready)Msg("! Gamma weather: rejected profile");
@@ -48,7 +49,10 @@ struct Adapter : WeatherProfile {
         e.fog_far=.99f*e.fog_distance;
         e.fog_color.set(f(FogRed),f(FogGreen),f(FogBlue)).mul(.62f*ambient);
         e.lowland_fog_height=float(values[SeaLevel]);
-        e.lowland_fog_density=saturate(f(Bank)*.35f+mist*.18f);
+        // Horizon extinction is per metre. The R4 height shader integrates
+        // distance * height below the ceiling, so its coefficient is per m².
+        const float column=(std::max)(1.f,std::abs(e.lowland_fog_height));
+        e.lowland_fog_density=(.00255f*mist+.00115f*f(Bank))/column;
         if(!logged){
             wetness=f(Wet);
             Msg("* Gamma weather: GRW3 mist %d haze %d rain %d shafts %d",values[Mist],values[Haze],values[Rain],values[Shafts]);
@@ -57,6 +61,26 @@ struct Adapter : WeatherProfile {
     }
 };
 static void update(CEnvDescriptorMixer* env,float& wetness){
+    if(GammaPlayActive&&env&&g_pGameLevel){
+        static Adapter live(true);
+        int next[WeatherProfile::Count]{};
+        auto* host=GammaPlayActive;
+        if(!host->profile(host->self,next,WeatherProfile::Count)){
+            live.ready=false;
+            return;
+        }
+        for(int i=0;i<WeatherProfile::Count;i++)
+            if(next[i]<WeatherProfile::schema[i][0]||next[i]>WeatherProfile::schema[i][1])return;
+        if(!live.ready||memcmp(live.values,next,sizeof(next))){
+            if(!live.ready||live.values[WeatherProfile::StartHour]!=next[WeatherProfile::StartHour])
+                live.start=Device.fTimeGlobal;
+            live.ready=true;
+            live.logged=false;
+            std::copy_n(next,WeatherProfile::Count,live.values);
+        }
+        live.apply(*env,wetness);
+        return;
+    }
     static const bool enabled=strstr(Core.Params,"-gamma_godot_weather")!=nullptr;
     if(enabled&&env&&g_pGameLevel){
         static Adapter profile;

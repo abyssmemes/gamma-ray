@@ -23,18 +23,22 @@ const COMPOSITE = """
 shader_type spatial;
 render_mode unshaded, fog_disabled, cull_disabled, shadows_disabled;
 uniform sampler2D horizon_color : source_color, filter_linear, repeat_disable;
+uniform bool linear_depth = false;
 uniform sampler2D horizon_z : filter_nearest, repeat_disable;
 void vertex() {
     POSITION = vec4(VERTEX.xy, 1.0, 1.0);
 }
 void fragment() {
     float aspect = VIEWPORT_SIZE.x / VIEWPORT_SIZE.y;
-    vec2 crop = min(vec2(1.0),vec2(aspect * 0.5625, (16.0 / 9.0) / aspect));
+    ivec2 dims = textureSize(horizon_color,0);
+    float source_aspect = float(dims.x) / float(dims.y);
+    vec2 crop = min(vec2(1.0),vec2(aspect/source_aspect,source_aspect/aspect));
     vec2 uv = (SCREEN_UV - 0.5) * crop + 0.5;
     ALBEDO = texture(horizon_color,uv).rgb;
     // Horizon stores reversed infinite Z with a 15 cm near plane.
     // Reproject to the actual GRE camera, including GLES clip space.
     float z = texture(horizon_z,uv).r;
+    if (linear_depth) z = z > 0.01 && z < 65000.0 ? 0.15/z : 0.0;
     vec4 clip = PROJECTION_MATRIX * vec4(0.0,0.0,-0.15,max(z,0.0));
     float d = (clip.z/clip.w - CLIP_SPACE_FAR)/(1.0 - CLIP_SPACE_FAR);
     DEPTH = clamp(d,0.0000001,1.0);
@@ -160,9 +164,11 @@ func _process(_delta: float):
     _depth = _surface.get_meta(&"gamma_z_texture")
 
 static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictionary) -> MeshInstance3D:
-    var image := Image.create_from_data(1280,720,false,Image.FORMAT_RGBA8,layers.color)
+    var linear: bool = layers.get("linear_depth",false)
     var size: Vector2i = layers.size
-    var z := Image.create_from_data(size.x,size.y,false,Image.FORMAT_RF,layers.depth)
+    var color_size := size if linear else Vector2i(1280,720)
+    var image := Image.create_from_data(color_size.x,color_size.y,false,Image.FORMAT_RGBA8,layers.color)
+    var z := Image.create_from_data(size.x,size.y,false,Image.FORMAT_RH if linear else Image.FORMAT_RF,layers.depth)
     var color_texture: ImageTexture
     var z_texture: ImageTexture
     if not is_instance_valid(surface):
@@ -175,6 +181,7 @@ static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictiona
         material.shader = shader
         material.set_shader_parameter("horizon_color",color_texture)
         material.set_shader_parameter("horizon_z",z_texture)
+        material.set_shader_parameter("linear_depth",linear)
         var quad := QuadMesh.new()
         quad.size = Vector2(2,2)
         quad.material = material
@@ -189,7 +196,10 @@ static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictiona
     else:
         color_texture = surface.get_meta(&"gamma_color")
         z_texture = surface.get_meta(&"gamma_z_texture")
-        color_texture.update(image)
+        if color_texture.get_size()!=Vector2(color_size):
+            color_texture.set_image(image)
+        else:
+            color_texture.update(image)
         if z_texture.get_size()!=Vector2(size):
             z_texture.set_image(z)
         else:

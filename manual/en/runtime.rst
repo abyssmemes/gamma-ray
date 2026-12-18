@@ -20,8 +20,8 @@ What runs where
      - GammaXRayLevel reads CFORM v4. GammaXRayCollision builds a local set of static triangles for the Godot physics server.
    * - Patrols
      - GammaPatrolGraph evaluates the shared GRBP1 rules. LimboAI consumes the result via the agent blackboard.
-   * - R4 and the modification
-     - The original game world, full A-Life simulation, scripted quests, X-Ray object system and R4 gameplay run separately.
+   * - R4 game session
+     - GammaR4Runtime loads GammaXR, xrRender_R4, xrGame and xrScripts in the GRE play process. A dedicated thread owns X-Ray objects, game logic, A-Life and Lua.
 
 Native API
 ----------
@@ -31,6 +31,45 @@ Native API
 **GammaXRayLevel** opens a local level.cform. open returns the source triangle count, or zero for an invalid level. open_memory retains the source byte array for the lifetime of the reader. window takes a Vector2i cell and returns vertices and per-face flags. See :doc:`world`.
 
 **GammaPatrolGraph** provides compile_rules and sample. The latter accepts at most 4,096 positions. See :doc:`alife`.
+
+Run a local X-Ray scene
+-----------------------
+
+Use Windows x64 with the classic game installed. From the source checkout, run the following once with your own game and editor paths. These commands create a separate mount, configuration and save directory under .build/gre-cop. Keep the mount path ASCII, without spaces, up to 220 characters.
+
+.. code-block:: powershell
+
+   ./tools/prepare-gre-r4.ps1 -Game "F:/Games/CoP" -Engine "F:/GRE/Engine"
+   ./tools/check-gre-r4.ps1 -Exe "F:/GRE/Engine/Gamma Ray Engine.exe"
+
+#. Add **GammaR4World** to an empty scene. Leave Filesystem empty to use the local mount or select its fsgame.ltx explicitly. Press F6. Simulation starts in play mode only.
+#. Assign a dedicated Camera3D to Scene Camera to follow R4. With MSAA off, the shader uses half-precision eye-space depth from opaque R4 geometry. A plain color frame is available without that camera. The stock HUD is already part of the color frame.
+#. Select a GammaEnvironmentPreset in Weather. Clearing it restores the original game weather cycle. The R4 adapter maps sun, sky, wind, rain, wetness and mist settings. Sunlight, Fog Density and three tint controls multiply the mixed lighting. Lightning can add illumination independently.
+#. Use Take Input and Capture Mouse for gameplay. Focus loss releases held controls. Only a subset of X-Ray keys and mouse buttons is forwarded.
+#. Add **GammaR4Object** under the world. Object ID 0 tracks the player. Online positions come from the client and offline data from the server. The server_updated signal returns the section, parent, graph and level node, status and position. An empty result means no record. Session IDs can be reused.
+
+Call the game VM
+----------------
+
+Only run trusted projects. On Start loads a local Lua file in preference to Startup Lua text. The in-game VM runs the code when the level becomes ready. Use startup_finished or submit code from GDScript and handle reply. Server queries use the same asynchronous queue. Zero means the request was declined.
+
+.. code-block:: gdscript
+
+   func _ready():
+       var world = $GammaR4World
+       world.reply.connect(_on_reply)
+       world.world_ready.connect(func():
+           world.execute_lua("return level.get_time_hours()")
+           world.query_alife(0)
+       )
+
+   func _on_reply(token, response):
+       if response.status == 0:
+           print(token, response.text)
+
+Use short, nonblocking scripts. The queue holds 32 requests. Up to four run per game tick. Each chunk accepts at most 8,191 UTF-8 bytes and returns one string, number, boolean or nil. Text is limited to 2,047 bytes. Script errors return a nonzero status. The VM is shared with the game.
+
+A session starts a new game and runs once per play process. Stop play before restarting. X-Ray audio is disabled. R4 uses D3D11 and transfers images through CPU memory. It retains its own physics, lighting and object ownership. GRE meshes are depth-composited, without shared shadows or reflections. Client snapshots contain at most 4,096 objects. Editing spawn files and navigation graphs is outside this interface.
 
 Build boundaries
 ----------------

@@ -70,6 +70,8 @@ function patch(name,edits) {
       frameSection('network',/ClientReceive\s*\(\s*\);/),
       frameSection('events',/ProcessGameEvents\s*\(\s*\);/),
       frameSection('scripts',/ai\(\)\.script_engine\(\)\.script_process\s*\(ScriptEngine::eScriptProcessorLevel\)->update\(\);/),
+      [/void CLevel::OnFrame\s*\(\)/,s=>'#include "../xrEngine/GammaPlayGame.inl"\n'+s],
+      [/GammaAtlasRefresh\(\*this\);/,s=>s+'\n        if(GammaPlayActive)GammaPlayPublish(*this);'],
       frameSection('atlas',/GammaAtlasRefresh\(\*this\);/),
       [/lua_gc\s*\(ai\(\)\.script_engine\(\)\.lua\(\), LUA_GCSTEP, psLUA_GCSTEP\);/,()=> '#include "GammaLuaStep.inl"']
     ];
@@ -90,11 +92,20 @@ function patch(name,edits) {
   }
   put(name,Buffer.from(src,'latin1'));
 }
+for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayGame.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
+patch('../Layers/xrRender/dxRenderDeviceRender.cpp',[
+  [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\n#endif'],
+  [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(GammaPlayActive)GammaPlayPresent(HW.m_pSwapChain);\n        '+s]
+]);
+patch('EngineAPI.cpp',[
+  [/#include "EngineAPI.h"/,s=>s+'\n#include "GammaPlay.h"\nstatic HMODULE GammaPlayLoad(const char* file){\n    if(!GammaPlayActive)return LoadLibraryA(file);\n    wchar_t path[MAX_PATH];\n    DWORD n=GetModuleFileNameW(GetModuleHandleW(L"GammaXR.dll"),path,MAX_PATH);\n    if(!n||n>=MAX_PATH)return nullptr;\n    auto* leaf=wcsrchr(path,L\'\\\\\');\n    if(!leaf)return nullptr;\n    leaf[1]=0;\n    for(;*file&&n<MAX_PATH-1;++file,++n){*++leaf=wchar_t(*file);leaf[1]=0;}\n    return *file?nullptr:LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);\n}\n#undef LoadLibrary\n#define LoadLibrary GammaPlayLoad']
+]);
 put('GammaDiagnostics.cpp',readFileSync('engine/GammaDiagnostics.cpp'));
 for(const name of ['GammaWeatherProfile.inl','GammaWeatherR4.inl'])put(name,readFileSync('engine/'+name));
 patch('Environment.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaPlay.h"'],
   [/void CEnvironment::OnFrame\s*\(\)/,s=>'#include "GammaWeatherR4.inl"\n'+s],
-  [/calculate_dynamic_sun_dir\s*\(\s*\);/,s=>s+'\n    GammaWeatherR4::update(CurrentEnv,wetness_accum);']
+  [/calculate_dynamic_sun_dir\s*\(\s*\);/,s=>s+'\n    GammaWeatherR4::update(CurrentEnv,wetness_accum);\n    if(GammaPlayActive&&CurrentEnv){\n        const float prior=CurrentEnv->fog_density;\n        GammaPlayActive->lighting(GammaPlayActive->self,&CurrentEnv->sun_color.x,&CurrentEnv->fog_density,&CurrentEnv->ambient.x,&CurrentEnv->fog_color.x);\n        if(CurrentEnv->fog_density!=prior){\n            if(prior>0.f)CurrentEnv->lowland_fog_density*=CurrentEnv->fog_density/prior;\n            CurrentEnv->fog_near=(1.f-CurrentEnv->fog_density)*.85f*CurrentEnv->fog_distance;\n        }\n    }']
 ]);
 for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaTerrainPaint.inl','GammaHeightFile.h','GammaGroundPages.h','GammaFramePacer.h','GammaVideo.h','GammaHeadroom.h','GammaRegionPlan.h','GammaMemoryMonitor.inl','GammaLanding.inl','GammaDetail.h','GammaPageFeedback.h','GammaBackend12.h','GammaDevelop12.h','GammaUpscale12.h','GammaWaterTrail.h','GammaLightGrid.h','GammaScattering.h'])put(file,readFileSync('engine/'+file));
 put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
@@ -721,6 +732,8 @@ patch('resource.rc',[
   [/"OriginalFilename", "xrEngine.exe"/,()=>'"OriginalFilename", "AdvancedXRay.exe"']
 ]);
 patch('x_ray.cpp',[
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaPlay.h"'],
+  [/int APIENTRY WinMain\(/,s=>'#include "GammaPlayEngine.inl"\n'+s],
   [/g_pGameLevel->net_Stop\s*\(\);/,s=>'extern void GammaCloseNavigation(IGame_Level*);\n'+
     '            GammaCloseNavigation(g_pGameLevel);\n            '+s],
   [/else if \(E==eDisconnect\)\s*\{/,s=>s+'\n        const bool gammaHadLevel=g_pGameLevel!=nullptr;'],
@@ -739,11 +752,11 @@ patch('x_ray.cpp',[
   [/HWND CreateSplashWindow\(HINSTANCE hInst\)[\s\S]*?void SetSplashImage\([^)]*\)[\s\S]*?\n\}/,
     ()=>'#include "GammaSplash.inl"\n#include "GammaNature.inl"'],
   [/Core\._initialize\s*\("xray",NULL, TRUE, fsgame\[0\] \? fsgame : NULL\);/,s=>s+
-    '\n    if(strstr(lpCmdLine,"-gamma_nature")){int code=GammaNature();Core._destroy();return code;}'],
+    '\n    if(GammaPlayActive)xr_strcpy(Core.Params,sizeof(Core.Params),lpCmdLine);\n    if(strstr(lpCmdLine,"-gamma_nature")){int code=GammaNature();Core._destroy();return code;}'],
   [/logoWindow = ShowSplash\(hInstance, nCmdShow\);\s*SendMessage\(logoWindow, WM_DESTROY, 0, 0\);/,s=>
-    'if (!strstr(lpCmdLine, "-gamma_smoke")) {\n        bool usedFile = false;\n        logoWindow = GammaShowSplash(hInstance, true, false, usedFile);\n    }'],
-  [/ShowWindow\( Device.m_hWnd , SW_SHOWNORMAL \);/,s=>'if (!strstr(Core.Params, "-gamma_smoke")) '+s],
-  [/g_discord\.Initialize\(\);/,s=>'if (!strstr(Core.Params, "-gamma_smoke")) '+s],
+    'if (!GammaPlayActive && !strstr(lpCmdLine, "-gamma_smoke")) {\n        bool usedFile = false;\n        logoWindow = GammaShowSplash(hInstance, true, false, usedFile);\n    }'],
+  [/ShowWindow\( Device.m_hWnd , SW_SHOWNORMAL \);/,s=>'if (!GammaPlayActive && !strstr(Core.Params, "-gamma_smoke")) '+s],
+  [/g_discord\.Initialize\(\);/,s=>'if (!GammaPlayActive && !strstr(Core.Params, "-gamma_smoke")) '+s],
   [/int APIENTRY WinMain\([^)]*\)\s*\{/,s=>s+'\n    extern int GammaProbe();\n'+
     '    extern int GammaHorizonRun(bool,bool=true,bool=false,bool=false);\n'+
     '    if (strncmp(lpCmdLine,"-gamma_horizon_film ",20)==0) return GammaHorizonRun(true,true,false,true);\n'+
@@ -756,12 +769,13 @@ patch('x_ray.cpp',[
     '    if (strcmp(lpCmdLine, "-gamma_probe") == 0) return GammaProbe();']
 ]);
 patch('../Layers/xrRenderDX10/dx10HW.cpp',[
-  [/void CHW::updateWindowProps\(HWND m_hWnd\)\s*\{/,s=>s+'\n    if (strstr(Core.Params, "-gamma_smoke")) return;']
+  [/void CHW::updateWindowProps\(HWND m_hWnd\)\s*\{/,s=>s+'\n    if (strstr(Core.Params, "-gamma_gre")||strstr(Core.Params, "-gamma_smoke")) return;']
 ]);
 patch('Xr_input.cpp',[
+  [/#include "xr_input.h"/,s=>s+'\n#include "GammaPlay.h"'],
   [/void CInput::iCapture\(IInputReceiver \*p\)\s*\{\s*VERIFY\(p\);\s*if \(pMouse\)\s*MouseUpdate\(\);\s*if \(pKeyboard\)\s*KeyUpdate\(\);/,s=>
     s.slice(0,s.indexOf('VERIFY(p);'))+'VERIFY(p);\n'+
-    '    if (!g_loading_events.empty()) {\n'+
+    '    if (GammaPlayActive || !g_loading_events.empty()) {\n'+
     '        // The old menu may already be torn down during IGame_Level::Load.\n'+
     '        DWORD pending = INFINITE;\n'+
     '        if (pMouse) pMouse->GetDeviceData(sizeof(DIDEVICEOBJECTDATA), nullptr, &pending, 0);\n'+
@@ -770,7 +784,7 @@ patch('Xr_input.cpp',[
     '        ZeroMemory(mouseState, sizeof(mouseState));\n'+
     '        ZeroMemory(KBState, sizeof(KBState));\n'+
     '    } else {\n        if (pMouse) MouseUpdate();\n        if (pKeyboard) KeyUpdate();\n    }'],
-  [/void CInput::OnFrame\s*\(void\)\s*\{/,s=>s+'\n    if (strstr(Core.Params, "-gamma_smoke")) return;']
+  [/void CInput::OnFrame\s*\(void\)\s*\{/,s=>s+'\n    #include "GammaPlayInput.inl"\n    if (strstr(Core.Params, "-gamma_smoke")) return;']
 ]);
 // With -nosound, play() leaves the emitter empty. set_position assumes a live emitter.
 patch('Rain.cpp',['snd_Wind','snd_Ambient','snd_RainOnMask'].map(sound=>[
@@ -827,8 +841,9 @@ patch('xr_ioc_cmd.cpp',[
   [/("rs_fps_limit",\s*&fps_limit,\s*10\.f,\s*)900\.f/,s=>s.replace('900.f','144.f')]
 ]);
 patch('device.cpp',[
+  [/while \(msg.message != WM_QUIT\) \{/,s=>s+'\n        if(GammaPlayActive&&GammaPlayActive->stopping(GammaPlayActive->self)){\n            static bool closing=false;\n            if(!closing&&g_loading_events.empty()){closing=true;Engine.Event.Defer("KERNEL:disconnect");Engine.Event.Defer("KERNEL:quit");}\n        }'],
   [/const u64 frameEndTime = TimerGlobal.GetElapsed_ms\(\);[\s\S]*?(?=#ifdef MOVE_CURRENT_FRAME_COUNTR)/,()=> ''],
-  [/#include "stdafx.h"/,s=>s+'\n#include "GammaFramePacer.h"'],
+  [/#include "stdafx.h"/,s=>s+'\n#include "GammaFramePacer.h"\n#include "GammaPlay.h"'],
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaReplayClock.h"'],
   [/dwTimeGlobal\s*\+=\s*33;/,s=>s+'\n        if(GammaReplayClock::active())dwTimeContinual=dwTimeGlobal;'],
   [/void CRenderDevice::SecondaryThreadProc\(void\* context\)/,s=>'#include "GammaThreadTrace.inl"\n'+s],
@@ -855,12 +870,12 @@ patch('device.cpp',[
   [/g_pGameLevel->ApplyCamera\(\); \/\/ Apply camera params[^\r\n]*/,s=>s+'\n        if(gammaSmoke)GammaZoneTour::applyView();'],
   [/if \(psDeviceFlags.test\(rsConstantFPS\)\)/,()=> 'if (psDeviceFlags.test(rsConstantFPS)||(strstr(Core.Params,"-gamma_yanov")&&strstr(Core.Params,"-gamma_smoke")))'],
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>
-    'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !strstr(Core.Params, "-gamma_smoke"))'],
+    'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !GammaPlayActive && !strstr(Core.Params, "-gamma_smoke"))'],
   [/const u64 frameStartTime = TimerGlobal.GetElapsed_ms\(\);/,()=>
     'bool gammaWaited=false;'+
     '\n    static const bool gammaSmoke = strstr(Core.Params, "-gamma_smoke") != nullptr;\n'+
     '    static const bool gammaTrace = gammaSmoke || strstr(Core.Params, "-gamma_trace") != nullptr;\n'+
-    '    if (gammaSmoke) b_is_Active = TRUE;\n'+
+    '    if (GammaPlayActive || gammaSmoke) b_is_Active = TRUE;\n'+
     '    extern void GammaBeginFrame();\n    if (gammaTrace) GammaBeginFrame();\n'+
     '    if (GammaThreadTrace::enabled()) GammaThreadTrace::trace().frameStart=GammaThreadTrace::stamp();\n'+
     '    static GammaFramePacer gammaPacer;\n'+

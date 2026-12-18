@@ -56,10 +56,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..6122b14
+index 0000000..ad0d3b4
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,449 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -70,6 +70,131 @@ index 0000000..6122b14
 +#include "GammaEditorCore.h"
 +#include "GammaXRayLevel.h"
 +#include <mutex>
++
++#include "GammaR4Session.h"
++#include "core/os/os.h"
++#include "core/config/engine.h"
++
++class GammaR4Runtime : public RefCounted {
++    GDCLASS(GammaR4Runtime, RefCounted);
++    GammaR4::Session *session = nullptr;
++    GammaPlay::State state{};
++protected:
++    static void _bind_methods() {
++        ClassDB::bind_method(D_METHOD("start","filesystem"), &GammaR4Runtime::start);
++        ClassDB::bind_method(D_METHOD("active"), &GammaR4Runtime::active);
++        ClassDB::bind_method(D_METHOD("set_lighting","sun","fog"), &GammaR4Runtime::set_lighting);
++        ClassDB::bind_method(D_METHOD("set_depth","enabled"), &GammaR4Runtime::set_depth);
++        ClassDB::bind_method(D_METHOD("set_weather","profile"), &GammaR4Runtime::set_weather);
++        ClassDB::bind_method(D_METHOD("set_tint","sun","ambient","fog"), &GammaR4Runtime::set_tint);
++        ClassDB::bind_method(D_METHOD("send_input","keys","buttons","motion","wheel"), &GammaR4Runtime::send_input);
++        ClassDB::bind_method(D_METHOD("execute_lua","code"), &GammaR4Runtime::execute_lua);
++        ClassDB::bind_method(D_METHOD("query_alife","id"), &GammaR4Runtime::query_alife);
++        ClassDB::bind_method(D_METHOD("poll"), &GammaR4Runtime::poll);
++        ClassDB::bind_method(D_METHOD("capture"), &GammaR4Runtime::capture);
++        ClassDB::bind_method(D_METHOD("snapshot","include_objects"), &GammaR4Runtime::snapshot);
++        ClassDB::bind_method(D_METHOD("stop"), &GammaR4Runtime::stop);
++    }
++public:
++    int start(const String &fs) {
++        if (session || Engine::get_singleton()->is_editor_hint() || !fs.is_absolute_path() || fs.utf8().length()!=fs.length()) return -1;
++        const auto dll = OS::get_singleton()->get_executable_path().get_base_dir().path_join("GammaXR/GammaXR.dll").replace("/","\\").utf16();
++        unsigned error = 0;
++        session = GammaR4::open(reinterpret_cast<const wchar_t*>(dll.get_data()),fs.replace("/","\\").utf8().get_data(),&error);
++        return session ? 0 : int(error);
++    }
++    bool active() const { return GammaR4::running(session); }
++    void set_lighting(float sun,float fog) { GammaR4::lighting(session,sun,fog); }
++    void set_depth(bool enabled){GammaR4::depth(session,enabled);}
++    bool set_weather(const PackedByteArray &bytes) {
++        if (bytes.size()>4096) return false;
++        return GammaR4::profile(session,bytes.ptr(),unsigned(bytes.size()));
++    }
++    void set_tint(Color sun,Color ambient,Color fog) {
++        const float colors[]={sun.r,sun.g,sun.b,ambient.r,ambient.g,ambient.b,fog.r,fog.g,fog.b};
++        GammaR4::tint(session,colors);
++    }
++    void send_input(const PackedByteArray &keys,int buttons,Vector2i motion,int wheel) {
++        if(keys.size()!=256) return;
++        GammaPlay::Input in{};
++        memcpy(in.keys,keys.ptr(),256);
++        in.buttons=buttons&7;
++        in.dx=CLAMP(motion.x,-8192,8192);
++        in.dy=CLAMP(motion.y,-8192,8192);
++        in.wheel=CLAMP(wheel,-1200,1200);
++        GammaR4::input(session,in);
++    }
++    unsigned execute_lua(const String &code) {
++        if(code.length()>8191) return 0;
++        return GammaR4::submit(session,-1,code.utf8().get_data());
++    }
++    unsigned query_alife(int id) { return id<0?0:GammaR4::submit(session,id,""); }
++    Dictionary poll() {
++        GammaPlay::Reply r{};
++        Dictionary d;
++        if(!GammaR4::poll(session,r)) return d;
++        d["token"]=r.token;
++        d["status"]=r.status;
++        d["text"]=String::utf8(r.text);
++        d["id"]=r.id;
++        d["parent"]=r.parent;
++        d["graph"]=r.graph;
++        d["node"]=r.node;
++        d["online"]=bool(r.online);
++        d["position"]=Vector3(r.x,r.y,r.z);
++        return d;
++    }
++    Dictionary capture() {
++        unsigned size[3]{};
++        GammaPlay::Camera camera{};
++        Dictionary result;
++        if (!GammaR4::image(session,size,nullptr,0,nullptr,nullptr)) return result;
++        PackedByteArray frame,z;
++        frame.resize(size[0]*size[1]*4);
++        if(size[2]) z.resize(size[0]*size[1]*2);
++        if (!GammaR4::image(session,size,frame.ptrw(),frame.size(),&camera,size[2]?z.ptrw():nullptr)) return result;
++        result["position"]=Vector3(camera.x,camera.y,camera.z);
++        result["forward"]=Vector3(camera.dx,camera.dy,camera.dz);
++        result["up"]=Vector3(camera.ux,camera.uy,camera.uz);
++        result["lens"]=camera.lens;
++        if(size[2])result["depth"]=z;
++        result["size"] = Vector2i(size[0],size[1]);
++        result["color"] = frame;
++        return result;
++    }
++    Dictionary snapshot(bool include_objects) {
++        Dictionary result;
++        if (!GammaR4::state(session,state)) return result;
++        result["frame"] = state.frame;
++        result["online"] = state.online;
++        result["population"] = state.population;
++        result["lua_hour"] = state.luaHour;
++        result["hour"] = state.hour;
++        result["sun"] = Color(state.sun[0],state.sun[1],state.sun[2]);
++        result["fog"] = Color(state.fog[0],state.fog[1],state.fog[2]);
++        result["density"] = state.density;
++        if (include_objects) {
++            PackedInt32Array ids;
++            PackedStringArray sections;
++            PackedVector3Array positions;
++            for(unsigned i=0;i<state.count;++i){
++                auto &obj=state.objects[i];
++                ids.push_back(obj.id);
++                positions.push_back(Vector3(obj.x,obj.y,obj.z));
++                sections.push_back(String::latin1(Span<char>(obj.section, strlen(obj.section))));
++            }
++            result["ids"] = ids;
++            result["sections"] = sections;
++            result["positions"] = positions;
++        }
++        return result;
++    }
++    void stop() {
++        GammaR4::close(session);
++        session=nullptr;
++    }
++    ~GammaR4Runtime(){ stop(); }
++};
 +
 +class GammaXRayLevel : public RefCounted {
 +    GDCLASS(GammaXRayLevel, RefCounted);
@@ -378,6 +503,7 @@ index 0000000..6122b14
 +#ifdef WINDOWS_ENABLED
 +        GDREGISTER_CLASS(GammaWorldRuntime);
 +        GDREGISTER_CLASS(GammaXRayLevel);
++        GDREGISTER_CLASS(GammaR4Runtime);
 +#endif
 +    }
 +}

@@ -29,6 +29,8 @@ try{
     }
     & "$python/tools/python.exe" -m pip --disable-pip-version-check install --no-cache-dir scons==4.9.1 zstandard==0.24.0
     if($LASTEXITCODE){throw 'SCons setup failed'}
+    & "$root/tools/build.ps1" -Jobs ([Math]::Min($Jobs,16)) -SkipProbe
+    & "$root/tools/link-gre-xray.ps1"
     & "$root/tools/build-gre-core.ps1"
     $oldPath=$env:PATH
     try{

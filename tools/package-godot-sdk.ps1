@@ -31,6 +31,13 @@ try{
     Copy-Item -LiteralPath .build/gre.exe -Destination "$stage/Gamma Ray Editor.exe"
     Copy-Item -LiteralPath sdk/README.md -Destination $stage
     Copy-Item -LiteralPath $fork -Destination "$engine/Gamma Ray Engine.exe"
+    $xr=Join-Path (Split-Path $fork) "GammaXR"
+    $null=New-Item -ItemType Directory -Path "$engine/GammaXR"
+    foreach($required in 'GammaXR','xrRender_R4','xrGame','xrScripts'){
+        if(!(Test-Path -LiteralPath "$xr/$required.dll")){throw "Missing private X-Ray runtime $required"}
+    }
+    # Do not package a local mount, user data or a game installation.
+    Get-ChildItem -LiteralPath $xr -Filter *.dll -File | Copy-Item -Destination "$engine/GammaXR"
     $null=New-Item -ItemType File "$engine/_sc_"
     @'
 [gd_resource type="EditorSettings" format=3]
