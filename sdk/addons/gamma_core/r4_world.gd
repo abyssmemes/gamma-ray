@@ -54,6 +54,11 @@ var _hdr_window: Window
 var _hdr_previous := false
 var _last_peak := -1
 @export var native_transparency := true
+@export var native_characters := true
+@export var native_hands := true
+@export_range(10,400,1,"suffix:m") var character_distance := 120
+@export var trace_characters := true
+signal native_skins(world_parts: int, first_person_parts: int, palette_bones: int, ray_triangles: int)
 @export_range(60,1500,1,"suffix:m") var native_distance := 550
 @export_enum("256","512","1024","2048") var native_texture_size := 1
 signal native_frame(frames: int, opaque: int, transparent: int, triangles: int, textures: int, delivered: int, error: int)
@@ -652,6 +657,15 @@ func configure_native_frame(enabled: bool, transparency: bool, distance_m: int, 
     native_texture_size = texture_size
     return true
 
+func configure_native_characters(characters: bool, hands: bool, distance_m: int, ray_geometry: bool = true) -> bool:
+    if distance_m<10 or distance_m>400:
+        return false
+    native_characters = characters
+    native_hands = hands
+    character_distance = distance_m
+    trace_characters = ray_geometry
+    return true
+
 func set_water_reflections(enabled: bool) -> void:
     water_reflections = enabled
 
@@ -721,6 +735,7 @@ func _post_key() -> String:
         display_output.emit(peak>0,maxf(1.0,peak/16.0))
     if native_level and post_mode!=2:
         output |= peak<<22
+        quality |= (int(not native_characters)<<4) | (int(not native_hands)<<5) | (character_distance<<6) | (int(not trace_characters)<<15)
         mask |= 512
         if post_mode==0 and not weather:
             mask |= 1|2|128|256
@@ -772,10 +787,11 @@ func _post_reply(token: int, data: Dictionary):
         return
     _post_token = 0
     var fields := str(data.text).split("|")
-    if data.status or fields.size()!=29:
+    if data.status or fields.size()!=33:
         _post_waiting = 0
         horizon_failed.emit(str(data.text))
         return
+    native_skins.emit(fields[29].to_int(),fields[30].to_int(),fields[31].to_int(),fields[32].to_int())
     native_frame.emit(fields[22].to_int(),fields[23].to_int(),fields[24].to_int(),fields[25].to_int(),fields[26].to_int(),fields[27].to_int(),fields[28].to_int())
     var requested := fields[0].to_int()
     var applied := fields[1].to_int()

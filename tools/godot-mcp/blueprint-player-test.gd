@@ -16,6 +16,9 @@ func _ready():
     world.hdr_lighting = false
     var native_mode := OS.get_cmdline_user_args().has("native")
     var native_frames := []
+    var poses := []
+    world.native_skins.connect(func(parts,hands,bones,triangles):
+        if hands>0 and bones>0:poses.append([parts,hands,bones,triangles]))
     world.native_frame.connect(func(frames,solid,alpha,triangles,textures,returned,error):
         if frames>0 and solid>0 and alpha>0 and textures>0 and returned>0 and not error:
             native_frames.append([frames,solid,alpha,triangles,textures,returned]))
@@ -66,6 +69,8 @@ func _ready():
             world.request_horizon_state()
             await get_tree().create_timer(.15).timeout
         print("EXPORTED NATIVE ",native_frames)
+        print("EXPORTED SKINNING ",poses)
+        ok = ok and not poses.is_empty() and world.native_characters and world.trace_characters
         var driver := RenderingServer.get_current_rendering_driver_name()
         await RenderingServer.frame_post_draw
         print("EXPORTED OUTPUT ",driver," HDR REQUEST ",world.display_hdr," LINEAR ",get_window().get_output_max_linear_value())

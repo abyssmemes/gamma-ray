@@ -157,6 +157,7 @@ static void combine(ID3D11ShaderResourceView* position){
 }
 }
 
+extern ENGINE_API float psHUD_FOV;
 namespace GammaFrame12 {
 bool loadLevel();
 void loadSky();
@@ -202,6 +203,14 @@ bool renderWorld(){
     view.weather={e.rain_density,e.wind_direction,e.wind_velocity,GammaPostR4::environment().ripples};
     for(int i=0;i<2;i++)if(env.Current[i])view.sky[i]=env.Current[i]->sky_texture_name.c_str();
     view.reloadSky=loadSky;
+    view.gather=gatherSkins;view.readSkin=readSkin;
+    if(g_pGamePersistent->m_pGShaderConstants&&mode.hands){
+        float aim=std::clamp(g_pGamePersistent->m_pGShaderConstants->hud_params.x,0.f,1.f);
+        view.camera.quality|=unsigned(aim*1000.f+.5f)<<8;
+    }
+    Fmatrix hud;
+    hud.build_projection(psHUD_FOV,Device.fASPECT,HUD_VIEWPORT_NEAR,e.far_plane);
+    view.hudScale=hud._22/Device.mProject._22;
     view.ready=[](){return GammaPlayActive&&GammaPlayActive->wantsFrame(GammaPlayActive->self);};
     if(!render(HW.pDevice,HW.pContext,view,{g_pGameLevel->ObjectSpace.GetStaticModel(),GammaPostR4::localTriangles}))return false;
     acknowledge(view,flags&31);

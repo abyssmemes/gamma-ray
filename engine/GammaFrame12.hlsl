@@ -19,7 +19,11 @@ SamplerState filtered : register(s0);
 #ifdef GRE_RAY
 RaytracingAccelerationStructure geometry:register(t1);
 ByteAddressBuffer triangles:register(t2);
-float3 hitPoint(uint i){return asfloat(triangles.Load3(i*12));}
+ByteAddressBuffer posedTriangles:register(t11);
+float3 hitPoint(uint i,bool animated){
+    if(animated)return asfloat(posedTriangles.Load3(i*12));
+    return asfloat(triangles.Load3(i*12));
+}
 float hit(float3 p,float3 d,float range,out float3 n){
     RayDesc r={p,.04,d,range};
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
@@ -28,8 +32,10 @@ float hit(float3 p,float3 d,float range,out float3 n){
     n=0;
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return -1;
     uint i=q.CommittedPrimitiveIndex()*3;
-    float3 a=hitPoint(i);
-    n=normalize(cross(hitPoint(i+1)-a,hitPoint(i+2)-a));
+    bool animated=q.CommittedInstanceID()==1;
+    float3 a=hitPoint(i,animated);
+    float3 h=cross(hitPoint(i+1,animated)-a,hitPoint(i+2,animated)-a);
+    n=h*rsqrt(max(1e-12,dot(h,h)));
     if(dot(n,d)>0)n=-n;
     return q.CommittedRayT();
 }
@@ -48,6 +54,48 @@ Pixel worldVS(float3 p:POSITION,float3 n:NORMAL,float2 uv:TEXCOORD){
     float z=dot(v,forward.xyz);
     o.clip=float4(dot(v,right.xyz)/right.w,dot(v,up.xyz)/up.w,(z-.07)*sky.w/(sky.w-.07),z);
     o.uv=uv;o.normal=rotate(n);
+    return o;
+}
+StructuredBuffer<float4> pose:register(t8);
+void skinPose(float3 p,float3 n,uint4 ids,float4 weights,out float3 posed,out float3 normal){
+    posed=0;normal=0;
+    [unroll]for(uint i=0;i<4;i++){
+        if(weights[i]<=0)continue;
+        uint offset=ids[i]*4;
+        float3 x=pose[offset].xyz,y=pose[offset+1].xyz,z=pose[offset+2].xyz;
+        posed+=(p.x*x+p.y*y+p.z*z+pose[offset+3].xyz)*weights[i];
+        normal+=(n.x*x+n.y*y+n.z*z)*weights[i];
+    }
+}
+// Expand visible nearby character triangles in the same pose as skinVS.
+// The ray instance occupies its own BLAS and never contains the viewmodel.
+ByteAddressBuffer bindStream:register(t9);
+ByteAddressBuffer indexStream:register(t10);
+RWByteAddressBuffer posedStream:register(u0);
+[numthreads(64,1,1)]
+void skinCS(uint id:SV_DispatchThreadID){
+    if(id>=(uint)axisY.w)return;
+    uint pair=indexStream.Load((id>>1)*4);
+    uint v=((pair>>((id&1)*16))&65535)*56;
+    uint2 bones=bindStream.Load2(v+32);
+    uint4 joints=uint4(bones.x&65535,bones.x>>16,bones.y&65535,bones.y>>16);
+    float3 posed,unused;
+    skinPose(asfloat(bindStream.Load3(v)),0,joints,asfloat(bindStream.Load4(v+40)),posed,unused);
+    posedStream.Store3(((uint)axisX.w+id)*12,asuint(rotate(posed)+translation.xyz));
+}
+Pixel skinVS(float3 p:POSITION,float3 n:NORMAL,float2 uv:TEXCOORD,uint4 ids:BLENDINDICES,float4 weights:BLENDWEIGHT){
+    float3 posed,normal;
+    skinPose(p,n,ids,weights,posed,normal);
+    Pixel o;
+    bool hands=((uint)translation.w&64)!=0;
+    float3 rel=rotate(posed)+translation.xyz;
+    if(!hands)rel-=eye.xyz;
+    o.pointWS=rel+eye.xyz;
+    float z=dot(rel,forward.xyz);
+    float nearZ=hands?.005:.07;
+    o.clip=float4(dot(rel,right.xyz)/right.w,dot(rel,up.xyz)/up.w,(z-nearZ)*sky.w/(sky.w-nearZ),z);
+    if(hands)o.clip.xy*=lens.w;
+    o.uv=uv;o.normal=rotate(normal);
     return o;
 }
 float4 screenVS(uint id:SV_VertexID):SV_Position{
@@ -80,6 +128,7 @@ float4 worldPS(Pixel i,bool face:SV_IsFrontFace):SV_Target{
     bool blend=(kind&2)!=0;
     float4 albedo=base.Sample(filtered,i.uv);
     if((kind&1)&&!water)clip(albedo.a-.38);
+    bool hands=(kind&64)!=0;
     if(kind&8)albedo=float4(.17,.19,.15,1);
     float3 p=i.pointWS;
     if(kind&16){
@@ -115,7 +164,7 @@ float4 worldPS(Pixel i,bool face:SV_IsFrontFace):SV_Target{
 #ifdef GRE_RAY
     float3 start=p+n*.055;
     float3 h;
-    if(dist<32){
+    if(!hands&&dist<32){
         if((flags&1024)&&nl>0&&hit(start,sun.xyz,18,h)>0)visible=smoothstep(22,32,dist);
         if((flags&2048)&&wet>.01&&(!water||(flags&1073741824u))){
             float z=hit(start,r,20,h);
@@ -192,7 +241,8 @@ float4 worldPS(Pixel i,bool face:SV_IsFrontFace):SV_Target{
     float air=1-exp(-dist*max(.00015,sun.w)*.74*(1+.8*saturate(1-p.y*.08)));
     float3 mist=lerp(haze.rgb*.37,atmosphere(float3(d.x,.028,d.z)),smoothstep(55,210,dist))+light.rgb*litFog*(.08+.55*pow(saturate(dot(d,sun.xyz)),7));
     c=lerp(c,mist,saturate(air+smoothstep(.82*sky.w,sky.w,dist)));
-    return float4(c,blend?min(.94,albedo.a):dot(v,forward.xyz));
+    // Reserve 1 cm for first-person meshes, before the world near plane.
+    return float4(c,hands?.01:(blend?min(.94,albedo.a):dot(v,forward.xyz)));
 }
 // HORIZON_FILMIC
 struct Output {float4 colour:SV_Target0;float4 memory:SV_Target1;};
@@ -210,13 +260,14 @@ Output outputPS(float4 pos:SV_Position){
         int2 off=int2(i&1,1-(i&1))*(i<2?1:-1);
         float3 tap=sampleAt(pixel+off).rgb;
         lo=min(lo,tap);hi=max(hi,tap);
-        if((flags&8)&&z<24){
-            float gap=z-sampleAt(pixel+off*int(clamp(36/max(.12,z),2,22))).a;
+        if((flags&8)&&z>.04&&z<24){
+            float neighbour=sampleAt(pixel+off*int(clamp(36/max(.12,z),2,22))).a;
+            float gap=neighbour>.04?z-neighbour:0;
             shading+=smoothstep(.015,.12,gap)*(1-smoothstep(.12,.62,gap));
         }
     }
     c*=1-.075*shading;
-    if(deltaEye.w>0){
+    if(deltaEye.w>0&&z>.04){
         float2 q=(uvHere*2-1)*float2(right.w,-up.w);
         float3 v=(forward.xyz+q.x*right.xyz+q.y*up.xyz)*z;
         if(z<3999)v+=deltaEye.xyz;
@@ -231,7 +282,7 @@ Output outputPS(float4 pos:SV_Position){
         }
     }
     o.memory=float4(c,z);
-    if(flags&4){
+    if((flags&4)&&z>.04){
         float focus=lens.x;
         if(focus<=0){
             int2 mid=int2(size)/2;
@@ -239,7 +290,7 @@ Output outputPS(float4 pos:SV_Position){
             focus=max(min(a,b),min(max(a,b),d));
         }
         float radius=clamp((1/max(.22,focus)-1/max(z,.22))*lens.y*size.y/1440.,0,12);
-        if(radius>.55&&focus<4){
+        if(radius>.55&&focus>.04&&focus<4){
             float3 total=c;
             float weight=1;
             [unroll]for(int j=0;j<12;j++){
@@ -250,6 +301,21 @@ Output outputPS(float4 pos:SV_Position){
             }
             c=total/weight;
         }
+    }
+    // HUD meshes use the reserved near depth. Filter only world samples
+    // outside the aiming region and keep the weapon silhouette sharp.
+    float aim=(quality>>8)*.001;
+    float2 edge=(uvHere*2-1)*float2(1,.55);
+    float peripheral=((flags>>16)&127)*.01*smoothstep(.12,.97,aim)*smoothstep(.40,1.03,length(edge));
+    if((flags&4)&&peripheral>.005&&z>.04){
+        float radius=min(8,6*size.y/1440.)*sqrt(peripheral);
+        float3 sum=2*c;float weight=2;
+        [unroll]for(int j=0;j<12;j++){
+            float2 dir=float2(cos(j*2.399963),sin(j*2.399963));
+            float4 tap=sampleAt(pixel+int2(round(dir*sqrt((j+.5)/12)*radius)));
+            if(tap.a>.04){sum+=tap.rgb;weight++;}
+        }
+        c=lerp(c,sum/weight,saturate(1.4*peripheral));
     }
     if(flags&2){
         float3 sum=0;

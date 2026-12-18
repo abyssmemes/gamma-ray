@@ -9,6 +9,8 @@ var world: LabWorld
 var draw := []
 var active := 0
 var mode := -1
+var skins: Array = []
+var aim := 0.0
 func _initialize():
     run.call_deferred()
 func run():
@@ -19,6 +21,10 @@ func run():
     world.configure_horizon(2,true,true,true,true)
     world.configure_render_path(true,true,true,true,true,true,true)
     world.configure_light_transport(true,true,72)
+    world.lens_state.connect(func(has_mask,zoom,_motion):aim=zoom if has_mask else 0.0)
+    world.native_skins.connect(func(parts,hands,bones,triangles):
+        skins=[parts,hands,bones,triangles]
+        print("SKINS ",skins))
     world.native_frame.connect(func(frames,solid,alpha,triangles,textures,returned,err):
         draw=[frames,solid,alpha,triangles,textures,returned,err]
         print("FRAME ",draw))
@@ -60,6 +66,7 @@ func exercise() -> bool:
     if not world.configure_native_frame(true,true,520,1):return false
     if not await wait_for_frame(true,true):return false
     await snap("native-level")
+    if not await check_characters():return false
     if active!=16256:return false
     var move := """if level.name()~="zaton" then return false end
 local id,y=gre_level_vertex(270,-7.47,274)
@@ -143,4 +150,45 @@ return true"""
     world.configure_native_frame(false,true,520,1)
     if not await wait_for_frame(false,true):return false
     await snap("native-restored")
+    return true
+
+func check_characters() -> bool:
+    if world.configure_native_characters(true,true,0):return false
+    var actor := GammaR4Spawn.new()
+    actor.section="sim_default_stalker_1"
+    actor.position=Vector3(256.238,20.01,-555.2)
+    actor.failed.connect(func(why):print("SPAWN FAILURE ",why))
+    world.add_child(actor)
+    if not world.execute_lua("db.actor:set_actor_direction(0) db.actor:activate_slot(2) return true"):return false
+    await create_timer(2.0).timeout
+    for option in [[true,true,true],[true,true,false],[true,false,true],[false,true,true],[false,false,true]]:
+        if not world.configure_native_characters(option[0],option[1],90,option[2]):return false
+        if not await wait_for_frame(true,true):return false
+        await create_timer(.25).timeout
+        world.request_horizon_state()
+        await create_timer(.2).timeout
+        print("PARTS ",option," ",skins," NPC ",actor.spawned_id)
+        await snap("parts-%d-%d-%d"%[int(option[0]),int(option[1]),int(option[2])])
+        if actor.spawned_id<=0 or skins.size()!=4:return false
+        if (skins[0]>0)!=option[0] or (skins[1]>0)!=option[1]:return false
+        if (skins[3]>0)!=(option[0] and option[2]):return false
+    world.configure_native_characters(false,true,90)
+    world.set_player_input(true,false)
+    world._focused=true
+    var press := InputEventMouseButton.new()
+    press.button_index=MOUSE_BUTTON_RIGHT
+    press.pressed=true
+    world._input(press)
+    await create_timer(1.0).timeout
+    world.request_horizon_state()
+    await create_timer(.25).timeout
+    print("NATIVE ADS ",aim)
+    await snap("native-aim")
+    if aim<.7:return false
+    if not world.configure_aim_blur(0) or not await wait_for_frame(true,true):return false
+    await snap("native-aim-off")
+    press.pressed=false
+    world._input(press)
+    world.set_player_input(false,false)
+    world.configure_native_characters(false,false,90)
     return true

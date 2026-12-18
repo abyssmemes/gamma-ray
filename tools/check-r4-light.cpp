@@ -48,6 +48,19 @@ static bool receive(const Params& p,bool hdr,const void* rgba,unsigned pitch,con
     depth=XMConvertHalfToFloat(pixel[p.w/2].z);red=color[0];blue=color[2];deliveries++;
     return true;
 }
+static float poseShift=0;
+static void animated(const frame::Controls&,void* context,frame::Visit visit){
+    frame::SkinVertex points[3]{};
+    points[0].bind={-.7f,-.7f,0,0,0,-1,0,0};points[1].bind={0,.7f,0,0,0,-1,.5f,1};points[2].bind={.7f,-.7f,0,0,0,-1,1,0};
+    for(auto& v:points)for(unsigned j=0;j<4;j++){v.joints[j]=static_cast<unsigned short>(j);v.weights[j]=.25f;}
+    Vec model[]={{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,2,1}};
+    Vec bones[16]={};
+    for(unsigned j=0;j<4;j++){
+        memcpy(bones+4*j,model,sizeof(model));bones[4*j+3]={.5f+j+poseShift,0,0,1};
+    }
+    const unsigned short index[]={0,1,2};
+    visit(context,{1,points,index,3,3,model,bones,4,"wall",false});
+}
 static void checkFrame(ID3D11Device* gpu,ID3D11DeviceContext* ctx,Params p){
     frame::beginLevel();
     frame::material(1,"solid","wall");frame::material(2,"glass","window");
@@ -91,6 +104,23 @@ static void checkFrame(ID3D11Device* gpu,ID3D11DeviceContext* ctx,Params p){
     view.mode.peak=0;view.curve.x=1;
     ++view.frame;assert(frame::render(gpu,ctx,view,{}));
     assert(uploads==1&&frame::report().frames>submitted);
+    // A skinned triangle two metres to the right blocks the angled sun,
+    // without covering the centre sample. Move only its bones to clear it.
+    view.camera.sun={.70710678f,0,-.70710678f,0};
+    view.camera.light={1,1,1,0};view.camera.flags=Direct12|Shadow|Hdr;
+    view.gather=animated;
+    const auto readShadow=[&](bool enabled,float shift){
+        view.mode.rayGeometry=enabled;poseShift=shift;
+        for(int i=0;i<14;i++){
+            ++view.frame;assert(frame::render(gpu,ctx,view,{&view,plane}));Sleep(3);
+        }
+        assert(frame::report().bodies==1&&frame::report().bones==4&&std::abs(depth-4)<.01f);
+        assert(frame::report().rayTriangles==unsigned(enabled));
+        return red;
+    };
+    float clear=readShadow(false,0),shade=readShadow(true,0),moved=readShadow(true,2);
+    printf("SKIN DXR red %.0f -> %.0f -> %.0f\n",clear,shade,moved);
+    assert(clear>shade+15&&std::abs(clear-moved)<2);
     frame::endLevel();
 }
 }

@@ -28,7 +28,7 @@ try {
     $dxc=Join-Path $fxc.DirectoryName 'dxc.exe'
     $light="$dir/GammaLightR4.bytecode.h"
     $parts=@()
-    foreach($name in 'lighting11','lighting12','lightingDXR','probeVS','probePS','resolveVS','resolvePS','worldVS','worldPS','worldRayPS','screenVS','skyPS','outputPS'){
+    foreach($name in 'lighting11','lighting12','lightingDXR','probeVS','probePS','resolveVS','resolvePS','worldVS','skinVS','skinCS','worldPS','worldRayPS','screenVS','skyPS','outputPS'){
         $path="$dir/$name.h"
         if($name -eq 'lighting11'){
             & $fxc.FullName /nologo /O3 /T cs_5_0 /E computeLight /Vn $name /Fh $path "$dir/GammaLightR4.generated.hlsl"
@@ -41,8 +41,9 @@ try {
                 $function=$name
             }
             $source="$dir/GammaLightR4.generated.hlsl"
-            if($name -match '^(world|screen|sky|output)'){
+            if($name -match '^(world|skin|screen|sky|output)'){
                 $source="$dir/GammaFrame12.generated.hlsl"
+                if($name -eq 'skinCS'){$target='cs_6_0';$function='skinCS'}
                 if($name -eq 'worldRayPS'){$defines='-DGRE_RAY=1';$target='ps_6_5';$function='worldPS'}
             }
             & $dxc $defines -T $target -E $function -O3 -Qstrip_debug -Qstrip_reflect -Vn $name -Fh $path $source

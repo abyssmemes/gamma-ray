@@ -8,15 +8,36 @@ struct Mesh {
     Vec bounds,model[4];
 };
 struct Vertex { float x,y,z,nx,ny,nz,u,v; };
+struct SkinVertex {
+    Vertex bind;
+    unsigned short joints[4];
+    float weights[4];
+};
+struct SkinDraw {
+    unsigned long long key;
+    const SkinVertex* vertices;
+    const unsigned short* indices;
+    unsigned vertexCount,indexCount;
+    const Vec* model;
+    const Vec* palette; // four consecutive rows per bone
+    unsigned bones;
+    const char* texture;
+    bool hands;
+};
+using Visit=void(*)(void*,const SkinDraw&);
 struct Controls {
     unsigned distance=0;
     bool transparency=false;
     unsigned detail=0;
     float focus=0,aperture=0,peak=0;
+    bool characters=true,hands=true;
+    unsigned actorDistance=120;
+    bool rayGeometry=true;
 };
 struct Report {
     unsigned frames=0,opaque=0,transparent=0,triangles=0,textures=0,returned=0;
     int error=0;
+    unsigned bodies=0,hands=0,bones=0,rayTriangles=0;
 };
 struct View {
     Params camera;
@@ -30,7 +51,13 @@ struct View {
     const char* sky[2]{};
     void (*reloadSky)()=nullptr;
     bool (*ready)()=nullptr;
+    void (*gather)(const Controls&,void*,Visit)=nullptr;
+    void (*readSkin)(const char*)=nullptr;
+    float hudScale=1;
 };
+void gatherSkins(const Controls&,void*,Visit);
+void readSkin(const char*);
+void skinTexture(const char*,const unsigned char*,unsigned);
 void beginLevel();
 void endLevel();
 void material(unsigned,const char*,const char*);

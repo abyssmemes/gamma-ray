@@ -508,7 +508,18 @@ patch('../Layers/xrRender/DetailManager.cpp',[
   [/FS.update_path\s*\(fn,"\$level\$","level.details"\);/,()=>'FS.update_path(fn,path,name);'],
   [/dtFS->r_chunk_safe\s*\(0,&dtH,sizeof\(dtH\)\);/,s=>s+'\n    dtH.offs_z-=int(shift/dm_slot_size);']
 ]);
+patch('../Layers/xrRender/FSkinned.cpp',[
+  [/#include "SkeletonX.h"/,s=>s+'\n#if defined(R_R4) && RENDER == R_R4\nnamespace GammaFrame12 {void registerPart(const void*,IReader*,unsigned,unsigned);void clonePart(const void*,const void*);}\n#endif'],
+  ...['PM','ST'].map(kind=>[new RegExp('void CSkeletonX_'+kind+'::Load\\([^}]+?_Load_hw\\s*\\(\\*this,_verts_\\);'),
+    s=>s+'\n#if defined(R_R4) && RENDER == R_R4\n    '+(kind==='PM'?'if(nSWI.count)GammaFrame12::registerPart(this,data,nSWI.sw[0].offset,nSWI.sw[0].num_tris*3);':'GammaFrame12::registerPart(this,data,0,dwPrimitives*3);')+'\n#endif']),
+  ...['PM','ST'].map(kind=>[new RegExp('void CSkeletonX_'+kind+'::Copy\\s*\\([^}]+?_Copy\\s*\\(\\(CSkeletonX\\*\\)X\\);'),
+    s=>s+'\n#if defined(R_R4) && RENDER == R_R4\n    GammaFrame12::clonePart(this,X);\n#endif'])
+]);
+patch('../Layers/xrRender/FVisual.cpp',[
+  [/Fvisual::~Fvisual\(\)\s*\{/,s=>'#if defined(R_R4) && RENDER == R_R4\nnamespace GammaFrame12 {void forgetPart(const void*);}\n#endif\n'+s+'\n#if defined(R_R4) && RENDER == R_R4\n    GammaFrame12::forgetPart(this);\n#endif']
+]);
 patch(r4+'r4.cpp',[
+  [/void\s+CRender::add_Visual\s*\(IRenderVisual\* V, bool ignore_opt\)\s*\{/,s=>'namespace GammaFrame12 {bool captureVisual(IRenderVisual*,const Fmatrix*,BOOL,BOOL);}\n'+s+'\n    if(GammaFrame12::captureVisual(V,val_pTransform,val_bHUD,val_bInvisible))return;\n    '],
   [/HRESULT\s+CRender::shader_compile\s*\(/,s=>'#include "GammaScatterR4.inl"\n'+s],
   [/u32 const file_crc = crc32\(pSrcData, SrcDataLen\);/,s=>
     'std::string gammaSource;\n'+
@@ -579,7 +590,7 @@ put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
 put(r4+'GammaWaterR4.inc',waterR4Shaders());
 put(r4+'GammaSurfaceR4.inc',surfaceR4Shaders());
 put(r4+'GammaCloudsR4.inc',cloudsR4Shaders());
-for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl'])
+for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl','GammaSkinSource.inl'])
   put(r4+file,readFileSync('engine/'+file));
 for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
   put(r4+file,readFileSync('engine/'+file));
@@ -599,7 +610,7 @@ patch(r4+'r4_loader.cpp',[
   [/void CRender::level_Unload\(\)/,s=>'#include "GammaR4Release.inl"\n'+s],
   [/Puddles->Load\(\);/,()=> 'if(Puddles){Puddles->Unload();xr_delete(Puddles);}\n    GammaR4Release::release(*this);'],
   [/Details->Unload\s*\(\);/,s=>'GammaAtlasR4::unloadDetails(*this);\n    '+s],
-  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"\n#include "GammaCutR4.inl"\n#include "GammaAtlasR4.inl"\n#include "GammaFrameSource.inl"'],
+  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"\n#include "GammaCutR4.inl"\n#include "GammaAtlasR4.inl"\n#include "GammaFrameSource.inl"\n#include "GammaSkinSource.inl"'],
   [/LoadSectors\s*\(fs\);/,s=>s+
     '\n    GammaAtlasR4::mount(*this,[this](IReader* second,CStreamReader* geom,CStreamReader* fast,IReader* visuals){'+
     '\n        LoadBuffers(geom,FALSE);LoadSWIs(geom);LoadBuffers(fast,TRUE);LoadVisuals(visuals);LoadSectors(second);\n    });\n    GammaAtlasR4::mountDetails(*this);'],

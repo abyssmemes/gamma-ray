@@ -260,9 +260,29 @@ can apply its own curve. This path does not encode HDR10 PQ.
 
 This mode is experimental. It still uses the D3D11 runtime during startup
 and a CPU readback ring between the R4 and GRE devices. Initial uploads
-are synchronous. The renderer handles one static level. Skinned actors,
-weapons, HUD, particles, detail grass, additional streamed regions and
+are synchronous. The renderer handles one level. The original 2D HUD,
+particles, detail grass, additional streamed regions and
 custom material passes still require the hybrid renderer.
+
+Characters and weapons
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In Gamma Optics call configure_native_characters(true, true, 120, true).
+The inputs enable world skeletons, first-person hands and held items,
+set a 10–400 metre search radius, and include nearby characters in DXR.
+The level draw distance also limits the search. In the Inspector these
+are Native Characters, Native Hands, Character Distance and Trace Characters.
+
+The GPU applies up to four bone influences per vertex. First-person
+meshes use the weapon projection, remain sharp during aiming and never
+cast a floating shadow into the world. Aim Edge Blur sets the peripheral
+effect strength. Set it to zero to disable that effect.
+
+With ray effects active, up to 65,536 triangles from visible skinned
+parts within 24 metres enter a separate acceleration structure. Off-camera
+actors do not cast ray shadows. The native_skins signal reports world
+and first-person mesh parts, palette entries and ray triangles after
+request_horizon_state. Multiple parts can belong to one actor.
 
 Hybrid R4 limitations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

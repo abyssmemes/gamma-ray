@@ -48,18 +48,21 @@ extern "C" __declspec(dllexport) int __cdecl GammaHorizonOptionsV1(const int* da
     if(!text||size<128||(count!=0&&count!=4))return 0;
     std::lock_guard<std::mutex> lock(guard);
     if(count){
-        if(!data||((unsigned(data[0])>>16)&127)>100||unsigned(data[0])>0x7fffffffu||((unsigned(data[0])>>23)&127)>95||unsigned(data[1])>11||unsigned(data[2])>50000||
+        if(!data||((unsigned(data[0])>>16)&127)>100||unsigned(data[0])>0x7fffffffu||((unsigned(data[0])>>23)&127)>95||(unsigned(data[1])&15)>11||((unsigned(data[1])>>6)&511)>400||unsigned(data[1])>65535||unsigned(data[2])>50000||
            (data[2]!=0&&data[2]<22)||(unsigned(data[3])&255)>24||((unsigned(data[3])>>11)&2047)>1500||unsigned(data[3])>>31)return 0;
-        requested={requested.revision+1,unsigned(data[0]),unsigned(data[1]),unsigned(data[2]),unsigned(data[3])&255};
+        requested={requested.revision+1,unsigned(data[0]),unsigned(data[1])&15,unsigned(data[2]),unsigned(data[3])&255};
         worldOptions={(unsigned(data[3])>>11)&2047,bool(data[3]&256),(unsigned(data[3])>>9)&3,.01f*data[2],
             float(data[3]&255),float(unsigned(data[3])>>22)/16.f};
+        worldOptions.characters=!(data[1]&16);worldOptions.hands=!(data[1]&32);
+        worldOptions.rayGeometry=!(data[1]&32768);
+        if((data[1]>>6)&511)worldOptions.actorDistance=(unsigned(data[1])>>6)&511;
     }
     const auto light=GammaLightR4::status();
     const auto world=GammaFrame12::report();
-    return sprintf_s(text,size,"%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u|%u|%u|%u|%u|%u|%u|%d",requested.revision,stats.applied,
+    return sprintf_s(text,size,"%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u|%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u",requested.revision,stats.applied,
         stats.mask,stats.frames,stats.w,stats.h,stats.state,stats.history,skyState,stats.weapon,stats.aim,stats.motion,light.active,light.triangles,light.builds,light.dispatches,light.error,
         light.probeDraws,light.resolves,light.history,light.transport,stats.highlights,world.frames,world.opaque,world.transparent,
-        world.triangles,world.textures,world.returned,world.error)>0;
+        world.triangles,world.textures,world.returned,world.error,world.bodies,world.hands,world.bones,world.rayTriangles)>0;
 }
 
 struct Target {
@@ -336,6 +339,9 @@ void GammaFrame12::acknowledge(const View& v,unsigned mask){
     auto& out=GammaPostR4::stats;
     out.applied=GammaPostR4::requested.revision;
     out.mask=mask;out.w=v.camera.w;out.h=v.camera.h;out.state=3;++out.frames;
-    out.highlights=(mask&2)!=0;out.weapon=out.motion=out.aim=out.history=0;
+    const auto native=report();
+    out.highlights=(mask&2)!=0;out.weapon=native.hands>0;
+    out.aim=out.weapon?v.camera.quality>>8:0;out.motion=0;
+    out.history=GammaLightR4::status().history;
     GammaPostR4::skyState=0;
 }

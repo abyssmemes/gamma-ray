@@ -37,10 +37,12 @@ struct FrameDriver final:GammaLightR4::Bridge {
     UINT w,h,detail;
     bool hdr;
     Resource sceneColor,zBuffer,display,opaqueImage,cubes[2];
-    unsigned extra()const{return unsigned(library.size())+2;}
-    ComPtr<ID3D12PipelineState> solid[2],glass[2],dome,outputPSO[2];
+    unsigned extra()const{return unsigned(library.size())+2+512;}
+    ComPtr<ID3D12PipelineState> solid[2],glass[2],skinned[2],skinCompute,dome,outputPSO[2];
     struct Output {
-        Resource pixels,z,parameters;
+        Resource pixels,z,parameters,pose;
+        Resource triangles,bottom,top,scratch,objects;
+        std::vector<Resource> transit;
         Params camera{};
         bool paired=false;
         UINT64 order=0;
@@ -53,7 +55,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
     std::vector<Batch> opaque,alpha;
     std::unordered_map<std::string,unsigned> lookup;
     Report stats{};
-    bool canTrace=false;
+    bool canTrace=false,drawing=false;
     std::string skyNames[2];
     void setSkyNames(const View& view){
         for(int i=0;i<2;i++)skyNames[i]=view.sky[i]?view.sky[i]:"";
@@ -70,7 +72,12 @@ struct FrameDriver final:GammaLightR4::Bridge {
         Bridge(gpu,ctx,view.camera,true),w(view.camera.w),h(view.camera.h),detail(view.mode.detail),hdr(view.mode.peak>1.f){
         if(sizeof(code::worldVS)<4)throw E_NOINTERFACE;
         D3D12_DESCRIPTOR_RANGE srv={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};
-        D3D12_ROOT_PARAMETER params[7]={};
+        D3D12_ROOT_PARAMETER params[12]={};
+        for(unsigned i=8;i<=10;i++){
+            params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[i].Descriptor={i+1,0};
+        }
+        params[11].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;params[11].Descriptor={0,0};
+        params[7].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[7].Descriptor={8,0};
         params[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;params[0].Descriptor={0,0};
         params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[1].Constants={1,0,16};
         params[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[2].DescriptorTable={1,&srv};
@@ -83,11 +90,11 @@ struct FrameDriver final:GammaLightR4::Bridge {
         sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D12_TEXTURE_ADDRESS_MODE_WRAP;
         sampler.Filter=D3D12_FILTER_ANISOTROPIC;sampler.MaxAnisotropy=4;
         sampler.MaxLOD=D3D12_FLOAT32_MAX;sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;
-        D3D12_ROOT_SIGNATURE_DESC sig={7,params,1,&sampler,D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+        D3D12_ROOT_SIGNATURE_DESC sig={12,params,1,&sampler,D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
         ComPtr<ID3DBlob> bytes;
         check(serialize(&sig,D3D_ROOT_SIGNATURE_VERSION_1,&bytes,nullptr));
         check(device->CreateRootSignature(0,bytes->GetBufferPointer(),bytes->GetBufferSize(),IID_PPV_ARGS(&root)));
-        D3D12_DESCRIPTOR_HEAP_DESC dh={D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,UINT(library.size()+8),D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        D3D12_DESCRIPTOR_HEAP_DESC dh={D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,extra()+6,D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
         check(device->CreateDescriptorHeap(&dh,IID_PPV_ARGS(&heap)));
         dh={D3D12_DESCRIPTOR_HEAP_TYPE_RTV,4};check(device->CreateDescriptorHeap(&dh,IID_PPV_ARGS(&rtvs)));
         dh={D3D12_DESCRIPTOR_HEAP_TYPE_DSV,1};check(device->CreateDescriptorHeap(&dh,IID_PPV_ARGS(&dsv)));
@@ -146,6 +153,11 @@ struct FrameDriver final:GammaLightR4::Bridge {
         return allocate(b,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
     }
     void makePipelines(){
+        if(canTrace){
+            D3D12_COMPUTE_PIPELINE_STATE_DESC compute={};
+            compute.pRootSignature=root.Get();compute.CS={code::skinCS,sizeof(code::skinCS)};
+            check(device->CreateComputePipelineState(&compute,IID_PPV_ARGS(&skinCompute)));
+        }
         D3D12_GRAPHICS_PIPELINE_STATE_DESC g={};
         g.pRootSignature=root.Get();g.SampleMask=UINT_MAX;g.SampleDesc.Count=1;
         g.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;g.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
@@ -172,6 +184,12 @@ struct FrameDriver final:GammaLightR4::Bridge {
             b.BlendEnable=FALSE;b.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
             g.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;
             check(device->CreateGraphicsPipelineState(&g,IID_PPV_ARGS(&solid[i])));
+            static_assert(sizeof(SkinVertex)==56);
+            D3D12_INPUT_ELEMENT_DESC skinLayout[]={layout[0],layout[1],layout[2],
+                {"BLENDINDICES",0,DXGI_FORMAT_R16G16B16A16_UINT,0,32},
+                {"BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,40}};
+            auto skin=g;skin.InputLayout={skinLayout,5};skin.VS={code::skinVS,sizeof(code::skinVS)};
+            check(device->CreateGraphicsPipelineState(&skin,IID_PPV_ARGS(&skinned[i])));
             b.BlendEnable=TRUE;b.SrcBlend=D3D12_BLEND_SRC_ALPHA;b.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;
             b.SrcBlendAlpha=D3D12_BLEND_ONE;b.DestBlendAlpha=D3D12_BLEND_ZERO;
             b.BlendOp=b.BlendOpAlpha=D3D12_BLEND_OP_ADD;b.RenderTargetWriteMask=7;
@@ -194,7 +212,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         cmd->CopyBufferRegion(dst.Get(),0,u.Get(),0,bytes);
         transition(dst,D3D12_RESOURCE_STATE_COPY_DEST,finalState);
         staging.push_back(u);uploadBytes+=bytes;
-        if(uploadBytes>48ull*1024*1024)flushUpload(false);
+        if(!drawing&&uploadBytes>48ull*1024*1024)flushUpload(false);
         return dst;
     }
     void cube(unsigned id,const unsigned char* data,unsigned count){
@@ -231,8 +249,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         desc.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;desc.TextureCube.MipLevels=1;
         device->CreateShaderResourceView(cube.Get(),&desc,descriptor(extra()+id));
     }
-    void dds(unsigned id,const unsigned char* data,unsigned length){
-        auto& mat=library[id];
+    void dds(Material& mat,const unsigned char* data,unsigned length){
         const auto found=lookup.find(mat.name);
         if(found!=lookup.end()){mat.slot=found->second;return;}
         if(length<128)return;
@@ -295,7 +312,149 @@ struct FrameDriver final:GammaLightR4::Bridge {
         if(mat.name.find("grnd_dry_gr_01")!=std::string::npos)
             device->CreateShaderResourceView(image.Get(),nullptr,descriptor(extra()+2));
         surfaces.push_back(image);lookup[mat.name]=mat.slot;
-        if(uploadBytes>48ull*1024*1024)flushUpload(false);
+        if(!drawing&&uploadBytes>48ull*1024*1024)flushUpload(false);
+    }
+    struct SkinMesh {
+        Resource vb,ib;
+        unsigned indices=0,vertices=0,slot=0;
+        UINT64 used=0;
+    };
+    struct Instance {
+        SkinMesh* shape;
+        Vec model[4];
+        unsigned row;
+        bool hands;
+    };
+    std::unordered_map<UINT64,SkinMesh> shapes;
+    std::vector<Instance> instances;
+    std::vector<Vec> matrices;
+    void (*skinReader)(const char*)=nullptr;
+    void skinPart(const SkinDraw& draw){
+        if(!draw.bones||draw.bones>256||draw.vertexCount>65536||draw.indexCount>2000000||instances.size()>=2048)return;
+        auto& shape=shapes[draw.key];
+        if(!shape.vb){
+            shape.indices=draw.indexCount;
+            shape.vertices=draw.vertexCount;
+            shape.vb=upload(draw.vertices,draw.vertexCount*sizeof(SkinVertex),D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            // A raw DWORD fetch covers two 16-bit indices, including the last odd one.
+            std::vector<unsigned short> indices(draw.indices,draw.indices+draw.indexCount);
+            if(indices.size()&1)indices.push_back(0);
+            shape.ib=upload(indices.data(),unsigned(indices.size()*2),D3D12_RESOURCE_STATE_INDEX_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        shape.used=stats.frames;
+        if(!shape.slot&&draw.texture&&*draw.texture){
+            auto it=lookup.find(draw.texture);
+            if(it==lookup.end()&&skinReader&&uploadBytes<16ull*1024*1024&&surfaces.size()+2<extra()){
+                skinReader(draw.texture);
+                it=lookup.find(draw.texture);
+                if(it==lookup.end())it=lookup.emplace(draw.texture,1u).first;
+            }
+            if(it!=lookup.end())shape.slot=it->second;
+        }
+        Instance instance={&shape,{},unsigned(matrices.size()),draw.hands};
+        memcpy(instance.model,draw.model,sizeof(instance.model));
+        instance.model[3].w=float(32|(draw.hands?64:0)|(shape.slot>1?0:8));
+        matrices.insert(matrices.end(),draw.palette,draw.palette+4*draw.bones);
+        instances.push_back(instance);
+        if(draw.hands)++stats.hands;else ++stats.bodies;
+    }
+    void prepareSkins(const View& view,Output& out){
+        stats.hands=stats.bodies=stats.bones=0;
+        instances.clear();matrices.clear();out.transit.clear();
+        for(auto i=shapes.begin();i!=shapes.end();){
+            if(stats.frames-i->second.used>240)i=shapes.erase(i);
+            else ++i;
+        }
+        if(!view.gather||(!view.mode.hands&&!view.mode.characters))return;
+        skinReader=view.readSkin;drawing=true;
+        view.gather(view.mode,this,[](void* self,const SkinDraw& d){static_cast<FrameDriver*>(self)->skinPart(d);});
+        drawing=false;
+        out.transit.swap(staging);uploadBytes=0;
+        if(matrices.empty())return;
+        stats.bones=unsigned(matrices.size()/4);
+        const UINT64 bytes=matrices.size()*sizeof(Vec);
+        if(!out.pose||out.pose->GetDesc().Width<bytes)out.pose=buffer((bytes+65535)&~65535ull,true);
+        void* data=nullptr;check(out.pose->Map(0,nullptr,&data));
+        memcpy(data,matrices.data(),size_t(bytes));out.pose->Unmap(0,nullptr);
+    }
+    void traceSkins(const Params& p,Output& out,GammaLightR4::Report& report){
+        constexpr unsigned maxVertices=65536*3;
+        unsigned count=0;
+        cmd->SetComputeRootSignature(root.Get());
+        cmd->SetPipelineState(skinCompute.Get());
+        for(const auto& instance:instances){
+            const auto& m=*instance.shape;
+            if(instance.hands||distance2(instance.model[3],p.eye)>24.f*24.f||m.indices>maxVertices-count)continue;
+            if(!count){
+                if(!out.triangles)out.triangles=buffer(maxVertices*12,false);
+                else transition(out.triangles,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                cmd->SetComputeRootUnorderedAccessView(11,out.triangles->GetGPUVirtualAddress());
+            }
+            Vec args[4];memcpy(args,instance.model,sizeof(args));
+            args[0].w=float(count);args[1].w=float(m.indices);
+            cmd->SetComputeRoot32BitConstants(1,16,args,0);
+            cmd->SetComputeRootShaderResourceView(7,out.pose->GetGPUVirtualAddress()+sizeof(Vec)*instance.row);
+            cmd->SetComputeRootShaderResourceView(8,m.vb->GetGPUVirtualAddress());
+            cmd->SetComputeRootShaderResourceView(9,m.ib->GetGPUVirtualAddress());
+            cmd->Dispatch((m.indices+63)/64,1,1);
+            count+=m.indices;++report.dispatches;
+        }
+        if(!count)return;
+        stats.rayTriangles=count/3;
+        transition(out.triangles,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        D3D12_RAYTRACING_GEOMETRY_DESC part={};
+        part.Type=D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        part.Flags=D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+        part.Triangles.VertexBuffer={out.triangles->GetGPUVirtualAddress(),12};
+        part.Triangles.VertexCount=count;part.Triangles.VertexFormat=DXGI_FORMAT_R32G32B32_FLOAT;
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom={},top={};
+        bottom.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+        bottom.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+        bottom.Inputs.NumDescs=1;bottom.Inputs.pGeometryDescs=&part;
+        top.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+        top.Inputs.NumDescs=2;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO a={},b={};
+        device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs,&a);
+        device->GetRaytracingAccelerationStructurePrebuildInfo(&top.Inputs,&b);
+        auto reserve=[&](Resource& target,UINT64 size,bool structure){
+            if(!target||target->GetDesc().Width<size)target=buffer(size,false,structure);
+        };
+        reserve(out.bottom,a.ResultDataMaxSizeInBytes,true);
+        reserve(out.top,b.ResultDataMaxSizeInBytes,true);
+        reserve(out.scratch,std::max(a.ScratchDataSizeInBytes,b.ScratchDataSizeInBytes),false);
+        D3D12_RAYTRACING_INSTANCE_DESC desc[2]={};
+        for(unsigned k=0;k<2;k++){
+            for(int j=0;j<3;j++)desc[k].Transform[j][j]=1;
+            desc[k].InstanceID=k;desc[k].InstanceMask=255;
+            desc[k].AccelerationStructure=(k?out.bottom:scene->bottom)->GetGPUVirtualAddress();
+        }
+        if(!out.objects)out.objects=buffer(sizeof(desc),true);
+        void* mapped=nullptr;check(out.objects->Map(0,nullptr,&mapped));
+        memcpy(mapped,desc,sizeof(desc));out.objects->Unmap(0,nullptr);
+        bottom.DestAccelerationStructureData=desc[1].AccelerationStructure;
+        top.DestAccelerationStructureData=out.top->GetGPUVirtualAddress();
+        top.Inputs.InstanceDescs=out.objects->GetGPUVirtualAddress();
+        bottom.ScratchAccelerationStructureData=top.ScratchAccelerationStructureData=out.scratch->GetGPUVirtualAddress();
+        D3D12_RESOURCE_BARRIER barrier={};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        cmd->BuildRaytracingAccelerationStructure(&bottom,0,nullptr);cmd->ResourceBarrier(1,&barrier);
+        cmd->BuildRaytracingAccelerationStructure(&top,0,nullptr);cmd->ResourceBarrier(1,&barrier);
+        ++report.builds;
+    }
+    void submitSkins(Output& out,bool hands,bool trace){
+        if(!(hands?stats.hands:stats.bodies))return;
+        cmd->SetPipelineState(skinned[trace].Get());
+        for(const auto& item:instances){
+            if(item.hands!=hands)continue;
+            const auto& m=*item.shape;
+            D3D12_VERTEX_BUFFER_VIEW vb={m.vb->GetGPUVirtualAddress(),UINT(m.vertices*sizeof(SkinVertex)),sizeof(SkinVertex)};
+            D3D12_INDEX_BUFFER_VIEW ib={m.ib->GetGPUVirtualAddress(),m.indices*2,DXGI_FORMAT_R16_UINT};
+            cmd->IASetVertexBuffers(0,1,&vb);cmd->IASetIndexBuffer(&ib);
+            cmd->SetGraphicsRootShaderResourceView(7,out.pose->GetGPUVirtualAddress()+sizeof(Vec)*item.row);
+            cmd->SetGraphicsRootDescriptorTable(2,gpuAt(m.slot?m.slot:1));
+            cmd->SetGraphicsRoot32BitConstants(1,16,item.model,0);
+            cmd->DrawIndexedInstanced(m.indices,1,0,0,0);
+            stats.triangles+=m.indices/3;
+        }
     }
     void list(const View& view){
         const Params& p=view.camera;
@@ -385,7 +544,10 @@ struct FrameDriver final:GammaLightR4::Bridge {
         else scene.reset();
         slot.scene=scene;
         trace=trace&&scene&&scene->top;
-        stats.opaque=unsigned(opaque.size());stats.transparent=unsigned(alpha.size());
+        prepareSkins(view,out);
+        stats.rayTriangles=0;
+        if(trace&&view.mode.rayGeometry&&stats.bodies)traceSkins(p,out,lightReport);
+        stats.opaque=unsigned(opaque.size())+stats.hands+stats.bodies;stats.transparent=unsigned(alpha.size());
         stats.triangles=0;stats.textures=unsigned(surfaces.size());
         cmd->SetDescriptorHeaps(1,heap.GetAddressOf());
         cmd->SetGraphicsRootSignature(root.Get());
@@ -397,14 +559,15 @@ struct FrameDriver final:GammaLightR4::Bridge {
         static_assert(sizeof(Constants)<=256);
         Constants constants={p,view.haze,view.curve,last.right,last.up,last.forward,
             {p.eye.x-last.eye.x,p.eye.y-last.eye.y,p.eye.z-last.eye.z,retain?.01f*((p.flags>>23)&127):0.f},
-            {view.mode.focus,view.mode.aperture,view.mode.peak,0},view.weather};
+            {view.mode.focus,view.mode.aperture,view.mode.peak,view.hudScale},view.weather};
         constants.p.sky.w=float(view.mode.distance);
         void* mapped=nullptr;check(out.parameters->Map(0,nullptr,&mapped));
         memcpy(mapped,&constants,sizeof(constants));out.parameters->Unmap(0,nullptr);
         cmd->SetGraphicsRootConstantBufferView(0,out.parameters->GetGPUVirtualAddress());
         cmd->SetGraphicsRootDescriptorTable(6,gpuAt(extra()+4+(write^1)));
         if(trace){
-            cmd->SetGraphicsRootShaderResourceView(3,scene->top->GetGPUVirtualAddress());
+            cmd->SetGraphicsRootShaderResourceView(3,(stats.rayTriangles?out.top:scene->top)->GetGPUVirtualAddress());
+            cmd->SetGraphicsRootShaderResourceView(10,(stats.rayTriangles?out.triangles:scene->vertices)->GetGPUVirtualAddress());
             cmd->SetGraphicsRootShaderResourceView(4,scene->vertices->GetGPUVirtualAddress());
         }
         viewport(0,0,w,h);
@@ -414,7 +577,10 @@ struct FrameDriver final:GammaLightR4::Bridge {
         cmd->SetPipelineState(dome.Get());cmd->DrawInstanced(3,1,0,0);
         cmd->ClearDepthStencilView(ds,D3D12_CLEAR_FLAG_DEPTH,1,0,0,nullptr);
         cmd->OMSetRenderTargets(1,&hdrRT,FALSE,&ds);
+        D3D12_VIEWPORT worldDepth={0,0,float(w),float(h),.02f,1};
+        cmd->RSSetViewports(1,&worldDepth);
         submit(opaque,solid[trace].Get());
+        submitSkins(out,false,trace);
         if(!alpha.empty()){
             cmd->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
             transition(sceneColor,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -425,6 +591,12 @@ struct FrameDriver final:GammaLightR4::Bridge {
             cmd->OMSetRenderTargets(1,&hdrRT,FALSE,&ds);
             submit(alpha,glass[trace].Get());
         }
+        if(stats.hands){
+            D3D12_VIEWPORT handDepth={0,0,float(w),float(h),0,.02f};
+            cmd->RSSetViewports(1,&handDepth);
+            submitSkins(out,true,false);
+        }
+        viewport(0,0,w,h);
         transition(history[write],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         D3D12_CPU_DESCRIPTOR_HANDLE targets[]={finalRT,rtv(2+write)};
         cmd->OMSetRenderTargets(2,targets,FALSE,nullptr);
@@ -450,7 +622,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         ++stats.frames;cursor=(cursor+1)%3;
         lightReport.active=GammaLightR4::Direct12|(p.flags&(GammaLightR4::Hdr|GammaLightR4::Reflection));
         if(trace)lightReport.active|=p.flags&GammaLightR4::Rays;
-        lightReport.triangles=trace?scene->count:0;
+        lightReport.triangles=trace?scene->count+stats.rayTriangles:0;
         lightReport.error=!trace&&(p.flags&GammaLightR4::Rays)?-2:0;
         lightReport.transport=trace&&(p.flags&GammaLightR4::Second)&&(p.flags&GammaLightR4::Bounce)?2:0;
         write^=1;valid=true;last=p;lastMode=unsigned(view.mode.transparency);
@@ -488,7 +660,11 @@ const char* textureName(unsigned id){
     return m.name.c_str();
 }
 void skyTexture(unsigned id,const unsigned char* data,unsigned bytes){if(native)native->cube(id,data,bytes);}
-void texture(unsigned id,const unsigned char* data,unsigned bytes){if(native)native->dds(id,data,bytes);}
+void texture(unsigned id,const unsigned char* data,unsigned bytes){if(native&&id<library.size())native->dds(library[id],data,bytes);}
+void skinTexture(const char* name,const unsigned char* data,unsigned bytes){
+    Material mat{name};
+    if(native)native->dds(mat,data,bytes);
+}
 bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& view,GammaLightR4::Geometry geo){
     if(!view.mode.distance){
         if(native||failed){native.reset();failed=false;publish({});}
