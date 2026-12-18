@@ -1,5 +1,8 @@
 #define NOMINMAX
 #include "GammaLightR4.h"
+#include "GammaFrame12.h"
+#include <string>
+#include <unordered_map>
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -220,22 +223,26 @@ struct Bridge {
         report.history=prior[3].w>0;
         ++report.resolves;
     }
-    Bridge(ID3D11Device* gpu,ID3D11DeviceContext* context,const Params& p){
+    PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize=nullptr;
+    Bridge(ID3D11Device* gpu,ID3D11DeviceContext* context,const Params& p,bool standalone=false){
         static HMODULE library=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!library||sizeof(code::lighting12)<4)throw E_NOINTERFACE;
         const auto create=reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(library,"D3D12CreateDevice"));
-        const auto serialize=reinterpret_cast<PFN_D3D12_SERIALIZE_ROOT_SIGNATURE>(GetProcAddress(library,"D3D12SerializeRootSignature"));
+        serialize=reinterpret_cast<PFN_D3D12_SERIALIZE_ROOT_SIGNATURE>(GetProcAddress(library,"D3D12SerializeRootSignature"));
         if(!create||!serialize)throw E_NOINTERFACE;
         ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;
         check(gpu->QueryInterface(IID_PPV_ARGS(&dx)));check(dx->GetAdapter(&adapter));
-        check(gpu->QueryInterface(IID_PPV_ARGS(&dev11)));check(context->QueryInterface(IID_PPV_ARGS(&ctx11)));
+        if(!standalone){
+            check(gpu->QueryInterface(IID_PPV_ARGS(&dev11)));check(context->QueryInterface(IID_PPV_ARGS(&ctx11)));
+        }
         check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)));
         D3D12_COMMAND_QUEUE_DESC q={};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
         for(auto& s:slots)check(device->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&s.alloc)));
         check(device->CreateCommandList(0,q.Type,slots[0].alloc.Get(),nullptr,IID_PPV_ARGS(&cmd)));
         check(cmd->Close());
-        check(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)));
+        check(device->CreateFence(0,standalone?D3D12_FENCE_FLAG_NONE:D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)));
+        if(standalone)return;
         Handle h;
         check(device->CreateSharedHandle(fence.Get(),nullptr,GENERIC_ALL,nullptr,&h.value));
         check(dev11->OpenSharedFence(h.value,IID_PPV_ARGS(&shared)));
@@ -313,7 +320,7 @@ struct Bridge {
     }
     ~Bridge(){
         if(!serial||fence->GetCompletedValue()>=serial)return;
-        ctx11->Flush();
+        if(ctx11)ctx11->Flush();
         Handle done;done.value=CreateEventW(nullptr,FALSE,FALSE,nullptr);
         if(done.value&&SUCCEEDED(fence->SetEventOnCompletion(serial,done.value)))WaitForSingleObject(done.value,5000);
     }
@@ -480,3 +487,5 @@ ID3D11ShaderResourceView* compute(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3
     return output;
 }
 }
+
+#include "GammaFrame12.inl"

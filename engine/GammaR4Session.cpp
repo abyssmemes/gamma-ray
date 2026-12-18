@@ -91,10 +91,11 @@ struct Session {
     }
     static void push(void* raw,const void* data,unsigned w,unsigned h,unsigned stride,bool bgra,const GammaPlay::Camera* cam,const void* z,unsigned zPitch) noexcept{
         auto& s=*static_cast<Session*>(raw);
-        if(!w||!h||w>4096||h>2160||stride<w*4)return;
+        const unsigned row=w*(cam->rgba16f?8u:4u);
+        if(!w||!h||w>4096||h>2160||stride<row||(cam->rgba16f&&bgra))return;
         try{
             std::lock_guard<std::mutex> guard(s.screenMutex);
-            s.rgba.resize(w*h*4);
+            s.rgba.resize(row*h);
             s.camera=*cam;
             if(z&&zPitch>=w*8){
                 s.depth.resize(w*h);
@@ -104,8 +105,9 @@ struct Session {
                 }
             }else s.depth.clear();
             for(unsigned y=0;y<h;y++){
-                auto* dst=s.rgba.data()+y*w*4;
+                auto* dst=s.rgba.data()+y*row;
                 auto* src=static_cast<const unsigned char*>(data)+y*stride;
+                if(cam->rgba16f){memcpy(dst,src,row);continue;}
                 for(unsigned x=0;x<w*4;x+=4){
                     dst[x]=src[x+(bgra?2:0)];dst[x+1]=src[x+1];dst[x+2]=src[x+(bgra?0:2)];dst[x+3]=255;
                 }
@@ -200,9 +202,9 @@ bool image(Session* s,unsigned* dimensions,unsigned char* pixels,unsigned capaci
     if(!s||!s->waiting)return false;
     std::lock_guard<std::mutex> guard(s->screenMutex);
     dimensions[0]=s->width;dimensions[1]=s->height;dimensions[2]=s->depth.empty()?0u:1u;
+    if(cam)*cam=s->camera;
     if(pixels){
         if(capacity<s->rgba.size())return false;
-        *cam=s->camera;
         if(z&&!s->depth.empty())memcpy(z,s->depth.data(),s->depth.size()*sizeof(unsigned short));
         memcpy(pixels,s->rgba.data(),s->rgba.size());
         s->waiting=false;

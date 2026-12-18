@@ -2,9 +2,9 @@
 // C ABI. Callbacks execute on the X-Ray thread. No Godot object, xrCore
 // allocation or pointer to frame data may escape its owning thread.
 namespace GammaPlay {
-constexpr unsigned version=3, limit=4096;
+constexpr unsigned version=4, limit=4096;
 struct Object { unsigned id; float x,y,z; char section[64]; };
-struct Camera { float x,y,z,dx,dy,dz,ux,uy,uz,lens; };
+struct Camera { float x,y,z,dx,dy,dz,ux,uy,uz,lens; unsigned rgba16f; };
 struct Input { unsigned char keys[256]; unsigned buttons; int dx,dy,wheel; };
 struct Command { unsigned token; int lookup; char code[8192]; };
 struct Reply {

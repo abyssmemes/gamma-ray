@@ -1,4 +1,4 @@
-[orchestration type="OScript" load_steps=11 format=4]
+[orchestration type="OScript" load_steps=13 format=4]
 
 [obj type="OScriptFunction" id="F0"]
 guid = "_GUID1_"
@@ -8,7 +8,7 @@ id = 0
 [obj type="OScriptGraph" id="G0"]
 graph_name = &"EventGraph"
 flags = 8
-nodes = Array[int]([0, 1, 2, 3, 4, 5, 6, 7, 8])
+nodes = Array[int]([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
 functions = Array[int]([0])
 
 [obj type="OScriptNodeEvent" id="N0"]
@@ -136,9 +136,41 @@ pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
 {"pin_name": &"target", "type": 24, "flags": 2050, "label": "GammaR4World", "target_class": "GammaR4World"},
 {"pin_name": &"enabled", "type": 1, "flags": 2, "dv": true}])
 
+[obj type="OScriptNodeCallMemberFunction" id="N9"]
+function_name = &"configure_native_frame"
+target_class_name = "GammaR4World"
+target_type = 24
+flags = 520
+method = {"name": &"configure_native_frame", "return": {"type": 1}, "args": [{"name": &"enabled", "type": 1}, {"name": &"transparency", "type": 1}, {"name": &"distance_m", "type": 2}, {"name": &"texture_size", "type": 2}]}
+chain = false
+id = 9
+position = Vector2(3290, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
+{"pin_name": &"ExecOut", "dir": 1, "flags": 4},
+{"pin_name": &"target", "type": 24, "flags": 2050, "label": "GammaR4World", "target_class": "GammaR4World"},
+{"pin_name": &"enabled", "type": 1, "flags": 2, "dv": false},
+{"pin_name": &"transparency", "type": 1, "flags": 2, "dv": true},
+{"pin_name": &"distance_m", "type": 2, "flags": 2, "dv": 550},
+{"pin_name": &"texture_size", "type": 2, "flags": 2, "dv": 1},
+{"pin_name": &"return_value", "type": 1, "dir": 1, "flags": 1026}])
+
+[obj type="OScriptNodeCallMemberFunction" id="N10"]
+function_name = &"configure_display_hdr"
+target_class_name = "GammaR4World"
+target_type = 24
+flags = 520
+method = {"name": &"configure_display_hdr", "args": [{"name": &"request_hdr", "type": 1}]}
+chain = false
+id = 10
+position = Vector2(3730, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
+{"pin_name": &"ExecOut", "dir": 1, "flags": 4},
+{"pin_name": &"target", "type": 24, "flags": 2050, "label": "GammaR4World", "target_class": "GammaR4World"},
+{"pin_name": &"request_hdr", "type": 1, "flags": 2, "dv": false}])
+
 [resource]
 base_type = &"Node"
 functions = Array[OScriptFunction]([SubResource("F0")])
-connections = Array[int]([1,0,2,1, 0,0,2,0, 1,0,3,1, 2,0,3,0, 1,0,4,1, 3,0,4,0, 1,0,5,1, 4,0,5,0, 1,0,6,1, 5,0,6,0, 1,0,7,1, 6,0,7,0, 1,0,8,1, 7,0,8,0])
-nodes = Array[OScriptNode]([SubResource("N0"), SubResource("N1"), SubResource("N2"), SubResource("N3"), SubResource("N4"), SubResource("N5"), SubResource("N6"), SubResource("N7"), SubResource("N8")])
+connections = Array[int]([1,0,2,1, 0,0,2,0, 1,0,3,1, 2,0,3,0, 1,0,4,1, 3,0,4,0, 1,0,5,1, 4,0,5,0, 1,0,6,1, 5,0,6,0, 1,0,7,1, 6,0,7,0, 1,0,8,1, 7,0,8,0, 1,0,9,1, 8,0,9,0, 1,0,10,1, 9,0,10,0])
+nodes = Array[OScriptNode]([SubResource("N0"), SubResource("N1"), SubResource("N2"), SubResource("N3"), SubResource("N4"), SubResource("N5"), SubResource("N6"), SubResource("N7"), SubResource("N8"), SubResource("N9"), SubResource("N10")])
 graphs = Array[OScriptGraph]([SubResource("G0")])

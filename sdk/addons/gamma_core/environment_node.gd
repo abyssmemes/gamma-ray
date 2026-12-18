@@ -23,6 +23,7 @@ var _rig: Node3D
 var _revision := ""
 var _elapsed := 0.0
 var _cooldown := 0.0
+var _compositing := false
 
 func _enter_tree():
     add_to_group(&"_gamma_environments")
@@ -91,6 +92,9 @@ func _process(delta: float):
             _rig.add_child(sky)
         else:
             sky.free()
+    var composite: bool = not Engine.is_editor_hint() and is_instance_valid(r4_world) and r4_world.has_method("is_compositing_frame") and r4_world.is_compositing_frame()
+    changed = changed or composite!=_compositing
+    _compositing = composite
     if not changed and v.DayMinutes==0 and v.FrontSeconds==0:
         return
     if v.DayMinutes>0:
@@ -100,6 +104,16 @@ func _process(delta: float):
         v.Rain = lerpf(v.Rain,v.RainPeak,front)
         v.Cloud = lerpf(v.Cloud,v.CloudPeak,front)
     Lighting.apply(_rig,v)
+    # R4 delivers display-referred colour even when depth is attached. Only
+    # neutralise our generated rig. Never modify the author's environment.
+    var atmosphere := _rig.get_node_or_null("Atmosphere") as WorldEnvironment
+    if atmosphere and atmosphere.environment:
+        var env := atmosphere.environment
+        env.tonemap_mode = Environment.TONE_MAPPER_LINEAR if composite else Environment.TONE_MAPPER_ACES
+        if composite:
+            env.tonemap_exposure = 1.0
+            env.adjustment_enabled = false
+            env.glow_enabled = false
     Weather.apply(_rig,v)
 
 # Blueprint actions use the same schema, ranges and option dependencies as the inspector.

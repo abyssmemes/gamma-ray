@@ -17,6 +17,8 @@ func run():
     world.water_reflections = false
     world.light_history = 0
     world.reflection_probe = false
+    world.native_distance = 250
+    world.display_hdr = true
     world.aim_edge_blur = 8
     world.hdr_lighting = false
     var paths := []
@@ -105,7 +107,7 @@ func run():
     print("LINK TARGETS ",leader.tracked_id()," ",follower.tracked_id())
     valid = valid and leader.tracked_id()==squad.commander_id and leader.tracked_id()>0 and follower.tracked_id()>0 and follower.tracked_id()==world.get_node("Stalker2").spawned_id
     print("OPTICS GRAPH ",optics," ",world.aperture_radius," ",world.aim_edge_blur," ",paths)
-    valid = valid and optics.has(31) and world.post_mode==1 and world.aperture_radius==14 and world.aim_edge_blur==65 and world.light_history==72 and world.reflection_probe and world.water_reflections and paths.has(384)
+    valid = valid and optics.has(31) and world.post_mode==1 and world.aperture_radius==14 and world.native_distance==550 and not world.display_hdr and world.aim_edge_blur==65 and world.light_history==72 and world.reflection_probe and world.water_reflections and paths.has(384)
     world.shutdown()
     if valid:
         print("GRE AUTHOR PLAY OK")

@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([Parameter(Mandatory)][string]$Lab,[string]$Exe,[switch]$DXR)
+param([Parameter(Mandatory)][string]$Lab,[string]$Exe,[switch]$DXR,[switch]$NativeFrame)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 if(!$Exe){$Exe="$root/.build/gre-source/bin/godot.windows.editor.x86_64.exe"}
@@ -14,17 +14,19 @@ Copy-Item -LiteralPath "$root/sdk/branding" -Destination $src -Recurse
 Copy-Item "$Lab/attempt_*.torch","$Lab/author.tscn" -Destination $src
 # Exercise the exported visual nodes. Change only the isolated copy.
 $variant=''
-if($DXR){
+if($DXR -or $NativeFrame){
     $graph=@(Get-ChildItem -Path "$src/attempt_*_gamma_optics.torch")
     if($graph.Count -ne 1){throw 'Expected a single Gamma Optics graph'}
     $text=[IO.File]::ReadAllText($graph[0].FullName)
-    foreach($pin in 'dx12','shadows','mirrors','bounce','fog','two_bounces'){
+    $pins=@('dx12','shadows','mirrors','bounce','fog','two_bounces')
+    if($NativeFrame){$pins+=@('enabled','request_hdr')}
+    foreach($pin in $pins){
         $pattern='("pin_name":\s*&"'+$pin+'"[^{}]*?"dv":\s*)false'
         if([regex]::Matches($text,$pattern).Count -ne 1){throw "Missing disabled Gamma Optics pin $pin"}
         $text=$text -replace $pattern,'$1true'
     }
     [IO.File]::WriteAllText($graph[0].FullName,$text)
-    $variant=' dxr'
+    $variant=if($NativeFrame){' dxr native'}else{' dxr'}
 }
 Copy-Item -LiteralPath "$root/tools/godot-mcp/blueprint-player-test.gd" -Destination "$src/player.gd"
 @"
@@ -61,7 +63,8 @@ gamma_ray/include_r4=true
 "@|Set-Content "$src/export_presets.cfg" -Encoding utf8
 function Run-GrePlayerStep([string]$file,[string]$name,[string]$options,[string]$cwd){
     $log="$folder/$name.log"
-    $p=Start-Process -FilePath $file -PassThru -WindowStyle Hidden -WorkingDirectory $cwd -ArgumentList "--headless --audio-driver Dummy --log-file `"$log`" $options"
+    $mode=if($NativeFrame -and $name -eq 'run'){'--rendering-method forward_plus --rendering-driver d3d12 --resolution 1280x720'}else{'--headless'}
+    $p=Start-Process -FilePath $file -PassThru -WindowStyle Hidden -WorkingDirectory $cwd -ArgumentList "$mode --audio-driver Dummy --log-file `"$log`" $options"
     if(!$p.WaitForExit(120000)){$p.Kill();throw "$name timeout"}
     if($p.ExitCode -or !(Test-Path $log) -or (Select-String -LiteralPath $log -Pattern 'ERROR:')){throw "Failed $name. See $log"}
 }

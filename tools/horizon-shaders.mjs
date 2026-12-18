@@ -88,3 +88,10 @@ export function lightR4Shaders(){
   if(from<0||to<0)throw Error('Horizon contact integral missing');
   return Buffer.from(materialShader('GammaLightR4').replace('// DX12_GRAPHICS',()=>materialShader('GammaLightGraphics')).replace('// SHARED_CONTACT',()=>h.slice(from,to)));
 }
+
+export function frame12Shaders(){
+  const h=materialShader('GammaAir').replaceAll('\r\n','\n');
+  const start=h.indexOf('float3 filmic('),end=h.indexOf('// Film lens.',start);
+  if(start<0||end<0)throw Error('Horizon lens changed');
+  return Buffer.from(materialShader('GammaFrame12').replace('// HORIZON_FILMIC',()=>h.slice(start,end)));
+}

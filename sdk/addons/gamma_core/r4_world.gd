@@ -47,6 +47,16 @@ const Profile = preload("res://addons/gamma_core/environment_preset.gd")
 @export var hdr_lighting := true
 @export var wet_reflections := true
 @export var direct12_compute := false
+@export var native_level := false
+@export var display_hdr := false
+signal display_output(hdr_active: bool, max_linear: float)
+var _hdr_window: Window
+var _hdr_previous := false
+var _last_peak := -1
+@export var native_transparency := true
+@export_range(60,1500,1,"suffix:m") var native_distance := 550
+@export_enum("256","512","1024","2048") var native_texture_size := 1
+signal native_frame(frames: int, opaque: int, transparent: int, triangles: int, textures: int, delivered: int, error: int)
 @export var ray_shadows := false
 @export var ray_reflections := false
 @export var ray_bounce := false
@@ -299,6 +309,38 @@ func _apply_weather():
     if profile!=_last_profile and runtime.set_weather(profile):
         _last_profile = profile
 
+func is_compositing_frame() -> bool:
+    return is_instance_valid(_surface) and not _surface.is_queued_for_deletion()
+
+func configure_display_hdr(request_hdr: bool) -> void:
+    display_hdr = request_hdr
+
+func _restore_output():
+    if is_instance_valid(_hdr_window):
+        _hdr_window.hdr_output_requested = _hdr_previous
+    _hdr_window = null
+
+func _display_peak() -> int:
+    if not is_inside_tree() or Engine.is_editor_hint() or DisplayServer.get_name()=="headless":
+        return 0
+    var window := get_window()
+    if _hdr_window!=window:
+        _restore_output()
+    if not display_hdr or not native_level or post_mode==2 or not window:
+        _restore_output()
+        return 0
+    if not _hdr_window:
+        _hdr_window = window
+        _hdr_previous = window.hdr_output_requested
+        window.hdr_output_requested = true
+    var id := window.get_window_id()
+    if id<0 or not DisplayServer.window_is_hdr_output_enabled(id):
+        return 0
+    if get_viewport()!=window and not get_viewport().use_hdr_2d:
+        return 0
+    var peak := floori(16.0*DisplayServer.window_get_output_max_linear_value(id))
+    return mini(peak,511) if peak>16 else 0
+
 func _present(frame: Dictionary):
     _eye = frame.position
     _forward = frame.forward
@@ -324,14 +366,16 @@ func _present(frame: Dictionary):
         _surface = null
         texture = null
     _screen.show()
-    var img := Image.create_from_data(frame.size.x,frame.size.y,false,Image.FORMAT_RGBA8,frame.color)
+    var format := Image.FORMAT_RGBAH if frame.get("rgba16f",false) else Image.FORMAT_RGBA8
+    var img := Image.create_from_data(frame.size.x,frame.size.y,false,format,frame.color)
     if not texture:
         texture = ImageTexture.create_from_image(img)
         _screen.texture = texture
-    elif texture.get_size()!=Vector2(frame.size):
+    elif texture.get_size()!=Vector2(frame.size) or texture.get_meta(&"gamma_format",Image.FORMAT_RGBA8)!=format:
         texture.set_image(img)
     else:
         texture.update(img)
+    texture.set_meta(&"gamma_format",format)
 
 func _process(delta: float):
     if not runtime.active():
@@ -399,6 +443,7 @@ func _process(delta: float):
         _refresh()
 
 func shutdown():
+    _restore_output()
     set_process(false)
     if runtime:
         _release()
@@ -598,6 +643,15 @@ func configure_aim_blur(percent: int) -> bool:
     aim_edge_blur = percent
     return true
 
+func configure_native_frame(enabled: bool, transparency: bool, distance_m: int, texture_size: int) -> bool:
+    if distance_m<60 or distance_m>1500 or texture_size<0 or texture_size>3:
+        return false
+    native_level = enabled
+    native_transparency = transparency
+    native_distance = distance_m
+    native_texture_size = texture_size
+    return true
+
 func set_water_reflections(enabled: bool) -> void:
     water_reflections = enabled
 
@@ -660,12 +714,25 @@ func _post_key() -> String:
             mask |= 512 | (int(ray_shadows)<<10) | (int(ray_reflections and wet_reflections)<<11) | (int(ray_bounce)<<12) | (int(ray_fog)<<13)
         if lens_mode==2:
             cm = roundi(focus_distance*100)
+    var output := aperture_radius
+    var peak := _display_peak()
+    if _last_peak!=peak:
+        _last_peak = peak
+        display_output.emit(peak>0,maxf(1.0,peak/16.0))
+    if native_level and post_mode!=2:
+        output |= peak<<22
+        mask |= 512
+        if post_mode==0 and not weather:
+            mask |= 1|2|128|256
+        if post_mode==1:
+            mask |= (int(ray_shadows)<<10) | (int(ray_reflections and wet_reflections)<<11) | (int(ray_bounce)<<12) | (int(ray_fog)<<13)
+        output |= (int(native_transparency)<<8) | (native_texture_size<<9) | (native_distance<<11)
     if mask&512:
         if reflection_probe and (mask&(256|4096)):
             mask |= 16384
         if second_bounce and (mask&4096):
             mask |= 32768
-        if water_reflections and (mask&256) and (mask&(16384|2048)):
+        if water_reflections and (mask&256) and (native_level or (mask&(16384|2048))):
             mask |= 1<<30
         mask |= clampi(light_history,0,95)<<23
     if mask&4:
@@ -673,7 +740,7 @@ func _post_key() -> String:
     mask |= atmosphere
     if mask==0 or OS.get_cmdline_args().has("--gre-basic-r4") or OS.get_cmdline_user_args().has("--gre-basic-r4"):
         return "0,0,0,0"
-    return "%d,%d,%d,%d"%[mask,quality | (focus_style<<2),cm,aperture_radius]
+    return "%d,%d,%d,%d"%[mask,quality | (focus_style<<2),cm,output]
 
 func _update_post():
     if _post_token:
@@ -705,10 +772,11 @@ func _post_reply(token: int, data: Dictionary):
         return
     _post_token = 0
     var fields := str(data.text).split("|")
-    if data.status or fields.size()!=22:
+    if data.status or fields.size()!=29:
         _post_waiting = 0
         horizon_failed.emit(str(data.text))
         return
+    native_frame.emit(fields[22].to_int(),fields[23].to_int(),fields[24].to_int(),fields[25].to_int(),fields[26].to_int(),fields[27].to_int(),fields[28].to_int())
     var requested := fields[0].to_int()
     var applied := fields[1].to_int()
     var mask := fields[2].to_int()

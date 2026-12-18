@@ -173,7 +173,8 @@ static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictiona
     var linear: bool = layers.get("linear_depth",false)
     var size: Vector2i = layers.size
     var color_size := size if linear else Vector2i(1280,720)
-    var image := Image.create_from_data(color_size.x,color_size.y,false,Image.FORMAT_RGBA8,layers.color)
+    var format := Image.FORMAT_RGBAH if layers.get("rgba16f",false) else Image.FORMAT_RGBA8
+    var image := Image.create_from_data(color_size.x,color_size.y,false,format,layers.color)
     var z := Image.create_from_data(size.x,size.y,false,Image.FORMAT_RH if linear else Image.FORMAT_RF,layers.depth)
     var color_texture: ImageTexture
     var z_texture: ImageTexture
@@ -202,7 +203,7 @@ static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictiona
     else:
         color_texture = surface.get_meta(&"gamma_color")
         z_texture = surface.get_meta(&"gamma_z_texture")
-        if color_texture.get_size()!=Vector2(color_size):
+        if color_texture.get_size()!=Vector2(color_size) or color_texture.get_meta(&"gamma_format",Image.FORMAT_RGBA8)!=format:
             color_texture.set_image(image)
         else:
             color_texture.update(image)
@@ -210,6 +211,7 @@ static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictiona
             z_texture.set_image(z)
         else:
             z_texture.update(z)
+    color_texture.set_meta(&"gamma_format",format)
     return surface
 
 func _fail_view(message: String):

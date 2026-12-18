@@ -94,8 +94,8 @@ function patch(name,edits) {
 }
 for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
 patch('../Layers/xrRender/dxRenderDeviceRender.cpp',[
-  [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\n#endif'],
-  [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(GammaPlayActive)GammaPlayPresent(HW.m_pSwapChain);\n        '+s]
+  [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\nnamespace GammaFrame12 {bool submitted(unsigned);}\n#endif'],
+  [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(!GammaPlayActive||!GammaFrame12::submitted(Device.dwFrame)){\n        if(GammaPlayActive)GammaPlayPresent(HW.m_pSwapChain);\n        '+s+'\n        }']
 ]);
 patch('EngineAPI.cpp',[
   [/#include "EngineAPI.h"/,s=>s+'\n#include "GammaPlay.h"\nstatic HMODULE GammaPlayLoad(const char* file){\n    if(!GammaPlayActive)return LoadLibraryA(file);\n    wchar_t path[MAX_PATH];\n    DWORD n=GetModuleFileNameW(GetModuleHandleW(L"GammaXR.dll"),path,MAX_PATH);\n    if(!n||n>=MAX_PATH)return nullptr;\n    auto* leaf=wcsrchr(path,L\'\\\\\');\n    if(!leaf)return nullptr;\n    leaf[1]=0;\n    for(;*file&&n<MAX_PATH-1;++file,++n){*++leaf=wchar_t(*file);leaf[1]=0;}\n    return *file?nullptr:LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);\n}\n#undef LoadLibrary\n#define LoadLibrary GammaPlayLoad']
@@ -579,7 +579,7 @@ put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
 put(r4+'GammaWaterR4.inc',waterR4Shaders());
 put(r4+'GammaSurfaceR4.inc',surfaceR4Shaders());
 put(r4+'GammaCloudsR4.inc',cloudsR4Shaders());
-for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaLightR4.h','GammaLightR4.cpp'])
+for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl'])
   put(r4+file,readFileSync('engine/'+file));
 for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
   put(r4+file,readFileSync('engine/'+file));
@@ -594,21 +594,21 @@ patch('../Layers/xrRenderDX10/dx10ResourceManager_Scripting.cpp',[
 ]);
 patch(r4+'r4_loader.cpp',[
   [/void CRender::level_Load\(IReader\* fs\)/,s=>'#include "../xrRender/dxRainRender.h"\n'+s],
-  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    dxRainRender::startLevel();'],
+  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    GammaFrame12::beginLevel();\n    dxRainRender::startLevel();'],
   [/Shaders\.clear_and_free\s*\(\);/,s=>s+'\n    extern void GammaCollectShaderTemps(); GammaCollectShaderTemps();'],
   [/void CRender::level_Unload\(\)/,s=>'#include "GammaR4Release.inl"\n'+s],
   [/Puddles->Load\(\);/,()=> 'if(Puddles){Puddles->Unload();xr_delete(Puddles);}\n    GammaR4Release::release(*this);'],
   [/Details->Unload\s*\(\);/,s=>'GammaAtlasR4::unloadDetails(*this);\n    '+s],
-  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"\n#include "GammaCutR4.inl"\n#include "GammaAtlasR4.inl"'],
+  [/#include "\.\.\/xrRender\/FHierrarhyVisual.h"/,s=>s+'\n#include "GammaPortals.inl"\n#include "GammaCutR4.inl"\n#include "GammaAtlasR4.inl"\n#include "GammaFrameSource.inl"'],
   [/LoadSectors\s*\(fs\);/,s=>s+
     '\n    GammaAtlasR4::mount(*this,[this](IReader* second,CStreamReader* geom,CStreamReader* fast,IReader* visuals){'+
     '\n        LoadBuffers(geom,FALSE);LoadSWIs(geom);LoadBuffers(fast,TRUE);LoadVisuals(visuals);LoadSectors(second);\n    });\n    GammaAtlasR4::mountDetails(*this);'],
   [/fs->r\s*\(&P,sizeof\(P\)\);/,s=>s+
     '\n            if(GammaAtlasR4::loading)for(auto& v:P.vertices)v.add(GammaAtlasR4::loading->offset);'],
-  [/V->Load\(0,chunk,0\);/,s=>s+'\n        GammaAtlasR4::relocate(V,H.type);'],
-  [/Visuals.clear\s*\(\);/,s=>s+'\n    GammaAtlasR4::release();'],
+  [/V->Load\(0,chunk,0\);/,s=>s+'\n        GammaAtlasR4::relocate(V,H.type);\n        GammaFrame12::record(chunk,H,V);'],
+  [/Visuals.clear\s*\(\);/,s=>s+'\n    GammaFrame12::endLevel();\n    GammaAtlasR4::release();'],
   [/xr_strcpy\s*\(n_tlist,delim\+1\);/,s=>s+
-    '\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && (GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)||GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))) GammaCutR4::shaders.push_back(i);'],
+    '\n            if(GammaPlayActive)GammaFrame12::material(i,n_sh,n_tlist);\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && (GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)||GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))) GammaCutR4::shaders.push_back(i);'],
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
   [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? (GammaAtlasR4::editingVolumes() ? static_cast<dxRender_Visual*>(xr_new<GammaAtlasR4::Paged<GammaCutR4::Fixed>>()) : xr_new<GammaCutR4::Fixed>()) : GammaAtlasR4::create(*this,H.type);'],
   [/LoadVisuals\s*\(chunk\);/,s=>s+'\n        GammaCutR4::fixed.clear();'],
@@ -659,6 +659,8 @@ patch(r4+'r4_rendertarget_accum_spot.cpp',[
     '\n        }']
 ]);
 patch(r4+'r4_R_render.cpp',[
+  [/\/\/ Configure\s*\n\s*RImplementation\.o\.distortion/,s=>'if(GammaFrame12::renderWorld()){g_r=0;return;}\n    '+s],
+  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaFrame12 {bool renderWorld();}'],
   [/#include "..\/..\/xrEngine\/customhud.h"/,s=>s+'\n#include "GammaPostR4.h"'],
   [/void\s+CRender::Render\s*\(\s*\)[\s\S]+/,s=>{
     let count=0;

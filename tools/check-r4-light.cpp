@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "../engine/GammaLightR4.h"
+#include "../engine/GammaFrame12.h"
 #include <wrl/client.h>
 #include <vector>
 #include <cstdio>
@@ -15,6 +16,83 @@ static unsigned plane(void*,Vec,Vertex* v,unsigned){
     v[3]=v[0];v[4]=v[2];v[5]={20,1,-20};
     for(int i=0;i<6;++i){v[6+i]=v[i];v[6+i].y=-1;}
     return 4;
+}
+namespace test {
+namespace frame=GammaFrame12;
+static unsigned uploads=0;
+static bool load(){
+    ++uploads;
+    frame::Vertex v[]={{-5,-5,0,0,0,-1,0,0},{0,5,0,0,0,-1,.5,1},{5,-5,0,0,0,-1,1,0}};
+    unsigned short indices[]={0,1,2};
+    frame::vertices(0,v,3);frame::indices(0,indices,3);
+    unsigned dds[48]={};dds[0]=0x20534444;dds[1]=124;dds[3]=dds[4]=4;dds[7]=1;dds[22]=32;dds[23]=255;
+    for(int i=1;i<=2;i++){
+        for(int j=32;j<48;j++)dds[j]=i==1?0xff0000ff:0x80ff0000;
+        frame::texture(i,reinterpret_cast<unsigned char*>(dds),sizeof dds);
+    }
+    return true;
+}
+static int deliveries=0;
+static float depth=0,red=0,blue=0;
+static float brightest=0;
+static bool receive(const Params& p,bool hdr,const void* rgba,unsigned pitch,const void* z,unsigned zPitch){
+    if(hdr){
+        assert(pitch>=p.w*8);
+        auto* row=reinterpret_cast<const XMHALF4*>(static_cast<const unsigned char*>(rgba)+p.h/2*pitch);
+        brightest=XMConvertHalfToFloat(row[p.w/2].x);
+        return true;
+    }
+    auto* color=static_cast<const unsigned char*>(rgba)+(p.h/2)*pitch+p.w/2*4;
+    assert(z);
+    auto* pixel=reinterpret_cast<const XMHALF4*>(static_cast<const unsigned char*>(z)+(p.h/2)*zPitch);
+    depth=XMConvertHalfToFloat(pixel[p.w/2].z);red=color[0];blue=color[2];deliveries++;
+    return true;
+}
+static void checkFrame(ID3D11Device* gpu,ID3D11DeviceContext* ctx,Params p){
+    frame::beginLevel();
+    frame::material(1,"solid","wall");frame::material(2,"glass","window");
+    for(unsigned i=1;i<=2;i++){
+        float z=i==1?4.f:2.f;
+        frame::Mesh m={0,0,3,0,0,3,i,0,{0,0,z,8},{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,z,1}}};
+        frame::mesh(m);
+    }
+    p.eye={0,0,0,0};p.sky={.5,.5,.5,0};p.sun={0,0,-1,0};p.flags=Hdr|Direct12|16|(65u<<23);
+    frame::View view={p,{.1,.1,.1,0},{1,1,1,0},{200,true,0},0,true,load,receive};
+    for(int mode=1;mode>=0;--mode){
+        view.mode.transparency=mode!=0;
+        for(int i=0;i<25;i++){
+            ++view.frame;assert(frame::render(gpu,ctx,view,{}));
+            assert(frame::submitted(view.frame));
+            Sleep(3);
+        }
+        auto report=frame::report();
+        printf("NATIVE draws %u + %u delivered %u red %.0f blue %.0f depth %.3f\n",
+            report.opaque,report.transparent,report.returned,red,blue,depth);
+        assert(report.opaque==1&&report.transparent==unsigned(mode)&&deliveries>1);
+        assert(std::abs(depth-4)<.01f&&red>50);
+        if(mode)assert(blue>50);else assert(blue<10);
+        assert(status().history==1);
+    }
+    view.camera.eye.x=4;view.frame++;
+    assert(frame::render(gpu,ctx,view,{}));
+    assert(status().history==0);
+    view.ready=[](){return false;};
+    auto submitted=frame::report().frames;
+    ++view.frame;assert(frame::render(gpu,ctx,view,{}));
+    assert(frame::report().frames==submitted);
+    view.ready=nullptr;
+    view.camera.eye.x=0;view.mode.peak=5;view.curve.x=20;
+    for(int i=0;i<15;i++){
+        view.frame++;
+        assert(frame::render(gpu,ctx,view,{}));Sleep(3);
+    }
+    printf("NATIVE HDR FP16 red %.3f peak 5\n",brightest);
+    assert(brightest>1&&brightest<=5&&uploads==1);
+    view.mode.peak=0;view.curve.x=1;
+    ++view.frame;assert(frame::render(gpu,ctx,view,{}));
+    assert(uploads==1&&frame::report().frames>submitted);
+    frame::endLevel();
+}
 }
 int main(){
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;
@@ -115,5 +193,6 @@ int main(){
     p.light.w=0;
     assert(draw(Contact)==0&&visibility<.999f);
     release();
+    test::checkFrame(dev.Get(),ctx.Get(),p);
     puts("R4 LIGHT OK");
 }

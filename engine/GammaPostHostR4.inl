@@ -2,6 +2,7 @@
 #include "GammaPostR4.h"
 #include "../xrRender/FBasicVisual.h"
 #include "GammaLightR4.h"
+#include "GammaFrame12.h"
 #include "../../xrEngine/IGame_Level.h"
 namespace GammaPostR4 {
 #include "../../xrEngine/GammaWeatherProfile.inl"
@@ -153,5 +154,57 @@ static void combine(ID3D11ShaderResourceView* position){
     }
     if(hdrThisFrame)v.grade.x=v.grade.y=v.grade.z=1.f;
     render(HW.pDevice,HW.pContext,HW.pBaseRT,position,v);
+}
+}
+
+namespace GammaFrame12 {
+bool loadLevel();
+void loadSky();
+static bool send(const Params& p,bool hdr,const void* data,unsigned pitch,const void* depth,unsigned zPitch){
+    auto* host=GammaPlayActive;
+    if(!host||!host->wantsFrame(host->self))return false;
+    GammaPlay::Camera camera={p.eye.x,p.eye.y,-p.eye.z,p.forward.x,p.forward.y,-p.forward.z,
+        p.up.x,p.up.y,-p.up.z,1/p.up.w,unsigned(hdr)};
+    host->frame(host->self,data,p.w,p.h,pitch,false,&camera,depth,zPitch);
+    return true;
+}
+bool renderWorld(){
+    if(!GammaPlayActive||RImplementation.currentViewPort!=MAIN_VIEWPORT||!g_pGameLevel||!g_pGamePersistent)return false;
+    const auto mode=controls();
+    if(!mode.distance){
+        if(report().frames||report().error)render(nullptr,nullptr,View{},{});
+        return false;
+    }
+    auto& env=g_pGamePersistent->Environment();
+    const auto& e=*env.CurrentEnv;
+    const auto& p=Device.vCameraPosition;
+    const auto& f=Device.vCameraDirection;
+    const auto& u=Device.vCameraTop;
+    const auto& r=Device.vCameraRight;
+    auto sun=e.sun_dir;sun.normalize_safe();
+    unsigned quality=0;
+    const unsigned flags=GammaPostR4::skyFlags(&quality);
+    auto& c=e.sun_color;
+    Params data={{r.x,r.y,r.z,1.f/Device.mProject._11},{u.x,u.y,u.z,1.f/Device.mProject._22},
+        {f.x,f.y,f.z,Device.fTimeGlobal},{p.x,p.y,p.z,std::clamp(env.wetness_accum,0.f,1.f)},
+        {-sun.x,-sun.y,-sun.z,e.fog_density/std::max(10.f,e.fog_distance)},
+        {c.x,c.y,c.z,e.sky_rotation},{e.hemi_color.x,e.hemi_color.y,e.hemi_color.z,0},
+        Device.dwWidth,Device.dwHeight,flags,quality};
+    using W=GammaPostR4::WeatherProfile;
+    int values[W::Count]{};
+    Vec curve={1,1,1,.25f};
+    if(GammaPlayActive->profile(GammaPlayActive->self,values,W::Count)){
+        if(flags&1)curve={std::exp2(.01f*values[W::Exposure]),.01f*values[W::Contrast],.01f*values[W::Saturation],0};
+        curve.w=values[W::Bloom]*.01f;
+    }
+    View view={data,{e.fog_color.x,e.fog_color.y,e.fog_color.z,e.weight},curve,mode,Device.dwFrame,
+        GammaPlayActive->needsDepth(GammaPlayActive->self),loadLevel,send};
+    view.weather={e.rain_density,e.wind_direction,e.wind_velocity,GammaPostR4::environment().ripples};
+    for(int i=0;i<2;i++)if(env.Current[i])view.sky[i]=env.Current[i]->sky_texture_name.c_str();
+    view.reloadSky=loadSky;
+    view.ready=[](){return GammaPlayActive&&GammaPlayActive->wantsFrame(GammaPlayActive->self);};
+    if(!render(HW.pDevice,HW.pContext,view,{g_pGameLevel->ObjectSpace.GetStaticModel(),GammaPostR4::localTriangles}))return false;
+    acknowledge(view,flags&31);
+    return true;
 }
 }

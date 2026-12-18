@@ -151,7 +151,7 @@ Graph controls
   controls volume clouds and near-field multiple scattering. Disabling
   volume clouds keeps the native R4 sky.
 
-horizon_applied follows submission to the D3D11 context. The active mask
+In hybrid mode horizon_applied follows submission to the D3D11 context. The active mask
 uses 1 for grade, 2 for glow, 4 for lens, 8 for contact shading and 16 for
 temporal filtering. request_horizon_state requests horizon_state,
 atmosphere_state and lens_state. The latter reports mask availability,
@@ -215,8 +215,57 @@ bounce, accumulation and HDR bloom activity. light_passes returns face
 draws and D3D12 lighting resolves. water_reflections_active indicates
 plane processing. An individual ray can still miss.
 
-R4 limitations
-~~~~~~~~~~~~~~
+Native D3D12 level rendering
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On Windows x64 select **GammaR4World → Horizon → Post Mode → Override**.
+Enable **Native Level**. The Gamma Optics graph exposes the same settings.
+Call configure_render_path before configure_native_frame(true, true, 550, 1).
+The four inputs select the level renderer, transparent pass, draw distance
+in metres (60–1500) and the largest requested DDS mip (indices 0–3 for
+256, 512, 1024 and 2048). Changing texture size rebuilds the level buffers.
+Disable Native Level to return to hybrid rendering. Keep it disabled for
+a full gameplay view.
+
+* Native Level uses the main viewport camera, static R4 mesh ranges,
+  tree transforms and the current sky pair. Opaque and alpha-tested
+  surfaces write depth. Glass and water blend back to front without
+  changing the depth returned to the scene camera.
+* Use set_water_reflections for screen-space water reflections. DXR 1.1
+  can test nearby static collision for sun visibility, wet reflections,
+  diffuse bounce and fog. The extra bounce and frame history are set by
+  configure_light_transport. The six-face probe belongs to the hybrid path.
+* request_horizon_state triggers native_frame. Its outputs give submitted
+  frames, opaque and transparent draws, triangles, textures, frames passed
+  to GRE and an error code. State 3 identifies the native renderer.
+  A submitted frame may still be waiting for its GPU fence.
+
+Display HDR
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+HDR Lighting controls the film curve. **Display HDR** requests HDR for
+the window. For D3D12 presentation select Forward+ and the Windows d3d12
+driver in Project Settings, then restart. The equivalent launch options
+are ``--rendering-method forward_plus --rendering-driver d3d12``.
+Set configure_display_hdr(true) and listen to display_output for negotiated
+headroom relative to SDR white. The operating system and display must
+enable HDR. Subviewports also need HDR 2D. Turn the option off to restore
+the previous window request.
+
+Sky, opaque geometry, transparent surfaces and history use linear FP16.
+In HDR mode the renderer sends RGBA half floats to GRE for its linear
+scRGB swap chain. SDR uses an eight-bit frame. The automatic GammaEnvironment
+rig skips a second tone curve during depth compositing. A custom environment
+can apply its own curve. This path does not encode HDR10 PQ.
+
+This mode is experimental. It still uses the D3D11 runtime during startup
+and a CPU readback ring between the R4 and GRE devices. Initial uploads
+are synchronous. The renderer handles one static level. Skinned actors,
+weapons, HUD, particles, detail grass, additional streamed regions and
+custom material passes still require the hybrid renderer.
+
+Hybrid R4 limitations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Opaque surfaces receive reflected light from the linear FP16 light
 buffer before tone mapping. HDR Lighting applies the Horizon curve.

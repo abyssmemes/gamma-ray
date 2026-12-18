@@ -8,7 +8,7 @@ try {
     if(!$fxc){ throw 'Install Windows SDK with fxc.exe' }
     $dir='.build/axr/SourcesAXR/Layers/xrRenderPC_R4'
     $null=New-Item -ItemType Directory -Force -Path $dir
-    node --input-type=module -e "import {postR4Shaders,lightR4Shaders} from './tools/horizon-shaders.mjs';import {writeFileSync} from 'node:fs';writeFileSync('$dir/GammaPostR4.hlsl',postR4Shaders());writeFileSync('$dir/GammaLightR4.generated.hlsl',lightR4Shaders())"
+    node --input-type=module -e "import {postR4Shaders,lightR4Shaders,frame12Shaders} from './tools/horizon-shaders.mjs';import {writeFileSync} from 'node:fs';writeFileSync('$dir/GammaPostR4.hlsl',postR4Shaders());writeFileSync('$dir/GammaLightR4.generated.hlsl',lightR4Shaders());writeFileSync('$dir/GammaFrame12.generated.hlsl',frame12Shaders())"
     if($LASTEXITCODE){throw 'Horizon shader assembly failed'}
     $all=[Text.StringBuilder]::new()
     foreach($entry in 'fullscreenVS','weaponPS','autofocusCS','contactPS','resolvePS','lensPrefilterPS','bloomPS','finishPS'){
@@ -28,7 +28,7 @@ try {
     $dxc=Join-Path $fxc.DirectoryName 'dxc.exe'
     $light="$dir/GammaLightR4.bytecode.h"
     $parts=@()
-    foreach($name in 'lighting11','lighting12','lightingDXR','probeVS','probePS','resolveVS','resolvePS'){
+    foreach($name in 'lighting11','lighting12','lightingDXR','probeVS','probePS','resolveVS','resolvePS','worldVS','worldPS','worldRayPS','screenVS','skyPS','outputPS'){
         $path="$dir/$name.h"
         if($name -eq 'lighting11'){
             & $fxc.FullName /nologo /O3 /T cs_5_0 /E computeLight /Vn $name /Fh $path "$dir/GammaLightR4.generated.hlsl"
@@ -40,7 +40,12 @@ try {
                 $target=$Matches[1].ToLowerInvariant()+'_6_0'
                 $function=$name
             }
-            & $dxc $defines -T $target -E $function -O3 -Qstrip_debug -Qstrip_reflect -Vn $name -Fh $path "$dir/GammaLightR4.generated.hlsl"
+            $source="$dir/GammaLightR4.generated.hlsl"
+            if($name -match '^(world|screen|sky|output)'){
+                $source="$dir/GammaFrame12.generated.hlsl"
+                if($name -eq 'worldRayPS'){$defines='-DGRE_RAY=1';$target='ps_6_5';$function='worldPS'}
+            }
+            & $dxc $defines -T $target -E $function -O3 -Qstrip_debug -Qstrip_reflect -Vn $name -Fh $path $source
         }else{
             $parts+="static const unsigned char $name[]={0};"
             continue

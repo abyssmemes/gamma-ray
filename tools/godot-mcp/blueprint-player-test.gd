@@ -14,16 +14,22 @@ func _ready():
     world.reflection_probe = false
     world.aim_edge_blur = 8
     world.hdr_lighting = false
+    var native_mode := OS.get_cmdline_user_args().has("native")
+    var native_frames := []
+    world.native_frame.connect(func(frames,solid,alpha,triangles,textures,returned,error):
+        if frames>0 and solid>0 and alpha>0 and textures>0 and returned>0 and not error:
+            native_frames.append([frames,solid,alpha,triangles,textures,returned]))
+    var post_mask := 31
     var dxr := OS.get_cmdline_user_args().has("dxr")
     var paths := []
     var rays := []
     var transport := []
     world.light_transport.connect(func(probe,two,_history,hdr):
-        if probe and two and hdr:
+        if (probe or native_mode) and two and hdr:
             transport.append(true))
     world.lighting_report.connect(func(mask,faces,builds,dispatches,fallback):
         paths.append(mask)
-        if mask==16256 and faces>0 and builds>0 and dispatches>0 and fallback==0:
+        if mask==16256 and faces>0 and builds>0 and (native_mode or dispatches>0) and fallback==0:
             rays.append([faces,builds,dispatches]))
     var optics := []
     world.horizon_applied.connect(func(_r,m,_size): optics.append(m))
@@ -37,7 +43,7 @@ func _ready():
     while Time.get_ticks_msec()-start<45000 and not panel.is_open():
         await get_tree().process_frame
     var ok := panel.choose(0)
-    while Time.get_ticks_msec()-start<50000 and (not optics.has(31) or bursts.is_empty() or items.is_empty() or squad.is_busy() or squad.squad_id<1):
+    while Time.get_ticks_msec()-start<50000 and (not optics.has(post_mask) or bursts.is_empty() or items.is_empty() or squad.is_busy() or squad.squad_id<1):
         await get_tree().process_frame
     ok = ok and not OS.has_feature("editor") and items.size()==1 and items[0][0]=="medkit" and items[0][1]>0
     print("AIR GRAPH ",bursts)
@@ -48,11 +54,22 @@ func _ready():
     print("LINK TARGETS ",leader.tracked_id()," ",follower.tracked_id())
     ok = ok and leader.tracked_id()==squad.commander_id and leader.tracked_id()>0 and follower.tracked_id()>0 and follower.tracked_id()==world.get_node("Stalker2").spawned_id
     print("OPTICS GRAPH ",optics," ",world.aperture_radius," ",world.aim_edge_blur," ",paths)
-    ok = ok and optics.has(31) and world.post_mode==1 and world.aperture_radius==14 and world.aim_edge_blur==65 and world.light_history==72 and world.reflection_probe and world.water_reflections and paths.has(16256 if dxr else 384)
+    ok = ok and optics.has(post_mask) and world.post_mode==1 and world.aperture_radius==14 and world.aim_edge_blur==65 and world.light_history==72 and world.reflection_probe and world.water_reflections and paths.has(16256 if dxr else 384)
     if dxr:
         print("EXPORTED DXR ",rays)
         print("EXPORTED TRANSPORT ",transport)
         ok = ok and not rays.is_empty() and not transport.is_empty() and world.second_bounce
+    if native_mode:
+        for i in 12:
+            if not native_frames.is_empty():
+                break
+            world.request_horizon_state()
+            await get_tree().create_timer(.15).timeout
+        print("EXPORTED NATIVE ",native_frames)
+        var driver := RenderingServer.get_current_rendering_driver_name()
+        await RenderingServer.frame_post_draw
+        print("EXPORTED OUTPUT ",driver," HDR REQUEST ",world.display_hdr," LINEAR ",get_window().get_output_max_linear_value())
+        ok = ok and driver=="d3d12" and world.native_level and world.display_hdr and not native_frames.is_empty() and world.texture!=null
     world.shutdown()
     if ok:
         print("GRE PLAYER OK ",items)
