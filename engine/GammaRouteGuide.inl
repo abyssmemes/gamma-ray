@@ -76,7 +76,7 @@ struct Plan {
         auto start=road->sample(1060);
         search.start.set(start.x,start.y,-1060);
         if(!GammaNavigation::support(base,search.start))return false;
-        search.finish=strip->model.get_verts()[32];
+        search.finish=strip->model.get_verts()[GammaBiome::mid];
         search.grid=std::make_unique<GammaNavigation::Graph>(GammaNavigation::Jupiter);
         if(!search.grid->open(*atlas)||!pool.open(1)||!batch.add(GammaNavigation::TransitPath::run,&search)||!pool.submit(batch))return false;
         return true;
@@ -112,14 +112,14 @@ struct Guide {
         const auto* strip=GammaSpatial::part(base,5);
         if(!strip)return false;
         const auto* v=strip->model.get_verts();
-        const unsigned rows=unsigned(strip->model.get_verts_count())/65;
+        const unsigned rows=unsigned(strip->model.get_verts_count())/GammaBiome::columns;
         if(rows<2)return false;
-        const auto start=v[32],end=v[(rows-1)*65+32];
+        const auto start=v[GammaBiome::mid],end=v[(rows-1)*GammaBiome::columns+GammaBiome::mid];
         if(p.z<=start.z+2.f){
             const auto u=std::clamp((start.z-p.z)/(start.z-end.z),0.f,1.f);
             const unsigned row=unsigned(u*(rows-1));
-            const auto center=v[row*65+32];
-            goal=v[std::min(rows-1,row+6)*65+32];
+            const auto center=v[row*GammaBiome::columns+GammaBiome::mid];
+            goal=v[std::min(rows-1,row+6)*GammaBiome::columns+GammaBiome::mid];
             label=id==GammaAtlas::Pripyat?"PRIPYAT":"JUPITER";
             destination="PRIPYAT";
             metres=p.distance_to(center)+start.distance_to(end)*(1-u);

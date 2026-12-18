@@ -316,8 +316,14 @@ void main(uint id:SV_DispatchThreadID){
     auto local=compile(shader()+R"(
 SamplerState gammaLinear:register(s2);
 RWStructuredBuffer<float> results:register(u0);
-[numthreads(8,1,1)]
+[numthreads(12,1,1)]
 void main(uint id:SV_DispatchThreadID){
+    if(id>=8){
+        float y=id==9?45:id==11?25:0;
+        float dy=id==10?.0001:id==11?-50:0;
+        results[id]=gammaFloodplain(float3(0,y,0),float3(0,dy,-120));
+        return;
+    }
     if(id>=4){
         float3 eye=float3((id&1)?.21:.19,0,0);
         results[id]=gammaVolumeLight(1,eye,float3(0,0,id>=6?100:8),1,1,gammaLinear).x;
@@ -338,6 +344,7 @@ void main(uint id:SV_DispatchThreadID){
         assert(SUCCEEDED(cb->GetVariableByName(name)->GetDesc(&v)));
         float value[]={x,y,z,w};memcpy(data.data()+v.StartOffset,value,16);
     };
+    field("gammaLowMist",0,0,.004f,0);
     field("gammaLocalCount",1,1,1,0);
     field("gammaLocalSphere",0,0,3,1);
     field("gammaLocalMaterial",1,2,0,1);
@@ -366,6 +373,9 @@ void main(uint id:SV_DispatchThreadID){
     auto values=(const float*)map.pData;
     printf("Off-grid wall, 8m %.6f/%.6f, 100m %.6f/%.6f\n",values[4],values[5],values[6],values[7]);
     assert(values[4]<1e-6f&&values[5]>0&&values[6]<1e-6f&&values[7]>.7f);
+    printf("Marsh extinction at water %.6f, high %.6f, grazing %.6f, crossing %.6f\n",values[8],values[9],values[10],values[11]);
+    assert(values[8]>.15f&&values[8]<.65f&&values[9]>=0&&values[9]<.001f);
+    assert(std::abs(values[8]-values[10])<.0001f&&values[11]>values[9]&&values[11]<values[8]);
     assert(values[0]==1&&values[1]==1);
     for(int i=2;i<4;i++)assert(std::abs(values[i]-std::exp(-.64f*2/3))<.00001f);
     ctx->Unmap(read.Get(),0);

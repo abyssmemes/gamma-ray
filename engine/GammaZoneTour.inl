@@ -1,4 +1,5 @@
 // Diagnostic camera cuts only. Do not use these placements for travel.
+#include "Environment.h"
 #include "GammaTransit.inl"
 #include "GammaDoorSurvey.inl"
 namespace GammaZoneTour {
@@ -6,6 +7,17 @@ static bool enabled(){return strstr(Core.Params,"-gamma_zone_tour")!=nullptr;}
 static bool done=false;
 static int shot=-1;
 static unsigned filmLength=0;
+static Fvector stagedEye{},stagedRay{};
+static unsigned stagedFrame=~0u;
+static void applyView(){
+    if(stagedFrame!=Device.dwFrame||Render->currentViewPort!=MAIN_VIEWPORT)return;
+    Device.vCameraPosition=stagedEye;Device.vCameraDirection=stagedRay;
+    Device.vCameraTop.set(0,1,0);
+    Device.vCameraRight.crossproduct(Device.vCameraTop,Device.vCameraDirection).normalize();
+    Device.vCameraTop.crossproduct(Device.vCameraDirection,Device.vCameraRight);
+    Device.mView.build_camera_dir(Device.vCameraPosition,Device.vCameraDirection,Device.vCameraTop);
+    Device.mFullTransform.mul(Device.mProject,Device.mView);
+}
 static void walk(CObject* actor){
     static unsigned tick=0,stall=0;
     static int progress=-1;
@@ -16,8 +28,8 @@ static void walk(CObject* actor){
     const auto* strip=GammaSpatial::part(base,5);
     R_ASSERT(strip);
     const auto* v=strip->model.get_verts();
-    const int rows=strip->model.get_verts_count()/65-1;
-    auto point=[&](int r){return v[std::clamp(r,0,rows)*65+32];};
+    const int rows=strip->model.get_verts_count()/GammaBiome::columns-1;
+    auto point=[&](int r){return v[std::clamp(r,0,rows)*GammaBiome::columns+GammaBiome::mid];};
     static FILE* log=nullptr;
     if(!tick++){
         log=_fsopen("gamma-crossing.csv","w",_SH_DENYWR);
@@ -83,8 +95,57 @@ static void walk(CObject* actor){
     moving=true;g_pGameLevel->IR_OnKeyboardHold(DIK_W);
 }
 #include "GammaStairWalk.inl"
+static void surveyGroves(CObject* actor){
+    struct View {int row;float yaw,lift,pitch;};
+    // Negative rows address the Zaton asphalt by distance south.
+    static const View views[]={{-527,0,1.65f,-.09f},{-640,.09f,5,-.16f},
+        {175,0,1.6f,-.09f},{268,-.65f,3,-.16f},{398,.53f,2,-.16f},
+        {461,0,1.6f,-.08f},{499,-.28f,56,-.34f},{629,0,6,-.14f},
+        {680,0,38,-.23f},{759,0,1.6f,-.05f},{920,0,1.6f,-.05f},{948,0,1.6f,-.06f}};
+    static int tick=0;
+    const int id=tick/85,frame=tick%85;
+    if(id>=int(std::size(views))){done=true;return;}
+    if(!tick){Console->Execute("hud_weapon off");Console->Execute("hud_draw off");Console->Execute("hud_info off");}
+    auto* base=g_pGameLevel->ObjectSpace.GetStaticModel();
+    const auto& scene=views[id];
+    if(!tick&&strstr(Core.Params,"-gamma_grove_day")){
+        auto& env=g_pGamePersistent->Environment();
+        const u64 now=g_pGameLevel->GetEnvironmentGameTime();
+        const u64 hour=3600000;
+        g_pGameLevel->SetEnvironmentGameTimeFactor(now/(24*hour)*(24*hour)+17*hour,0.f);
+        env.SetGameTime(17.f*3600.f,0.f);
+        for(const auto& item:env.WeatherCycles)Msg("* Gamma grove sky: %s",item.first.c_str());
+        for(const auto& item:env.WeatherCycles)if(strstr(item.first.c_str(),"clear")){
+            env.SetWeather(item.first,true);break;
+        }
+    }
+    if(frame==81){
+        auto& env=g_pGamePersistent->Environment();
+        Msg("* Gamma grove pose: %d rain %.3f range %.1f cycle %s",id,env.CurrentEnv->rain_density,env.CurrentEnv->far_plane,env.GetWeather().c_str());
+    }
+    Fvector point;
+    if(scene.row<0){
+        const auto knot=GammaPass::road(base)->sample(float(-scene.row));
+        point.set(knot.x,knot.y,float(scene.row));
+    }else{
+        const auto& mesh=GammaSpatial::part(base,5)->model;
+        const int index=std::min(scene.row,mesh.get_verts_count()/GammaBiome::columns-1);
+        point=mesh.get_verts()[index*GammaBiome::columns+GammaBiome::mid];
+    }
+    if(!frame){
+        auto pose=actor->XFORM();pose.c=point;pose.c.y+=.10f;actor->ForceTransform(pose);
+    }
+    Device.vCameraPosition=point;Device.vCameraPosition.y+=scene.lift;
+    Device.vCameraDirection.set(sinf(scene.yaw),scene.pitch,-cosf(scene.yaw)).normalize();
+    stagedEye=Device.vCameraPosition;
+    stagedRay=Device.vCameraDirection;
+    stagedFrame=Device.dwFrame;
+    if(frame==82)shot=8400+id;
+    ++tick;
+}
 static void step(CObject* actor){
     if(done)return;
+    if(strstr(Core.Params,"-gamma_grove_survey")){surveyGroves(actor);return;}
     if(strstr(Core.Params,"-gamma_stair_check")){stairs(actor);return;}
     if(strstr(Core.Params,"-gamma_door_survey")){
         static unsigned samples=0;
@@ -139,6 +200,23 @@ static void step(CObject* actor){
         static unsigned long long used=0,budget=0;
         if(frame==warm-1&&!GammaVideoMemory(used,budget))used=budget=0;
         LARGE_INTEGER now;QueryPerformanceCounter(&now);
+        static unsigned long long beforeCPU=0;
+        static LARGE_INTEGER beforeTime{};
+        if(frame==warm||frame==warm+duration){
+            FILETIME created{},exit{},kernel{},user{};
+            if(GetProcessTimes(GetCurrentProcess(),&created,&exit,&kernel,&user)){
+                auto stamp=[](const FILETIME& t){return (u64(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+                const u64 cpu=stamp(kernel)+stamp(user);
+                if(frame==warm){beforeCPU=cpu;beforeTime=now;}
+                else if(beforeCPU&&now.QuadPart>beforeTime.QuadPart){
+                    SYSTEM_INFO system{};GetSystemInfo(&system);
+                    const double busy=double(cpu-beforeCPU)*1.e-4;
+                    const double elapsed=1000.0*(now.QuadPart-beforeTime.QuadPart)/frequency.QuadPart;
+                    Msg("* Gamma CPU zone %u: %.3f ms per frame %.3f percent %u threads",id,
+                        busy/duration,100.0*busy/elapsed/system.dwNumberOfProcessors,unsigned(system.dwNumberOfProcessors));
+                }
+            }
+        }
         if(frame>warm)fprintf(csv,"%u,%u,%u,%u,%lld,%llu,%llu\n",id,frame-warm,Device.dwWidth,Device.dwHeight,
             (now.QuadPart-previous.QuadPart)*1000000/frequency.QuadPart,used,budget);
         previous=now;
@@ -161,7 +239,7 @@ static void step(CObject* actor){
             const auto* part=GammaSpatial::part(base,5);
             R_ASSERT(part);
             const auto& mesh=part->model;
-            feet=mesh.get_verts()[(mesh.get_verts_count()/65/2-20)*65+32];
+            feet=mesh.get_verts()[(mesh.get_verts_count()/GammaBiome::columns/2-20)*GammaBiome::columns+GammaBiome::mid];
             heading=PI;
             auto pose=actor->XFORM();pose.c=feet;pose.c.y+=.09f;
             actor->ForceTransform(pose);
@@ -250,10 +328,9 @@ static void step(CObject* actor){
     const float a=(id>=3?heading:yaw[id])+.85f*(t-.5f);
     Device.vCameraPosition=feet;Device.vCameraPosition.y+=1.6f;
     Device.vCameraDirection.set(sinf(a),-.065f,cosf(a)).normalize();
-    Device.vCameraTop.set(0,1,0);
-    Device.vCameraRight.crossproduct(Device.vCameraTop,Device.vCameraDirection).normalize();
-    Device.vCameraTop.crossproduct(Device.vCameraDirection,Device.vCameraRight);
-    Device.mView.build_camera_dir(Device.vCameraPosition,Device.vCameraDirection,Device.vCameraTop);
+    stagedEye=Device.vCameraPosition;
+    stagedRay=Device.vCameraDirection;
+    stagedFrame=Device.dwFrame;
     if(frame==warm){
         const auto& p=actor->Position();
         CDB::COLLIDER ray;ray.ray_options(CDB::OPT_ONLYNEAREST|CDB::OPT_CULL);

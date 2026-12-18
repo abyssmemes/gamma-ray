@@ -7,7 +7,13 @@
 #include "../../xrEngine/GammaRegionPlan.h"
 #include "../../xrEngine/GammaHeadroom.h"
 #include <wrl/client.h>
-namespace GammaCutR4 { extern std::vector<Fvector> fragments,stairRim; }
+namespace GammaCutR4 { extern std::vector<Fvector> fragments,stairRim,gateRim; }
+namespace GammaAtlasR4 {
+    extern std::vector<GammaBiome::Crown> crowns;
+    extern bool indirect;
+    extern float nearRange;
+    bool sheltered();
+}
 namespace GammaDraw {
 using Microsoft::WRL::ComPtr;
 static const char shader[]=
@@ -38,7 +44,7 @@ static void cover(std::vector<Vertex>& out,const Vertex* tri,unsigned seed,const
         out.push_back({l,n,7,blend,0});out.push_back({r,n,7,blend,0});out.push_back({t,n,7,blend,1});
     }
 }
-struct Frame { Fmatrix vp,view; };
+struct Frame { Fmatrix vp,view; Fvector4 clock,eye; };
 static void passGeometry(const GammaPass::Road& road,const GammaSpatial::Part& part,int index,
     std::vector<Vertex>& vertices,Fbox& bounds){
     const auto* v=part.model.get_verts();
@@ -68,25 +74,39 @@ static void passGeometry(const GammaPass::Road& road,const GammaSpatial::Part& p
         const auto* t=part.model.get_tris()[j].verts;
         append(v[t[0]],v[t[1]],v[t[2]],j);
     }
+    for(unsigned j=0;j<part.water.size();++j){
+        const auto& pool=GammaBiome::roadPools[j];
+        const float s=-pool.z;
+        if((s<600?0:s<750?1:2)!=index)continue;
+        auto corner=[&](float dx,float dz){
+            Fvector p{pool.x+dx*pool.rx,part.water[j],pool.z+dz*pool.rz};
+            bounds.modify(p);vertices.push_back({p,{0,1,0},15,dx,dz});
+        };
+        constexpr float a=1.16f;
+        corner(-a,-a);corner(-a,a);corner(a,a);
+        corner(-a,-a);corner(a,a);corner(a,-a);
+    }
     const auto& f=GammaCutR4::fragments;
     for(size_t j=0;j<f.size();j+=3)append(f[j],f[j+1],f[j+2],-1);
     bounds.grow(.6f);
 }
 #include "../../xrEngine/GammaMemoryMonitor.inl"
 #include "GammaTrailR4.inl"
+#include "GammaFarGroves.inl"
 struct Bridge {
     Trail trail;
+    FarGroves farTrees;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
-    ComPtr<ID3D11Buffer> vb[4],constants;
+    ComPtr<ID3D11Buffer> vb[5],constants;
     ComPtr<ID3D11DepthStencilState> depth;
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11Query> coverage;
     bool sampled=false,confirmed=false;
-    unsigned count[4]{};
-    Fbox bounds[4];
+    unsigned count[5]{};
+    Fbox bounds[5];
     bool compile(const char* stage,const char* target,ID3DBlob** out){
         ComPtr<ID3DBlob> err;
         HRESULT hr=D3DCompile(shader,sizeof(shader)-1,"GammaBridge",nullptr,nullptr,stage,target,
@@ -101,6 +121,13 @@ struct Bridge {
         if(!compile("VS","vs_5_0",vert.GetAddressOf())||!compile("PS","ps_5_0",pix.GetAddressOf()))return false;
         if(FAILED(dev->CreateVertexShader(vert->GetBufferPointer(),vert->GetBufferSize(),nullptr,vs.GetAddressOf()))||
            FAILED(dev->CreatePixelShader(pix->GetBufferPointer(),pix->GetBufferSize(),nullptr,ps.GetAddressOf())))return false;
+        if(!GammaAtlasR4::crowns.empty()&&!strstr(Core.Params,"-gamma_cpu_groves")){
+            ComPtr<ID3DBlob> c,v,p;
+            GammaAtlasR4::indirect=compile("CSCanopy","cs_5_0",c.GetAddressOf())&&
+                compile("VSCanopy","vs_5_0",v.GetAddressOf())&&compile("PSCanopy","ps_5_0",p.GetAddressOf())&&
+                farTrees.create(dev,c.Get(),v.Get(),p.Get());
+            if(!GammaAtlasR4::indirect)Msg("! Gamma canopy: CPU fallback");
+        }
         D3D11_INPUT_ELEMENT_DESC elements[]={
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
@@ -112,9 +139,23 @@ struct Bridge {
         b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;b.ByteWidth=sizeof(Frame);b.Usage=D3D11_USAGE_DEFAULT;
         if(FAILED(dev->CreateBuffer(&b,nullptr,constants.GetAddressOf())))return false;
         auto* route=GammaPass::road(model);
-        for(int i=0;i<4;i++){
+        for(int i=0;i<5;i++){
             std::vector<Vertex> vertices;
             if(i==3){
+                const auto& rim=GammaCutR4::gateRim;
+                if(rim.empty())continue;
+                bounds[i].invalidate();
+                for(size_t j=0;j<rim.size();j+=3){
+                    Fvector normal;normal.mknormal(rim[j],rim[j+1],rim[j+2]);
+                    for(unsigned k=0;k<3;k++){
+                        const auto& p=rim[j+k];bounds[i].modify(p);
+                        vertices.push_back({p,normal,14,0,0});
+                    }
+                }
+            }
+            else if(i==4){
+                const auto* atlas=GammaAtlas::current(model);
+                if(!atlas||!atlas->shaft.flights)break;
                 const auto* p=GammaSpatial::part(model,6);
                 if(!p)break;
                 bounds[i]=p->bounds;
@@ -227,7 +268,10 @@ struct Bridge {
         D3D11_VIEWPORT viewport{};UINT num=1;
         immediate->RSGetViewports(&num,&viewport);
         if(!num)return;
-        Frame frame{Device.mFullTransform,Device.mView};
+        const auto& eye=Device.vCameraPosition;
+        Frame frame{Device.mFullTransform,Device.mView,
+            {Device.fTimeGlobal,GammaAtlasR4::nearRange,560.f,std::max(Device.mProject._11,Device.mProject._22)},
+            {eye.x,eye.y,eye.z,float(farTrees.size)}};
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&frame,0,0);
         ctx->OMSetRenderTargets(2,targets,z);ctx->OMSetDepthStencilState(depth.Get(),1);
         ctx->RSSetViewports(1,&viewport);ctx->RSSetState(raster.Get());
@@ -239,7 +283,7 @@ struct Bridge {
         CFrustum f;f.CreateFromMatrix(Device.mFullTransform,FRUSTUM_P_ALL);
         const bool measure=!sampled&&!confirmed;
         if(measure)ctx->Begin(coverage.Get());
-        for(int i=0;i<4;i++){
+        for(int i=0;i<5;i++){
             if(!count[i])continue;
             u32 mask=f.getMask();
             if(!f.testAABB(&bounds[i].min.x,mask))continue;
@@ -247,6 +291,7 @@ struct Bridge {
             ctx->Draw(count[i],0);++submitted;
         }
         trail.draw(ctx.Get(),f);
+        farTrees.render(ctx.Get(),constants.Get());
         if(measure)ctx->End(coverage.Get());
         ComPtr<ID3D11CommandList> list;
         if(FAILED(ctx->FinishCommandList(FALSE,list.GetAddressOf())))return;

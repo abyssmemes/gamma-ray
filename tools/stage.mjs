@@ -385,7 +385,7 @@ patch('../xrPhysics/PHActorCharacter.cpp',[
   [/#include "PhysicsCommon.h"/,s=>s+'\n#include "PHWorld.h"\n#include "../xrCDB/xr_area.h"\n#include "../xrCDB/GammaContact.h"'],
   [/inherited::PhTune\(\s*step\s*\);/,s=>s+'\n#include "GammaActorContact.inl"']
 ]);
-for(const name of ['GammaAtlas.h','GammaAtlas.inl','GammaShaft.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
+for(const name of ['GammaAtlas.h','GammaAtlas.inl','GammaShaft.inl','GammaBiome.h','GammaBiome.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
 for(const name of ['GammaPass.h','GammaPass.inl'])put('../xrCDB/'+name,readFileSync('engine/'+name));
 put('../xrCDB/GammaLand.h',readFileSync('engine/GammaLand.h'));
 put('../xrCDB/GammaLand.inl',readFileSync('engine/GammaLand.inl'));
@@ -433,6 +433,7 @@ patch('../xrGame/Actor_Network.cpp',[
 put(r4+'GammaShadowStream.inl',readFileSync('engine/GammaShadowStream.inl'));
 put(r4+'GammaMapStream.inl',readFileSync('engine/GammaMapStream.inl'));
 put(r4+'GammaTrailR4.inl',readFileSync('engine/GammaTrailR4.inl'));
+put(r4+'GammaFarGroves.inl',readFileSync('engine/GammaFarGroves.inl'));
 put(r4+'GammaDraw.inl',readFileSync('engine/GammaDraw.inl'));
 put(r4+'GammaCutR4.inl',readFileSync('engine/GammaCutR4.inl'));
 put(r4+'GammaAtlasR4.inl',readFileSync('engine/GammaAtlasR4.inl'));
@@ -573,10 +574,10 @@ patch(r4+'r4_loader.cpp',[
   [/xr_strcpy\s*\(n_tlist,delim\+1\);/,s=>s+
     '\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && (GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)||GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))) GammaCutR4::shaders.push_back(i);'],
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
-  [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? (GammaAtlasR4::editingStair() ? static_cast<dxRender_Visual*>(xr_new<GammaAtlasR4::Paged<GammaCutR4::Fixed>>()) : xr_new<GammaCutR4::Fixed>()) : GammaAtlasR4::create(*this,H.type);'],
+  [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? (GammaAtlasR4::editingVolumes() ? static_cast<dxRender_Visual*>(xr_new<GammaAtlasR4::Paged<GammaCutR4::Fixed>>()) : xr_new<GammaCutR4::Fixed>()) : GammaAtlasR4::create(*this,H.type);'],
   [/LoadVisuals\s*\(chunk\);/,s=>s+'\n        GammaCutR4::fixed.clear();'],
   [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaAtlasR4::geometryBlock(!!_alternative,true,fs->tell(),vCount*vSize,vSize,pData);\n            GammaAtlasR4::vertices(!!_alternative,i,pData,vCount,vSize,dcl);\n            GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            '+s],
-  [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaAtlasR4::geometryBlock(!!_alternative,false,fs->tell(),iCount*2,2,pData);\n            if(GammaAtlasR4::editingStair())GammaAtlasR4::cutStair(!!_alternative,i,(u16*)pData,iCount);else GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
+  [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaAtlasR4::geometryBlock(!!_alternative,false,fs->tell(),iCount*2,2,pData);\n            if(GammaAtlasR4::editingVolumes())GammaAtlasR4::cutVolumes(!!_alternative,i,(u16*)pData,iCount);else GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
   [/FS.r_close\s*\(geom\);\s*\}\s*\/\/ Visuals/,s=>s+'\n        GammaCutR4::finish();'],
   [/void CRender::LoadSectors\(IReader\* fs\)\s*\{/,s=>s+
     '\n    auto* gammaBase=g_pGameLevel->ObjectSpace.GetStaticModel();'+
@@ -585,7 +586,7 @@ patch(r4+'r4_loader.cpp',[
   [/const bool use_cache = /,s=>s+'!gammaRoom && !GammaAtlasR4::loading && '],
   [/if \(do_rebuild\)\s*\{\s*if \(CL.getTS\(\) < 2\)/,s=>
     'if(gammaRoom) GammaPortals::install(*this, CL, gammaBase);\n\t\t'+s],
-  [/void CRender::level_Unload\(\)\s*\{/,s=>s+'\n    GammaCutR4::fragments.clear();GammaCutR4::stairRim.clear();\n    extern void GammaReleaseBridge(); GammaReleaseBridge();']
+  [/void CRender::level_Unload\(\)\s*\{/,s=>s+'\n    GammaCutR4::fragments.clear();GammaCutR4::stairRim.clear();GammaCutR4::gateRim.clear();\n    extern void GammaReleaseBridge(); GammaReleaseBridge();']
 ]);
 patch(r4+'r2_sector_detect.cpp',[
   [/#include "r4.h"/,s=>s+'\n#include "../../xrCDB/GammaSpatial.h"'],
@@ -826,6 +827,7 @@ patch('device.cpp',[
     '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldStart=GammaThreadTrace::stamp();'+
     '\n    GammaWorld::onFrame(gammaSmoke);'+
     '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldEnd=GammaThreadTrace::stamp();'],
+  [/g_pGameLevel->ApplyCamera\(\); \/\/ Apply camera params[^\r\n]*/,s=>s+'\n        if(gammaSmoke)GammaZoneTour::applyView();'],
   [/if \(psDeviceFlags.test\(rsConstantFPS\)\)/,()=> 'if (psDeviceFlags.test(rsConstantFPS)||(strstr(Core.Params,"-gamma_yanov")&&strstr(Core.Params,"-gamma_smoke")))'],
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>
     'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !strstr(Core.Params, "-gamma_smoke"))'],

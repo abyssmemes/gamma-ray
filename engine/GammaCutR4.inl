@@ -16,7 +16,7 @@ struct Range {
 };
 static std::vector<unsigned> shaders;
 static std::vector<Range> ranges[2];
-std::vector<Fvector> fragments,stairRim;
+std::vector<Fvector> fragments,stairRim,gateRim;
 static std::vector<Fvector> boundary[4];
 static GammaPass::Edges sides;
 static bool pass=false;

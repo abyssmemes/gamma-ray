@@ -11,9 +11,8 @@ static void read(Layout& q){
         _abs(q.x)<8192&&_abs(q.z)<8192&&_abs(q.top)<8192&&_abs(q.bottom)<8192&&
         q.top-q.bottom>=1.8f*q.flights&&q.top-q.bottom<=2.2f*q.flights,"Bad SDK stair layout");
 }
-static void open(Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
-    if(!cutting)return;
-    float q[6];cutting->planes(q);
+static const GammaAtlas::World* gate=nullptr;
+static void subtract(Fvector*& v,int& nv,CDB::TRI*& t,int& nt,const float* q,const char* label){
     std::vector<Fvector> points;
     std::vector<CDB::TRI> extra;
     int count=0;
@@ -31,7 +30,7 @@ static void open(Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
             extra.push_back(face);
         });
     }
-    Msg("* Gamma stair: clipped %d faces, retained %u fragments",nt-count,unsigned(extra.size()));
+    Msg("* Gamma %s: clipped %d faces, retained %u fragments",label,nt-count,unsigned(extra.size()));
     nt=count;
     if(points.empty())return;
     auto* vertices=CALLOC(Fvector,nv+int(points.size()));
@@ -39,6 +38,11 @@ static void open(Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
     memcpy(vertices,v,sizeof(Fvector)*nv);memcpy(vertices+nv,points.data(),sizeof(Fvector)*points.size());
     memcpy(triangles,t,sizeof(CDB::TRI)*nt);memcpy(triangles+nt,extra.data(),sizeof(CDB::TRI)*extra.size());
     CFREE(v);CFREE(t);v=vertices;t=triangles;nv+=int(points.size());nt+=int(extra.size());
+}
+static void open(Fvector*& v,int& nv,CDB::TRI*& t,int& nt){
+    float q[6];
+    if(gate){gate->gatePlanes(q);subtract(v,nv,t,nt,q,"gate");}
+    if(cutting){cutting->planes(q);subtract(v,nv,t,nt,q,"stair");}
 }
 static void build(GammaSpatial::Part& dst,int base,const Layout& q){
     std::vector<Fvector> v;

@@ -1,11 +1,67 @@
 // R4 G-buffer, world-space surfaces. Keep the markings continuous across packages.
-cbuffer Frame : register(b0) { row_major float4x4 vp; row_major float4x4 view; }
+cbuffer Frame : register(b0) { row_major float4x4 vp; row_major float4x4 view; float4 clock; float4 eye; }
 struct In {float3 p:POSITION; float3 n:NORMAL; uint mat:COLOR0;float2 weights:TEXCOORD0;};
 struct V {float4 h:SV_Position; float3 world:TEXCOORD0; float3 n:TEXCOORD1; nointerpolation uint mat:TEXCOORD2;float2 weights:TEXCOORD3;};
 V VS(In v) {
     V o;
     o.h=mul(float4(v.p,1),vp);
     o.world=v.p;o.n=v.n;o.mat=v.mat;o.weights=v.weights;
+    return o;
+}
+// Atlas-space stand records are immutable. Only the GPU writes the visible list.
+struct Crown {float4 root;float4 shape;};
+StructuredBuffer<Crown> forest : register(t0);
+AppendStructuredBuffer<Crown> visibleCrowns : register(u0);
+[numthreads(64,1,1)]
+void CSCanopy(uint3 tid:SV_DispatchThreadID){
+    if(tid.x>=(uint)eye.w)return;
+    Crown t=forest[tid.x];
+    float3 offset=t.root.xyz-eye.xyz;
+    float d2=dot(offset,offset);
+    float start=t.shape.w*clock.y-4;
+    if(d2<start*start||d2>clock.z*clock.z)return;
+    float3 center=t.root.xyz+float3(0,t.root.w*.5,0);
+    float4 h=mul(float4(center,1),vp);
+    float pad=(t.root.w*.5+max(t.shape.x,t.shape.y))*max(clock.w,1.0);
+    if(h.w < -pad || any(abs(h.xy)>h.w+pad))return;
+    visibleCrowns.Append(t);
+}
+// Low-cost crown volumes retain parallax when viewed from above.
+// Tapered and round canopies share a closed, two-ring hull. A small
+// deterministic offset keeps the skyline irregular at grazing angles.
+V VSCanopy(uint id:SV_VertexID,uint instance:SV_InstanceID){
+    Crown t=forest[instance];
+    float seed=t.shape.z;
+    float angle=seed*6.28;
+    float3 p,n;
+    float shade=1;
+    if(id<72){
+        uint k=id%12;
+        uint ring=(k==0)?3:(k==1||k==2||k==3||k==5||k==6)?2:k==10?0:1;
+        uint seg=id/12+((k==2||k==5||k==7||k==8||k==9)?1:0);
+        float a=angle+seg*1.04719755;
+        float2 dir=float2(cos(a),sin(a));
+        float pine=smoothstep(.52,.82,seed);
+        float r=ring==1?1.0:ring==2?.88-.49*pine:0;
+        r*=.87+.155*sin(a*2+seed*74)+.08*cos(a*3+seed*63);
+        float y=ring==3?1:ring==2?.86-.13*pine:ring==1?.48-.18*pine:.27-.12*pine;
+        y+=r*.098*sin(a*3+seed*38);
+        p=float3((dir.x*r+.27*y*sin(seed*53))*t.shape.x,t.root.w*y,dir.y*r*t.shape.y);
+        n=normalize(float3(dir.x*r,ring==0?-1:ring==1?-.13:.65,dir.y*r));
+        shade=.65+.54*y;
+    }else{
+        uint k=id%6;
+        float a=angle+((id%18)/6+((k==2||k==4||k==5)?1:0))*2.0943951;
+        float2 dir=float2(cos(a),sin(a));
+        p=float3(.19*dir.x,(k==1||k==3||k==4)?.52*t.root.w:-.17,.19*dir.y);
+        n=float3(dir.x,0,dir.y);
+        shade=.29;
+    }
+    p.x+=.072*sin(clock.x*.88+seed*35)*saturate(p.y/t.root.w);
+    V o;
+    o.world=t.root.xyz+p;
+    o.h=mul(float4(o.world,1),vp);
+    o.n=n;o.mat=16;o.weights=float2(seed,shade);
     return o;
 }
 float hash(float2 p){
@@ -21,6 +77,19 @@ float noise(float2 p){
 }
 #include "GammaMaterialFilter.hlsl"
 struct Targets {float4 pos:SV_Target0;float4 albedo:SV_Target1;};
+// Opaque crowns get early depth rejection even with a cutout water pass.
+// The full terrain shader (including clip and derivatives) is never run here.
+[earlydepthstencil]
+Targets PSCanopy(V v){
+    float3 normal=normalize(mul(float4(v.n,0),view).xyz);
+    float z=mul(float4(v.world,1),view).z;
+    float3 albedo=lerp(float3(.161,.204,.122),float3(.344,.309,.162),v.weights.x*v.weights.x);
+    float2 packed=float2(atan2(normal.y,normal.x+.000001)/3.14159265,normal.z);
+    Targets result;
+    result.pos=float4(packed,z,asfloat(0x44000000u|(181u<<13)|(5u<<21)));
+    result.albedo=float4(albedo*v.weights.y,.028);
+    return result;
+}
 Targets PS(V v){
     float2 xz=v.world.xz-float2(255.703,549);
     float x=dot(xz,float2(-.96,.28)),s=dot(xz,float2(-.28,-.96));
@@ -48,7 +117,21 @@ Targets PS(V v){
         base=lerp(float3(.16,.22,.2),float3(.49,.225,.096),smoothstep(.31,.65,weather));
     }else if(v.mat==3)base=float3(.93,.59,.14);
     base*=.69+.48*weather+.15*grit;
-    if(v.mat>=10){
+    float3 shadingNormal=v.n;
+    if(v.mat==15){
+        float2 p=v.world.xz;
+        float2 shore=v.weights;
+        clip(1.19-dot(shore,shore)-.085*sin(12*shore.y+3*shore.x)-.068*cos(15*shore.x-4*shore.y));
+        float2 d=p;
+        float turbidity=terrainBand(p,.32,resolution,0);
+        float duckweed=smoothstep(.59,.78,turbidity*.71+.29*terrainBand(p,6,resolution,0));
+        float2 slopes=float2(sin(d.x*3.5+d.y+clock.x*1.53),sin(d.y*5.4-d.x-clock.x*1.88));
+        shadingNormal=normalize(float3(slopes.x*.048,1,slopes.y*.04));
+        float3 sight=normalize(mul(float4(v.world,1),view).xyz);
+        float fresnel=pow(1-saturate(abs(dot(sight,mul(float4(shadingNormal,0),view).xyz))),4);
+        base=lerp(float3(.068,.094,.074),float3(.255,.34,.36),fresnel)*(.86+.28*turbidity);
+        base=lerp(base,float3(.18,.235,.071),duckweed);
+    }else if(v.mat>=10){
         float2 st=abs(v.n.y)>.8?v.world.xz:float2(abs(v.n.x)>.6?v.world.z:v.world.x,v.world.y);
         float footprint=max(length(ddx(st)),length(ddy(st)));
         float stain=terrainBand(st*float2(1.7,.43),1,footprint,0);
@@ -111,13 +194,13 @@ Targets PS(V v){
             base*=(.36+.72*v.weights.y)*(.64+.7*marbling);
         }
     }
-    float3 norm=normalize(mul(float4(v.n,0),view).xyz);
+    float3 norm=normalize(mul(float4(shadingNormal,0),view).xyz);
     float z=mul(float4(v.world,1),view).z;
     float2 normal=float2(atan2(norm.y,norm.x+.000001)/3.14159265,norm.z);
     float hemi=v.mat>=6?.71:(v.world.y>24?.78:.4);
     uint material=0x44000000u|(uint(hemi*255.9)<<13)|(5u<<21);
     Targets result;
     result.pos=float4(normal,z,asfloat(material));
-    result.albedo=float4(base,v.mat==2?.27:.055);
+    result.albedo=float4(base,v.mat==15?.48:v.mat==2?.27:.055);
     return result;
 }

@@ -5,6 +5,7 @@
 #include "../../xrEngine/Environment.h"
 extern "C" __declspec(dllimport) void GammaIdentifyGpu(ID3D11Device*);
 
+#include <map>
 #include <set>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -45,8 +46,8 @@ struct Range {unsigned vb,first,count;};
 static std::vector<Range> trees;
 static unsigned counts[GammaAtlas::capacity][12]{};
 static unsigned active=0;
-static bool editingStair(){
-    return atlas&&atlas->shaft.flights&&(mounting==GammaAtlas::Pripyat||mounting==GammaAtlas::Lab);
+static bool editingVolumes(){
+    return atlas&&atlas->count==GammaAtlas::capacity&&(mounting==GammaAtlas::Pripyat||(atlas->shaft.flights&&mounting==GammaAtlas::Lab));
 }
 static void inspect(IReader* visuals){
     for(unsigned i=0;;i++){
@@ -54,11 +55,12 @@ static void inspect(IReader* visuals){
         if(!chunk)break;
         ogf_header h{};
         chunk->r_chunk_safe(OGF_HEADER,&h,sizeof h);
-        if(editingStair()&&(h.type==MT_NORMAL||h.type==MT_PROGRESSIVE)){
+        if(editingVolumes()&&(h.type==MT_NORMAL||h.type==MT_PROGRESSIVE)){
             Fbox box;box.set(h.bb.min,h.bb.max);
             box.min.add(loading->offset);box.max.add(loading->offset);
             const auto* shaft=GammaSpatial::part(g_pGameLevel->ObjectSpace.GetStaticModel(),6);
-            if(shaft&&box.intersect(shaft->bounds)){
+            if((atlas->shaft.flights&&shaft&&box.intersect(shaft->bounds))||
+               (mounting==GammaAtlas::Pripyat&&box.intersect(atlas->gate))){
                 GammaCutR4::collect(chunk,0);
                 if(h.type==MT_PROGRESSIVE)GammaCutR4::fixed.push_back(i);
                 if(auto* fast=chunk->open_chunk(OGF_FASTPATH)){
@@ -93,9 +95,10 @@ static void vertices(bool alt,unsigned id,BYTE* data,unsigned count,unsigned str
         if(!alt&&meshes)meshes->vertexHash(data,count*stride);
     }
 }
-static void cutStair(bool alt,unsigned id,u16* data,unsigned count){
-    if(!editingStair())return;
-    float q[6];atlas->shaft.planes(q);
+static void cutVolumes(bool alt,unsigned id,u16* data,unsigned count){
+    if(!editingVolumes())return;
+    float q[6],gate[6];atlas->shaft.planes(q);atlas->gatePlanes(gate);
+    unsigned gates=0;
     std::vector<unsigned> cuts;
     for(const auto& r:GammaCutR4::ranges[alt])if(r.ib==id){
         R_ASSERT(r.start<=count&&r.length<=count-r.start&&r.count==r.positions.size());
@@ -103,16 +106,24 @@ static void cutStair(bool alt,unsigned id,u16* data,unsigned count){
             auto* f=data+i;
             if(f[0]>=r.count||f[1]>=r.count||f[2]>=r.count||f[0]==f[1])continue;
             GammaCut::Slice clip;
-            if(!clip.split(r.positions[f[0]],r.positions[f[1]],r.positions[f[2]],q,true,true))continue;
+            const auto &a=r.positions[f[0]],&b=r.positions[f[1]],&c=r.positions[f[2]];
+            const bool city=mounting==GammaAtlas::Pripyat&&clip.split(a,b,c,gate,true,true);
+            if(city)++gates;
+            else{
+                if(!atlas->shaft.flights)continue;
+                clip=GammaCut::Slice{};
+                if(!clip.split(a,b,c,q,true,true))continue;
+            }
             f[1]=f[2]=f[0];cuts.push_back(i);
-            if(!alt)for(auto& piece:clip.outside)piece.triangles([](Fvector a,Fvector b,Fvector c){
-                auto& rim=GammaCutR4::stairRim;
+            if(!alt)for(auto& piece:clip.outside)piece.triangles([city](Fvector a,Fvector b,Fvector c){
+                auto& rim=city?GammaCutR4::gateRim:GammaCutR4::stairRim;
                 rim.insert(rim.end(),{a,b,c});
             });
         }
     }
     if(cuts.empty())return;
-    Msg("* Gamma stair: %s %s IB%u trimmed %u",loading->name,alt?"shadow":"main",id,unsigned(cuts.size()));
+    if(gates)Msg("* Gamma gate: %s IB%u trimmed %u",alt?"shadow":"main",id,gates);
+    if(cuts.size()>gates)Msg("* Gamma stair: %s %s IB%u trimmed %u",loading->name,alt?"shadow":"main",id,unsigned(cuts.size())-gates);
     auto remember=[&](auto* stream){
         if(!stream)return;
         auto& block=stream->regions[mounting].blocks.back();
@@ -123,9 +134,35 @@ static void cutStair(bool alt,unsigned id,u16* data,unsigned count){
     if(alt)remember(shadows);else remember(meshes);
 }
 template<class Base> struct Tree final : Paged<Base> {
+    bool inGate=false;
+    void Render(float lod)override{
+        if(!inGate)Paged<Base>::Render(lod);
+    }
     void Load(LPCSTR name,IReader* reader,u32 flags) override{
         Base::Load(name,reader,flags);
         this->xform.c.add(loading->offset);
+        if(atlas->count==GammaAtlas::capacity&&mounting==GammaAtlas::Pripyat){
+            auto b=this->vis.box;b.min.add(loading->offset);b.max.add(loading->offset);
+            if(b.intersect(atlas->gate)){
+                Fvector centre;b.getcenter(centre);
+                const auto& g=atlas->gate;
+                const float x=(g.min.x+g.max.x)*.5f;
+                // The opening is also cut in CFORM. Exclude only tree
+                // batches rooted inside the corresponding service lane.
+                inGate=_abs(this->xform.c.x-x)<2.5f||_abs(centre.x-x)<2.5f;
+                if(!inGate&&this->xform.c.x>=b.min.x&&this->xform.c.x<=b.max.x){
+                    const float root=this->xform.c.x;
+                    float scale=1.f;
+                    if(root<g.min.x&&b.max.x>g.min.x)scale=(g.min.x-root)/(b.max.x-root);
+                    if(root>g.max.x&&b.min.x<g.max.x)scale=(root-g.max.x)/(root-b.min.x);
+                    // Preserve the pivot and narrow only the visual branch spread.
+                    // The original bounds stay conservative for visibility tests.
+                    this->xform.i.x*=scale;this->xform.j.x*=scale;this->xform.k.x*=scale;
+                }
+                if(strstr(Core.Params,"-gamma_grove_survey"))
+                    Msg("* Gamma gate plant: %.1f %.1f centre %.1f %.1f hidden %u",this->xform.c.x,this->xform.c.z,centre.x,centre.z,unsigned(inGate));
+            }
+        }
     }
 };
 static dxRender_Visual* create(CRender& r,unsigned type){
@@ -180,7 +217,17 @@ static void shaders(CRender& r,IReader* file){
     Msg("* Gamma atlas: %s shaders %u lightmap refs %u",loading->name,count,mapped);
 }
 static std::vector<dxRender_Visual*> canopy;
+struct Grove {
+    struct Entry {dxRender_Visual* plant;Fvector root;bool shrub;float range;};
+    Fbox bounds;
+    std::vector<Entry> items;
+};
+static std::vector<Grove> groves;
+std::vector<GammaBiome::Crown> crowns;
+bool indirect=false;
+float nearRange=85.f;
 static void release(){
+    groves.clear();std::vector<GammaBiome::Crown>().swap(crowns);indirect=false;
     xr_delete(meshes);
     xr_delete(shadows);
     xr_delete(stream);
@@ -234,7 +281,7 @@ template<class Loader> void mount(CRender& r,Loader load){
     auto* visuals=file->open_chunk(fsL_VISUALS);
     inspect(visuals);
     load(file,geom,fast,visuals);
-    if(editingStair()){
+    if(editingVolumes()){
         for(auto& batch:GammaCutR4::ranges)batch.clear();
         GammaCutR4::fixed.clear();
     }

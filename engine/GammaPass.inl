@@ -101,6 +101,8 @@ static void build(GammaSpatial::Part& pass,int base){
         t.sector=v[a].z<=-618?268:115;
         pass.surfaces.push_back(tag);faces.push_back(t);
     };
+    if(strstr(Core.Params,"-gamma_unified"))
+        for(auto& pool:GammaBiome::roadPools)pass.water.push_back(guide.sample(-pool.z).y+.18f);
     for(int j=0;j<depth;j++){
         float s=447.f+j,z=-s;
         auto k=guide.sample(s);
@@ -115,6 +117,10 @@ static void build(GammaSpatial::Part& pass,int base){
             y+=(edgeY(side,z)-y)*t;
             float end=std::min(s-444,888-s);
             if(end<22)y+=(edgeY(s<600?3:2,x)-y)*blend(1-end/22);
+            if(d>4.5f)for(unsigned b=0;b<pass.water.size();++b){
+                const float w=GammaBiome::roadPools[b].weight(x,z)*std::clamp((d-4.5f)/3.f,0.f,1.f);
+                y+=(pass.water[b]-.81f+.13f*hills-y)*w;
+            }
             v.push_back(Fvector{x,y,z});
         }
     }

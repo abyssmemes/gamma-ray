@@ -12,6 +12,11 @@ template<class Base> struct Planted final : Base {
         this->Copy(resource);
         auto& vis=this->vis;
         Fvector center;center.lerp(vis.box.min,vis.box.max,.5f);
+        // Native tree origins are usually at the trunk. Fall back to the
+        // crown only for exported clusters with an external pivot.
+        const auto& pivot=this->xform.c;
+        if(pivot.x>=vis.box.min.x&&pivot.x<=vis.box.max.x&&pivot.z>=vis.box.min.z&&pivot.z<=vis.box.max.z)
+            center=pivot;
         Fvector shift;shift.sub(foot,center);
         shift.y=foot.y-vis.box.min.y-.18f;
         this->xform.c.add(shift);
@@ -31,36 +36,95 @@ static void plantTrail(){
         else if(h>1&&h<3.6f)bushes.push_back(v);
     }
     if(trees.empty())return;
-    const auto* pts=strip->model.get_verts();
-    const int rows=int(strip->model.get_verts_count()/65);
-    unsigned seed=949;
-    auto roll=[&](){seed=seed*1664525+1013904223;return seed>>8;};
-    for(int r=2;r<rows-1;r+=2){
-        for(int sign:{-1,1})for(int bank=0;bank<3;++bank){
-            const int idx=r*65+32+sign*(2+bank*9+int(roll()%9));
-            Fvector p;p.lerp(pts[idx],pts[idx+65],float(roll()%100)/100.f);
-            if(_abs(p.x-pts[r*65+32].x)<5)continue;
-            const bool fen=sinf(p.z*.027f+p.x*.053f)>.33f;
-            if(fen&&roll()%4)continue;
-            auto& pool=!bushes.empty()&&(fen||roll()%3==0)?bushes:trees;
-            auto* v=pool[roll()%pool.size()];
-            // A compound bush may have its pivot well outside its canopy.
-            // Keep its entire footprint clear of the bending walking corridor.
-            const auto& box=v->vis.box;
-            const float rx=.5f*(box.max.x-box.min.x),rz=.5f*(box.max.z-box.min.z);
-            bool clear=true;
-            const int span=int(ceilf(rz))+1;
-            for(int j=std::max(0,r-span);j<=std::min(rows-1,r+span);++j)
-                if(_abs(pts[j*65+32].x-p.x)<rx+2.6f){clear=false;break;}
-            if(!clear)continue;
-            if(v->Type==MT_TREE_PM){
-                auto* plant=xr_new<Planted<FTreeVisual_PM>>();plant->place(v,p);canopy.push_back(plant);
-            }else{
-                auto* plant=xr_new<Planted<FTreeVisual_ST>>();plant->place(v,p);canopy.push_back(plant);
+    const auto* road=GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel());
+    const auto* grid=strip->model.get_verts();
+    const int last=strip->model.get_verts_count()/GammaBiome::columns-1;
+    auto lane=[&](float z){
+        if(z>-1250.f)return road->sample(-z).x;
+        const int row=std::clamp(int((grid[0].z-z)*last/(grid[0].z-grid[last*GammaBiome::columns].z)+.5f),0,last);
+        return grid[row*GammaBiome::columns+GammaBiome::mid].x;
+    };
+    unsigned count=0;
+    auto* seeds=GammaBiome::plants(g_pGameLevel->ObjectSpace.GetStaticModel(),count);
+    std::map<std::pair<int,int>,unsigned> cells;
+    for(unsigned i=0;i<count;i++){
+        const auto& seed=seeds[i];
+        const auto& p=seed.root;
+        auto& pool=seed.shrub&&!bushes.empty()?bushes:trees;
+        auto* v=pool[(seed.seed>>8)%pool.size()];
+        if(_abs(p.x-lane(p.z))<19.f){
+            // Near the track choose a compact model that still fits on
+            // bends. The seed and trunk stay at the physics location.
+            float best=-FLT_MAX;
+            for(unsigned trial=0;trial<24;trial++){
+                auto* candidate=pool[((seed.seed>>8)+trial*173u)%pool.size()];
+                const auto& box=candidate->vis.box;
+                const float radius=(box.max.x-box.min.x)*.59f;
+                const float span=.5f*(box.max.z-box.min.z);
+                float room=_abs(p.x-lane(p.z))-radius;
+                for(float delta:{-span,span})room=std::min(room,_abs(p.x-lane(p.z+delta))-radius);
+                if(room>best){best=room;v=candidate;}
+                if(room>(p.z>-1250.f?3.4f:1.8f))break;
             }
         }
+        dxRender_Visual* copy=nullptr;
+        if(v->Type==MT_TREE_PM){
+            auto* plant=xr_new<Planted<FTreeVisual_PM>>();plant->place(v,p);copy=plant;
+        }else{
+            auto* plant=xr_new<Planted<FTreeVisual_ST>>();plant->place(v,p);copy=plant;
+        }
+        canopy.push_back(copy);
+        auto key=std::make_pair(int(floorf(p.x/24)),int(floorf(p.z/24)));
+        auto slot=cells.emplace(key,unsigned(groves.size()));
+        if(slot.second){groves.emplace_back();groves.back().bounds.invalidate();}
+        auto& cell=groves[slot.first->second];
+        cell.bounds.modify(copy->vis.box.min);cell.bounds.modify(copy->vis.box.max);
+        float range=.63f+.37f*float(seed.seed&255u)/255.f;
+        cell.items.push_back({copy,p,seed.shrub,range});
+        if(!seed.shrub){
+            const auto& box=copy->vis.box;
+            const float h=box.max.y-box.min.y;
+            const float x=std::clamp((box.max.x-box.min.x)*.48f,1.25f,4.8f);
+            const float z=std::clamp((box.max.z-box.min.z)*.48f,1.25f,4.8f);
+            crowns.push_back({{p.x,p.y,p.z,h},{x,z,float((seed.seed>>8)&255u)/255.f,range}});
+        }
     }
-    Msg("* Gamma trail: %u native vegetation instances",unsigned(canopy.size()));
+    Msg("* Gamma trail: %u native vegetation instances in %u cells",unsigned(canopy.size()),unsigned(groves.size()));
+}
+// Anchor the layer to the surveyed grade, so raising the camera reveals
+// lowland mist below it. Keep different vertical datums for the two roads.
+Fvector4 lowMist(){
+    const auto& p=Device.vCameraPosition;
+    Fvector4 none{};none.set(0,0,0,0);
+    if(!atlas||atlas->count<GammaAtlas::capacity||!g_pGameLevel||!g_pGamePersistent)return none;
+    const auto* base=g_pGameLevel->ObjectSpace.GetStaticModel();
+    const auto& env=*g_pGamePersistent->Environment().CurrentEnv;
+    const float weather=.0017f+.0036f*std::clamp(env.rain_density,0.f,1.f)+
+        .004f*std::clamp(env.lowland_fog_density,0.f,1.f);
+    auto feather=[](float t){t=std::clamp(t,0.f,1.f);return t*t*(3.f-2*t);};
+    float h=0,slope=0,density=0;
+    const float z=-p.z;
+    if(z>395&&z<912){
+        const auto* road=GammaPass::road(base);
+        if(!road)return none;
+        const auto knot=road->sample(z);
+        h=knot.y;slope=(road->sample(z-16).y-road->sample(z+16).y)/32.f;
+        density=feather((z-395)/75)*feather((912-z)/75)*feather((115-_abs(knot.x-p.x))/75);
+    }else if(z>1860&&z<2730){
+        const auto* strip=GammaSpatial::part(base,5);
+        if(!strip)return none;
+        const auto& m=strip->model;
+        const int last=m.get_verts_count()/GammaBiome::columns-1;
+        auto floor=[&](int row){return m.get_verts()[row*GammaBiome::columns+GammaBiome::mid];};
+        auto sample=[&](float south){
+            const float r=std::clamp((south+floor(0).z)*last/(floor(0).z-floor(last).z),0.f,float(last));
+            int i=std::min(int(r),last-1);
+            return floor(i).y+(r-i)*(floor(i+1).y-floor(i).y);
+        };
+        h=sample(z);slope=std::clamp((sample(z-40)-sample(z+40))/80.f,-.06f,.06f);
+        density=feather((z-1860)/155)*feather((2730-z)/135)*feather((630-_abs(p.x))/260);
+    }
+    return {h+.95f,slope,density*weather,Device.fTimeGlobal*.17f};
 }
 bool sheltered(){
     return atlas&&(atlas->shaft.contains(Device.vCameraPosition)||cameraZone()>=GammaAtlas::Underpass);
@@ -152,12 +216,25 @@ void visible(CRender& r){
         }
     }
     if(region>=GammaAtlas::Underpass||r.pLastSector!=r.Sectors[outside[region]])return;
-    if(!canopy.empty()&&Device.vCameraPosition.z<-1350&&Device.vCameraPosition.z>-3150){
+    if(!groves.empty()){
+        const auto& eye=Device.vCameraPosition;
+        const auto pressure=stream?stream->monitor.policy.level:0;
+        nearRange=pressure==2?49.f:pressure?61.f:78.f;
+        const float radius=indirect?nearRange:193.f;
         r.set_Frustum(&r.ViewBase);
-        for(auto* plant:canopy){
-            const auto& bounds=plant->vis.box;
+        for(const auto& cell:groves){
+            const auto& b=cell.bounds;
+            float dx=eye.x-std::clamp(eye.x,b.min.x,b.max.x);
+            float dz=eye.z-std::clamp(eye.z,b.min.z,b.max.z);
             u32 mask=r.ViewBase.getMask();
-            if(r.ViewBase.testAABB(&bounds.min.x,mask))r.add_Geometry(plant);
+            if(dx*dx+dz*dz>radius*radius||!r.ViewBase.testAABB(&b.min.x,mask))continue;
+            for(const auto& item:cell.items){
+                const float dist=eye.distance_to_sqr(item.root);
+                const float limit=item.shrub?48.f*item.range:radius*item.range;
+                if(dist>limit*limit)continue;
+                u32 plantMask=mask;
+                if(!plantMask||r.ViewBase.testAABB(&item.plant->vis.box.min.x,plantMask))r.add_Geometry(item.plant);
+            }
         }
     }
     for(unsigned i=0;i<atlas->count&&i<GammaAtlas::Underpass;++i){

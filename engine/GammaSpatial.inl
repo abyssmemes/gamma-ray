@@ -11,6 +11,7 @@
 #include "GammaPass.inl"
 #include "GammaCauseway.inl"
 #include "GammaShaft.inl"
+#include "GammaBiome.inl"
 #include "GammaCollisionPages.inl"
 
 namespace GammaSpatial {
@@ -91,6 +92,7 @@ void release(CDB::MODEL* owner){
     if(owner==pending)pending=nullptr;
     if(owner!=root)return;
     GammaPages::close();
+    std::vector<GammaBiome::Plant>().swap(GammaBiome::grove);
     GammaAtlas::refresh(owner,nullptr,0);
     root=nullptr;
     gallery=Room{};recordView(0);supports.store(0);

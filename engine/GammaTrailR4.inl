@@ -1,7 +1,7 @@
 // Immutable 32 m bands. Only the render thread owns D3D state. The worker
 // receives a private strip and can finish even after the collision owner exits.
 struct Trail {
-    static constexpr unsigned columns=65,rows=32;
+    static constexpr unsigned columns=GammaBiome::columns,rows=32;
     struct Tile {
         Fbox bounds;
         ComPtr<ID3D11Buffer> vb;
@@ -10,6 +10,7 @@ struct Trail {
     std::vector<Tile> tiles;
     struct Job {
         std::vector<Fvector> points;
+        std::vector<float> water;
         std::vector<Vertex> output;
         UINT id=0,lod=0;
         static void execute(void* data,const std::atomic<bool>& cancel){
@@ -27,14 +28,21 @@ struct Trail {
                     tri[k++]={p[idx],n,9,lane,0};
                 }
                 out.insert(out.end(),tri,tri+3);
-                if(step==1&&_abs(tri[0].blend)>3.4f){
+                const float lateral=_abs(tri[0].blend);
+                if(step==1&&lateral>2.65f&&lateral<79.f){
                     unsigned seed=1664525*(j.id*rows*columns+a)+1013904223u;
                     auto unit=[&](){seed=1664525*seed+1013904223;return float(seed>>8)/16777216.f;};
                     const auto u=unit(),v=unit()*(1-u);
                     Fvector root;root.mul(p[a],u).mad(p[b],v).mad(p[c],1-u-v);
+                    float bank=tri[0].blend*u+tri[1].blend*v+tri[2].blend*(1-u-v);
+                    if(_abs(bank)<2.36f)return;
                     float wet=.5f+.5f*sinf(root.z*.025f+root.x*.035f);
+                    for(unsigned k=0;k<j.water.size();k++)if(GammaBiome::basins[k].weight(root.x,root.z)>.02f){
+                        if(root.y<j.water[k]-.55f)return;
+                        wet=1;
+                    }
                     const float h=(.18f+.85f*wet)*(.4f+unit());
-                    for(unsigned i=0;i<4;++i){
+                    for(unsigned i=0;i<(wet>.8f?9u:5u);++i){
                         const float theta=unit()*PI_MUL_2;
                         Fvector l=root,r=root,t=root;
                         l.x+=.035f*cosf(theta);r.x-=.035f*cosf(theta);
@@ -49,8 +57,26 @@ struct Trail {
                 const UINT next=std::min(r+step,last);
                 for(unsigned col=0;col+1<columns;col+=step){
                     unsigned a=r*columns+col,b=next*columns+col;
-                    emit(a,a+step,b);emit(b,a+step,b+step);
+                    // Match every vertex across tile boundaries, including
+                    // fine-to-coarse neighbours. Interior rows remain decimated.
+                    if(!r)for(unsigned k=0;k<step;k++)emit(a+k,a+k+1,b);
+                    else emit(a,a+step,b);
+                    if(next==last)for(unsigned k=0;k<step;k++)emit(b+k,a+step,b+k+1);
+                    else emit(b,a+step,b+step);
                 }
+            }
+            // Never tilt a water plane to follow the descending trail. Clip
+            // each horizontal water table to the row interval owned by this tile.
+            for(unsigned k=0;k<j.water.size();k++){
+                const auto& b=GammaBiome::basins[k];
+                const float lo=std::max(j.points.back().z,b.z-b.rz*1.15f);
+                const float hi=std::min(j.points.front().z,b.z+b.rz*1.15f);
+                if(lo>=hi)continue;
+                auto plane=[&](float side,float z){
+                    out.push_back({{b.x+side*b.rx*1.15f,j.water[k],z},{0,1,0},15,side*1.15f,(z-b.z)/b.rz});
+                };
+                plane(-1,lo);plane(-1,hi);plane(1,hi);
+                plane(-1,lo);plane(1,hi);plane(1,lo);
             }
         }
     } job;
@@ -73,6 +99,7 @@ struct Trail {
         const UINT last=part->model.get_verts_count()/columns-1;
         if(tiles.empty()){
             if(!worker.open(1))return;
+            job.water=part->water;
             tiles.resize((last+rows-1)/rows);
             for(UINT i=0;i<tiles.size();++i){
                 auto& b=tiles[i].bounds;b.invalidate();

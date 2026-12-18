@@ -1,5 +1,6 @@
 #pragma once
 #include "GammaSpatial.h"
+#include "GammaBiome.h"
 
 namespace GammaAtlas {
 enum : unsigned {Zaton,Jupiter,Pripyat,Underpass,Lab,capacity};
@@ -66,6 +67,11 @@ struct World {
     Fvector global(Fvector local)const{return local.add(offset);}
     Fvector local(Fvector global)const{return global.sub(offset);}
     Shaft shaft{};
+    Fbox gate{};
+    void gatePlanes(float* p)const{
+        p[0]=gate.min.x;p[1]=gate.max.x;p[2]=gate.min.z;p[3]=gate.max.z;
+        p[4]=gate.min.y;p[5]=gate.max.y;
+    }
 };
 XRCDB_API const World* current(const CDB::MODEL* owner);
 XRCDB_API void streamPhysics(const CDB::MODEL* owner,const Fvector& position,float dt,unsigned now);

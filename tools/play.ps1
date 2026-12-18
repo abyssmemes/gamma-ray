@@ -20,6 +20,9 @@ param(
     [switch]$TrailCheck,
     [switch]$ThroughCheck,
     [switch]$DoorSurvey,
+    [switch]$GroveSurvey,
+    [switch]$GroveDay,
+    [switch]$CpuGroves,
     [switch]$X8Stairs,
     [switch]$StairCheck,
     [switch]$ThroughMovie,
@@ -89,6 +92,12 @@ if($Preset -and !($ZoneTiming -or $ZoneTour -or $Movie)){throw 'Preset requires 
 if($ZoneTiming){
     if($Movie -or $TrailMovie -or $TrailCheck -or $Capture){throw 'Timing must run without capture or trail controls'}
     $ZoneTour=$true
+}
+if($GroveDay -and !$GroveSurvey){throw 'GroveDay only changes the diagnostic survey'}
+if($GroveSurvey){
+    if($StairCheck -or $DoorSurvey -or $ThroughCheck -or $ThroughMovie -or $JupiterCheck -or $TrailCheck -or $TrailMovie -or $ZoneTour -or $Movie -or $ZoneTiming -or $Capture){throw 'Run -GroveSurvey separately'}
+    $Smoke=$true
+    $Unified=$true
 }
 if($StairCheck){
     if($DoorSurvey -or $ThroughCheck -or $ThroughMovie -or $JupiterCheck -or $TrailCheck -or $TrailMovie -or $ZoneTour -or $Movie -or $ZoneTiming -or $Capture){throw 'Run -StairCheck separately'}
@@ -278,6 +287,9 @@ if($HorizonR4){$arguments+=' -gamma_scatter'}
 if($Movie){$arguments+=' -gamma_movie'}
 if($TrailMovie){$arguments+=' -gamma_trail_film'}
 if($X8Stairs){$arguments+=' -gamma_stairs'}
+if($GroveDay){$arguments+=' -gamma_grove_day'}
+if($CpuGroves){$arguments+=' -gamma_cpu_groves'}
+if($GroveSurvey){$arguments+=' -gamma_zone_tour -gamma_grove_survey -ss_jpg'}
 if($StairCheck){$arguments+=' -gamma_zone_tour -gamma_stair_check -ss_jpg'}
 if($DoorSurvey){$arguments+=' -gamma_zone_tour -gamma_door_survey'}
 if($ThroughMovie){$arguments+=' -gamma_through_movie'}
@@ -394,6 +406,22 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($GroveSurvey){
+        $out="$root/.build/zone-tours/groves-$($started.ToString('yyyyMMdd-HHmmss'))"
+        $null=New-Item -ItemType Directory -Force $out
+        foreach($id in 8400..8411){
+            $photo=Get-Item "$work/mfs_userdata/screenshots/gr-zone-$id.jpg"
+            if($photo.LastWriteTimeUtc -lt $started){throw "No fresh grove frame $id"}
+            Copy-Item -LiteralPath $photo.FullName -Destination $out
+        }
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
+        Copy-Item -LiteralPath $log.FullName -Destination "$out/engine.log"
+        $mode=if($CpuGroves){'--cpu'}else{'--gpu'}
+        node "$root/tools/verify-groves.mjs" "$out/engine.log" --survey $mode
+        if($LASTEXITCODE){throw 'Grove inventory or gate failed'}
+        Write-Host "Grove report $out"
+        return
+    }
     if($StairCheck){
         $trace=Get-Item "$work/gamma-stair-walk.csv"
         if($trace.LastWriteTimeUtc -lt $started){throw 'Missing stair trace'}
@@ -442,6 +470,10 @@ if($Smoke){
         Copy-Item -LiteralPath $walk.FullName,$trace.FullName -Destination $folder
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
         Copy-Item -LiteralPath $log.FullName -Destination "$folder/engine.log"
+        $mode=if($CpuGroves){'--cpu'}else{'--gpu'}
+        node "$root/tools/verify-groves.mjs" "$folder/engine.log" $mode
+        if($LASTEXITCODE){throw 'Grove inventory or gate failed'}
+        if(!(Select-String -LiteralPath $log.FullName -SimpleMatch 'Gamma crossing: blocked probes 0')){throw 'Obstructed walking lane'}
         if($ThroughCheck){
             foreach($name in 'pass','transit'){
                 $file=Get-Item "$work/gamma-$name.csv"
@@ -502,7 +534,10 @@ if($Smoke){
         if($ZoneTiming){
             $samples=Import-Csv -LiteralPath "$out/timing.csv"
             if($samples.Count -ne 1440){throw 'Incomplete timing trace'}
+            $cpu=@(Select-String -LiteralPath $log.FullName -Pattern 'Gamma CPU zone (\d+): ([.\d]+) ms per frame ([.\d]+) percent')
+            $canopy=Select-String -LiteralPath $log.FullName -Pattern 'Gamma canopy cost: (\d+) samples median ([.\d]+) ms p95 ([.\d]+) ms'|Select-Object -Last 1
             $report=foreach($i in 0..5){
+                $times=$cpu|Where-Object {[int]$_.Matches[0].Groups[1].Value -eq $i}|Select-Object -Last 1
                 $zone=@($samples | Where-Object {[int]$_.zone -eq $i})
                 if($zone.Count -ne 240){throw "Missing samples $i"}
                 $us=for($k=0;$k -lt $zone.Count;++$k){
@@ -521,6 +556,9 @@ if($Smoke){
                     P99ms=[math]::Round($us[237]/1000,2)
                     Over16ms=@($us|Where-Object {$_ -gt 16667}).Count
                     VRAMMiB=if([long]$entry.budget_bytes){[math]::Round([long]$entry.vram_bytes/1MB)}else{$null}
+                    CpuMs=if($times){$times.Matches[0].Groups[2].Value}
+                    CpuPct=if($times){$times.Matches[0].Groups[3].Value}
+                    CanopyMs=if($i -eq 5 -and $canopy){$canopy.Matches[0].Groups[2].Value}
                 }
             }
             $report|Export-Csv -LiteralPath "$out/summary.csv" -NoTypeInformation

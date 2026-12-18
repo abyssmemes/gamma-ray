@@ -26,6 +26,7 @@ struct Part {
     int base;
     Fbox bounds;
     std::vector<unsigned> surfaces;
+    std::vector<float> water;
 };
 XRCDB_API const Part* part(const CDB::MODEL* owner, int index);
 XRCDB_API unsigned draws(int add=0);

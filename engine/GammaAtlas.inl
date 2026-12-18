@@ -74,7 +74,7 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
     w.jupiter.set(w.global(h.aabb.min),w.global(h.aabb.max));
     bool pass=owner==GammaPass::native[0];
     const bool unified=strstr(Core.Params,"-gamma_unified")!=nullptr;
-    std::unique_ptr<GammaSpatial::Part[]> data(new GammaSpatial::Part[unified?7:(pass?2:1)]);
+    std::unique_ptr<GammaSpatial::Part[]> data(new GammaSpatial::Part[unified?8:(pass?2:1)]);
     auto& p=data[0];p.base=owner->get_tris_count();p.bounds=w.jupiter;
     if(pass)GammaPass::native[1]=&p.model;
     struct Build {World* world;CDB::build_callback* materials;} args{&w,callback};
@@ -98,6 +98,8 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
     }
     if(unified){
         GammaShaft::read(w.shaft);
+        const auto& gate=GammaCauseway::to;
+        w.gate.set(Fvector{gate.x-2.75f,gate.y+.08f,gate.z+21.f},Fvector{gate.x+2.25f,gate.y+4.8f,gate.z+61.f});
         std::ifstream index("gamma-zones.gru");
         std::string magic;unsigned version=0;
         index>>magic>>version;
@@ -141,14 +143,14 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
                     R_ASSERT2(sector>=sectors&&sector<sectors+count&&zone.bounds.contains(start),"Stale stair landing");
                     GammaShaft::cutting=&w.shaft;
                 }
-                if(i==Pripyat)GammaCauseway::cutting=&package.model;
+                if(i==Pripyat){GammaCauseway::cutting=&package.model;GammaShaft::gate=&w;}
                 package.model.build(points,hdr.vertcount,(CDB::TRI*)tris,hdr.facecount,[](Fvector* v,int nv,CDB::TRI* t,int nt,void* raw){
                     const auto& b=*static_cast<Context*>(raw);
                     b.materials(v,nv,t,nt,nullptr);
                     for(int k=0;k<nv;k++)v[k].add(b.zone->offset);
                     for(int k=0;k<nt;k++)t[k].sector+=b.zone->sectorBase;
                 },&ctx);
-                GammaShaft::cutting=nullptr;
+                GammaShaft::cutting=nullptr;GammaShaft::gate=nullptr;
                 GammaCauseway::cutting=nullptr;
                 FS.r_close(reader);
                 sectors+=count;next+=package.model.get_tris_count();
@@ -184,8 +186,10 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
         next+=data[parts].model.get_tris_count();++parts;
         if(w.shaft.flights){
             R_ASSERT(parts==6);
-            GammaShaft::build(data[parts++],next,w.shaft);
+            GammaShaft::build(data[parts],next,w.shaft);
+            next+=data[parts].model.get_tris_count();++parts;
         }
+        GammaBiome::build(data[parts++],next,data[1],data[5],data[w.zones[Pripyat].package]);
     }
     world=w;
     GammaSpatial::publish(owner,data.release(),parts);

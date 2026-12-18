@@ -1,6 +1,21 @@
 #include "GammaFlux.hlsl"
 Texture3D<float4> gammaVolumeGrid:register(t45);
 float4 gammaLocalCount;
+float4 gammaLowMist;
+// Integral of (1+x*x)^(-3/2), with the horizontal ray limit evaluated
+// separately. Long rays do not require additional volume grid samples.
+float gammaFloodplain(float3 eye,float3 path){
+    float a=(eye.y-gammaLowMist.x)*.27;
+    float b=a+(path.y-path.z*gammaLowMist.y)*.27;
+    float u=rsqrt(1+a*a),v=rsqrt(1+b*b);
+    float lineDensity=abs(b-a)>.003?(b*v-a*u)/(b-a):u*u*u;
+    float2 mid=eye.xz+.5*path.xz;
+    float drift=.85+.24*sin(dot(mid,float2(.033,.018))+gammaLowMist.w)
+                    +.14*cos(dot(mid,float2(.073,-.034))-gammaLowMist.w*.57);
+    float span=min(length(path),500);
+    float tau=gammaLowMist.z*span*saturate(lineDensity)*drift;
+    return 1-exp(-tau);
+}
 float4 gammaLocalMin[9],gammaLocalMax[9];
 #include "GammaRoomFootprint.hlsl"
 float gammaOutsideSpan(float3 eye,float3 ray,float begin,float reach){

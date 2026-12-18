@@ -1,7 +1,7 @@
 // Physical strip between the two surveyed navigation fringes. The renderer
 // streams tiles from these same vertices, preserving the support diagonal.
 namespace GammaCauseway {
-constexpr int width=65,half=width/2;
+constexpr int width=GammaBiome::columns,half=width/2;
 static const CDB::MODEL* cutting=nullptr;
 static Fvector from{},to{};
 static void readLine(){
@@ -114,8 +114,40 @@ static void probe(const CDB::MODEL& m){
     }
     Msg("* Gamma vertical: %u edge probes, %u BVH misses",checked,missed);
 }
+static void surveyApproach(const GammaSpatial::Part& part){
+    auto* out=_fsopen("gamma-city-approach.csv","w",_SH_DENYWR);
+    if(!out)return;
+    fputs("x,z,floor,mat,ceiling,barrier\n",out);
+    const auto& m=part.model;
+    CDB::COLLIDER ray;
+    const auto* v=m.get_verts();
+    for(int z=-2421;z>=-2770;--z)for(int x=-70;x<=185;++x){
+        Fvector o{float(x),65.f,float(z)};
+        float floor=-60,over=65;
+        unsigned mat=0;
+        ray.ray_options(0);
+        ray.ray_query(&m,o,Fvector{0,-1,0},110);
+        for(auto* it=ray.r_begin();it!=ray.r_end();++it){
+            const auto* t=m.get_tris()[it->id].verts;
+            Fvector n;n.mknormal(v[t[0]],v[t[1]],v[t[2]]);
+            float y=o.y-it->range;
+            if(n.y>.4f&&y<1.5f&&y>floor){floor=y;mat=it->material;}
+            if(y>1.5f)over=std::min(over,y);
+        }
+        bool blocked=false;
+        for(float h:{.5f,1.5f}){
+            o.y=floor+h;
+            ray.ray_options(CDB::OPT_ONLYFIRST);
+            ray.ray_query(&m,o,Fvector{0,0,-1},1.03f);
+            if(ray.r_count()){blocked=true;break;}
+        }
+        fprintf(out,"%d,%d,%.2f,%u,%.2f,%d\n",x,z,floor,mat,over,int(blocked));
+    }
+    fclose(out);
+}
 static void build(GammaSpatial::Part& dst,int base,const GammaSpatial::Part& north,
                   const GammaSpatial::Part& south,Fvector start,Fvector end){
+    if(strstr(Core.Params,"-gamma_grove_survey"))surveyApproach(south);
     const float length=start.z-end.z;
     R_ASSERT2(length>64&&length<3000&&_abs(end.x-start.x)<150,"Unsupported trail span");
     const int rows=int(ceilf(length));
@@ -132,6 +164,10 @@ static void build(GammaSpatial::Part& dst,int base,const GammaSpatial::Part& nor
         p.lerp(start,end,t);
         float gap=std::min(north.bounds.min.z-p.z,p.z-south.bounds.max.z);
         p.x+=std::clamp(gap/50.f,0.f,1.f)*(7*sinf(.025f*r)+3*sinf(.057f*r));
+        // Skirt the building beside the final AI landing instead of
+        // following its rooftop and constructing a ramp over the wall.
+        const float remain=p.z-end.z;
+        if(remain>0&&remain<24.f)p.x+=2.12f*sinf(PI*powf(remain/24.f,.68f));
         heights[r]=p.y;
         if(gap>2)continue;
         const int side=p.z<seam;
@@ -158,6 +194,7 @@ static void build(GammaSpatial::Part& dst,int base,const GammaSpatial::Part& nor
             const float ceiling=std::min(start.y+r*slopeLimit*dz,end.y+(rows-r)*slopeLimit*dz);
             heights[r]=std::min(ceiling,high)+.17f;
         }
+        if(remain<65.f)heights[r]=end.y+.13f;
         if(!r||r==rows)heights[r]=p.y+.17f;
     }
     R_ASSERT2(sector[0]&&sector[1],"Trail endpoint has no collision sector");
@@ -166,6 +203,28 @@ static void build(GammaSpatial::Part& dst,int base,const GammaSpatial::Part& nor
     const float slope=.44f*dz;
     for(int r=1;r<=rows;r++)heights[r]=std::max(heights[r],heights[r-1]-slope);
     for(int r=rows-1;r>=0;r--)heights[r]=std::max(heights[r],heights[r+1]-slope);
+    // Sample the native approach, preferring the authored ground to roofs
+    // and other overhead geometry. Keep the centre walking surface intact.
+    auto ground=[&](bool southSide,float x,float z,float fallback){
+        const auto* m=southSide?&south.model:&north.model;
+        Fvector o{x,100,z};
+        ray.ray_query(m,o,Fvector{0,-1,0},175);
+        float score=FLT_MAX,y=fallback;
+        for(auto* it=ray.r_begin();it!=ray.r_end();++it){
+            if(it->material==0||it->material==45||it->material==23)continue;
+            const auto* v=m->get_verts();const auto* t=m->get_tris()[it->id].verts;
+            Fvector n;n.mknormal(v[t[0]],v[t[1]],v[t[2]]);
+            if(n.y<.4f)continue;
+            const float h=o.y-it->range;
+            float rank=_abs(h-fallback)+(it->material==13||it->material==7?0:6);
+            if(rank<score){score=rank;y=h;}
+        }
+        return y;
+    };
+    for(const auto& pool:GammaBiome::basins){
+        const int center=std::clamp(int((start.z-pool.z)/dz+.5f),0,rows);
+        dst.water.push_back(heights[center]-.53f);
+    }
     std::vector<Fvector> vertices;
     std::vector<CDB::TRI> faces;
     vertices.reserve((rows+1)*width);faces.reserve(rows*2*(width-1));
@@ -173,13 +232,43 @@ static void build(GammaSpatial::Part& dst,int base,const GammaSpatial::Part& nor
     for(int r=0;r<=rows;r++){
         const auto& p=centers[r];
         const float gap=std::min(north.bounds.min.z-p.z,p.z-south.bounds.max.z);
-        const float wide=std::clamp((gap+15.f)/40.f,0.f,1.f);
+        const bool towardCity=p.z<seam;
+        const float wide=std::clamp((gap+48.f)/44.f,0.f,1.f);
+        const float extent=wide*wide*(3-2*wide);
+        const float lip=std::max(0.f,1.f-std::min(r,rows-r)*.25f);
         for(int i=-half;i<=half;i++){
-            const float x=i*(.13f+2.87f*wide),d=_abs(x);
+            // Retain metre-scale samples near the track. The outer bands
+            // fan out to both map edges, well beyond the old 96 m banks.
+            const int k=abs(i);
+            const float side=i<0?-1.f:1.f;
+            const float edge=towardCity?699.f:663.f;
+            const float a=std::min(1.f,k/32.f),b=std::max(0.f,(k-32.f)/32.f);
+            const float inner=32.f+52.f*extent;
+            const float outer=62.f+(edge-side*p.x-62.f)*extent;
+            const float x=side*(a*inner+b*b*(outer-inner)),d=_abs(x);
             const float bank=std::clamp((d-3)/8.f,0.f,1.f);
             const float relief=1.6f*sinf(.05f*x+.033f*r)+.89f*sinf(.14f*x-.07f*r)+.37f*cosf(.38f*x+.12f*r);
-            const float lip=std::max(0.f,1.f-std::min(r,rows-r)*.25f);
-            Fvector v{p.x+x,heights[r]-.035f*std::min(d,4.f)+bank*(relief-.46f)-.2f*lip,p.z};
+            float y=heights[r]-.035f*std::min(d,4.f)+bank*(relief-.46f)-.2f*lip;
+            const float u=p.x+x;
+            if(gap<38.f&&d>3.f){
+                const float z=towardCity?std::min(p.z,south.bounds.max.z-1.5f):std::max(p.z,north.bounds.min.z+1.5f);
+                const float h=ground(towardCity,u,z,towardCity?end.y:start.y);
+                const float w=std::clamp((38.f-gap)/38.f,0.f,1.f);
+                const float width=std::clamp((d-3.f)/11.f,0.f,1.f);
+                const float shoulder=std::clamp((d-7.f)/13.f,0.f,1.f);
+                float edgeY=h+.12f+bank*(.51f+.44f*relief);
+                if(gap<0.f)edgeY-=std::min(1.f,-gap/13.f)*shoulder*(1.9f+.5f*relief);
+                y+=(edgeY-y)*w*w*(3-2*w)*width;
+            }
+            if(gap>0&&d>3.f){
+                unsigned n=0;
+                for(const auto& basin:GammaBiome::basins){
+                    const float level=dst.water[n++];
+                    const float w=basin.weight(u,p.z)*bank;
+                    y+=(level-1.1f+.36f*relief-y)*w;
+                }
+            }
+            Fvector v{u,y,p.z};
             vertices.push_back(v);dst.bounds.modify(v);
         }
         if(!r)continue;
