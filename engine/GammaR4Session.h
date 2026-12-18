@@ -12,6 +12,7 @@ struct Tick {
     bool ready;
     unsigned loadCycle,loadStage,loadTotal,loadDraws;
     bool loading;
+    unsigned directPasses,legacyPasses;
 };
 bool step(Session*,double,Tick&,const GammaFrame12::Scene* scene=nullptr) noexcept;
 bool service_ready(Session*) noexcept;

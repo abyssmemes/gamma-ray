@@ -20,7 +20,23 @@ static func frame_id(world:GammaR4World) -> int:
     world.native_frame.disconnect(collect)
     return -1 if frames.is_empty() else frames.back()
 
+static func check_dispatch(world:GammaR4World, direct:bool) -> bool:
+    # Sample both endpoints before _physics_process, including when called from a render timer.
+    await world.get_tree().physics_frame
+    var first:=world.last_step
+    if not first.has("direct_passes") or not first.has("legacy_passes"):return false
+    for i in 16:
+        await world.get_tree().physics_frame
+    var last:=world.last_step
+    if not last.has("direct_passes") or not last.has("legacy_passes"):return false
+    var native:int=last.direct_passes-first.direct_passes
+    var raster:int=last.legacy_passes-first.legacy_passes
+    print("R4 DISPATCH expected direct=",direct," ticks=",last.tick-first.tick," native=",native," legacy=",raster)
+    if last.tick-first.tick!=16 or last.frame-first.frame!=16:return false
+    return (native==16 and raster==0) if direct else (native==0 and raster>=16)
+
 static func check(world:GammaR4World, check_depth:=false) -> bool:
+    if not await check_dispatch(world,true):return false
     var before:=await frame_id(world)
     if before<1:return false
     var layer:=GammaR4Geometry3D.new()

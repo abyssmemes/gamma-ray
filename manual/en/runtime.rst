@@ -78,7 +78,7 @@ Only run trusted projects. On Start loads a local Lua file in preference to Star
 
 Use short, nonblocking scripts. The queue holds 32 requests. Up to four run per game tick. Each chunk accepts at most 8,191 UTF-8 bytes and returns one string, number, boolean or nil. Text is limited to 2,047 bytes. Script errors return a nonzero status. The VM is shared with the game.
 
-A session starts a new game and runs once per play process. Stop play before restarting. X-Ray audio is disabled. R4 requires D3D11 at startup. Native Level keeps color and depth on the GPU when sharing a D3D12 queue. Other paths transfer frames through CPU memory. See the shared world section for collision, impulses, A-Life queries and Lua events. GRE meshes are depth-composited, without shared shadows or reflections. Client snapshots contain at most 4,096 objects. Editing spawn files and navigation graphs is outside this interface.
+A session starts a new game and runs once per play process. Stop play before restarting. X-Ray audio is disabled. R4 requires D3D11 at startup. Native Level keeps color and depth on the GPU when sharing a D3D12 queue. Other paths transfer frames through CPU memory. See the shared world section for collision, impulses, A-Life queries and Lua events. Ordinary viewport meshes use depth compositing. To include rigid meshes in the R4 lighting and ray passes, use **GammaR4Geometry3D** with **Game World**. Client snapshots contain at most 4,096 objects. Editing spawn files and navigation graphs is outside this interface.
 
 Build boundaries
 ----------------
@@ -110,4 +110,6 @@ The game loader still requires D3D11. Only the standalone geometry path runs wit
 Presentation in the Windows editor
 ----------------------------------
 
-When GRE supplies a direct D3D12 queue, embedded R4 draws its legacy loading and UI passes through D3D11On12 on that queue. Frame12 submits the native world directly. GRE alone presents the viewport. With no shared queue the embedded compatibility renderer uses an offscreen D3D11 target. Standalone X-Ray retains its swap chain. The editor, player and R4 module have no direct D3D11 import, but starting xrGame still loads the D3D11 runtime dynamically. The log records whether the native queue was accepted.
+On D3D12, **Native Level** starts enabled for new worlds. With one main camera and a shared queue, the game submits the world before the legacy device frame begins. Sector selection and spatial light updates still run. Use GRE controls for the HUD. Legacy render callbacks, including the old UI and bullet tracer drawing, do not run on this path. Turn **Native Level** off to restore them.
+
+The loader, precache, pause and secondary viewport paths still use legacy rendering. When available, D3D11On12 submits these passes on the GRE queue. GRE alone presents the viewport. With no shared queue the embedded compatibility renderer uses an offscreen D3D11 target. Standalone X-Ray retains its swap chain. The editor, player and R4 module have no direct D3D11 import, but starting xrGame still loads the D3D11 runtime dynamically. The log records whether the native queue was accepted.

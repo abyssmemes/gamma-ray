@@ -61,8 +61,11 @@ func exercise() -> bool:
     while world.current.is_empty() and world.runtime and Time.get_ticks_msec()-start<48000:
         await process_frame
     if world.current.is_empty():return false
+    var d3d12:=RenderingServer.get_current_rendering_driver_name()=="d3d12"
+    if world.native_level!=d3d12:return false
     if world.configure_native_frame(true,true,20,1):return false
     await create_timer(.6).timeout
+    if d3d12 and not await preload("res://shared-frame-test.gd").check_dispatch(world,true):return false
     if not world.configure_native_frame(true,true,520,1):return false
     if not await wait_for_frame(true,true):return false
     print("NATIVE COLOR ",world.texture.get_class())
@@ -158,6 +161,7 @@ return true"""
     world.change_weather(null)
     world.configure_native_frame(false,true,520,1)
     if not await wait_for_frame(false,true):return false
+    if not await preload("res://shared-frame-test.gd").check_dispatch(world,false):return false
     await snap("native-restored")
     return true
 

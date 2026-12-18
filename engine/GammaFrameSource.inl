@@ -4,6 +4,7 @@
 #include "../../xrEngine/Environment.h"
 #include "../../xrEngine/GammaPlay.h"
 namespace GammaFrame12 {
+bool drawLevel12();
 static void record(IReader* data,const ogf_header& h,dxRender_Visual* visual){
     if(!GammaPlayActive||GammaAtlasR4::loading||!h.shader_id)return;
     if(h.type!=MT_TREE_PM&&h.type!=MT_TREE_ST&&h.type!=MT_NORMAL&&h.type!=MT_PROGRESSIVE)return;

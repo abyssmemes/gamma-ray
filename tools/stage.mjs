@@ -639,7 +639,7 @@ patch('../Layers/xrRenderDX10/dx10ResourceManager_Scripting.cpp',[
 ]);
 patch(r4+'r4_loader.cpp',[
   [/void CRender::level_Load\(IReader\* fs\)/,s=>'#include "../xrRender/dxRainRender.h"\n'+s],
-  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    GammaFrame12::beginLevel();\n    dxRainRender::startLevel();'],
+  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    GammaFrame12::beginLevel();\n    if(GammaPlayActive)GammaPlayActive->drawLevel12=GammaFrame12::drawLevel12;\n    dxRainRender::startLevel();'],
   [/Shaders\.clear_and_free\s*\(\);/,s=>s+'\n    extern void GammaCollectShaderTemps(); GammaCollectShaderTemps();'],
   [/void CRender::level_Unload\(\)/,s=>'#include "GammaR4Release.inl"\n'+s],
   [/Puddles->Load\(\);/,()=> 'if(Puddles){Puddles->Unload();xr_delete(Puddles);}\n    GammaR4Release::release(*this);'],
@@ -651,7 +651,7 @@ patch(r4+'r4_loader.cpp',[
   [/fs->r\s*\(&P,sizeof\(P\)\);/,s=>s+
     '\n            if(GammaAtlasR4::loading)for(auto& v:P.vertices)v.add(GammaAtlasR4::loading->offset);'],
   [/V->Load\(0,chunk,0\);/,s=>s+'\n        GammaAtlasR4::relocate(V,H.type);\n        GammaFrame12::record(chunk,H,V);'],
-  [/Visuals.clear\s*\(\);/,s=>s+'\n    GammaFrame12::endLevel();\n    GammaAtlasR4::release();'],
+  [/Visuals.clear\s*\(\);/,s=>s+'\n    if(GammaPlayActive)GammaPlayActive->drawLevel12=nullptr;\n    GammaFrame12::endLevel();\n    GammaAtlasR4::release();'],
   [/xr_strcpy\s*\(n_tlist,delim\+1\);/,s=>s+
     '\n            if(GammaPlayActive)GammaFrame12::material(i,n_sh,n_tlist);\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && (GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)||GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))) GammaCutR4::shaders.push_back(i);'],
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
@@ -919,6 +919,16 @@ patch('xr_ioc_cmd.cpp',[
   [/("rs_fps_limit",\s*&fps_limit,\s*10\.f,\s*)900\.f/,s=>s.replace('900.f','144.f')]
 ]);
 patch('device.cpp',[
+  [/if\s*\(Begin\(\)\)\s*\{\s*\{\s*ZoneScopedN\("Render process"\);/,s=>
+    'auto* host=GammaPlayActive;\n'+
+    '            bool direct=false;\n'+
+    '            if(host&&host->drawLevel12&&g_pGameLevel&&!dwPrecacheFrame&&!gammaPaused&&Render->viewPortsThisFrame.size()==1&&Render->currentViewPort==MAIN_VIEWPORT){\n'+
+    '                g_bRendering=TRUE;\n'+
+    '                direct=host->drawLevel12();\n'+
+    '                g_bRendering=FALSE;\n'+
+    '            }\n'+
+    '            if(direct)++host->directPasses;\n'+
+    '            else '+s+'\n                    if(host)++host->legacyPasses;'],
   [/void CRenderDevice::message_loop\(\)\s*\{/,s=>s+'\n    #include "GammaPlayStep.inl"'],
   [/const u64 frameEndTime = TimerGlobal.GetElapsed_ms\(\);[\s\S]*?(?=#ifdef MOVE_CURRENT_FRAME_COUNTR)/,()=> ''],
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaFramePacer.h"\n#include "GammaPlay.h"'],

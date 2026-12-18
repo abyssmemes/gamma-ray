@@ -4,6 +4,7 @@
 #include "GammaLightR4.h"
 #include "GammaFrame12.h"
 #include "../../xrEngine/IGame_Level.h"
+#include "../../xrEngine/customhud.h"
 namespace GammaPostR4 {
 #include "../../xrEngine/GammaWeatherProfile.inl"
 SkyOptions environment(){
@@ -169,7 +170,7 @@ static bool send(const Params& p,bool hdr,const void* data,unsigned pitch,const 
     host->frame(host->self,data,p.w,p.h,pitch,false,&camera,depth,zPitch);
     return true;
 }
-bool renderWorld(){
+static bool submitWorld(bool directOnly){
     if(!GammaPlayActive||RImplementation.currentViewPort!=MAIN_VIEWPORT||!g_pGameLevel||!g_pGamePersistent)return false;
     const auto mode=controls();
     if(!mode.distance){
@@ -222,8 +223,20 @@ bool renderWorld(){
     hud.build_projection(psHUD_FOV,Device.fASPECT,HUD_VIEWPORT_NEAR,e.far_plane);
     view.hudScale=hud._22/Device.mProject._22;
     view.ready=[](){return GammaPlayActive&&GammaPlayActive->wantsFrame(GammaPlayActive->self);};
-    if(!render(HW.pDevice,HW.pContext,view,{g_pGameLevel->ObjectSpace.GetStaticModel(),GammaPostR4::localTriangles}))return false;
+    if(directOnly&&!view.present)return false;
+    if(!render(view.present?nullptr:HW.pDevice,view.present?nullptr:HW.pContext,view,
+        {g_pGameLevel->ObjectSpace.GetStaticModel(),GammaPostR4::localTriangles}))return false;
     acknowledge(view,flags&31);
     return true;
+}
+bool renderWorld(){return submitWorld(false);}
+bool drawLevel12(){
+    if(!GammaPlayActive||!GammaPlayActive->surface||!g_pGameLevel||!g_pGamePersistent||!g_hud||
+       !controls().distance||g_pGamePersistent->SceneRenderingBlocked()||g_pGamePersistent->OnRenderPPUI_query())return false;
+    void* queue=nullptr;
+    if(!GammaPlayActive->surface(GammaPlayActive->self,&queue,nullptr,nullptr,0,nullptr)||!queue)return false;
+    // Sector notifications and the spatial light list are gameplay-visible.
+    RImplementation.Calculate();
+    return submitWorld(true);
 }
 }

@@ -3,7 +3,7 @@
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaFrame12 { struct Scene; }
 namespace GammaPlay {
-constexpr unsigned version=14, limit=4096;
+constexpr unsigned version=15, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -106,6 +106,9 @@ struct Host {
     unsigned loadCycle,loadStage,loadTotal,loadDraws,loading;
     // Borrowed only while the game fiber is running. Never retained by R4.
     const GammaFrame12::Scene* scene;
+    // R4 owns this entry point only for the lifetime of a loaded level.
+    bool (*drawLevel12)();
+    unsigned directPasses,legacyPasses;
 };
 }
 #ifdef ENGINE_API

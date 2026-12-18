@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..29c6d48
+index 0000000..18609f8
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,909 @@
+@@ -0,0 +1,910 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -457,6 +457,7 @@ index 0000000..29c6d48
 +        d["load_cycle"]=result.loadCycle;d["loading"]=result.loading;
 +        d["load_stage"]=result.loadStage;d["load_total"]=result.loadTotal;
 +        d["load_draws"]=result.loadDraws;
++        d["direct_passes"]=result.directPasses;d["legacy_passes"]=result.legacyPasses;
 +        return d;
 +    }
 +    Array alife_page(int first,int limit){

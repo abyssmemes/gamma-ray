@@ -246,7 +246,7 @@ bool step(Session* s,double seconds,Tick& tick,const GammaFrame12::Scene* scene)
     s->host.scene=nullptr;
     if(!running(s)||s->host.owner!=s->owner)return false;
     const auto& h=s->host;
-    tick={h.gameFrame,h.gameTime,h.owner,service_ready(s),h.loadCycle,h.loadStage,h.loadTotal,h.loadDraws,h.loading!=0};
+    tick={h.gameFrame,h.gameTime,h.owner,service_ready(s),h.loadCycle,h.loadStage,h.loadTotal,h.loadDraws,h.loading!=0,h.directPasses,h.legacyPasses};
     return true;
 }
 unsigned residents(Session* s,unsigned first,GammaPlay::Resident* out,unsigned limit) noexcept{

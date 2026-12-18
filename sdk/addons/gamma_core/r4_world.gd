@@ -97,7 +97,9 @@ const Profile = preload("res://addons/gamma_core/environment_preset.gd")
 @export var hdr_lighting := true
 @export var wet_reflections := true
 @export var direct12_compute := false
-@export var native_level := false
+## Use the game camera on the GRE graphics queue by default with D3D12.
+## Disable explicitly to retain the original R4 scene and interface passes.
+@export var native_level:bool=RenderingServer.get_current_rendering_driver_name()=="d3d12"
 @export var display_hdr := false
 signal display_output(hdr_active: bool, max_linear: float)
 var _hdr_window: Window
