@@ -71,6 +71,7 @@ class Sampler:
     var ids := PackedStringArray([""])
     var packet := PackedByteArray()
     var code := PackedByteArray()
+    var graph: RefCounted
     var native := false
     var areas: Array
 
@@ -79,6 +80,10 @@ class Sampler:
         for area in areas:
             if area.connected:
                 ids.append(area.id)
+        if ClassDB.class_exists("GammaPatrolGraph"):
+            graph = ClassDB.instantiate("GammaPatrolGraph")
+            native = graph.compile_rules(program.code)
+            return
         code = program.code.to_utf8_buffer()
         native = ClassDB.class_exists("GammaRuntime") and ClassDB.class_has_method("GammaRuntime","patrol_sample")
 
@@ -93,6 +98,8 @@ class Sampler:
                 data.append(result.speed)
                 data.append(ids.find(result.id))
             return data
+        if graph:
+            return graph.sample(positions)
         if packet.size()!=4+12*count+code.size():
             packet.resize(4+12*count)
             packet.encode_u32(0,count)

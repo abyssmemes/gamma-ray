@@ -9,8 +9,9 @@ try{
         $editor="$dir/Редактор GRE"
         [IO.Compression.ZipFile]::ExtractToDirectory("$PWD/out/GRE-win64.zip",$editor)
         $launcher="$editor/Gamma Ray Editor.exe"
-        $exe="$editor/Engine/Godot.exe"
+        $exe="$editor/Engine/Gamma Ray Engine.exe"
         $dir="$dir/Мой проект"
+        if(Test-Path "$editor/Engine/Template/native/GammaStudio.exe"){throw 'Unexpected child renderer'}
         $argsNew=@('--import','--new',"`"$dir`"")
         $process=Start-Process -FilePath $launcher -WindowStyle Hidden -ArgumentList $argsNew -PassThru
         if(!$process.WaitForExit(90000) -or $process.ExitCode -or (Select-String -LiteralPath "$editor/import.log" -Pattern 'ERROR:')){throw 'Project creation failed'}
@@ -19,7 +20,8 @@ try{
         if(!$process.WaitForExit(10000) -or !$process.ExitCode -or $hash -ne (Get-FileHash -LiteralPath "$dir/project.godot").Hash){throw 'Project overwrite guard failed'}
     }else{
         Copy-Item -LiteralPath sdk/project.godot,sdk/ai,sdk/addons,sdk/branding,sdk/native -Destination $dir -Recurse
-        $exe=Join-Path $PWD.Path '.build/godot48-standard/Godot_v4.8-stable_win64.exe'
+        $exe=Join-Path $PWD.Path '.build/gre-source/bin/godot.windows.editor.x86_64.exe'
+        if(!(Test-Path $exe)){$exe=Join-Path $PWD.Path '.build/godot48-standard/Godot_v4.8-stable_win64.exe'}
     }
     $plugin=Join-Path $dir 'addons/gamma_core/plugin.gd'
     $source=(Get-Content -LiteralPath $plugin -Raw).Replace('    set_process(true)',"    set_process(true)`n    exercise.call_deferred()")
@@ -44,7 +46,7 @@ position = Vector3(0, 0.8, 0)
 mesh = SubResource("Ball")
 '@ | Set-Content -LiteralPath "$dir/studio.tscn"
     Write-Host $dir
-    $limit=if(($Horizon -or $Terrain) -and !(Test-Path "$dir/native/shader-cache")){'11000'}else{'1200'}
+    $limit=if($Horizon -or $Terrain){'11000'}else{'1200'}
     $arguments=@('--editor','--path',"`"$dir`"",'--audio-driver','Dummy','--windowed','--resolution','1560x955','--max-fps','40','--quit-after',$limit,'--log-file',"`"$dir.log`"",'res://studio.tscn')
     if($Terrain){
         $models=Get-Content -Raw -LiteralPath "$PWD/.build/godot-native/pair.grh.plants"
@@ -57,6 +59,7 @@ mesh = SubResource("Ball")
     Get-Content "$dir.log" -First 20
     $text=Get-Content -LiteralPath "$dir.log" -Raw
     if(!$proc.HasExited -or $proc.ExitCode -or $text -match 'ERROR:' -or $text -notmatch 'SDK OK'){throw 'SDK check failed'}
+    if($Portable -and ($Horizon -or $Terrain) -and $text -notmatch 'IN PROCESS HORIZON OK'){throw 'Horizon did not render in process'}
     if($Terrain){Copy-Item -LiteralPath "$dir/../horizon.png" -Destination 'out/Gamma-Ray-Terrain3D.png'}
     elseif($Horizon){Copy-Item -LiteralPath "$dir/../horizon.png" -Destination 'out/Gamma-Ray-SDK-Horizon.png'}
     Copy-Item -LiteralPath "$dir/../inspector.png" -Destination 'out/Gamma-Ray-SDK.png'

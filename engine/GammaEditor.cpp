@@ -33,7 +33,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
         if(!len||len>=32768)return 1;
         home=fs::path(module).parent_path();
         const auto engine=home/L"Engine";
-        const auto host=engine/L"Godot.exe";
+        const auto host=engine/L"Gamma Ray Engine.exe";
         auto project=home/L"Projects"/L"Workspace";
         int count=0;
         auto raw=CommandLineToArgvW(GetCommandLineW(),&count);

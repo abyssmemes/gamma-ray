@@ -21,6 +21,7 @@ var viewport: SubViewport
 var previous := -1
 var suspended := false
 var session := 0
+var runtime: RefCounted
 var pid := -1
 var revision := ""
 var video := PackedByteArray()
@@ -102,7 +103,10 @@ func shot_lens(optics: Object) -> float:
     return lens
 
 func stop():
-    if session:
+    if runtime:
+        runtime.stop()
+        runtime = null
+    elif session and not ClassDB.class_exists("GammaWorldRuntime"):
         ClassDB.class_call_static("GammaRuntime","view_exchange",PackedByteArray())
     session = 0
     pid = -1
@@ -150,27 +154,11 @@ func request(root: Node3D, camera: Camera3D) -> PackedByteArray:
         pose = camera.get_camera_transform()
         var proj := camera.get_camera_projection()
         lens = maxf(1.0/absf(proj.y.y),float(SIZE.y)/SIZE.x/absf(proj.x.x))
-    var tr := survey.global_transform.affine_inverse()*pose
-    var p := tr.origin
-    if not tr.is_finite() or absf(p.x)>=8190 or absf(p.z)>=8190 or absf(p.y)>=15000:
-        return PackedByteArray()
-    var basis := tr.basis.orthonormalized()
-    var forward := -basis.z
-    var yaw := atan2(forward.x,-forward.z)
-    var pitch := asin(clampf(forward.y,-1,1))
-    var roll := atan2(basis.x.y,basis.y.y)
-    if absf(forward.y)>0.999999:
-        yaw = atan2(basis.x.z,basis.x.x)
-        roll = 0
-    if not is_finite(lens) or lens<=0.001 or lens>=50:
-        return PackedByteArray()
-    var data := PackedFloat32Array([0,p.x,p.y,-p.z,yaw,pitch,roll,lens]).to_byte_array()
-    data.encode_u32(0,session)
-    return data
+    return World.camera_request(survey,pose,lens,session)
 
 func configure(root: Node, now: int) -> bool:
     next_check = now+250
-    if not Model.initialize() or not ClassDB.class_has_method("GammaRuntime","view_exchange"):
+    if not Model.initialize() or (not ClassDB.class_exists("GammaWorldRuntime") and not ClassDB.class_has_method("GammaRuntime","view_exchange")):
         fail("GammaRuntime view_exchange unavailable")
         return false
     var info := Model.inspect(root)
@@ -268,6 +256,19 @@ func tick(root: Node, in_3d: bool):
     var pose := request(root,camera)
     if pose.is_empty():
         fail("Horizon camera outside supported region")
+        return
+    if ClassDB.class_exists("GammaWorldRuntime"):
+        if not runtime:
+            runtime = ClassDB.instantiate("GammaWorldRuntime")
+            var models := "" if assets[0]=="-" else assets[0]
+            if not runtime.start(destination,models,assets[1],pose):
+                fail("Horizon native view could not start")
+                return
+        var rgba: PackedByteArray = runtime.exchange(pose)
+        if rgba.size()==SIZE.x*SIZE.y*4:
+            present(rgba)
+        elif not runtime.active() or now-last_frame>(30000 if frames else 240000):
+            fail("Native view stopped. See horizon-error.log")
         return
     var data: PackedByteArray = ClassDB.class_call_static("GammaRuntime","view_exchange",pose)
     if pid<0:

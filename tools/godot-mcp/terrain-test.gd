@@ -143,9 +143,17 @@ func exercise():
         assert(results[n*2+1]==(0 if n%3==1 else 1))
     group.push_back(Vector3.ZERO)
     assert(task.sampler.batch(group).is_empty())
-    var invalid := task.sampler.packet.duplicate()
-    invalid[invalid.size()-2] = 0
-    assert(ClassDB.class_call_static("GammaRuntime","patrol_sample",invalid).is_empty())
+    if ClassDB.class_exists("GammaPatrolGraph"):
+        assert(task.sampler.graph and not task.sampler.packet.size())
+        var graph = ClassDB.instantiate("GammaPatrolGraph")
+        assert(graph.compile_rules(task.program.code))
+        assert(not graph.compile_rules("GRBP1 1\\nend"))
+        assert(graph.sample(positions).is_empty())
+        print("BUILTIN PATROL OK")
+    else:
+        var invalid := task.sampler.packet.duplicate()
+        invalid[invalid.size()-2] = 0
+        assert(ClassDB.class_call_static("GammaRuntime","patrol_sample",invalid).is_empty())
     assert(task.sampler.batch(positions)==PackedByteArray([47,1,100,0,47,1]))
     var condition := preload("res://ai/tasks/gamma_ray/bt_gamma_in_patrol_area.gd").new()
     condition.initialize(actor,board,stage)
@@ -261,3 +269,38 @@ func stream_test(source: Node3D,camera: Camera3D,area: Node3D,path: String):
     print("REGION STREAM OK ",events.size()," loads, ",stream.loaded.size()," resident")
     stream.queue_free()
     await process_frame
+    if ClassDB.class_exists("GammaWorldRuntime"):
+        var world := World.new()
+        world.terrain = path
+        world.render_in_game = OS.get_cmdline_user_args().has("--render")
+        world.generated_geometry = FileAccess.get_file_as_string(path+".plants")
+        world.collision_target = camera
+        world.position = Vector3(8,3,-7)
+        world.collision_layer = 8
+        root.add_child(world)
+        for x in [-140.0,-1.0,0.0,72.0,142.0,-140.0]:
+            camera.position = world.position+Vector3(x,25,80)
+            var ray := PhysicsRayQueryParameters3D.create(camera.position,camera.position-Vector3.UP*45,8)
+            var hit := {}
+            for i in 60:
+                await physics_frame
+                hit = camera.get_world_3d().direct_space_state.intersect_ray(ray)
+                if not hit.is_empty():
+                    break
+            assert(not hit.is_empty() and hit.collider==world._body and absf(hit.position.y-(6.25+x/32))<0.01,str(hit))
+        if world.render_in_game:
+            camera.position = world.position+Vector3(2,8,93)
+            camera.look_at(world.position+Vector3(0,4.5,80))
+            var deadline := Time.get_ticks_msec()+210000
+            while not world._frame and Time.get_ticks_msec()<deadline:
+                await process_frame
+            assert(world._frame and world._view.active())
+            for i in 8:
+                await process_frame
+            var capture := root.get_texture().get_image()
+            assert(capture.save_png(path.get_base_dir().path_join("game-view.png"))==OK)
+            print("HORIZON GAME OK")
+        world.queue_free()
+        await process_frame
+        assert(not root.disable_3d)
+        print("BUILTIN GRH COLLISION OK")

@@ -3,33 +3,18 @@
 param([switch]$Open,[switch]$ReinstallDependencies,[switch]$Environment,[switch]$World,[switch]$Horizon,[switch]$Sdk)
 $root=Split-Path $PSScriptRoot
 $ErrorActionPreference='Stop'
-$version='4.8-stable'
-$zip='Godot_v4.8-stable_win64.exe.zip'
-$archive=Join-Path $root ".build/$zip"
-$sdkDir=Join-Path $root '.build/godot48-standard'
-$null=New-Item -ItemType Directory -Force $sdkDir
-$exe=Join-Path $sdkDir 'Godot_v4.8-stable_win64_console.exe'
-if(!(Test-Path $exe)){
-    if(!(Test-Path $archive)){
-        Invoke-WebRequest "https://github.com/godotengine/godot-builds/releases/download/$version/$zip" -OutFile "$archive.partial"
-        Move-Item -LiteralPath "$archive.partial" -Destination $archive
-    }
-    if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'a7e86c1dcbf8a1846f5f26c3d35a2bdd222459b5fc74c52f13f4422941e38001'){throw 'Unexpected Godot 4.8 archive digest'}
-    Expand-Archive -LiteralPath $archive -DestinationPath $sdkDir
-}
+$sdkDir=Join-Path $root '.build/gre-source/bin'
+$exe=Join-Path $sdkDir 'godot.windows.editor.x86_64.console.exe'
+if(!(Test-Path $exe)){& "$root/tools/build-gre.ps1"}
 if(!(Test-Path "$sdkDir/_sc_")){New-Item -Path "$sdkDir/_sc_" -ItemType File|Out-Null}
-
 $versionText=& $exe --version
-if($LASTEXITCODE -or $versionText -notmatch '^4\.8\.stable\.official\.6b1d9928d'){throw "Unexpected editor build $versionText"}
+if($LASTEXITCODE -or $versionText -notmatch '^4\.8\.stable\.custom_build\.'){throw "Unexpected GRE build $versionText"}
 $project=Join-Path $root 'godot'
 $bridge=Join-Path $root '.build/godot-bridge'
 $null=New-Item -ItemType Directory -Path $bridge -Force
-& "$root/tools/godot-native.ps1" -Sdk:$Sdk
+& "$root/tools/godot-native.ps1" -Sdk:$Sdk -BuiltIn
 if($Sdk){
     $project=Join-Path $root 'sdk'
-    if(!(Test-Path "$project/native/GammaStudio.exe")){
-        & "$root/tools/marsh-demo.ps1" -SdkRenderer
-    }
     $null=New-Item -ItemType Directory -Force "$project/branding"
     foreach($art in 'gamma-ray.png','gamma-ray.ico','splash.png'){
         Copy-Item -LiteralPath "$root/branding/$art" -Destination "$project/branding/$art" -Force
@@ -47,7 +32,7 @@ if($Sdk){
     }
     # Import local Marsh assets once. An existing editable scene belongs to its author.
     if((Test-Path "$root/out/Gamma-Ray-Marsh/scenes/marsh.grm") -and !(Test-Path "$project/worlds/marsh.scn")){
-        $importer=Start-Process -FilePath $exe.Replace('_console.exe','.exe') -WindowStyle Hidden -PassThru -ArgumentList @(
+        $importer=Start-Process -FilePath $exe.Replace('.console.exe','.exe') -WindowStyle Hidden -PassThru -ArgumentList @(
             '--path',"`"$project`"",'--audio-driver','Dummy','--resolution','800x500',
             '--log-file',"`"$bridge/import.log`"",'--script','res://addons/gamma_ray/import_marsh.gd')
         if(!$importer.WaitForExit(120000) -or $importer.ExitCode -or !(Test-Path "$project/worlds/marsh.scn")){
@@ -71,7 +56,7 @@ $null=New-Item -ItemType Directory -Path "$root/out" -Force
 if($Sdk){
     $path=Join-Path $root 'out/Gamma-Ray SDK.lnk'
     $link=(New-Object -ComObject WScript.Shell).CreateShortcut($path)
-    $link.TargetPath=Join-Path $sdkDir 'Godot_v4.8-stable_win64.exe'
+    $link.TargetPath=Join-Path $sdkDir 'godot.windows.editor.x86_64.exe'
     $link.WorkingDirectory=$project
     $link.Arguments='--editor --path "'+$project+'"'
     $link.IconLocation="$root\branding\gamma-ray.ico,0"
@@ -84,7 +69,7 @@ if($Sdk){
 $path=Join-Path $root 'out/Gamma-Ray Editor.lnk'
 $shell=New-Object -ComObject WScript.Shell
 $link=$shell.CreateShortcut($path)
-$link.TargetPath=Join-Path $sdkDir 'Godot_v4.8-stable_win64.exe'
+$link.TargetPath=Join-Path $sdkDir 'godot.windows.editor.x86_64.exe'
 $link.WorkingDirectory=$project
 $link.Arguments='--editor --path "'+$project+'" res://worlds/yanov.tscn -- --gamma-home'
 $link.IconLocation="$root\branding\gamma-ray.ico,0"

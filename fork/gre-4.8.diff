@@ -1,0 +1,283 @@
+diff --git a/editor/editor_node.cpp b/editor/editor_node.cpp
+index 1b54715..0700dc2 100644
+--- a/editor/editor_node.cpp
++++ b/editor/editor_node.cpp
+@@ -399,7 +399,7 @@ void EditorNode::_update_title() {
+ 		// Display the "modified" mark before anything else so that it can always be seen in the OS task bar.
+ 		title = vformat("(*) %s", title);
+ 	}
+-	DisplayServer::get_singleton()->window_set_title(title + String(" - ") + GODOT_VERSION_NAME);
++	DisplayServer::get_singleton()->window_set_title(String("Gamma Ray Editor   /   ") + title);
+ 	if (project_title) {
+ 		project_title->set_text(title);
+ 	}
+diff --git a/editor/settings/editor_settings.cpp b/editor/settings/editor_settings.cpp
+index 8c5d97e..5c6b6c4 100644
+--- a/editor/settings/editor_settings.cpp
++++ b/editor/settings/editor_settings.cpp
+@@ -1502,6 +1502,10 @@ fail:
+ 	singleton->set_path(config_file_path, true);
+ 	singleton->save_changed_setting = true;
+ 	singleton->_load_defaults(extra_config);
++#ifndef DISABLE_DEPRECATED
++	// First launch must resolve the same compatibility keys as a loaded profile.
++	singleton->_handle_setting_compatibility();
++#endif
+ 	singleton->init_shortcuts();
+ 	singleton->setup_language(true);
+ 	singleton->setup_network();
+diff --git a/modules/gamma_ray/SCsub b/modules/gamma_ray/SCsub
+new file mode 100644
+index 0000000..958bfee
+--- /dev/null
++++ b/modules/gamma_ray/SCsub
+@@ -0,0 +1,10 @@
++#!/usr/bin/env python
++from misc.utility.scons_hints import *
++
++Import("env")
++Import("env_modules")
++env_gamma_ray = env_modules.Clone()
++env_gamma_ray.Append(CPPPATH=["#../../engine"])
++if env["platform"] == "windows":
++    env.Prepend(LIBS=[env.File("#../../.build/gre-core/GammaCore.lib")])
++env_gamma_ray.add_source_files(env.modules_sources, "*.cpp")
+diff --git a/modules/gamma_ray/config.py b/modules/gamma_ray/config.py
+new file mode 100644
+index 0000000..d22f945
+--- /dev/null
++++ b/modules/gamma_ray/config.py
+@@ -0,0 +1,6 @@
++def can_build(env, platform):
++    return True
++
++
++def configure(env):
++    pass
+diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
+new file mode 100644
+index 0000000..ca4b1ce
+--- /dev/null
++++ b/modules/gamma_ray/register_types.cpp
+@@ -0,0 +1,177 @@
++#include "register_types.h"
++#include "core/object/class_db.h"
++#include "core/object/ref_counted.h"
++#include <GammaPatrolRules.h>
++#include "GammaEnvironmentSchema.h"
++#ifdef WINDOWS_ENABLED
++#include "GammaEditorCore.h"
++#include "GammaXRayLevel.h"
++#include <mutex>
++
++class GammaXRayLevel : public RefCounted {
++    GDCLASS(GammaXRayLevel, RefCounted);
++    GammaCore::Level *level = nullptr;
++    std::mutex guard;
++
++protected:
++    static void _bind_methods() {
++        ClassDB::bind_method(D_METHOD("open", "path"), &GammaXRayLevel::open);
++        ClassDB::bind_method(D_METHOD("window", "cell"), &GammaXRayLevel::window);
++    }
++
++public:
++    int open(const String &path) {
++        std::lock_guard<std::mutex> lock(guard);
++        if (level || path.is_empty()) return 0;
++        level = GammaCore::open_level(reinterpret_cast<const wchar_t *>(path.utf16().get_data()));
++        return GammaCore::level_faces(level);
++    }
++    Dictionary window(const Vector2i &cell) {
++        std::lock_guard<std::mutex> lock(guard);
++        Dictionary value;
++        GammaCore::FaceWindow data;
++        if (!GammaCore::query_level(level, cell.x, cell.y, data)) return value;
++        PackedVector3Array vertices;
++        PackedInt32Array attributes;
++        if (data.count) {
++            vertices.resize(data.count * 3);
++            attributes.resize(data.count);
++            Vector3 *out = vertices.ptrw();
++            for (uint32_t i = 0; i < data.count * 3; ++i) {
++                out[i] = Vector3(data.xyz[i*3], data.xyz[i*3+1], data.xyz[i*3+2]);
++            }
++            memcpy(attributes.ptrw(), data.tags, data.count*sizeof(uint32_t));
++        }
++        value["vertices"] = vertices;
++        value["flags"] = attributes;
++        return value;
++    }
++    ~GammaXRayLevel() { GammaCore::close_level(level); }
++};
++
++// No child process or shared-memory handle. The renderer owns a worker and
++// only the main thread converts a completed frame to a Godot byte array.
++class GammaWorldRuntime : public RefCounted {
++    GDCLASS(GammaWorldRuntime, RefCounted);
++    GammaCore::View *view = nullptr;
++    GammaCore::Ground *ground = nullptr;
++    PackedByteArray frame;
++    PackedFloat32Array grid;
++
++    static const wchar_t *wide(const Char16String &text) {
++        static_assert(sizeof(wchar_t) == 2);
++        return text.length() ? reinterpret_cast<const wchar_t *>(text.get_data()) : L"";
++    }
++
++protected:
++    static void _bind_methods() {
++        ClassDB::bind_static_method("GammaWorldRuntime",D_METHOD("environment_schema"), &GammaWorldRuntime::environment_schema);
++        ClassDB::bind_method(D_METHOD("start", "directory", "models", "heights", "pose"), &GammaWorldRuntime::start);
++        ClassDB::bind_method(D_METHOD("exchange", "pose"), &GammaWorldRuntime::exchange);
++        ClassDB::bind_method(D_METHOD("active"), &GammaWorldRuntime::active);
++        ClassDB::bind_method(D_METHOD("stop"), &GammaWorldRuntime::stop);
++        ClassDB::bind_method(D_METHOD("open_ground", "path"), &GammaWorldRuntime::open_ground);
++        ClassDB::bind_method(D_METHOD("ground_window", "position"), &GammaWorldRuntime::ground_window);
++    }
++
++public:
++    static String environment_schema() {
++        const std::string schema = GammaCore::describe();
++        return String::utf8(schema.c_str());
++    }
++    bool start(const String &dir, const String &models, const String &heights, const PackedByteArray &pose) {
++        if (view || pose.size()!=32) return false;
++        view = GammaCore::start(wide(dir.utf16()), wide(models.utf16()), wide(heights.utf16()), pose.ptr()+4);
++        return view != nullptr;
++    }
++    bool active() const { return GammaCore::alive(view); }
++    PackedByteArray exchange(const PackedByteArray &pose) {
++        if (!view || pose.size()!=32) return {};
++        frame.resize(GammaCore::image_bytes);
++        if (!GammaCore::exchange(view,pose.ptr()+4,frame.ptrw())) return {};
++        PackedByteArray published;
++        SWAP(frame,published);
++        return published;
++    }
++    bool open_ground(const String &path) {
++        if (ground || path.is_empty()) return false;
++        ground = GammaCore::open(wide(path.utf16()));
++        return ground != nullptr;
++    }
++    PackedFloat32Array ground_window(const Vector3 &position) {
++        if (!ground) return {};
++        grid.resize(2+GammaCore::grid_size*GammaCore::grid_size);
++        int rc = GammaCore::update(ground,position.x,position.z,grid.ptrw());
++        if (rc < 0) {
++            PackedFloat32Array outside;
++            outside.push_back(-1);
++            return outside;
++        }
++        return rc ? grid : PackedFloat32Array();
++    }
++    void stop() {
++        GammaCore::stop(view);
++        view = nullptr;
++        GammaCore::close(ground);
++        ground = nullptr;
++        frame.clear();
++        grid.clear();
++    }
++    ~GammaWorldRuntime() { stop(); }
++};
++#endif
++#include <sstream>
++
++class GammaPatrolGraph : public RefCounted {
++    GDCLASS(GammaPatrolGraph, RefCounted);
++    GammaRules::Program program;
++    bool ready = false;
++
++protected:
++    static void _bind_methods() {
++        ClassDB::bind_method(D_METHOD("compile_rules", "code"), &GammaPatrolGraph::compile_rules);
++        ClassDB::bind_method(D_METHOD("sample", "positions"), &GammaPatrolGraph::sample);
++    }
++
++public:
++    bool compile_rules(const String &p_code) {
++        ready = false;
++        if (p_code.length() > 8192) {
++            return false;
++        }
++        std::istringstream in(p_code.utf8().get_data());
++        in.imbue(std::locale::classic());
++        ready = program.read(in);
++        return ready;
++    }
++
++    PackedByteArray sample(const PackedVector3Array &p_positions) const {
++        PackedByteArray result;
++        const int64_t count = p_positions.size();
++        if (!ready || count < 1 || count > 4096) {
++            return result;
++        }
++        result.resize(count * 2);
++        uint8_t *dst = result.ptrw();
++        const Vector3 *src = p_positions.ptr();
++        for (int64_t i = 0; i < count; ++i) {
++            const Vector3 &p = src[i];
++            const auto match = program.sample(p.x, p.y, -p.z);
++            dst[2 * i] = uint8_t(match.percent);
++            dst[2 * i + 1] = uint8_t(match.ordinal);
++        }
++        return result;
++    }
++};
++
++void initialize_gamma_ray_module(ModuleInitializationLevel p_level) {
++    if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
++        GDREGISTER_CLASS(GammaPatrolGraph);
++#ifdef WINDOWS_ENABLED
++        GDREGISTER_CLASS(GammaWorldRuntime);
++        GDREGISTER_CLASS(GammaXRayLevel);
++#endif
++    }
++}
++
++void uninitialize_gamma_ray_module(ModuleInitializationLevel p_level) {}
+diff --git a/modules/gamma_ray/register_types.h b/modules/gamma_ray/register_types.h
+new file mode 100644
+index 0000000..908e75b
+--- /dev/null
++++ b/modules/gamma_ray/register_types.h
+@@ -0,0 +1,5 @@
++#pragma once
++#include "modules/register_module_types.h"
++
++void initialize_gamma_ray_module(ModuleInitializationLevel p_level);
++void uninitialize_gamma_ray_module(ModuleInitializationLevel p_level);
+diff --git a/platform/windows/godot_res.rc b/platform/windows/godot_res.rc
+index 5c66356..29cbe49 100644
+--- a/platform/windows/godot_res.rc
++++ b/platform/windows/godot_res.rc
+@@ -4,7 +4,7 @@
+ #define RT_MANIFEST 24
+ #endif
+ 
+-GODOT_ICON ICON platform/windows/godot.ico
++GODOT_ICON ICON platform/windows/gamma_ray.ico
+ 1 RT_MANIFEST "platform/windows/godot.manifest"
+ 
+ 1 VERSIONINFO
+@@ -18,7 +18,7 @@ BEGIN
+         BLOCK "040904b0"
+         BEGIN
+             VALUE "CompanyName",            "Godot Engine"
+-            VALUE "FileDescription",        GODOT_VERSION_NAME
++            VALUE "FileDescription",        "Gamma Ray Editor (GRE)"
+             VALUE "FileVersion",            GODOT_VERSION_NUMBER
+             VALUE "ProductName",            GODOT_VERSION_NAME
+             VALUE "Licence",                "MIT"
+diff --git a/version.py b/version.py
+index da7927e..c398b88 100644
+--- a/version.py
++++ b/version.py
+@@ -1,5 +1,5 @@
+ short_name = "godot"
+-name = "Godot Engine"
++name = "Gamma Ray Engine"
+ major = 4
+ minor = 8
+ patch = 0

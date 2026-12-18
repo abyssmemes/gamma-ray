@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([switch]$Sdk)
+param([switch]$Sdk,[switch]$BuiltIn)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $build="$root/.build/godot-native"
@@ -22,8 +22,9 @@ if(!$Sdk){
         }
     }
 }
+if($BuiltIn){return}
 $null=New-Item -ItemType Directory -Path $build,$out -Force
-$hashes=foreach($file in 'GammaGodot.cpp','GammaViewBridge.h','GammaPatrolRules.h','GammaVideo.h','GammaWeather.inc'){(Get-FileHash "$root/engine/$file").Hash}
+$hashes=foreach($file in 'GammaGodot.cpp','GammaEnvironmentSchema.h','GammaViewBridge.h','GammaPatrolRules.h','GammaVideo.h','GammaWeather.inc'){(Get-FileHash "$root/engine/$file").Hash}
 $key=($hashes|ForEach-Object {$_.Substring(0,8)}) -join ''
 $library="gamma-$key.dll"
 if(!(Test-Path "$out/$library")){

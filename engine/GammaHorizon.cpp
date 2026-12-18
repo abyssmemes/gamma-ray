@@ -296,6 +296,10 @@ static GammaVideo::Menu menu;
 #endif
 #include "GammaLanding.inl"
 #include "GammaMemoryMonitor.inl"
+#ifdef GAMMA_GRE_CORE
+static thread_local GammaView::Shared* editorChannel=nullptr;
+static thread_local std::filesystem::path editorCache;
+#endif
 struct Renderer {
     std::shared_ptr<LandingBlend> landing;
     float blendWeight=0;
@@ -465,15 +469,23 @@ struct Renderer {
         uint64_t sourceKey=hashBytes(14695981039346656037ull,shader.data(),shader.size());
         for(UINT i=0;i<define;i++)sourceKey=hashBytes(sourceKey,switches[i].Name,strlen(switches[i].Name));
         bool diskCache=false;
+#ifdef GAMMA_GRE_CORE
+        const auto& shaderDir=editorCache;
+#else
+        const std::filesystem::path shaderDir("shader-cache");
+#endif
 #ifdef GAMMA_MARSH_DEMO
         std::error_code cacheError;
-        std::filesystem::create_directories("shader-cache",cacheError);
+        std::filesystem::create_directories(shaderDir,cacheError);
         diskCache=!cacheError;
 #endif
         auto compile=[&](const char* name,const char* profile){
             ComPtr<ID3DBlob> code,errors;
             const UINT options=D3DCOMPILE_OPTIMIZATION_LEVEL3|(profile[0]=='c'?D3DCOMPILE_IEEE_STRICTNESS:0);
-            const auto cache="shader-cache/"+std::string(Passage::enabled&&underground?"vault-":"")+std::string(rayRequested&&native?"rt-":"")+std::string(name)+"-"+profile+".dxbc";
+#ifdef GAMMA_GRE_CORE
+            check(!editorChannel||editorChannel->alive(),"Editor view closed");
+#endif
+            const auto cache=shaderDir/(std::string(Passage::enabled&&underground?"vault-":"")+std::string(rayRequested&&native?"rt-":"")+std::string(name)+"-"+profile+".dxbc");
             const auto key=hashBytes(sourceKey,&options,sizeof options);
             if(diskCache){
                 std::ifstream input(cache,std::ios::binary|std::ios::ate);
@@ -2809,6 +2821,9 @@ static bool lightLab=false;
 #include "GammaDescentTiming.inl"
 #include "GammaStudioView.inl"
 #endif
+#ifdef GAMMA_GRE_CORE
+} // namespace GammaHorizon
+#else
 static int run(bool probe,bool airTest,bool film){
     HWND wnd=nullptr;
     if(!probe)SetProcessDPIAware();
@@ -2846,21 +2861,7 @@ static int run(bool probe,bool airTest,bool film){
 #ifdef GAMMA_MARSH_DEMO
     const bool interactive=!probe&&!film&&!GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0);
     if(studio){
-        using namespace GammaVideo;
-        FILE* file=nullptr;
-        _wfopen_s(&file,(studioDir+L"video.grv").c_str(),L"rb");
-        check(file!=nullptr,"Missing studio video profile");
-        unsigned magic=0;
-        Settings s;
-        bool valid=fread(&magic,4,1,file)==1&&magic==0x31565247&&
-            fread(s.v,4,Count,file)==Count&&fgetc(file)==EOF&&!ferror(file);
-        fclose(file);
-        for(int i=0;i<Count;++i)valid=valid&&s.v[i]>=0&&s.v[i]<=maxima[i];
-        check(valid,"Invalid GRV1 profile");
-        s.normalizeScale();
-        if(shot)s.v[Fullscreen]=0;
-        if(viewport)s.rows(GammaView::height);
-        menu.current=s;menu.path=studioDir+L"preview.ini";
+        auto s=studioSettings(studioDir,shot,viewport);
         rows=reserve=s.height();
         if(!shot)reserve=1440;
     }else if(interactive){
@@ -3043,20 +3044,7 @@ static int run(bool probe,bool airTest,bool film){
             for(int i=0;i<28;++i)r.render(cam,6.f+i/60.f);
             r.snapshot(nullptr,false,(studioDir+L"frame.bmp").c_str());
         }
-        FILE* report=nullptr;
-        _wfopen_s(&report,(studioDir+L"render.json").c_str(),L"wb");
-        check(report!=nullptr,"Cannot write studio results");
-        auto* ray=r.rays.get();
-        fprintf(report,R"({"backend":%u,"width":%u,"height":%u,"traced":%u,"reflections":%u,"gi":%u,"fog":%u,"weather":[)",
-            r.native?12u:11u,r.outputWidth,r.outputHeight,ray?ray->traced:0u,ray?ray->reflections:0u,
-            ray?ray->bounces:0u,ray?ray->fogBuilds:0u);
-        for(int k=0;k<WeatherProfile::Count;++k)fprintf(report,"%s%d",k?",":"",r.weather.values[k]);
-        fprintf(report,"],\"video\":[");
-        for(int k=0;k<GammaVideo::Count;++k)fprintf(report,"%s%d",k?",":"",menu.current.v[k]);
-        fprintf(report,"],\"paintUploads\":%u,\"layers\":%u,\"placements\":%u",r.paintUploads,r.stream.source.layers(),UINT(r.scene.placements.size()));
-        const auto io=r.stream.source.ioCounts();
-        fprintf(report,",\"transforms\":%u,\"terrainReads\":%u,\"terrainRequests\":%u}",r.scene.studioChanges,io[0],io[1]);
-        check(fclose(report)==0,"Cannot close studio results");
+        studioReport(r,studioDir);
         return 0;
     }
     if(benchmark){inspectMarshPerformance(r);return 0;}
@@ -3400,3 +3388,4 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     return result;
 }
 #endif
+#endif // !GAMMA_GRE_CORE

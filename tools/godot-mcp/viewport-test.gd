@@ -43,6 +43,8 @@ func check_viewport():
     if check_phase==0 and shading.frames>=16:
         capture_view("Horizon-3D")
         shot_pid = shading.pid
+        assert(shot_pid==-1 and shading.runtime and shading.runtime.active())
+        print("IN PROCESS HORIZON OK")
         initial_light = brightness(shading.image.get_image())
         atmosphere.pressed.emit()
         assert(lighting.visible and sky.group.get_parent().get_parent()==lighting)
@@ -79,7 +81,7 @@ func check_viewport():
         assert(history.undo())
         choose_view(shading.NATIVE)
         check_phase = 2
-    if check_phase==2 and not OS.is_process_running(shot_pid):
+    if check_phase==2 and not shading.runtime:
         assert(not shading.session and not shading.layer and not shading.viewport.disable_3d and shading.viewport.debug_draw==Viewport.DEBUG_DRAW_DISABLED)
         print("VIEWPORT OK")
         get_tree().quit()

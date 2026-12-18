@@ -17,15 +17,14 @@ $plugin="$dir/godot/addons/gamma_ray/plugin.gd"
 $code=(Get-Content -Raw -LiteralPath $plugin).Replace('    if capture_ui and launch_frames>72', "    check_viewport()`n    if false and launch_frames>72")
 Set-Content -LiteralPath $plugin -Value ($code+"`n"+(Get-Content -Raw -LiteralPath tools/godot-mcp/viewport-test.gd))
 Write-Host $dir
-$sdkDir="$PWD\.build\godot48-standard"
-$exe=Join-Path $sdkDir 'Godot_v4.8-stable_win64.exe'
+$exe=Join-Path $root '.build/gre-source/bin/godot.windows.editor.x86_64.exe'
 $folder="$dir\.build\godot-bridge"
 # Match the viewport's cold shader compilation window on a first DXR launch.
-$frameLimit=if($RayTracing){'10400'}else{'900'}
+$frameLimit='10400'
 $arguments=@('--editor','--path',"`"$dir/godot`"",'--audio-driver','Dummy','--windowed','--resolution','1730x980','--max-fps','40','--quit-after',$frameLimit,'--log-file',"`"$folder/visual.log`"",'res://worlds/yanov.tscn','--','--gamma-home','--gamma-ui-check','--gamma-3d')
 if($RayTracing){$arguments+='--viewport-ray-test'}
 $process=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -ArgumentList $arguments
-$timeout=if($RayTracing){270000}else{95000}
+$timeout=270000
 $null=$process.WaitForExit($timeout)
 Write-Host $process.HasExited $process.ExitCode
 Get-Content "$folder/visual.log" -Tail 10

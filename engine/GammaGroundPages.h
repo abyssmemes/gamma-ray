@@ -2,6 +2,7 @@
 #include "GammaHorizon.h"
 #include "GammaBatch.h"
 #include <memory>
+#include <limits>
 #include <stdexcept>
 
 namespace GammaHorizon {
@@ -44,6 +45,22 @@ public:
         if(batch&&!worker.completed())return false;
         if(batch){worker.wait();batch.reset();}
         front.reset();back.reset();center={};return true;
+    }
+    // Publish only completed windows. Row order is Godot +Z (Horizon -Z).
+    // The outermost vertex belongs to the last tile, not the next window.
+    bool grid(Tile& seen,float* out)const{
+        if(!front||center==seen)return false;
+        constexpr unsigned width=3*cells+1;
+        std::fill_n(out,width*width,std::numeric_limits<float>::quiet_NaN());
+        for(const auto& b:*front){
+            if(!b.tile.size)continue;
+            const int x=(b.tile.x-center.x+leaf)/cell;
+            const int z=(b.tile.z-center.z+leaf)/cell;
+            for(int j=0;j<side;++j)
+                std::copy_n(b.y+j*side,side,out+(width-1-z-j)*width+x);
+        }
+        seen=center;
+        return true;
     }
     bool lookup(double x,double z,float& y)const{
         if(!front)return false;

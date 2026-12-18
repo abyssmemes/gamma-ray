@@ -8,10 +8,10 @@ func exercise():
     await settle(20)
     var root := EditorInterface.get_edited_scene_root()
     assert(root and root.scene_file_path=="res://studio.tscn")
-    if OS.get_executable_path().get_file()=="Godot.exe":
+    if OS.get_executable_path().get_file()=="Gamma Ray Engine.exe":
         assert(not launcher.is_empty() and FileAccess.file_exists(launcher))
         assert(Engine.has_singleton("PhantomCameraManager"))
-        assert(ClassDB.class_exists("GammaRuntime") and ClassDB.class_exists("Terrain3D") and ClassDB.class_exists("BTPlayer"))
+        assert(ClassDB.class_exists("GammaWorldRuntime") and ClassDB.class_exists("Terrain3D") and ClassDB.class_exists("BTPlayer"))
         for mode in [true,false]:
             choose_project(mode)
             await settle(4)
@@ -179,12 +179,15 @@ func exercise():
             print("HORIZON CAMERAS OK")
         var report_path: String = shading.destination.path_join("render.json")
         var pid: int = shading.pid
+        if ClassDB.class_exists("GammaWorldRuntime"):
+            assert(pid==-1 and shading.runtime and shading.runtime.active())
+            print("IN PROCESS HORIZON OK")
         shading.menu.select(shading.NATIVE)
         shading.menu.item_selected.emit(shading.NATIVE)
         timeout = Time.get_ticks_msec()+6000
-        while OS.is_process_running(pid) and Time.get_ticks_msec()<timeout:
+        while pid>0 and OS.is_process_running(pid) and Time.get_ticks_msec()<timeout:
             await settle(1)
-        assert(not OS.is_process_running(pid))
+        assert(not shading.runtime and (pid<=0 or not OS.is_process_running(pid)))
         var report = JSON.parse_string(FileAccess.get_file_as_string(report_path))
         assert(report.terrainReads>0 and report.terrainRequests>=report.terrainReads)
         if pair:

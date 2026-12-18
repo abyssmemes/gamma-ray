@@ -17,11 +17,12 @@ static var fields := {}
 static func initialize() -> bool:
     if not schema.is_empty():
         return true
-    if not ClassDB.class_exists("GammaRuntime") and FileAccess.file_exists(LIBRARY):
+    var runtime := "GammaWorldRuntime" if ClassDB.class_exists("GammaWorldRuntime") else "GammaRuntime"
+    if not ClassDB.class_exists(runtime) and FileAccess.file_exists(LIBRARY):
         GDExtensionManager.load_extension(LIBRARY)
-    if not ClassDB.class_exists("GammaRuntime"):
+    if not ClassDB.class_exists(runtime):
         return false
-    var data = JSON.parse_string(ClassDB.class_call_static("GammaRuntime","environment_schema"))
+    var data = JSON.parse_string(ClassDB.class_call_static(runtime,"environment_schema"))
     if not data is Dictionary or data.get("version")!=1 or data.weather.size()!=96 or data.video.size()!=17:
         return false
     for row in data.weather:

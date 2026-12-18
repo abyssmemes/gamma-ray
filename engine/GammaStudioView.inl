@@ -1,3 +1,37 @@
+static GammaVideo::Settings studioSettings(const std::wstring& studioDir,bool shot,bool viewport){
+    using namespace GammaVideo;
+    FILE* file=nullptr;
+    _wfopen_s(&file,(studioDir+L"video.grv").c_str(),L"rb");
+    check(file!=nullptr,"Missing studio video profile");
+    unsigned magic=0;
+    Settings s;
+    bool valid=fread(&magic,4,1,file)==1&&magic==0x31565247&&
+        fread(s.v,4,Count,file)==Count&&fgetc(file)==EOF&&!ferror(file);
+    fclose(file);
+    for(int i=0;i<Count;++i)valid=valid&&s.v[i]>=0&&s.v[i]<=maxima[i];
+    check(valid,"Invalid GRV1 profile");
+    s.normalizeScale();
+    if(shot)s.v[Fullscreen]=0;
+    if(viewport)s.rows(GammaView::height);
+    menu.current=s;menu.path=studioDir+L"preview.ini";
+    return s;
+}
+static void studioReport(Renderer& r,const std::wstring& studioDir){
+    FILE* report=nullptr;
+    _wfopen_s(&report,(studioDir+L"render.json").c_str(),L"wb");
+    check(report!=nullptr,"Cannot write studio results");
+    auto* ray=r.rays.get();
+    fprintf(report,R"({"backend":%u,"width":%u,"height":%u,"traced":%u,"reflections":%u,"gi":%u,"fog":%u,"weather":[)",
+        r.native?12u:11u,r.outputWidth,r.outputHeight,ray?ray->traced:0u,ray?ray->reflections:0u,
+        ray?ray->bounces:0u,ray?ray->fogBuilds:0u);
+    for(int k=0;k<WeatherProfile::Count;++k)fprintf(report,"%s%d",k?",":"",r.weather.values[k]);
+    fprintf(report,"],\"video\":[");
+    for(int k=0;k<GammaVideo::Count;++k)fprintf(report,"%s%d",k?",":"",menu.current.v[k]);
+    fprintf(report,"],\"paintUploads\":%u,\"layers\":%u,\"placements\":%u",r.paintUploads,r.stream.source.layers(),UINT(r.scene.placements.size()));
+    const auto io=r.stream.source.ioCounts();
+    fprintf(report,",\"transforms\":%u,\"terrainReads\":%u,\"terrainRequests\":%u}",r.scene.studioChanges,io[0],io[1]);
+    check(fclose(report)==0,"Cannot close studio results");
+}
 static int studioViewLoop(Renderer& r,GammaView::Shared& channel){
     D3D11_TEXTURE2D_DESC desc{};
     r.color->GetDesc(&desc);

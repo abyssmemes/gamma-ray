@@ -6,7 +6,10 @@ func _initialize():
     run.call_deferred()
 
 func run():
+    assert(ClassDB.class_exists("GammaWorldRuntime") and ClassDB.class_exists("GammaPatrolGraph"))
+    assert(not ClassDB.class_exists("GammaRuntime"))
     assert(Model.initialize())
+    print("BUILTIN ENGINE OK")
     var names := ["dawn","drizzle","downpour","autumn","marsh"]
     for i in names.size():
         var path: String = "res://examples/atmosphere/"+names[i]+".json"

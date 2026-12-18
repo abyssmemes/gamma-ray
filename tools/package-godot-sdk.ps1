@@ -8,9 +8,8 @@ try{
     Copy-Item -LiteralPath sdk/ai -Destination $dir -Recurse
     Copy-Item -LiteralPath sdk/addons/gamma_core -Destination "$dir/addons" -Recurse
     Copy-Item -LiteralPath branding/splash.png,branding/gamma-ray.ico,branding/gamma-ray.png -Destination "$dir/branding"
-    $desc=Get-Content sdk/native/gamma.gdextension -Raw
-    if($desc -notmatch 'res://native/(gamma-[A-F0-9]+\.dll)'){throw 'Run tools/godot.ps1 -Sdk first'}
-    Copy-Item -LiteralPath sdk/native/gamma.gdextension,sdk/native/GammaStudio.exe,"sdk/native/$($Matches[1])" -Destination "$dir/native"
+    $fork="$PWD/.build/gre-source/bin/godot.windows.editor.x86_64.exe"
+    if(!(Test-Path -LiteralPath $fork)){throw 'Build the GRE fork with tools/build-gre.ps1 first'}
     function Write-GammaPackage([string]$File,[string]$Folder){
         $dest=Join-Path $PWD.Path "out/$File.zip"
         $tmp=Join-Path $PWD.Path ".build/$File-$([guid]::NewGuid()).zip"
@@ -31,12 +30,7 @@ try{
     if($LASTEXITCODE){throw 'GRE build failed'}
     Copy-Item -LiteralPath .build/gre.exe -Destination "$stage/Gamma Ray Editor.exe"
     Copy-Item -LiteralPath sdk/README.md -Destination $stage
-    $archive="$PWD/.build/Godot_v4.8-stable_win64.exe.zip"
-    if((Get-FileHash -LiteralPath $archive).Hash -ne 'a7e86c1dcbf8a1846f5f26c3d35a2bdd222459b5fc74c52f13f4422941e38001'){throw 'Unexpected Godot 4.8 editor archive'}
-    $zip=[IO.Compression.ZipFile]::OpenRead($archive)
-    try{
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('Godot_v4.8-stable_win64.exe'),"$engine/Godot.exe")
-    }finally{$zip.Dispose()}
+    Copy-Item -LiteralPath $fork -Destination "$engine/Gamma Ray Engine.exe"
     $null=New-Item -ItemType File "$engine/_sc_"
     @'
 [gd_resource type="EditorSettings" format=3]
@@ -48,7 +42,7 @@ interface/theme/base_color = Color(0.137, 0.153, 0.165, 1)
 interface/theme/accent_color = Color(1, 0.51, 0.18, 1)
 network/connection/network_mode = 0
 '@ | Set-Content -LiteralPath "$engine/editor_data/editor_settings-4.8.tres" -Encoding utf8
-    $exe=Join-Path $PWD.Path '.build/godot48-standard/Godot_v4.8-stable_win64_console.exe'
+    $exe=Join-Path $PWD.Path '.build/gre-source/bin/godot.windows.editor.x86_64.console.exe'
     & $exe --headless --path sdk --script "$PWD/tools/godot-mcp/editor-licenses.gd" --quit-after 10 -- "$stage/Licenses" *> "$dir-licenses.log"
     if($LASTEXITCODE -or !(Test-Path "$stage/Licenses/Godot-THIRDPARTY.txt") -or (Select-String -Path "$dir-licenses.log" -Pattern 'ERROR:')){throw 'Editor credits unavailable'}
     Copy-Item -LiteralPath $dir -Destination "$engine/Template" -Recurse
@@ -61,13 +55,14 @@ network/connection/network_mode = 0
     if(!$process.WaitForExit(90000) -or $process.ExitCode -or !(Test-Path "$test/import.log") -or (Select-String -LiteralPath "$test/import.log" -Pattern 'ERROR:')){throw "Portable GRE startup failed. See $test/import.log"}
     $dir="$test/Projects/Workspace"
     $extensions=Get-Content -LiteralPath "$dir/.godot/extension_list.cfg" -Raw
-    foreach($item in 'gamma.gdextension','limboai.gdextension','terrain.gdextension'){
+    if($extensions.Contains("native/gamma.gdextension") -or (Test-Path "$dir/native/GammaStudio.exe")){throw 'Unexpected legacy renderer or extension'}
+    foreach($item in 'limboai.gdextension','terrain.gdextension'){
         if(!$extensions.Contains($item)){throw "Missing extension $item"}
     }
     Write-Host "GRE imported $dir"
     $null=New-Item -ItemType Directory "$dir/examples"
     Copy-Item -LiteralPath godot/examples/atmosphere,godot/examples/patrol -Destination "$dir/examples" -Recurse
-    $process=Start-Process -FilePath "$test/Engine/Godot.exe" -PassThru -WindowStyle Hidden -ArgumentList @('--headless','--path',"`"$dir`"",'--script',"`"$PWD/tools/godot-mcp/package-test.gd`"",'--quit-after','60','--log-file',"`"$test/examples.log`"")
+    $process=Start-Process -FilePath "$test/Engine/Gamma Ray Engine.exe" -PassThru -WindowStyle Hidden -ArgumentList @('--headless','--path',"`"$dir`"",'--script',"`"$PWD/tools/godot-mcp/package-test.gd`"",'--quit-after','60','--log-file',"`"$test/examples.log`"")
     if(!$process.WaitForExit(45000) -or $process.ExitCode -or !(Select-String -LiteralPath "$test/examples.log" -SimpleMatch 'EXAMPLES OK') -or (Select-String -LiteralPath "$test/examples.log" -Pattern 'ERROR:')){throw "Example pack check failed. See $test/examples.log"}
     Get-Content "$test/examples.log" -First 10
     Move-Item -LiteralPath $candidate -Destination "$PWD/out/GRE-win64.zip" -Force

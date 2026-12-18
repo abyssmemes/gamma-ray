@@ -1,0 +1,2 @@
+*.bundle binary
+*.diff whitespace=-blank-at-eol,-space-before-tab

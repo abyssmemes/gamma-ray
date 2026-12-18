@@ -13,6 +13,9 @@ func world_anchor(root: Node3D) -> Node3D:
 func files(world: Node3D) -> PackedStringArray:
     if world is World:
         return super.files(world)
+    if ClassDB.class_exists("GammaWorldRuntime"):
+        var base := ProjectSettings.globalize_path(RouteModel.DEMO).get_base_dir().simplify_path()
+        return PackedStringArray([base.path_join("scenes/marsh.grm"),base.path_join("terrain/basin.grh")])
     return PackedStringArray(["",""])
 
 func output_dir() -> String:
