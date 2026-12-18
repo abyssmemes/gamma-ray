@@ -24,7 +24,7 @@ template<class Base> struct Planted final : Base {
     }
 };
 static void plantTrail(){
-    if(!atlas||!canopy.empty()||atlas->count<5)return;
+    if(!atlas||!groves.empty()||atlas->count<5)return;
     auto* strip=GammaSpatial::part(g_pGameLevel->ObjectSpace.GetStaticModel(),5);
     if(!strip)return;
     std::vector<dxRender_Visual*> trees,bushes;
@@ -67,29 +67,27 @@ static void plantTrail(){
                 if(room>(p.z>-1250.f?3.4f:1.8f))break;
             }
         }
-        dxRender_Visual* copy=nullptr;
-        if(v->Type==MT_TREE_PM){
-            auto* plant=xr_new<Planted<FTreeVisual_PM>>();plant->place(v,p);copy=plant;
-        }else{
-            auto* plant=xr_new<Planted<FTreeVisual_ST>>();plant->place(v,p);copy=plant;
-        }
-        canopy.push_back(copy);
         auto key=std::make_pair(int(floorf(p.x/24)),int(floorf(p.z/24)));
         auto slot=cells.emplace(key,unsigned(groves.size()));
         if(slot.second){groves.emplace_back();groves.back().bounds.invalidate();}
         auto& cell=groves[slot.first->second];
-        cell.bounds.modify(copy->vis.box.min);cell.bounds.modify(copy->vis.box.max);
+        // The original mesh origin may be anywhere inside its bounds.
+        // A full span on either side remains conservative without a clone.
+        Fvector span;span.sub(v->vis.box.max,v->vis.box.min);
+        cell.bounds.modify(Fvector{p.x-span.x,p.y-.18f,p.z-span.z});
+        cell.bounds.modify(Fvector{p.x+span.x,p.y+span.y,p.z+span.z});
         float range=.63f+.37f*float(seed.seed&255u)/255.f;
-        cell.items.push_back({copy,p,seed.shrub,range});
+        cell.items.push_back({v,nullptr,p,seed.shrub,range});
         if(!seed.shrub){
-            const auto& box=copy->vis.box;
+            const auto& box=v->vis.box;
             const float h=box.max.y-box.min.y;
             const float x=std::clamp((box.max.x-box.min.x)*.48f,1.25f,4.8f);
             const float z=std::clamp((box.max.z-box.min.z)*.48f,1.25f,4.8f);
             crowns.push_back({{p.x,p.y,p.z,h},{x,z,float((seed.seed>>8)&255u)/255.f,range}});
         }
     }
-    Msg("* Gamma trail: %u native vegetation instances in %u cells",unsigned(canopy.size()),unsigned(groves.size()));
+    foliageStats.placed=count;
+    Msg("* Gamma trail: %u native vegetation instances in %u cells",count,unsigned(groves.size()));
 }
 // Anchor the layer to the surveyed grade, so raising the camera reveals
 // lowland mist below it. Keep different vertical datums for the two roads.
@@ -177,6 +175,60 @@ static void stairLight(CRender& r){
         lamp->set_active(true);
     }
 }
+static float nativeRadius(){return indirect?nearRange:193.f;}
+static void activate(Grove::Entry& item,Grove& cell){
+    if(item.plant)return;
+    auto* v=item.source;
+    if(v->Type==MT_TREE_PM){
+        auto* plant=xr_new<Planted<FTreeVisual_PM>>();plant->place(v,item.root);item.plant=plant;
+    }else{
+        auto* plant=xr_new<Planted<FTreeVisual_ST>>();plant->place(v,item.root);item.plant=plant;
+    }
+    ++cell.live;++foliageStats.live;++foliageStats.built;
+    foliageStats.peak=std::max(foliageStats.peak,foliageStats.live);
+}
+static void pageGroves(){
+    if(groves.empty()||foliageStats.stamp==Device.dwFrame)return;
+    foliageStats.stamp=Device.dwFrame;
+    const auto pressure=stream?stream->monitor.policy.level:0;
+    nearRange=pressure==2?49.f:pressure?61.f:78.f;
+    const auto eye=Device.vCameraPosition;
+    Fvector ahead=eye;
+    if(stream){
+        const auto& m=stream->motion;
+        ahead.x+=m.vx*m.lead();ahead.z+=m.vz*m.lead();
+    }
+    const bool outdoor=!sheltered();
+    const float radius=nativeRadius();
+    const float margin=pressure?6.f:15.f;
+    const float radius2=(radius+margin)*(radius+margin);
+    unsigned warm=pressure?16:36,retire=pressure?132:72;
+    for(auto& cell:groves){
+        auto distance=[&](const Fvector& p){
+            const auto& b=cell.bounds;
+            float dx=p.x-std::clamp(p.x,b.min.x,b.max.x),dz=p.z-std::clamp(p.z,b.min.z,b.max.z);
+            return dx*dx+dz*dz;
+        };
+        const bool nearNow=outdoor&&distance(eye)<=radius2;
+        if(nearNow||(outdoor&&distance(ahead)<=radius2)){
+            cell.last=Device.dwFrame;
+            if(!warm||cell.live==cell.items.size())continue;
+            for(auto& item:cell.items){
+                if(item.plant)continue;
+                const float reach=(item.shrub?48.f:radius)*item.range+margin;
+                if(std::min(eye.distance_to_sqr(item.root),ahead.distance_to_sqr(item.root))>reach*reach)continue;
+                activate(item,cell);
+                if(!--warm)break;
+            }
+        }else if(cell.live&&retire&&Device.dwFrame-cell.last>(pressure?15u:66u)){
+            for(auto& item:cell.items)if(item.plant){
+                item.plant->Release();xr_delete(item.plant);
+                --cell.live;--foliageStats.live;++foliageStats.retired;
+                if(!--retire)break;
+            }
+        }
+    }
+}
 void selectDetails(CRender& r){
     if(!atlas||!r.Details)return;
     stairLight(r);
@@ -184,6 +236,7 @@ void selectDetails(CRender& r){
     if(stream)stream->update(*atlas,zone);
     if(meshes)meshes->update(zone);
     if(shadows)shadows->update(zone);
+    pageGroves();
     const unsigned next=foliage[zone]?zone:0;
     if(next==detailZone)return;
     r.Details->WaitAsync();r.Details=foliage[next];detailZone=next;
@@ -218,20 +271,20 @@ void visible(CRender& r){
     if(region>=GammaAtlas::Underpass||r.pLastSector!=r.Sectors[outside[region]])return;
     if(!groves.empty()){
         const auto& eye=Device.vCameraPosition;
-        const auto pressure=stream?stream->monitor.policy.level:0;
-        nearRange=pressure==2?49.f:pressure?61.f:78.f;
-        const float radius=indirect?nearRange:193.f;
+        const float radius=nativeRadius();
         r.set_Frustum(&r.ViewBase);
-        for(const auto& cell:groves){
+        for(auto& cell:groves){
             const auto& b=cell.bounds;
             float dx=eye.x-std::clamp(eye.x,b.min.x,b.max.x);
             float dz=eye.z-std::clamp(eye.z,b.min.z,b.max.z);
             u32 mask=r.ViewBase.getMask();
             if(dx*dx+dz*dz>radius*radius||!r.ViewBase.testAABB(&b.min.x,mask))continue;
-            for(const auto& item:cell.items){
+            cell.last=Device.dwFrame;
+            for(auto& item:cell.items){
                 const float dist=eye.distance_to_sqr(item.root);
                 const float limit=item.shrub?48.f*item.range:radius*item.range;
                 if(dist>limit*limit)continue;
+                if(!item.plant){activate(item,cell);++foliageStats.demand;}
                 u32 plantMask=mask;
                 if(!plantMask||r.ViewBase.testAABB(&item.plant->vis.box.min.x,plantMask))r.add_Geometry(item.plant);
             }

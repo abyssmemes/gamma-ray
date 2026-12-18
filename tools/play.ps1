@@ -417,7 +417,7 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
         Copy-Item -LiteralPath $log.FullName -Destination "$out/engine.log"
         $mode=if($CpuGroves){'--cpu'}else{'--gpu'}
-        node "$root/tools/verify-groves.mjs" "$out/engine.log" --survey $mode
+        node "$root/tools/verify-groves.mjs" "$out/engine.log" --survey --paging $mode
         if($LASTEXITCODE){throw 'Grove inventory or gate failed'}
         Write-Host "Grove report $out"
         return
@@ -471,7 +471,7 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
         Copy-Item -LiteralPath $log.FullName -Destination "$folder/engine.log"
         $mode=if($CpuGroves){'--cpu'}else{'--gpu'}
-        node "$root/tools/verify-groves.mjs" "$folder/engine.log" $mode
+        node "$root/tools/verify-groves.mjs" "$folder/engine.log" --paging $mode
         if($LASTEXITCODE){throw 'Grove inventory or gate failed'}
         if(!(Select-String -LiteralPath $log.FullName -SimpleMatch 'Gamma crossing: blocked probes 0')){throw 'Obstructed walking lane'}
         if($ThroughCheck){

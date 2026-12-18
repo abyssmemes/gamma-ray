@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 
-export function verifyGroves(log,{cpu=false,survey=false}={}){
+export function verifyGroves(log,{cpu=false,survey=false,paging=false}={}){
   const seeds=log.match(/Gamma groves: (\d+) north (\d+) south, (\d+) solid trunks, (\d+) basins/);
   const draw=log.match(/Gamma trail: (\d+) native vegetation instances in (\d+) cells/);
   assert(seeds&&draw,'Missing R4 or collision inventory');
@@ -23,9 +23,19 @@ export function verifyGroves(log,{cpu=false,survey=false}={}){
     assert(!log.includes('Gamma canopy: CPU fallback'));
     if(survey)assert(issued&&+issued[1]>0&&+issued[2]>0&&+issued[2]<=trunks,'No measured indirect draws');
   }else assert(!gpu,'CPU control used indirect crowns');
-  return {north,south,trunks,basins,instances,cells,gpuBytes:gpu?+gpu[2]:0,peak:issued?+issued[2]:null};
+  const pages=log.match(/Gamma near trees: (\d+) placements (\d+) peak (\d+) created (\d+) retired (\d+) on demand (\d+) live/);
+  if(paging)assert(pages,'No near tree accounting');
+  let near;
+  if(pages){
+    const [,total,peak,built,retired,demand,live]=pages.map(Number);
+    assert(total===instances&&peak>0&&peak<=instances&&built>=peak,'Invalid near population');
+    assert(live===built-retired&&live<=peak&&demand<=built,'Near tree accounting mismatch');
+    if(survey&&!cpu)assert(peak<instances&&retired>0,'Near trees remained fully resident');
+    near={peak,built,retired,demand,live};
+  }
+  return {north,south,trunks,basins,instances,cells,near,gpuBytes:gpu?+gpu[2]:0,peak:issued?+issued[2]:null};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
   console.log(verifyGroves(readFileSync(process.argv[2],'utf8'),{
-    cpu:process.argv.includes('--cpu'),survey:process.argv.includes('--survey')
+    cpu:process.argv.includes('--cpu'),survey:process.argv.includes('--survey'),paging:process.argv.includes('--paging')
   }));

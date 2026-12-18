@@ -15,6 +15,13 @@ test('require actual GPU work in a survey, allow an explicit control',()=>{
   assert.throws(()=>verifyGroves(gpu,{cpu:true}));
   for(const v of [0,7001])assert.throws(()=>verifyGroves(gpu.replace('2100',String(v)),{survey:true}));
 });
+test('reconcile creation, retirement and peak memory',()=>{
+  const report=gpu+'\nGamma near trees: 10000 placements 1100 peak 7000 created 6200 retired 180 on demand 800 live';
+  const options={paging:true,survey:true};
+  assert.equal(verifyGroves(report,options).near.peak,1100);
+  for(const invalid of [gpu,report.replace('800 live','900 live'),report.replace('1100 peak','700 peak')])
+    assert.throws(()=>verifyGroves(invalid,options));
+});
 test('reject a lost instance, empty forest, stale buffer or unopened gate',()=>{
   for(const [a,b] of [['10000','9999'],['2000 north','1 north'],['448016','1'],['shadow IB','other']])
     assert.throws(()=>verifyGroves(gpu.replace(a,b)));

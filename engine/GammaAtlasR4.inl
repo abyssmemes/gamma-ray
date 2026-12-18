@@ -216,9 +216,13 @@ static void shaders(CRender& r,IReader* file){
     shader->close();
     Msg("* Gamma atlas: %s shaders %u lightmap refs %u",loading->name,count,mapped);
 }
-static std::vector<dxRender_Visual*> canopy;
+struct GroveStats {
+    unsigned stamp=~0u,live=0,peak=0,built=0,retired=0,demand=0,placed=0;
+};
+static GroveStats foliageStats;
 struct Grove {
-    struct Entry {dxRender_Visual* plant;Fvector root;bool shrub;float range;};
+    struct Entry {dxRender_Visual *source,*plant;Fvector root;bool shrub;float range;};
+    unsigned live=0,last=0;
     Fbox bounds;
     std::vector<Entry> items;
 };
@@ -227,12 +231,16 @@ std::vector<GammaBiome::Crown> crowns;
 bool indirect=false;
 float nearRange=85.f;
 static void release(){
+    if(foliageStats.placed)Msg("* Gamma near trees: %u placements %u peak %u created %u retired %u on demand %u live",
+        foliageStats.placed,foliageStats.peak,foliageStats.built,foliageStats.retired,foliageStats.demand,foliageStats.live);
+    for(auto& cell:groves)for(auto& item:cell.items)if(item.plant){
+        item.plant->Release();xr_delete(item.plant);
+    }
+    foliageStats=GroveStats{};
     groves.clear();std::vector<GammaBiome::Crown>().swap(crowns);indirect=false;
     xr_delete(meshes);
     xr_delete(shadows);
     xr_delete(stream);
-    for(auto*& item:canopy){item->Release();xr_delete(item);}
-    canopy.clear();
     for(auto*& item:resident)xr_delete(item);
     atlas=nullptr;mounting=0;
     active=0;
