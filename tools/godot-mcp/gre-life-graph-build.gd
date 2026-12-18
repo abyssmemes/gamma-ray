@@ -6,6 +6,10 @@ func _initialize():
         var lang:=Engine.get_script_language(i)
         if not lang.has_method("get_blueprint_templates"):continue
         for template in lang.get_blueprint_templates("Node"):
+            if template.name=="Gamma Player":
+                var controls:String=template.content.replace('"dv": -1.0','"dv": 0.7')
+                var player_graph:Script=lang.make_blueprint(controls,"Rules","Node")
+                if player_graph and ResourceSaver.save(player_graph,"res://player.torch")==OK:saved+=1
             if template.name=="Gamma Inventory":
                 var starter:String=template.content.replace('"dv": ""','"dv": "bandage"')
                 var item_graph:Script=lang.make_blueprint(starter,"Rules","Node")
@@ -20,4 +24,4 @@ func _initialize():
             if graph and ResourceSaver.save(graph,"res://routes.torch")==OK:
                 print("ROUTE TEMPLATE SAVED")
                 saved+=1
-    quit(0 if saved==2 else 2)
+    quit(0 if saved==3 else 2)

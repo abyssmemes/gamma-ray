@@ -82,6 +82,7 @@ func exercise() -> bool:
     state=routes.spawn_state(id)
     print("ARRIVAL ",state.region," ",state.vertex," events ",events)
     if state.region!="labx8" or state.vertex!=finish or events[-1]!=[id,finish] or events[-2]!=[id,"pripyat","labx8"]:return false
+    if not await test_player(world,routes):return false
     if not await test_layer(world,routes,anchor):return false
     return await test_actor(world,routes,anchor,save,id,path[1])
 
@@ -295,6 +296,7 @@ func test_ground(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D,id:in
     if error!=OK or not routes.set_actor_scene(id,scene):return false
     var start:=anchor.to_global(path.points[0])
     routes.observer.global_position=start
+    if not await test_player_window(world,terrain,start):return false
     for i in 600:
         await get_tree().physics_frame
         if terrain.covers_point(start):break
@@ -473,3 +475,115 @@ func test_inventory(layer:GammaSpawnLayer3D,observer:Node3D,anchor:Node3D,packed
     if not bag.move_item(stone,"ruck") or not bag.move_item(suit,"ruck"):return false
     print("INVENTORY sections ",config.sections().size()," items ",count," gun ",bag.get_item(gun).rounds," box ",bag.get_item(box).rounds," kg ",bag.total_weight())
     return true
+
+func _box(parent:Node3D,center:Vector3,size:Vector3) -> StaticBody3D:
+    var block:=StaticBody3D.new()
+    var shape:=CollisionShape3D.new()
+    var box:=BoxShape3D.new()
+    box.size=size
+    shape.shape=box
+    block.add_child(shape)
+    block.position=center
+    parent.add_child(block)
+    return block
+
+func test_player(world:GammaWorld3D,routes:GammaLifeRoutes3D) -> bool:
+    var room:=Node3D.new()
+    world.add_child(room)
+    room.position=Vector3(100,150,100)
+    _box(room,Vector3(0,-.5,0),Vector3(20,1,20))
+    var player:=GammaPlayer3D.new()
+    player.local_input=false
+    player.position.y=.15
+    var bag:=GammaInventory.new()
+    var condition:=GammaActorCondition.new()
+    bag.actor_condition=condition
+    if not bag.configure(routes.game_settings()):return false
+    player.inventory=bag
+    player.add_child(bag)
+    player.add_child(condition)
+    var graph:=Node.new()
+    graph.set_script(load("res://player.torch"))
+    player.add_child(graph)
+    var jumps:=[]
+    var landings:=[]
+    var uses:=[]
+    player.jumped.connect(func():jumps.append(true))
+    player.landed.connect(func(speed):landings.append(speed))
+    player.used_object.connect(func(hit,_pt):uses.append(hit))
+    room.add_child(player)
+    for i in 30:await get_tree().physics_frame
+    if not is_equal_approx(player.walk_speed,.7) or not is_equal_approx(player.step_height,.7):return false
+    if not player.is_on_floor() or absf(player.position.y)>.02 or absf(player.camera.position.y-1.656)>.005:return false
+    if not player.set_locomotion(1.7,.34) or player.set_locomotion(1,-.1):return false
+    var wall:=_box(room,Vector3(0,1,-1),Vector3(2,2,.1))
+    _box(room,Vector3(0,1,-1.6),Vector3(2,2,.1))
+    player.request_use()
+    player.drive(Vector2.ZERO,false,false,GammaPlayer3D.Stance.LOW,false)
+    for i in 15:await get_tree().physics_frame
+    if uses!=[wall] or player.get_stance()!=2 or player.camera.position.y>1.13:return false
+    var ceiling:=_box(room,Vector3(0,1.45,0),Vector3(1,.2,1))
+    await get_tree().physics_frame
+    player.drive(Vector2.ZERO,false,false,GammaPlayer3D.Stance.STANDING,false)
+    for i in 3:await get_tree().physics_frame
+    if player.get_stance()!=2:return false
+    ceiling.free()
+    for i in 3:await get_tree().physics_frame
+    if player.get_stance()!=0:return false
+    player.drive(Vector2.ZERO,false,false,GammaPlayer3D.Stance.STANDING,true)
+    for i in 8:await get_tree().physics_frame
+    if jumps.size()!=1 or player.position.y<.4 or condition.power>=.995:return false
+    player.drive(Vector2.ZERO,false,false,GammaPlayer3D.Stance.STANDING,true)
+    for i in 81:await get_tree().physics_frame
+    if not player.is_on_floor() or jumps.size()!=1 or landings.size()!=2 or landings.back()<5:return false
+    var item:=bag.grant("medkit")
+    if item<0:return false
+    bag.walk_limit=0
+    player.drive(Vector2.RIGHT,false,false,GammaPlayer3D.Stance.STANDING,true)
+    for i in 8:await get_tree().physics_frame
+    if jumps.size()!=1 or absf(player.position.x)>.01:return false
+    bag.walk_limit=-1
+    condition.power=.005
+    for i in 3:await get_tree().physics_frame
+    condition.power=.07
+    for i in 3:await get_tree().physics_frame
+    if absf(player.position.x)>.01:return false
+    player.rotation.y=-PI*.5
+    player.drive(Vector2.DOWN,false,true,GammaPlayer3D.Stance.STANDING,false)
+    condition.power=.23
+    for i in 10:await get_tree().physics_frame
+    if player.is_sprinting() or player.position.x<.1:return false
+    condition.power=.5
+    bag.carry_limit=.2
+    _box(room,Vector3(2,0,0),Vector3(2.5,.44,2))
+    var peak:=0.0
+    for i in 25:
+        await get_tree().physics_frame
+        peak=maxf(peak,player.position.y)
+    print("PLAYER step ",peak," sprint ",player.is_sprinting()," position ", player.position," power ",condition.power," landing ",landings)
+    if not player.is_sprinting() or player.position.x<1.3 or peak<.20 or peak>.26 or condition.power>=.5:return false
+    room.free()
+    return true
+
+func test_player_window(world:GammaWorld3D,terrain:GammaXRayCollision,start:Vector3) -> bool:
+    terrain.set_physics_process(false)
+    var observer:=terrain.target
+    var player:=GammaPlayer3D.new()
+    player.local_input=false
+    player.collision_mask=8
+    player.collision_window=terrain
+    player.position=world.to_local(start+Vector3.UP*.5)
+    world.add_child(player)
+    for i in 6:await get_tree().physics_frame
+    if not player.is_waiting() or absf(player.global_position.y-start.y-.5)>.001:return false
+    terrain.set_physics_process(true)
+    for i in 600:
+        await get_tree().physics_frame
+        if player.is_on_floor():break
+        OS.delay_msec(3)
+    var distance:=absf(player.global_position.y-start.y)
+    var ok:=player.is_on_floor() and not player.is_waiting() and distance<.2
+    print("PLAYER CFORM ",ok," height error ",distance)
+    terrain.target=observer
+    player.free()
+    return ok

@@ -106,16 +106,17 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..d19aa1d
+index 0000000..7055e7d
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,1000 @@
+@@ -0,0 +1,1002 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
 +#include <GammaPatrolRules.h>
 +#include <GammaDistrict.h>
 +#include <GammaWorld3D.h>
++#include <GammaCharacterBody3D.h>
 +#include <GammaLifeGraph.h>
 +#include <GammaSettings.h>
 +#include "GammaEnvironmentSchema.h"
@@ -1092,6 +1093,7 @@ index 0000000..d19aa1d
 +void initialize_gamma_ray_module(ModuleInitializationLevel p_level) {
 +    if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
 +        GDREGISTER_CLASS(GammaWorld3D);
++        GDREGISTER_CLASS(GammaCharacterBody3D);
 +        GDREGISTER_CLASS(GammaLifeGraph);
 +        GDREGISTER_CLASS(GammaSettings);
 +        GDREGISTER_CLASS(GammaLevelNavigation);

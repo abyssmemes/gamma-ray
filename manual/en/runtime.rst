@@ -151,6 +151,17 @@ LTX settings, inventories and consumables
 #. Assign **GammaActorCondition** for immediate and timed consumable effects. **use_item** consumes one portion on success. Boosters of the same type replace each other. Disable **Automatic** and call **advance** in seconds for an external clock. Modifiers affect health, power, radiation, bleeding, satiety and carrying capacity. Other booster values are exposed for graph consumers.
 #. Save the binary Variant returned by **capture_state** for each component. Restore the matching graph and spawn layer before inventories and conditions. **restore_state** rejects incompatible ownership and invalid ammunition counts. These records use GRE serialization. Original xrGame saves require a separate importer.
 
+First-person movement on Jolt
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+#. Place **GammaPlayer3D** at the feet with unit scale, upright, under **GammaWorld3D**. The node creates a capsule and uses **Camera** or creates its own. Point the world's **Observer Path** at the player if it drives streaming.
+#. Assign **Inventory** and its **Actor Condition**. The controller uses the actor section from the inventory settings for dimensions, camera offset, acceleration, jump speed, movement coefficients and fatigue. **Walk Speed** is a GRE setting in metres per second. Disable **Metabolism** to supply your own stamina and hunger model. Existing weight and condition limits still apply.
+#. For streamed terrain assign **Level** with **Level Collision** enabled or an existing **Collision Window**. Include the terrain layer in the collision mask. Motion waits for coverage. For fixed GRE geometry leave both references empty.
+#. Enable **Capture Mouse** for mouse look on startup. Use WASD, Shift to walk, X to sprint forward, Ctrl to crouch, Ctrl with Shift to crouch lower and Space to jump. F traces from the camera using **Interaction Mask**. Include both objects and walls. A reachable item from the same spawn layer goes into the inventory. Other hits emit **used_object**.
+#. Choose the **Gamma Player** graph in the Inspector to set walk speed and step height. A value of -1 preserves the property. For custom controls disable **Local Input** and call **drive**, **look** and **request_use**. Positive Y moves forward. Send zero axes to stop. **jumped**, **landed**, **stance_changed** and **waiting_for_collision** can drive other graphs.
+
+The controller simulates walking and jumping. Swimming, ladders, weapon animations and damage from a fall require additional gameplay logic. Use one player per controlled collision window.
+
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

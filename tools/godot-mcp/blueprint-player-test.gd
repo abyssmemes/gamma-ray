@@ -55,6 +55,9 @@ func _ready():
     world.add_child(stream)
     var carriage:=install_guide(world)
     shared.add_child(stage)
+    # This scene also contains an independent first-person camera. Stream
+    # the embedded actor for this test regardless of the active viewport.
+    shared.observer_path=shared.get_path_to(world.get_node("PlayerLink"))
     add_child(shared)
     var start := Time.get_ticks_msec()
     while Time.get_ticks_msec()-start<45000 and not panel.is_open():

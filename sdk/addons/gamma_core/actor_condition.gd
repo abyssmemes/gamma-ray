@@ -123,3 +123,16 @@ func restore_state(data:Dictionary) -> bool:
     _pending=pending.duplicate(true)
     _publish(previous,false)
     return true
+
+## Motion consumes power independently of timed inventory effects.
+func exert(seconds:float,cost:float,hunger_rate:float,restore_rate:float,health_rate:float,critical:float) -> bool:
+    if _updating or health<=0 or seconds<=0 or not is_finite(seconds) or not is_finite(cost):return false
+    if not is_finite(hunger_rate) or not is_finite(restore_rate) or not is_finite(health_rate) or not is_finite(critical):return false
+    _updating=true
+    var hunger:=clampf(critical,.001,.999)
+    satiety=clampf(satiety-hunger_rate*seconds,0,1)
+    var balance:=(satiety-hunger)/((1.0-hunger) if satiety>=hunger else hunger)
+    _add("health",health_rate*balance*seconds)
+    _add("power",restore_rate*satiety*seconds-cost)
+    _publish(boost_value("boost_max_weight"),true)
+    return true
