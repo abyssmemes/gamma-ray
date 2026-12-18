@@ -114,6 +114,18 @@ For direct graph access, create a **GammaXRayDatabase**, call ``mount(absolute_d
 
 This mode reads one static level. Its geometry and base textures load synchronously. Only the collision window moves asynchronously. It does not start xrGame, scripts, NPCs, A-Life or quests. The DXR pass uses nearby opaque surfaces within the triangle budget. Material effects are inferred from names. The complete X-Ray shader library, lightmaps and detail grass are outside this import.
 
+Standalone A-Life graph and object streaming
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Add **GammaLifeRoutes3D** under **GammaWorld3D**. Select a local installation in **Archive Root** or provide a version 10 CoP ``all.spawn`` in **Spawn File**. The file takes precedence. Assign a node path relative to the routes node for each level name in **Region Anchors**. Use the actual level root without scaling. The original global offsets can overlap.
+
+* **GammaLifeGraph** reads common spawn fields, vertices, directed links and travel costs. ``find_spawns(section, region)`` returns spawn IDs, distinct from runtime network IDs. ``nearest(region, world_position)`` resolves a vertex through the anchor. ``find_route(start, finish)`` excludes blocked vertices. An empty result means no route.
+* Use the **Gamma Routes** inspector template to run ``send_to(id, destination, speed_mps)`` after **graph_loaded**. Set both ID pins. The default −1 prevents unintended movement. Travel starts at the associated vertex. Close a vertex to stop before it. Reopen it to continue. Listen for **route_blocked**, **region_changed** and **arrived**. During interlevel transit ``spawn_state(id)`` has no world position. To drive the simulation from an external clock, set **Time Scale** to zero and call ``advance(seconds)``.
+* Add **GammaSpawnLayer3D** under the world. Assign **Routes** and map section names in **Scenes** to project scenes with a **Node3D** root. Use **RigidBody3D** for physical props. The layer indexes local positions in 64 m cells. Radius, retention, active cap and activation budget limit scene creation. Only use this layer for props, as it tracks initial placements and subsequent physics, independently of route travel. Call ``take_object(id)`` to remove a live item and obtain its record.
+* Save both ``capture_state()`` results separately using binary Variant serialization. After loading the same spawn GUID, call ``restore_state(data)`` on each component. This preserves travel, closed vertices, removed items, poses and rigid body velocities. Custom scripts and inventories need their own persistence.
+
+These components work without xrGame. They do not import full class-specific spawn packets, game saves, squad scripts or NPC behavior.
+
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

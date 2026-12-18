@@ -1,0 +1,19 @@
+extends SceneTree
+
+func _initialize():
+    for i in Engine.get_script_language_count():
+        var lang:=Engine.get_script_language(i)
+        if not lang.has_method("get_blueprint_templates"):continue
+        for template in lang.get_blueprint_templates("Node"):
+            if template.name!="Gamma Routes":continue
+            var body:String=template.content
+            for pin in ["id","destination"]:
+                var old:String='{"pin_name": &"'+pin+'", "type": 2, "flags": 2, "dv": -1}'
+                var value:=982 if pin=="id" else 868
+                body=body.replace(old,old.replace("-1",str(value)))
+            var graph:Script=lang.make_blueprint(body,"Rules","Node")
+            if graph and ResourceSaver.save(graph,"res://routes.torch")==OK:
+                print("ROUTE TEMPLATE SAVED")
+                quit(0)
+                return
+    quit(2)

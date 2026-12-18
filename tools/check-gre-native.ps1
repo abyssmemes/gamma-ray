@@ -1,9 +1,10 @@
 #requires -Version 7.0
-param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry,[string]$StaticLevel,[string]$Textures,[string]$ArchiveRoot,[string]$ArchiveLevel)
+param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry,[string]$StaticLevel,[string]$Textures,[string]$ArchiveRoot,[string]$ArchiveLevel,[switch]$LifeGraph)
+if($LifeGraph -and (!$ArchiveRoot -or $StaticLevel -or $ArchiveLevel)){throw 'Specify only the archive root for the graph test'}
 if($ArchiveLevel -and ($StaticLevel -or !$ArchiveRoot -or $ArchiveLevel -notmatch '^[a-zA-Z_][a-zA-Z_0-9]*$')){throw 'Specify a DB root and a level identifier without a loose level'}
-if($ArchiveRoot -and !$StaticLevel -and !$ArchiveLevel){throw 'Specify a level'}
+if(!$LifeGraph -and $ArchiveRoot -and !$StaticLevel -and !$ArchiveLevel){throw 'Specify a level'}
 $checkLevel=$StaticLevel -or $ArchiveLevel
-if($ExportGeometry -or $checkLevel){$GeometryOnly=$true}
+if($LifeGraph -or $ExportGeometry -or $checkLevel){$GeometryOnly=$true}
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 if(!$Exe){$Exe="$root/.build/gre-source/bin/godot.windows.editor.x86_64.exe"}
@@ -18,7 +19,8 @@ Copy-Item -LiteralPath "$root/tools/godot-mcp/shared-frame-test.gd" -Destination
 'config_version=5'|Set-Content -LiteralPath "$lab/project.godot" -Encoding ascii
 $work=$lab
 if($GeometryOnly){
-    $test=if($checkLevel){'gre-level-test.gd'}else{'gre-geometry-test.gd'}
+    if($LifeGraph){& "$root/tools/install-gre-orchestrator.ps1" -Target $lab}
+    $test=if($LifeGraph){'gre-life-test.gd'}elseif($checkLevel){'gre-level-test.gd'}else{'gre-geometry-test.gd'}
     Copy-Item -LiteralPath "$root/tools/godot-mcp/$test" -Destination "$lab/test.gd"
     @"
 [application]
@@ -64,6 +66,9 @@ function Invoke-GreNativeStage([string]$stage,[string]$arguments){
 Invoke-GreNativeStage 'import' '--headless --import'
 $driver=if($Compatibility){'--rendering-method gl_compatibility'}else{'--rendering-method forward_plus --rendering-driver d3d12'}
 if($GeometryOnly){
+    if($LifeGraph){
+        Invoke-GreNativeStage 'template' ('--headless --script "'+$root+'/tools/godot-mcp/gre-life-graph-build.gd"')
+    }
     if($ExportGeometry){
         Invoke-GreNativeStage 'export' ('--headless --export-release GRE "'+$release+'/Native.exe"')
         if((Test-Path "$release/GammaXR") -or (Get-ChildItem -LiteralPath $release -Filter 'xr*.dll' -Recurse)){
@@ -71,6 +76,13 @@ if($GeometryOnly){
         }
         $Exe="$release/Native.exe"
         $work=$release
+    }
+    if($LifeGraph){
+        $db=(Resolve-Path -LiteralPath $ArchiveRoot).Path
+        Invoke-GreNativeStage 'routes' ('--headless --fixed-fps 60 --quit-after 240 -- "'+$db+'"')
+        if(!(Select-String -LiteralPath "$lab/routes.log" -Pattern 'GRE LIFE true')){throw 'Life graph test failed'}
+        Get-Content -LiteralPath "$lab/routes.log" -Tail 7
+        return
     }
     if($checkLevel){
         $level=if($StaticLevel){(Resolve-Path -LiteralPath $StaticLevel).Path}else{'-'}

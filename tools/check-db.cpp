@@ -1,5 +1,6 @@
 #include "../engine/GammaDatabase.cpp"
 #include "../engine/GammaLevel12.h"
+#include "../engine/GammaSpawnGraph.h"
 #include <cassert>
 #include <iostream>
 #include <set>
@@ -43,6 +44,38 @@ int wmain(int argc,wchar_t** argv) {
         Bytes bad(entry.size);
         assert(!read_file(db.get(),"levels/zaton/level",bad.data(),entry.size));
         entry.crc^=1;
+        auto spawn=read("spawns/all.spawn");
+        GammaSpawn::Graph graph;
+        GammaSpawn::Span source{spawn.data(),spawn.size()},chunks[5];
+        assert(source.split(chunks) && graph.load(source));
+        const auto guid=graph.guid;
+        assert(!graph.load({source.p,source.n-1}));
+        auto corrupt=[&](const uint8_t* field){
+            auto& byte=spawn[field-source.p];
+            byte^=255;
+            assert(!graph.load(source) && graph.guid==guid);
+            byte^=255;
+        };
+        corrupt(chunks[4].p+11); // graph GUID differs from spawn header
+        corrupt(chunks[1].p+8);  // count differs from spawn header
+        const auto base=chunks[4].p;
+        size_t offset=28;
+        for(unsigned j=0;j<base[27];++j){
+            while(base[offset])++offset;
+            offset+=14;
+            while(base[offset])++offset;
+            offset+=17;
+        }
+        corrupt(base+offset+35); // first edge range outside packed table
+        corrupt(base+offset+42*graph.vertices.size()+1); // edge target
+        assert(graph.load(source));
+        std::vector<bool> mask(graph.vertices.size());
+        auto path=graph.route(292,868,mask);
+        assert(!path.empty() && path.front()==292 && path.back()==868);
+        mask[822]=true;
+        assert(graph.route(292,868,mask).empty());
+        std::cout<<"SPAWN "<<graph.spawns.size()<<" vertices "<<graph.vertices.size()
+                 <<" edges "<<graph.edges.size()<<" route "<<path.size()<<std::endl;
         auto data=read("LEVELS\\ZATON\\LEVEL"), geom=read("levels/zaton/level.geom");
         auto cform=read("levels/zaton/level.cform");
         GammaLevel12::Layout layout;
