@@ -85,7 +85,8 @@ func test() -> bool:
     if ResourceSaver.save(asset,path)!=OK:return false
     asset=ResourceLoader.load(path,"PackedScene",ResourceLoader.CACHE_MODE_IGNORE)
     if not await test_physics(model,condition):return false
-    return test_graph(asset)
+    if not test_graph(asset):return false
+    return await test_fallen(db,asset)
 
 func sample() -> Image:
     for i in 8:await RenderingServer.frame_post_draw
@@ -258,3 +259,74 @@ func test_graph(asset:PackedScene) -> bool:
     actor.free()
     host.free()
     return true
+
+func test_fallen(db:GammaXRayDatabase,asset:PackedScene) -> bool:
+    var world:=GammaWorld3D.new()
+    add_child(world)
+    var routes:=GammaLifeRoutes3D.new()
+    routes.auto_start=false
+    routes.time_scale=0
+    var focus:=Node3D.new()
+    world.add_child(focus)
+    routes.observer=focus
+    world.add_child(routes)
+    if not routes.load_database(db) or not routes.set_anchor("zaton",world):return false
+    var id:=routes.find_spawns("actor","zaton")[0]
+    if not routes.send_to(id,6,1.0):return false
+    var actor:=CharacterBody3D.new()
+    var visual:=GammaSkeletalModel3D.new()
+    visual.packed_model=asset
+    visual.initial_clip="norm_walk_fwd_1"
+    actor.add_child(visual)
+    visual.owner=actor
+    var capsule:=CollisionShape3D.new()
+    capsule.shape=CapsuleShape3D.new()
+    capsule.position.y=1
+    actor.add_child(capsule)
+    capsule.owner=actor
+    var scene:=PackedScene.new()
+    if scene.pack(actor)!=OK:return false
+    actor.free()
+    if not routes.set_actor_scene(id,scene):return false
+    var position:Vector3=routes.spawn_state(id).world_position
+    focus.global_position=position
+    var falls:=[]
+    var releases:=[]
+    routes.actor_fell.connect(func(who,_model):falls.append(who))
+    routes.fall_released.connect(func(who):releases.append(who))
+    await get_tree().physics_frame
+    if not routes.advance(.01) or not routes.actor_body(id):return false
+    for i in 2:await get_tree().physics_frame
+    var alive:=routes.capture_state()
+    if world.launch_round(position+Vector3.UP*1.7+Vector3.BACK*2,PackedVector3Array([Vector3.FORWARD*160]),{"mask":1,"range":4,"power":50,"impulse":2})<=0:return false
+    for i in 4:await get_tree().physics_frame
+    var model:=routes.fallen_model(id)
+    if not model or not model.ragdoll_active() or routes.actor_body(id) or world.get_entity(routes.actor_key(id)):return false
+    var dead:=routes.capture_state()
+    focus.global_position=position+Vector3.UP*50
+    for i in 2:await get_tree().physics_frame
+    if routes.fallen_model(id) or releases!=[id] or not routes.restore_state(dead):return false
+    focus.global_position=position
+    if not routes.advance(.1) or routes.actor_body(id) or routes.spawn_state(id).health>0:return false
+    if not routes.restore_state(alive) or not routes.advance(.1):return false
+    for i in 2:await get_tree().physics_frame
+    routes.fallen_seconds=.1
+    if routes.wound_actor(id,50)<=0 or not routes.fallen_model(id):return false
+    for i in 9:await get_tree().physics_frame
+    if routes.fallen_model(id) or releases!=[id,id]:return false
+    var bleeding:=alive.duplicate(true)
+    bleeding.agents[id].injury={"health":.1,"bleeding":.5,"loss":.4,"healing":0.0}
+    if not routes.restore_state(bleeding) or not routes.advance(.01):return false
+    for i in 2:await get_tree().physics_frame
+    if not routes.advance(2) or not routes.fallen_model(id):return false
+    if not routes.restore_state(bleeding) or routes.fallen_model(id) or releases.size()!=3:return false
+    focus.global_position=position+Vector3.UP*100
+    if not routes.advance(2) or routes.fallen_model(id) or routes.spawn_state(id).health>0:return false
+    focus.global_position=position
+    routes.fallen_limit=0
+    if not routes.restore_state(alive) or not routes.advance(.1):return false
+    for i in 2:await get_tree().physics_frame
+    if routes.wound_actor(id,50)<=0 or routes.fallen_model(id):return false
+    print("A-LIFE FALL ",falls," released ",releases," dead ",routes.spawn_state(id).health)
+    world.free()
+    return falls==[id,id,id]

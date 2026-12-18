@@ -27,6 +27,13 @@ class_name GammaLifeRoutes3D
 @export_range(0,100,1,"suffix:m") var actor_retention:=10.0
 @export_range(1,64,1) var actor_budget:=2
 @export_range(1,256,1) var actor_cap:=32
+@export_group("Fallen actors")
+## Only residents with an already loaded direct GammaSkeletalModel3D child can fall.
+@export_range(0,32,1) var fallen_limit:=6
+@export_range(0.1,300.0,0.1,"suffix:s") var fallen_seconds:=20.0
+@export_range(1.0,200.0,1.0,"suffix:m") var fallen_radius:=35.0
+signal actor_fell(id:int,model:GammaSkeletalModel3D)
+signal fall_released(id:int)
 signal navigation_ready(region:String,cells:int)
 signal navigation_failed(region:String)
 signal rerouted(id:int)
@@ -48,6 +55,7 @@ var _clock:=0.0
 var _advancing:=false
 var _world:GammaWorld3D
 var _bodies:Dictionary={}
+var _fallen:Dictionary={}
 var _pending:Dictionary={}
 var _dirty:=true
 var _worker:=Thread.new()
@@ -211,6 +219,7 @@ func send_to(id:int,destination:int,speed_mps:float) -> bool:
 func _physics_process(delta:float):
     if stream_navigation or not _streamed.is_empty() or not _retiring.is_empty():_stream()
     if _worker.is_started() or not _requests.is_empty():_pump()
+    if not _fallen.is_empty():_update_fallen(delta)
     if _active.is_empty() or time_scale<=0:return
     var frame:=delta*time_scale
     _clock+=frame
@@ -252,11 +261,13 @@ func _step(all_agents:bool,manual_seconds:=0.0):
                 wound.health=maxf(0,wound.health-GammaActorCondition.blood_loss(wound.bleeding,seconds,wound.loss,wound.healing))
                 wound.bleeding=maxf(0,wound.bleeding-seconds*wound.healing)
                 if wound.health<=0:
-                    if _bodies.has(id):_retire(id)
+                    if _bodies.has(id):_fall(id)
                     events.append([actor_died,id])
                     continue
         if _pending.has(id):continue
         var path:PackedInt32Array=travel.path
+        var body:=actor_body(id)
+        var initial:=body.global_position if body else Vector3.ZERO
         var remaining:float=seconds*travel.speed
         while travel.index+1<path.size():
             var a:=path[travel.index]
@@ -293,6 +304,8 @@ func _step(all_agents:bool,manual_seconds:=0.0):
             var after:String=graph.get_vertex(b).region
             if before!=after:events.append([region_changed,id,before,after])
             if travel.index+1==path.size():events.append([arrived,id,b])
+        if body and _bodies.has(id) and seconds>0:
+            body.velocity=((body.global_position-initial)/seconds).limit_length(travel.speed)
     _advancing=false
     var source:=graph
     var detours:=_rerouted.duplicate()
@@ -382,6 +395,7 @@ func set_actor_scene(id:int,scene:PackedScene) -> bool:
     if _advancing or not graph or id<0 or id>=graph.get_spawn_count():return false
     _dirty=true
     if _bodies.has(id):_retire(id)
+    release_fallen(id)
     if scene:actor_scenes[id]=scene
     else:actor_scenes.erase(id)
     return true
@@ -397,10 +411,14 @@ func _retire(id:int):
     actor_offline.emit(id)
 
 func _detach_all():
+    for id in _fallen.keys():release_fallen(id)
     _pending.clear()
     for id in _bodies.keys():_retire(id)
 
 func _exit_tree():
+    for entry in _fallen.values():
+        if is_instance_valid(entry.model):entry.model.queue_free()
+    _fallen.clear()
     _requests.clear()
     _streamed.clear()
     if _worker.is_started():_worker.wait_to_finish()
@@ -723,9 +741,12 @@ func gamma_projectile_hit(event:Dictionary) -> float:
     if actor_body(id)!=node:return 0
     var bone:=GammaActorCondition.hit_bone(event)
     event.bone=bone
-    return wound_actor(id,float(event.get("power",0)),bone)
+    var velocity:Vector3=event.get("velocity",Vector3.ZERO)
+    var impulse:=velocity.normalized()*float(event.get("impulse",0))
+    return wound_actor(id,float(event.get("power",0)),bone,impulse)
 
-func wound_actor(id:int,power:float,bone:String="default") -> float:
+func wound_actor(id:int,power:float,bone:String="default",impulse:Vector3=Vector3.ZERO) -> float:
+    if not impulse.is_finite():return 0
     if _advancing or not _active.has(id) or not is_finite(power) or power<=0:return 0
     var travel:Dictionary=_active[id]
     var stats:=GammaActorCondition.wound_profile(game_settings(),graph.get_spawn(id).section,bone)
@@ -738,8 +759,64 @@ func wound_actor(id:int,power:float,bone:String="default") -> float:
     travel.injury=wound
     if wound.health<=0 and _bodies.has(id):
         _advancing=true
-        _retire(id)
+        _fall(id,bone,impulse)
         _advancing=false
     actor_wounded.emit(id,wound.health,wound.bleeding,bone)
     if wound.health<=0:actor_died.emit(id)
     return before-wound.health
+
+## Falls live in the physics space. The route retains health and death when
+## the visual leaves residency. Offline deaths allocate no scene nodes.
+func fallen_model(id:int) -> GammaSkeletalModel3D:
+    if not _fallen.has(id):return null
+    var model:GammaSkeletalModel3D=_fallen[id].model
+    return model if is_instance_valid(model) and not model.is_queued_for_deletion() else null
+
+func release_fallen(id:int) -> bool:
+    if not _fallen.has(id):return false
+    var model:=fallen_model(id)
+    _fallen.erase(id)
+    if model:
+        model.set_ragdoll(false)
+        model.queue_free()
+    fall_released.emit(id)
+    return true
+
+func _keep_fall(region:String,point:Vector3) -> bool:
+    if not is_instance_valid(_world) or not _online_allowed(region):return false
+    var eye:=observer if is_instance_valid(observer) else _world.get_observer()
+    if not eye or not eye.is_inside_tree() or eye.global_position.distance_squared_to(point)>fallen_radius*fallen_radius:return false
+    return _can_stand(_anchor(region),point)
+
+func _update_fallen(delta:float):
+    for id in _fallen.keys():
+        if not _fallen.has(id):continue
+        var entry:Dictionary=_fallen[id]
+        entry.left-=delta
+        var model:=fallen_model(id)
+        if not model or not model.ragdoll_active() or entry.left<=0 or _fallen.size()>fallen_limit or not _keep_fall(entry.region,model.get_skeleton().global_position):
+            release_fallen(id)
+
+func _fall(id:int,bone:String="",impulse:Vector3=Vector3.ZERO):
+    var body:=actor_body(id)
+    var model:GammaSkeletalModel3D
+    var region:String=spawn_state(id).region
+    if body and fallen_limit>0 and fallen_seconds>0 and _keep_fall(region,body.global_position):
+        for child in body.get_children():
+            if child is GammaSkeletalModel3D and child.get_skeleton() and not child.is_queued_for_deletion():
+                model=child
+                break
+    if not model:
+        _retire(id)
+        return
+    var velocity:=body.velocity
+    model.reparent(self,true)
+    _retire(id)
+    if not model.set_ragdoll(true,velocity):
+        model.queue_free()
+        return
+    if not impulse.is_zero_approx() and not model.push_bone(bone,impulse):
+        model.push_bone("bip01_pelvis",impulse)
+    while _fallen.size()>=maxi(1,fallen_limit):release_fallen(_fallen.keys()[0])
+    _fallen[id]={"model":model,"region":region,"left":fallen_seconds}
+    actor_fell.emit(id,model)
