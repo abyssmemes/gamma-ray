@@ -3,7 +3,7 @@ namespace GammaNative12 {
 struct World;
 struct Image {
     void *color=nullptr,*depth=nullptr;
-    unsigned draws=0,triangles=0,rays=0;
+    unsigned draws=0,triangles=0,rays=0,builds=0;
 };
 struct Camera {
     float right[3],up[3],forward[3],eye[3],sun[3],light[3],ambient[3],haze[3];
@@ -14,6 +14,9 @@ struct Camera {
 World* begin(void* direct);
 bool add(World*,const float* stream,unsigned floats,const unsigned char* rgba,unsigned bytes,
          unsigned w,unsigned h,unsigned kind);
+// Track the last surface before sealing. Pose axes are columns in GRE space.
+int track(World*);
+bool pose(World*,unsigned handle,const float* axes,bool visible);
 bool frame(World*,const Camera&,Image&);
 void close(World*);
 }

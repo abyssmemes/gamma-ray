@@ -49,6 +49,9 @@ struct FrameDriver final:GammaLightR4::Bridge {
     struct Output {
         Resource pixels,z,parameters,pose;
         Resource triangles,bottom,top,scratch,objects;
+        std::weak_ptr<GammaLightR4::Accel> rigidScene;
+        std::vector<Rigid> rigidPose;
+        unsigned rigidTriangles=0;
         std::vector<Resource> transit;
         Params camera{};
         bool paired=false;
@@ -400,27 +403,72 @@ struct FrameDriver final:GammaLightR4::Bridge {
         void* data=nullptr;check(out.pose->Map(0,nullptr,&data));
         memcpy(data,matrices.data(),size_t(bytes));out.pose->Unmap(0,nullptr);
     }
-    void traceSkins(const Params& p,Output& out,GammaLightR4::Report& report){
+    std::vector<Rigid> nearby;
+    void traceDynamic(const View& view,Output& out,GammaLightR4::Report& report){
+        const auto& p=view.camera;
         constexpr unsigned maxVertices=65536*3;
         unsigned count=0;
+        nearby.clear();
+        unsigned requested=0;
+        for(unsigned i=0;i<view.rigidCount;++i){
+            const auto& part=view.rigid[i];
+            const auto& m=meshes[part.mesh];
+            const float range=24.f+m.bounds.w;
+            if(m.bounds.w<0||(m.kind&2)||m.vb>=vbs.size()||distance2(m.bounds,p.eye)>range*range)continue;
+            nearby.push_back(part);
+            requested+=m.length;
+        }
+        if(requested>maxVertices){
+            std::sort(nearby.begin(),nearby.end(),[&](const Rigid& a,const Rigid& b){
+                const float da=distance2(a.bounds,p.eye),db=distance2(b.bounds,p.eye);
+                return da==db?a.mesh<b.mesh:da<db;
+            });
+        }
+        // Each buffered output owns its own BLAS and TLAS. Reuse it only after
+        // its fence, with the same static scene and exactly the same rigid poses.
+        const bool cacheable=!stats.bodies&&!nearby.empty();
+        if(cacheable&&out.rigidScene.lock()==scene&&out.rigidPose.size()==nearby.size()&&
+           std::equal(nearby.begin(),nearby.end(),out.rigidPose.begin(),[](const Rigid& a,const Rigid& b){
+               return a.mesh==b.mesh&&!memcmp(a.model,b.model,sizeof(a.model));
+           })){
+            stats.rayTriangles=out.rigidTriangles;
+            return;
+        }
+        out.rigidScene.reset();
         cmd->SetComputeRootSignature(root.Get());
         cmd->SetPipelineState(skinCompute.Get());
-        for(const auto& instance:instances){
-            const auto& m=*instance.shape;
-            if(instance.hands||distance2(instance.model[3],p.eye)>24.f*24.f||m.indices>maxVertices-count)continue;
+        auto beginOutput=[&](){
             if(!count){
                 if(!out.triangles)out.triangles=buffer(maxVertices*12,false);
                 else transition(out.triangles,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 cmd->SetComputeRootUnorderedAccessView(11,out.triangles->GetGPUVirtualAddress());
             }
+        };
+        for(const auto& instance:instances){
+            const auto& m=*instance.shape;
+            if(instance.hands||distance2(instance.model[3],p.eye)>24.f*24.f||m.indices>maxVertices-count)continue;
+            beginOutput();
             Vec args[4];memcpy(args,instance.model,sizeof(args));
-            args[0].w=float(count);args[1].w=float(m.indices);
+            args[0].w=float(count);args[1].w=float(m.indices);args[2].w=0;
             cmd->SetComputeRoot32BitConstants(1,16,args,0);
             cmd->SetComputeRootShaderResourceView(7,out.pose->GetGPUVirtualAddress()+sizeof(Vec)*instance.row);
             cmd->SetComputeRootShaderResourceView(8,m.vb->GetGPUVirtualAddress());
             cmd->SetComputeRootShaderResourceView(9,m.ib->GetGPUVirtualAddress());
             cmd->Dispatch((m.indices+63)/64,1,1);
             count+=m.indices;++report.dispatches;
+        }
+        for(const auto& part:nearby){
+            const auto& m=meshes[part.mesh];
+            if(m.length>maxVertices-count)continue;
+            beginOutput();
+            Vec args[4];memcpy(args,m.model,sizeof(args));
+            args[0].w=float(count);args[1].w=float(m.length);args[2].w=1;
+            cmd->SetComputeRoot32BitConstants(1,16,args,0);
+            const auto address=vbs[m.vb]->GetGPUVirtualAddress();
+            // Bind valid descriptors even for the unused palette and indices.
+            for(unsigned rootIndex:{7u,8u,9u})cmd->SetComputeRootShaderResourceView(rootIndex,address);
+            cmd->Dispatch((m.length+63)/64,1,1);
+            count+=m.length;++report.dispatches;
         }
         if(!count)return;
         stats.rayTriangles=count/3;
@@ -435,7 +483,8 @@ struct FrameDriver final:GammaLightR4::Bridge {
         bottom.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
         bottom.Inputs.NumDescs=1;bottom.Inputs.pGeometryDescs=&part;
         top.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        top.Inputs.NumDescs=2;
+        const unsigned first=scene->bottom?0:1;
+        top.Inputs.NumDescs=2-first;
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO a={},b={};
         device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs,&a);
         device->GetRaytracingAccelerationStructurePrebuildInfo(&top.Inputs,&b);
@@ -446,14 +495,14 @@ struct FrameDriver final:GammaLightR4::Bridge {
         reserve(out.top,b.ResultDataMaxSizeInBytes,true);
         reserve(out.scratch,std::max(a.ScratchDataSizeInBytes,b.ScratchDataSizeInBytes),false);
         D3D12_RAYTRACING_INSTANCE_DESC desc[2]={};
-        for(unsigned k=0;k<2;k++){
+        for(unsigned k=first;k<2;k++){
             for(int j=0;j<3;j++)desc[k].Transform[j][j]=1;
             desc[k].InstanceID=k;desc[k].InstanceMask=255;
             desc[k].AccelerationStructure=(k?out.bottom:scene->bottom)->GetGPUVirtualAddress();
         }
         if(!out.objects)out.objects=buffer(sizeof(desc),true);
         void* mapped=nullptr;check(out.objects->Map(0,nullptr,&mapped));
-        memcpy(mapped,desc,sizeof(desc));out.objects->Unmap(0,nullptr);
+        memcpy(mapped,desc+first,sizeof(desc[0])*(2-first));out.objects->Unmap(0,nullptr);
         bottom.DestAccelerationStructureData=desc[1].AccelerationStructure;
         top.DestAccelerationStructureData=out.top->GetGPUVirtualAddress();
         top.Inputs.InstanceDescs=out.objects->GetGPUVirtualAddress();
@@ -462,6 +511,11 @@ struct FrameDriver final:GammaLightR4::Bridge {
         cmd->BuildRaytracingAccelerationStructure(&bottom,0,nullptr);cmd->ResourceBarrier(1,&barrier);
         cmd->BuildRaytracingAccelerationStructure(&top,0,nullptr);cmd->ResourceBarrier(1,&barrier);
         ++report.builds;
+        if(cacheable){
+            out.rigidScene=scene;
+            out.rigidPose=nearby;
+            out.rigidTriangles=stats.rayTriangles;
+        }
     }
     void submitSkins(Output& out,bool hands,bool trace){
         if(!(hands?stats.hands:stats.bodies))return;
@@ -483,8 +537,15 @@ struct FrameDriver final:GammaLightR4::Bridge {
         const Params& p=view.camera;
         opaque.clear();alpha.clear();
         auto dot=[](Vec a,Vec b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+        for(unsigned i=0;i<view.rigidCount;++i){
+            const auto& part=view.rigid[i];
+            if(part.mesh>=meshes.size())throw E_INVALIDARG;
+            auto& m=meshes[part.mesh];
+            memcpy(m.model,part.model,sizeof(m.model));
+            m.bounds=part.bounds;
+        }
         for(auto& m:meshes){
-            if(m.vb>=vertexViews.size()||m.ib>=indexViews.size())continue;
+            if(m.bounds.w<0||m.vb>=vertexViews.size()||m.ib>=indexViews.size())continue;
             auto vc=vertexViews[m.vb].SizeInBytes/sizeof(Vertex),ic=size_t(indexViews[m.ib].SizeInBytes/2);
             if(m.start>ic||m.length>ic-m.start||m.base>vc||m.count>vc-m.base)continue;
             auto& mat=library[m.shader];
@@ -570,10 +631,11 @@ struct FrameDriver final:GammaLightR4::Bridge {
         if(trace)build(geo,p.eye,true,lightReport);
         else scene.reset();
         slot.scene=scene;
-        trace=trace&&scene&&scene->top;
+        trace=trace&&scene&&(scene->top||view.rigidCount);
         prepareSkins(view,out);
         stats.rayTriangles=0;
-        if(trace&&view.mode.rayGeometry&&stats.bodies)traceSkins(p,out,lightReport);
+        if(trace&&view.mode.rayGeometry&&(stats.bodies||view.rigidCount))traceDynamic(view,out,lightReport);
+        trace=trace&&(scene->top||stats.rayTriangles);
         stats.opaque=unsigned(opaque.size())+stats.hands+stats.bodies;stats.transparent=unsigned(alpha.size());
         stats.triangles=0;stats.textures=unsigned(surfaces.size());
         cmd->SetDescriptorHeaps(1,heap.GetAddressOf());
@@ -595,7 +657,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         if(trace){
             cmd->SetGraphicsRootShaderResourceView(3,(stats.rayTriangles?out.top:scene->top)->GetGPUVirtualAddress());
             cmd->SetGraphicsRootShaderResourceView(10,(stats.rayTriangles?out.triangles:scene->vertices)->GetGPUVirtualAddress());
-            cmd->SetGraphicsRootShaderResourceView(4,scene->vertices->GetGPUVirtualAddress());
+            cmd->SetGraphicsRootShaderResourceView(4,(scene->vertices?scene->vertices:out.triangles)->GetGPUVirtualAddress());
         }
         viewport(0,0,w,h);
         cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -677,7 +739,7 @@ void beginLevel(){endLevel();}
 void vertices(unsigned id,const Vertex* data,unsigned count){
     if(!native||id!=native->vbs.size())return;
     unsigned bytes=count*sizeof(Vertex);
-    auto r=native->upload(data,bytes,D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    auto r=native->upload(data,bytes,D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     native->vertexViews.push_back({r->GetGPUVirtualAddress(),bytes,sizeof(Vertex)});
     native->vbs.push_back(r);
 }

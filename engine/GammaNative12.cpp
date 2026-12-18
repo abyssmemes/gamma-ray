@@ -17,10 +17,14 @@ struct Part {
     std::vector<F::Vertex> data;
     unsigned material,kind;
     Vec bounds;
+    bool moving=false;
 };
 struct World {
     void* queue;
     std::vector<Part> parts;
+    struct Range {unsigned first,end;};
+    std::vector<Range> moving;
+    std::vector<F::Rigid> poses;
     std::vector<std::vector<unsigned char>> images;
     unsigned points=0,bytes=0,index=0;
     Image* output=nullptr;
@@ -75,6 +79,38 @@ bool add(World* w,const float* stream,unsigned floats,const unsigned char* rgba,
         return true;
     }catch(...){w->parts.resize(start);return false;}
 }
+int track(World* w){
+    if(!w||w!=current||w->sealed||w->parts.empty()||w->parts.back().moving)return -1;
+    const unsigned material=w->parts.back().material;
+    size_t first=w->parts.size()-1;
+    while(first&&w->parts[first-1].material==material)--first;
+    const auto begin=w->poses.size();
+    try{
+        w->poses.resize(begin+w->parts.size()-first);
+        w->moving.push_back({unsigned(begin),unsigned(w->poses.size())});
+    }catch(...){w->poses.resize(begin);return -1;}
+    for(size_t i=first;i<w->parts.size();++i){
+        auto& entry=w->poses[begin+i-first];
+        entry.mesh=unsigned(i);
+        entry.bounds=w->parts[i].bounds;
+        entry.model[0].x=entry.model[1].y=entry.model[2].z=entry.model[3].w=1;
+        w->parts[i].moving=true;
+    }
+    return int(w->moving.size()-1);
+}
+bool pose(World* w,unsigned handle,const float* axes,bool visible){
+    if(!w||w!=current||handle>=w->moving.size()||(visible&&!axes))return false;
+    const auto span=w->moving[handle];
+    for(unsigned i=span.first;i<span.end;++i){
+        auto& r=w->poses[i];
+        if(!visible){r.bounds.w=-1;continue;}
+        const auto b=w->parts[r.mesh].bounds;
+        for(int j=0;j<4;++j)r.model[j]={axes[3*j],axes[3*j+1],axes[3*j+2],j==3?1.f:0.f};
+        auto transform=[&](int d){return axes[d]*b.x+axes[d+3]*b.y+axes[d+6]*b.z+axes[d+9];};
+        r.bounds={transform(0),transform(1),transform(2),b.w};
+    }
+    return true;
+}
 static bool upload(){
     std::vector<unsigned short> indices(65535);
     std::iota(indices.begin(),indices.end(),0);
@@ -88,7 +124,7 @@ static bool upload(){
 static unsigned read(void* context,Vec,GammaLightR4::Vertex* out,unsigned limit){
     unsigned count=0;
     for(auto& part:static_cast<World*>(context)->parts){
-        if(part.kind&2)continue;
+        if(part.moving||(part.kind&2))continue;
         for(auto& v:part.data){
             if(count>=limit*3)return limit;
             out[count++]={v.x,v.y,v.z};
@@ -127,13 +163,15 @@ bool frame(World* w,const Camera& c,Image& result){
                  vec(c.eye,c.wetness),vec(c.sun,c.fog),vec(c.light),vec(c.ambient),c.width,c.height,flags,2};
     view.mode={c.distance,true,3,c.focus,c.aperture,c.peak};
     view.haze=vec(c.haze);view.curve={1,1,1,.12f};view.frame=++w->index;
+    view.rigid=w->poses.data();view.rigidCount=unsigned(w->poses.size());
     view.hostQueue=w->queue;view.wantsDepth=true;view.load=upload;view.present=present;
     w->output=&result;
     bool ok=F::render(nullptr,nullptr,view,{w,read});
     w->output=nullptr;
     const auto stats=F::report();
     result.draws=stats.opaque+stats.transparent;result.triangles=stats.triangles;
-    result.rays=GammaLightR4::status().triangles;
+    const auto report=GammaLightR4::status();
+    result.rays=report.triangles;result.builds=report.builds;
     return ok;
 }
 }

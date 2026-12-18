@@ -1,12 +1,16 @@
 extends Node3D
 class_name GammaR4Geometry3D
 
-## Static MeshInstance3D surfaces on the GRE Direct3D 12 queue.
-## Keep moving objects and gameplay outside the source subtree.
+## MeshInstance3D surfaces on the GRE Direct3D 12 queue.
+## Physics bodies keep their original scene hierarchy and solver.
 @export var source: Node3D
 @export var camera: Camera3D
 @export var sunlight: DirectionalLight3D
 @export var auto_start := true
+## Follow meshes under RigidBody3D, CharacterBody3D and AnimatableBody3D automatically.
+@export var follow_physics:=true
+## Additional meshes moved by graphs or animation. Keep scale and topology fixed.
+@export var moving_meshes:Array[MeshInstance3D]=[]
 @export_group("Atmosphere")
 @export var sun_direction := Vector3(0.3,0.8,0.4)
 @export var sunlight_color := Color(1.0,0.94,0.87)
@@ -26,6 +30,7 @@ signal failed(reason: String)
 var _runtime: Object
 var _surface: MeshInstance3D
 var _originals: Array[MeshInstance3D] = []
+var _layer_masks:Dictionary={}
 var _frame: Dictionary
 var _elapsed := 0.0
 
@@ -43,7 +48,7 @@ func frame_data() -> Dictionary:
     return _frame.duplicate()
 
 func stop():
-    var was_running := is_active()
+    var was_running := not _layer_masks.is_empty() or is_active()
     if is_instance_valid(_surface):
         _surface.hide()
         _surface.queue_free()
@@ -51,7 +56,12 @@ func stop():
     if was_running:
         for item in _originals:
             if is_instance_valid(item):
-                item.show()
+                var id:=item.get_instance_id()
+                if _layer_masks.has(id):
+                    if item.layers==0:item.layers=_layer_masks[id]
+                else:
+                    item.show()
+    _layer_masks.clear()
     _originals.clear()
     _frame.clear()
     if _runtime:
@@ -63,6 +73,15 @@ func stop():
 func _reject(reason: String) -> bool:
     stop()
     failed.emit(reason)
+    return false
+
+func _tracks(item:MeshInstance3D) -> bool:
+    if moving_meshes.has(item):return true
+    if follow_physics:
+        var parent:=item.get_parent_node_3d()
+        while parent:
+            if parent is RigidBody3D or parent is CharacterBody3D or parent is AnimatableBody3D:return true
+            parent=parent.get_parent_node_3d()
     return false
 
 func rebuild() -> bool:
@@ -83,9 +102,12 @@ func rebuild() -> bool:
             continue
         if item.skin or item.get_blend_shape_count() or item.global_basis.determinant()==0:
             return _reject("static_mesh_required")
+        var moving:=_tracks(item)
         for i in item.mesh.get_surface_count():
             if not _upload(item,i):
                 return _reject("surface")
+            if moving and not _runtime.track_geometry(item):
+                return _reject("rigid_transform")
         _originals.push_back(item)
     if _originals.is_empty():
         return _reject("empty")
@@ -180,7 +202,12 @@ func draw() -> bool:
     _surface = GammaHorizonWorld.present_layers(self,_surface,result)
     if first:
         for item in _originals:
-            if is_instance_valid(item):item.hide()
+            if not is_instance_valid(item):continue
+            # Hiding an ancestor would also hide its camera, child meshes and tracked bodies.
+            if _tracks(item) or item.get_child_count()>0:
+                _layer_masks[item.get_instance_id()]=item.layers
+                item.layers=0
+            else:item.hide()
         started.emit()
     return true
 

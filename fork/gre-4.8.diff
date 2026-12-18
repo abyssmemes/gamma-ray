@@ -1,3 +1,53 @@
+diff --git a/drivers/d3d12/rendering_device_driver_d3d12.cpp b/drivers/d3d12/rendering_device_driver_d3d12.cpp
+index db01f0b..ee4faa4 100644
+--- a/drivers/d3d12/rendering_device_driver_d3d12.cpp
++++ b/drivers/d3d12/rendering_device_driver_d3d12.cpp
+@@ -1724,11 +1724,17 @@ RDD::TextureID RenderingDeviceDriverD3D12::texture_create_from_extension(uint64_
+ 
+ 	TextureInfo *tex_info = VersatileResource::allocate<TextureInfo>(resources_allocator);
+ 	tex_info->resource = texture;
+-	tex_info->owner_info.resource = nullptr; // Not allocated by us.
++	// GRE samples the R4 render targets directly on this queue. Hold a COM
++	// reference through deferred RID destruction, including HDR transitions.
++	static const GUID gamma_tag = { 0x8fc3e76c, 0x3410, 0x49ad, { 0x91, 0x48, 0x37, 0x86, 0xad, 0x47, 0xc1, 0xc4 } };
++	UINT gamma_version = 0;
++	UINT tag_size = sizeof(gamma_version);
++	const bool gamma_surface = SUCCEEDED(texture->GetPrivateData(gamma_tag, &tag_size, &gamma_version)) && gamma_version == 1;
++	tex_info->owner_info.resource = gamma_surface ? texture : nullptr;
+ 	tex_info->owner_info.allocation = nullptr; // Not allocated by us.
+ 	tex_info->owner_info.states.subresource_states.resize(resource_desc.MipLevels * p_array_layers);
+ 	for (uint32_t i = 0; i < tex_info->owner_info.states.subresource_states.size(); i++) {
+-		tex_info->owner_info.states.subresource_states[i] = !p_depth_stencil ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_DEPTH_WRITE;
++		tex_info->owner_info.states.subresource_states[i] = gamma_surface ? D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE : (!p_depth_stencil ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_DEPTH_WRITE);
+ 	}
+ 	tex_info->states_ptr = &tex_info->owner_info.states;
+ 	tex_info->format = p_format;
+@@ -1763,7 +1769,7 @@ RDD::TextureID RenderingDeviceDriverD3D12::texture_create_shared_from_slice(Text
+ RDD::TextureID RenderingDeviceDriverD3D12::_texture_create_shared_from_slice(TextureID p_original_texture, const TextureView &p_view, TextureSliceType p_slice_type, uint32_t p_layer, uint32_t p_layers, uint32_t p_mipmap, uint32_t p_mipmaps) {
+ 	TextureInfo *owner_tex_info = (TextureInfo *)p_original_texture.id;
+ #ifdef DEBUG_ENABLED
+-	ERR_FAIL_COND_V(!owner_tex_info->owner_info.allocation, TextureID());
++	ERR_FAIL_COND_V(!owner_tex_info->owner_info.allocation && !owner_tex_info->owner_info.resource, TextureID());
+ #endif
+ 
+ 	ComPtr<ID3D12Resource> new_texture;
+diff --git a/editor/doc/editor_help.cpp b/editor/doc/editor_help.cpp
+index 04396c0..e32d128 100644
+--- a/editor/doc/editor_help.cpp
++++ b/editor/doc/editor_help.cpp
+@@ -3348,6 +3348,12 @@ void EditorHelp::generate_doc(bool p_use_cache, bool p_use_script_cache) {
+ 		doc->generate();
+ 		worker_thread.start(_gen_doc_thread, (void *)p_use_script_cache);
+ 	}
++	// A command-line import may exit immediately after the first scan.
++	// Complete the native help-cache worker while EditorFileSystem and
++	// its ResourceSaver hooks are still alive. Interactive startup stays async.
++	if (EditorNode::get_singleton() && EditorNode::is_cmdline_mode()) {
++		_wait_for_thread();
++	}
+ }
+ 
+ void EditorHelp::_notification(int p_what) {
 diff --git a/editor/editor_node.cpp b/editor/editor_node.cpp
 index 1b54715..0700dc2 100644
 --- a/editor/editor_node.cpp
@@ -56,15 +106,16 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..ad0d3b4
+index 0000000..aace6dc
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,874 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
 +#include <GammaPatrolRules.h>
 +#include <GammaDistrict.h>
++#include <GammaWorld3D.h>
 +#include "GammaEnvironmentSchema.h"
 +#ifdef WINDOWS_ENABLED
 +#include "GammaEditorCore.h"
@@ -72,35 +123,216 @@ index 0000000..ad0d3b4
 +#include <mutex>
 +
 +#include "GammaR4Session.h"
++#include <GammaMotionOwnership.h>
++#include <GammaNative12.h>
++#include <GammaGameEntity.h>
++#include "scene/resources/texture_rd.h"
++#include "servers/rendering/rendering_device.h"
++#include "servers/rendering/rendering_server.h"
 +#include "core/os/os.h"
 +#include "core/config/engine.h"
 +
 +class GammaR4Runtime : public RefCounted {
 +    GDCLASS(GammaR4Runtime, RefCounted);
++    friend class GammaALife3D;
 +    GammaR4::Session *session = nullptr;
 +    GammaPlay::State state{};
++    GammaBodyOwnership bodies;
++    GammaMotionOwnership locomotion;
++    GammaNative12::World* geometry=nullptr;
++    struct MovingSurface {ObjectID node;Transform3D inverse;unsigned handle;};
++    LocalVector<MovingSurface> moving;
++    static bool direct_thread(){
++        auto* rs=RS::get_singleton();
++        return Thread::is_main_thread()&&rs&&rs->is_on_render_thread()&&RD::get_singleton()&&
++               rs->get_current_rendering_driver_name()=="d3d12";
++    }
++    uint64_t last_step=UINT64_MAX;
++    struct Surface {
++        void* native=nullptr;
++        Ref<Texture2DRD> texture;
++        RID rid;
++        void reset(){
++            if(texture.is_valid())texture->set_texture_rd_rid(RID());
++            texture.unref();
++            if(rid.is_valid()&&RD::get_singleton())RD::get_singleton()->free_rid(rid);
++            native=nullptr;rid=RID();
++        }
++        bool import(void* source,bool half,unsigned w,unsigned h){
++            if(native==source&&rid.is_valid())return true;
++            reset();
++            BitField<RD::TextureUsageBits> flags;
++            flags.set_flag(RD::TEXTURE_USAGE_SAMPLING_BIT);
++            flags.set_flag(RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT);
++            rid=RD::get_singleton()->texture_create_from_extension(RD::TEXTURE_TYPE_2D,
++                half?RD::DATA_FORMAT_R16G16B16A16_SFLOAT:RD::DATA_FORMAT_R8G8B8A8_UNORM,
++                RD::TEXTURE_SAMPLES_1,flags,reinterpret_cast<uint64_t>(source),w,h,1,1);
++            if(!rid.is_valid())return false;
++            texture.instantiate();
++            texture->set_texture_rd_rid(rid);
++            native=source;
++            return true;
++        }
++    } gpu_color,gpu_depth;
 +protected:
 +    static void _bind_methods() {
 +        ClassDB::bind_method(D_METHOD("start","filesystem"), &GammaR4Runtime::start);
++        ClassDB::bind_method(D_METHOD("start_shared","filesystem","level","triangles"), &GammaR4Runtime::start_shared);
 +        ClassDB::bind_method(D_METHOD("active"), &GammaR4Runtime::active);
 +        ClassDB::bind_method(D_METHOD("set_lighting","sun","fog"), &GammaR4Runtime::set_lighting);
 +        ClassDB::bind_method(D_METHOD("set_depth","enabled"), &GammaR4Runtime::set_depth);
 +        ClassDB::bind_method(D_METHOD("set_weather","profile"), &GammaR4Runtime::set_weather);
 +        ClassDB::bind_method(D_METHOD("set_tint","sun","ambient","fog"), &GammaR4Runtime::set_tint);
 +        ClassDB::bind_method(D_METHOD("send_input","keys","buttons","motion","wheel"), &GammaR4Runtime::send_input);
++        ClassDB::bind_method(D_METHOD("request_player_status"),&GammaR4Runtime::request_player_status);
++        ClassDB::bind_method(D_METHOD("change_money","amount"),&GammaR4Runtime::change_money);
++        ClassDB::bind_method(D_METHOD("request_time"),&GammaR4Runtime::request_time);
++        ClassDB::bind_method(D_METHOD("advance_time","minutes"),&GammaR4Runtime::advance_time);
++        ClassDB::bind_method(D_METHOD("set_time_factor","factor"),&GammaR4Runtime::set_time_factor);
++        ClassDB::bind_method(D_METHOD("inspect_stalker","id"),&GammaR4Runtime::inspect_stalker);
++        ClassDB::bind_method(D_METHOD("inspect_server_stalker","id"),&GammaR4Runtime::inspect_server_stalker);
++        ClassDB::bind_method(D_METHOD("set_stalker_travel","id","map_speed","level_speed"),&GammaR4Runtime::set_stalker_travel);
++        ClassDB::bind_method(D_METHOD("set_stalker_standing","id","rank","total_goodwill"),&GammaR4Runtime::set_stalker_standing);
++        ClassDB::bind_method(D_METHOD("change_stalker_goodwill","id","delta"),&GammaR4Runtime::change_stalker_goodwill);
++        ClassDB::bind_method(D_METHOD("configure_stalker","id","talk","trade","vision"),&GammaR4Runtime::configure_stalker);
++        ClassDB::bind_method(D_METHOD("set_simulation_policy","id","allow_online","allow_offline"),&GammaR4Runtime::set_simulation_policy);
++        ClassDB::bind_method(D_METHOD("request_inventory","owner","first"),&GammaR4Runtime::request_inventory);
++        ClassDB::bind_method(D_METHOD("change_health","id","delta"),&GammaR4Runtime::change_health);
++        ClassDB::bind_method(D_METHOD("item_details","id","condition"),&GammaR4Runtime::item_details);
++        ClassDB::bind_method(D_METHOD("weapon_details","id","rounds"),&GammaR4Runtime::weapon_details);
++        ClassDB::bind_method(D_METHOD("inspect_active_weapon"),&GammaR4Runtime::inspect_active_weapon);
++        ClassDB::bind_method(D_METHOD("fire_once"),&GammaR4Runtime::fire_once);
++        ClassDB::bind_method(D_METHOD("reload_weapon"),&GammaR4Runtime::reload_weapon);
++        ClassDB::bind_method(D_METHOD("next_fire_mode"),&GammaR4Runtime::next_fire_mode);
 +        ClassDB::bind_method(D_METHOD("execute_lua","code"), &GammaR4Runtime::execute_lua);
 +        ClassDB::bind_method(D_METHOD("query_alife","id"), &GammaR4Runtime::query_alife);
 +        ClassDB::bind_method(D_METHOD("poll"), &GammaR4Runtime::poll);
 +        ClassDB::bind_method(D_METHOD("capture"), &GammaR4Runtime::capture);
++        ClassDB::bind_method(D_METHOD("collision_window","cell","enabled"), &GammaR4Runtime::collision_window);
 +        ClassDB::bind_method(D_METHOD("snapshot","include_objects"), &GammaR4Runtime::snapshot);
++        ClassDB::bind_method(D_METHOD("step","seconds"), &GammaR4Runtime::step);
++        ClassDB::bind_method(D_METHOD("alife_page","first","limit"), &GammaR4Runtime::alife_page);
++        ClassDB::bind_method(D_METHOD("physics_body","id","impulse"), &GammaR4Runtime::physics_body,DEFVAL(Vector3()));
++        ClassDB::bind_method(D_METHOD("invoke_lua","source"), &GammaR4Runtime::invoke_lua);
++        ClassDB::bind_method(D_METHOD("begin_geometry"),&GammaR4Runtime::begin_geometry);
++        ClassDB::bind_method(D_METHOD("track_geometry","node"),&GammaR4Runtime::track_geometry);
++        ClassDB::bind_method(D_METHOD("add_geometry","vertices","rgba","size","kind"),&GammaR4Runtime::add_geometry);
++        ClassDB::bind_method(D_METHOD("draw_geometry","camera","fov","size","sun","light","ambient","haze","fog","wetness","seconds","distance","peak","rays","focus","aperture"),&GammaR4Runtime::draw_geometry);
++        ClassDB::bind_method(D_METHOD("read_entity","id","first"),&GammaR4Runtime::read_entity,DEFVAL(0));
++        ClassDB::bind_static_method("GammaR4Runtime",D_METHOD("joint_load","joint"),&GammaMotionOwnership::joint_load);
++        ClassDB::bind_static_method("GammaR4Runtime",D_METHOD("configure_guide","joint","lower","upper"),&GammaMotionOwnership::set_guide);
++        ClassDB::bind_static_method("GammaR4Runtime",D_METHOD("set_joint_drive","joint","axis","speed","effort","linear"),&GammaMotionOwnership::set_drive,DEFVAL(false));
++        ClassDB::bind_method(D_METHOD("take_motion_events"),&GammaR4Runtime::take_motion_events);
++        ClassDB::bind_method(D_METHOD("set_impact_damage","id","scale"),&GammaR4Runtime::set_impact_damage);
++        ClassDB::bind_method(D_METHOD("inspect_motion","id","rig"),&GammaR4Runtime::inspect_motion);
++        ClassDB::bind_method(D_METHOD("adopt_motion","id","root","rig","layer","mask"),&GammaR4Runtime::adopt_motion);
++        ClassDB::bind_method(D_METHOD("get_motion","id"),&GammaR4Runtime::get_motion);
++        ClassDB::bind_method(D_METHOD("drive_character","id","velocity","jump","jump_speed"),&GammaR4Runtime::drive_character);
++        ClassDB::bind_method(D_METHOD("release_motion","id"),&GammaR4Runtime::release_motion);
++        ClassDB::bind_method(D_METHOD("inspect_body","id"),&GammaR4Runtime::inspect_body);
++        ClassDB::bind_method(D_METHOD("adopt_body","id","root","layer","mask"),&GammaR4Runtime::adopt_body);
++        ClassDB::bind_method(D_METHOD("get_body","id"),&GammaR4Runtime::get_body);
++        ClassDB::bind_method(D_METHOD("release_body","id"),&GammaR4Runtime::release_body);
++        ClassDB::bind_method(D_METHOD("pop_event"), &GammaR4Runtime::pop_event);
 +        ClassDB::bind_method(D_METHOD("stop"), &GammaR4Runtime::stop);
 +    }
 +public:
-+    int start(const String &fs) {
-+        if (session || Engine::get_singleton()->is_editor_hint() || !fs.is_absolute_path() || fs.utf8().length()!=fs.length()) return -1;
++    bool begin_geometry(){
++        if(session||geometry||Engine::get_singleton()->is_editor_hint()||!direct_thread())return false;
++        auto queue=RD::get_singleton()->get_driver_resource(RD::DRIVER_RESOURCE_COMMAND_QUEUE,RID(),0);
++        geometry=GammaNative12::begin(reinterpret_cast<void*>(queue));
++        return geometry!=nullptr;
++    }
++    bool add_geometry(const PackedFloat32Array& vertices,const PackedByteArray& rgba,Vector2i size,int kind){
++        if(!geometry||!direct_thread()||vertices.size()>48000000||rgba.size()>67108864)return false;
++        return GammaNative12::add(geometry,vertices.ptr(),vertices.size(),rgba.ptr(),rgba.size(),size.x,size.y,kind);
++    }
++    bool track_geometry(Node3D* node){
++        if(!geometry||!direct_thread()||!node||!node->is_inside_world()||node->is_queued_for_deletion())return false;
++        const Transform3D start=node->get_global_transform();
++        if(!start.is_finite()||Math::is_zero_approx(start.basis.determinant()))return false;
++        const int handle=GammaNative12::track(geometry);
++        if(handle<0)return false;
++        moving.push_back(MovingSurface{node->get_instance_id(),start.affine_inverse(),unsigned(handle)});
++        return true;
++    }
++    bool update_geometry(){
++        for(const auto& link:moving){
++            auto* node=Object::cast_to<Node3D>(ObjectDB::get_instance(link.node));
++            if(!node||!node->is_inside_world()||node->is_queued_for_deletion()||!node->is_visible_in_tree()){
++                if(!GammaNative12::pose(geometry,link.handle,nullptr,false))return false;
++                continue;
++            }
++            // Non-uniform rest scale is baked into vertices and inverse-transpose normals.
++            const Transform3D delta=node->get_global_transform_interpolated()*link.inverse;
++            if(!delta.is_finite()||!delta.basis.is_orthonormal())return false;
++            float axes[12];
++            for(int d=0;d<3;++d){
++                for(int c=0;c<3;++c)axes[3*c+d]=delta.basis[d][c];
++                axes[9+d]=delta.origin[d];
++            }
++            if(!GammaNative12::pose(geometry,link.handle,axes,true))return false;
++        }
++        return true;
++    }
++    Dictionary draw_geometry(Transform3D camera,float fov,Vector2i size,Vector3 sun,Color light,Color ambient,Color haze,
++                             float fog,float wetness,float seconds,int distance,float peak,bool rays,float focus,float aperture){
++        Dictionary result;
++        if(!geometry||!direct_thread()||!camera.is_finite()||!camera.basis.is_orthonormal()||
++           !sun.is_finite()||sun.is_zero_approx()||
++           !Math::is_finite(fog)||!Math::is_finite(wetness)||!Math::is_finite(seconds)||!Math::is_finite(peak)||
++           !Math::is_finite(focus)||!Math::is_finite(aperture)||!(fov>0&&fov<178))return result;
++        if(!update_geometry())return result;
++        GammaNative12::Camera c{};
++        sun.normalize();
++        for(int i=0;i<3;i++){
++            if(!Math::is_finite(light[i])||!Math::is_finite(ambient[i])||!Math::is_finite(haze[i]))return result;
++            c.right[i]=camera.basis[i][0];c.up[i]=camera.basis[i][1];c.forward[i]=-camera.basis[i][2];
++            c.eye[i]=camera.origin[i];c.sun[i]=sun[i];c.light[i]=light[i];c.ambient[i]=ambient[i];c.haze[i]=haze[i];
++        }
++        c.width=size.x;c.height=size.y;c.distance=distance;c.tangent=Math::tan(Math::deg_to_rad(.5f*fov));
++        c.time=seconds;c.fog=fog;c.peak=peak;c.wetness=wetness;c.focus=focus;c.aperture=aperture;c.rayTracing=rays;
++        GammaNative12::Image image;
++        if(!GammaNative12::frame(geometry,c,image))return result;
++        if(!image.color){result["pending"]=true;return result;}
++        if(!image.depth||!gpu_color.import(image.color,peak>1,c.width,c.height)||
++           !gpu_depth.import(image.depth,true,c.width,c.height))return result;
++        result["gpu_color"]=gpu_color.texture;result["gpu_depth"]=gpu_depth.texture;
++        result["rgba16f"]=peak>1;result["size"]=size;result["linear_depth"]=true;
++        result["draws"]=image.draws;result["triangles"]=image.triangles;result["ray_triangles"]=image.rays;
++        result["ray_builds"]=image.builds;
++        return result;
++    }
++    int start(const String &fs) { return start_shared(fs,String(),PackedVector3Array()); }
++    int start_shared(const String &fs,const String &level,const PackedVector3Array &triangles) {
++        if (triangles.size()%3 || triangles.size()>3*int(GammaPlay::maxFaces) ||
++            level.is_empty()!=triangles.is_empty() || level.length()>=64) return -2;
++        for(int i=0;i<level.length();++i){
++            const auto c=level[i];
++            if(!((c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='_'||c=='-'))return -2;
++        }
++        Vector<GammaPlay::CollisionFace> faces;
++        faces.resize(triangles.size()/3);
++        for(int i=0;i<faces.size();++i){
++            auto &face=faces.write[i];
++            face.flags=0;
++            const Vector3 *p=triangles.ptr()+3*i;
++            for(int j=0;j<3;++j){
++                if(!p[j].is_finite()||p[j].length_squared()>1.e10)return -3;
++                for(int k=0;k<3;++k)face.xyz[3*j+k]=float(p[j][k]);
++            }
++            if((p[1]-p[0]).cross(p[2]-p[0]).length_squared()<1.e-12)return -3;
++        }
++        if (!Thread::is_main_thread() || session || geometry || Engine::get_singleton()->is_editor_hint() || !fs.is_absolute_path() || fs.utf8().length()!=fs.length()) return -1;
 +        const auto dll = OS::get_singleton()->get_executable_path().get_base_dir().path_join("GammaXR/GammaXR.dll").replace("/","\\").utf16();
 +        unsigned error = 0;
-+        session = GammaR4::open(reinterpret_cast<const wchar_t*>(dll.get_data()),fs.replace("/","\\").utf8().get_data(),&error);
++        session = GammaR4::open(reinterpret_cast<const wchar_t*>(dll.get_data()),fs.replace("/","\\").utf8().get_data(),&error,
++            level.utf8().get_data(),faces.ptr(),unsigned(faces.size()));
++        auto *rs=RS::get_singleton();
++        if(session&&rs&&rs->is_on_render_thread()&&rs->get_current_rendering_driver_name()=="d3d12"&&RD::get_singleton()){
++            auto queue=RD::get_singleton()->get_driver_resource(RD::DRIVER_RESOURCE_COMMAND_QUEUE,RID(),0);
++            GammaR4::graphics_queue(session,reinterpret_cast<void*>(queue));
++        }
 +        return session ? 0 : int(error);
 +    }
 +    bool active() const { return GammaR4::running(session); }
@@ -124,11 +356,136 @@ index 0000000..ad0d3b4
 +        in.wheel=CLAMP(wheel,-1200,1200);
 +        GammaR4::input(session,in);
 +    }
++    unsigned request_time(){return GammaR4::submit_action(session,{GammaPlay::Action::Clock,0,0,0});}
++    unsigned advance_time(int64_t minutes){
++        if(minutes<0||minutes>1440)return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::Advance,0,int(minutes),0});
++    }
++    unsigned set_time_factor(float factor){
++        if(!(factor>=.1f&&factor<=100.f))return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::Rate,0,0,factor});
++    }
++    unsigned inspect_server_stalker(int64_t id){
++        if(id<1||id>=65535)return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::ServerStalker,unsigned(id),0,0});
++    }
++    unsigned set_stalker_travel(int64_t id,float map_speed,float level_speed){
++        if(id<1||id>=65535||!(map_speed>=0&&map_speed<=30&&level_speed>=0&&level_speed<=30))return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::Travel,unsigned(id),0,map_speed,level_speed});
++    }
++    unsigned set_stalker_standing(int64_t id,int64_t rank,int64_t goodwill){
++        if(id<1||id>=65535||rank<0||rank>100000||goodwill< -1000||goodwill>1000)return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::Standing,unsigned(id),int(rank),float(goodwill)});
++    }
++    unsigned inspect_stalker(int64_t id){
++        if(id<1||id>=65535)return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::Stalker,unsigned(id),0,0});
++    }
++    unsigned change_stalker_goodwill(int64_t id,int64_t delta){
++        if(id<1||id>=65535||delta< -1000||delta>1000)return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::Goodwill,unsigned(id),int(delta),0});
++    }
++    unsigned configure_stalker(int64_t id,bool talk,bool trade,bool vision){
++        if(id<1||id>=65535)return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::Behavior,unsigned(id),(talk?1:0)|(trade?2:0)|(vision?4:0),0});
++    }
++    unsigned set_simulation_policy(int64_t id,bool online,bool offline){
++        if(id<1||id>=65535||(!online&&!offline))return 0;
++        return GammaR4::submit_action(session,{GammaPlay::Action::Policy,unsigned(id),(online?1:0)|(offline?2:0),0});
++    }
++    unsigned request_player_status(){return GammaR4::submit_action(session,{GammaPlay::Action::Player,0,0,0});}
++    unsigned change_money(int amount){return GammaR4::submit_action(session,{GammaPlay::Action::Wallet,0,amount,0});}
++    unsigned request_inventory(int owner,int first){return GammaR4::submit_action(session,{GammaPlay::Action::Inventory,unsigned(owner),first,0});}
++    unsigned change_health(int id,float delta){return GammaR4::submit_action(session,{GammaPlay::Action::Health,unsigned(id),0,delta});}
++    unsigned item_details(int id,float condition){return GammaR4::submit_action(session,{GammaPlay::Action::Item,unsigned(id),0,condition});}
++    unsigned weapon_details(int id,int rounds){return GammaR4::submit_action(session,{GammaPlay::Action::Magazine,unsigned(id),rounds,0});}
++    unsigned inspect_active_weapon(){return GammaR4::submit_action(session,{GammaPlay::Action::Active,0,0,0});}
++    unsigned fire_once(){return GammaR4::submit_action(session,{GammaPlay::Action::Trigger,0,0,0});}
++    unsigned reload_weapon(){return GammaR4::submit_action(session,{GammaPlay::Action::Trigger,0,1,0});}
++    unsigned next_fire_mode(){return GammaR4::submit_action(session,{GammaPlay::Action::Trigger,0,2,0});}
 +    unsigned execute_lua(const String &code) {
 +        if(code.length()>8191) return 0;
 +        return GammaR4::submit(session,-1,code.utf8().get_data());
 +    }
 +    unsigned query_alife(int id) { return id<0?0:GammaR4::submit(session,id,""); }
++    Dictionary step(double delta){
++        Dictionary d;
++        if(!Thread::is_main_thread()||!Engine::get_singleton()->is_in_physics_frame())return d;
++        const auto tick=Engine::get_singleton()->get_physics_frames();
++        if(last_step==tick)return d;
++        if(!Math::is_finite(delta)||delta<=0||delta>1)return d;
++        locomotion.sync(session,delta,false);
++        bodies.sync(session,false);
++        GammaR4::Tick result{};
++        if(!GammaR4::step(session,delta,result))return d;
++        last_step=tick;
++        d["tick"]=tick;d["frame"]=result.frame;d["time_ms"]=result.time;
++        d["thread"]=result.thread;d["ready"]=result.ready;
++        d["load_cycle"]=result.loadCycle;d["loading"]=result.loading;
++        d["load_stage"]=result.loadStage;d["load_total"]=result.loadTotal;
++        d["load_draws"]=result.loadDraws;
++        return d;
++    }
++    Array alife_page(int first,int limit){
++        Array out;
++        if(first<0||first>=65535||limit<1||limit>256)return out;
++        GammaPlay::Resident rows[256]{};
++        const auto count=GammaR4::residents(session,first,rows,limit);
++        for(unsigned i=0;i<count;i++){
++            auto &r=rows[i];
++            Dictionary d;
++            d["id"]=r.id;d["parent"]=r.parent;d["graph"]=r.graph;d["node"]=r.node;
++            d["online"]=bool(r.online);d["position"]=Vector3(r.x,r.y,r.z);
++            d["section"]=String::latin1(Span<char>(r.section,strlen(r.section)));
++            out.push_back(d);
++        }
++        return out;
++    }
++    Ref<GammaGameEntity> read_entity(int id,int first) const{
++        GammaPlay::Entity row{};
++        if(!Thread::is_main_thread()||!GammaR4::entity(session,id,first,row)||row.count>64)return {};
++        Ref<GammaGameEntity> snapshot;
++        snapshot.instantiate();
++        snapshot->row=row;
++        return snapshot;
++    }
++    Array take_motion_events(){return locomotion.take_events();}
++    bool set_impact_damage(int id,float scale){return locomotion.set_damage_scale(id,scale);}
++    Dictionary inspect_motion(int id,bool rig) const{return locomotion.inspect(session,id,rig);}
++    Node3D *adopt_motion(int id,Node3D* root,bool rig,uint32_t layer,uint32_t mask){
++        return locomotion.take(session,id,root,rig,layer,mask);
++    }
++    Node3D *get_motion(int id) const{return locomotion.get(id);}
++    bool drive_character(int id,Vector3 v,bool jump,float jump_speed){return locomotion.command(id,v,jump,jump_speed);}
++    bool release_motion(int id){return locomotion.release(session,id);}
++    Dictionary inspect_body(int id){return bodies.inspect(session,id);}
++    RigidBody3D *adopt_body(int id,Node3D *root,uint32_t layer,uint32_t mask){return bodies.take(session,id,root,layer,mask);}
++    RigidBody3D *get_body(int id)const{return bodies.get(id);}
++    bool release_body(int id){return bodies.give_back(session,id);}
++    Dictionary physics_body(int id,Vector3 impulse){
++        Dictionary d;
++        GammaPlay::Body info{};
++        if(id>=0&&id<65535&&impulse.is_finite()&&GammaR4::body(session,id,info,impulse.x,impulse.y,impulse.z)){
++            d["velocity"]=Vector3(info.vx,info.vy,info.vz);d["mass"]=info.mass;
++        }
++        return d;
++    }
++    Dictionary invoke_lua(const String &code){
++        Dictionary d;
++        GammaPlay::Reply r{};
++        if(code.length()<=8191&&GammaR4::direct(session,code.utf8().get_data(),r)){
++            d["status"]=r.status;d["text"]=String::utf8(r.text);
++        }
++        return d;
++    }
++    Dictionary pop_event(){
++        Dictionary d;
++        char name[96]{},data[1024]{};
++        if(GammaR4::pop_event(session,name,data)){
++            d["name"]=String::utf8(name);d["data"]=String::utf8(data);
++        }
++        return d;
++    }
 +    Dictionary poll() {
 +        GammaPlay::Reply r{};
 +        Dictionary d;
@@ -144,22 +501,60 @@ index 0000000..ad0d3b4
 +        d["position"]=Vector3(r.x,r.y,r.z);
 +        return d;
 +    }
++    Dictionary collision_window(Vector3i cell,bool enabled) {
++        Dictionary out;
++        if(!session || cell.x < -4096 || cell.x > 4096 || cell.y < -4096 || cell.y > 4096 || cell.z < -4096 || cell.z > 4096)return out;
++        GammaR4::request_window(session,cell.x,cell.y,cell.z,enabled);
++        if(!enabled)return out;
++        GammaR4::read_window(session,&out,[](void *dst,GammaPlay::Window window,const GammaPlay::CollisionFace *faces,unsigned count){
++            auto &data=*static_cast<Dictionary*>(dst);
++            data["cell"]=Vector3i(window.x,window.y,window.z);
++            if(count>GammaPlay::maxFaces){data["overflow"]=true;return;}
++            PackedVector3Array vertices;
++            PackedInt32Array flags;
++            vertices.resize(3*count);flags.resize(count);
++            Vector3 *v=vertices.ptrw();
++            int32_t *tags=flags.ptrw();
++            for(unsigned i=0;i<count;i++){
++                tags[i]=int32_t(faces[i].flags);
++                for(unsigned j=0;j<3;++j){
++                    const float *p=faces[i].xyz+j*3;
++                    *v++=Vector3(p[0],p[1],p[2]);
++                }
++            }
++            data["vertices"]=vertices;data["flags"]=flags;
++        });
++        return out;
++    }
 +    Dictionary capture() {
 +        unsigned size[3]{};
 +        GammaPlay::Camera camera{};
 +        Dictionary result;
-+        if (!GammaR4::image(session,size,nullptr,0,nullptr,nullptr)) return result;
++        void *native=nullptr,*linear=nullptr;
++        if(GammaR4::take_surface(session,size,&camera,&native,&linear)){
++            if(!gpu_color.import(native,camera.rgba16f,size[0],size[1])||
++               (linear&&!gpu_depth.import(linear,true,size[0],size[1]))){
++                GammaR4::graphics_queue(session,nullptr);
++                return result;
++            }
++            result["gpu_color"]=gpu_color.texture;
++            if(linear)result["gpu_depth"]=gpu_depth.texture;
++            result["rgba16f"]=bool(camera.rgba16f);
++        }else{
++        if (!GammaR4::image(session,size,nullptr,0,&camera,nullptr)) return result;
 +        PackedByteArray frame,z;
-+        frame.resize(size[0]*size[1]*4);
++        frame.resize(size[0]*size[1]*(camera.rgba16f?8:4));
++        result["rgba16f"]=bool(camera.rgba16f);
 +        if(size[2]) z.resize(size[0]*size[1]*2);
 +        if (!GammaR4::image(session,size,frame.ptrw(),frame.size(),&camera,size[2]?z.ptrw():nullptr)) return result;
++        if(size[2])result["depth"]=z;
++        result["color"]=frame;
++        }
 +        result["position"]=Vector3(camera.x,camera.y,camera.z);
 +        result["forward"]=Vector3(camera.dx,camera.dy,camera.dz);
 +        result["up"]=Vector3(camera.ux,camera.uy,camera.uz);
 +        result["lens"]=camera.lens;
-+        if(size[2])result["depth"]=z;
 +        result["size"] = Vector2i(size[0],size[1]);
-+        result["color"] = frame;
 +        return result;
 +    }
 +    Dictionary snapshot(bool include_objects) {
@@ -190,11 +585,18 @@ index 0000000..ad0d3b4
 +        return result;
 +    }
 +    void stop() {
++        locomotion.sync(session,0,true);
++        bodies.sync(session,true);
++        gpu_color.reset();gpu_depth.reset();
++        moving.clear();
++        GammaNative12::close(geometry);geometry=nullptr;
 +        GammaR4::close(session);
 +        session=nullptr;
 +    }
 +    ~GammaR4Runtime(){ stop(); }
 +};
++
++#include <GammaALife3D.h>
 +
 +class GammaXRayLevel : public RefCounted {
 +    GDCLASS(GammaXRayLevel, RefCounted);
@@ -387,6 +789,57 @@ index 0000000..ad0d3b4
 +    GammaRules::Program rules;
 +    PackedVector3Array points;
 +    PackedFloat64Array distances;
++    struct Binding {ObjectID body,route;bool blocked=false;};
++    std::array<Binding,Population::people> bindings{};
++    static int index_of(int64_t id){
++        return id>=Population::first && id<Population::first+Population::people ? int(id-Population::first) : -1;
++    }
++    // Test each traversed polyline segment, including direction changes.
++    // The same phase drives the body, region tests and the shared X-Ray save.
++    void resolve(unsigned i,uint64_t old,bool reset){
++        auto &link=bindings[i];
++        if(link.body.is_null())return;
++        auto *body=Object::cast_to<CharacterBody3D>(ObjectDB::get_instance(link.body));
++        auto *route=Object::cast_to<Node3D>(ObjectDB::get_instance(link.route));
++        if(!body||!route||!body->is_inside_world()||!route->is_inside_world()||
++                body->is_queued_for_deletion()||route->get_world_3d()!=body->get_world_3d()){
++            link={};return;
++        }
++        link.blocked=false;
++        auto &phase=population.phase[i];
++        const uint64_t cycle=uint64_t(population.span)*2000;
++        const uint64_t limit=old+((phase+cycle-old)%cycle);
++        const Transform3D space=route->get_global_transform();
++        auto point_at=[&](uint64_t cursor){
++            const uint64_t s=cursor%cycle;
++            return space.xform(locate(uint32_t(MIN(s,cycle-s)/1000)));
++        };
++        Transform3D pose=body->get_global_transform();
++        if(reset){body->set_global_position(point_at(phase));return;}
++        auto *world=GammaWorld3D::find_world(route);
++        uint64_t cursor=old;
++        // Bound sweeps even for an unusually dense path.
++        for(int j=0;cursor<limit && j<128;++j){
++            const uint64_t offset=cursor%cycle;
++            const bool reverse=offset>=cycle/2;
++            const uint64_t at=reverse?cycle-offset:offset;
++            const double mm=double(at)*0.001;
++            const double *first=distances.ptr(),*last=first+distances.size();
++            auto *right=reverse?std::lower_bound(first,last,mm):std::upper_bound(first,last,mm);
++            uint64_t next=reverse?cycle:cycle/2;
++            if(reverse && right!=first)next=cycle-uint64_t(std::round(right[-1]*1000.0));
++            if(!reverse && right!=last)next=MIN(next,uint64_t(std::round(*right*1000.0)));
++            const uint64_t end=MIN(limit,cursor+(next>offset?next-offset:uint64_t(1)));
++            const Vector3 dest=point_at(end);
++            if(world&&!world->is_space_ready(dest))break;
++            if(body->test_move(pose,dest-pose.origin))break;
++            pose.origin=dest;
++            cursor=end;
++        }
++        link.blocked=cursor<limit;
++        phase=cursor%cycle;
++        body->set_global_transform(pose);
++    }
 +
 +    Vector3 locate(uint32_t mm) const {
 +        const double *begin = distances.ptr();
@@ -402,11 +855,24 @@ index 0000000..ad0d3b4
 +        ClassDB::bind_method(D_METHOD("configure", "route", "gates", "code"), &GammaDistrictSimulation::configure);
 +        ClassDB::bind_method(D_METHOD("advance", "milliseconds", "observer", "closed"), &GammaDistrictSimulation::advance);
 +        ClassDB::bind_method(D_METHOD("residents"), &GammaDistrictSimulation::residents);
++        ClassDB::bind_method(D_METHOD("bind_body","id","body","route"), &GammaDistrictSimulation::bind_body);
++        ClassDB::bind_method(D_METHOD("unbind_body","id"), &GammaDistrictSimulation::unbind_body);
++        ClassDB::bind_method(D_METHOD("is_blocked","id"), &GammaDistrictSimulation::is_blocked);
 +        ClassDB::bind_method(D_METHOD("snapshot"), &GammaDistrictSimulation::snapshot);
 +        ClassDB::bind_method(D_METHOD("restore", "bytes"), &GammaDistrictSimulation::restore);
 +    }
 +
 +public:
++    bool bind_body(int64_t id,CharacterBody3D *body,Node3D *route) {
++        int i=index_of(id);
++        if(i<0 || !population.span || !body || !route || !body->is_inside_world() || !route->is_inside_world() ||
++                body->is_queued_for_deletion() || !route->is_ancestor_of(body) || body->get_world_3d()!=route->get_world_3d())return false;
++        for(unsigned j=0;j<bindings.size();j++)if(j!=unsigned(i)&&bindings[j].body==body->get_instance_id())return false;
++        bindings[i]={body->get_instance_id(),route->get_instance_id(),false};
++        resolve(i,0,true);return true;
++    }
++    void unbind_body(int64_t id){int i=index_of(id);if(i>=0)bindings[i]={};}
++    bool is_blocked(int64_t id) const {int i=index_of(id);return i>=0&&bindings[i].blocked;}
 +    bool configure(const PackedVector3Array &route, Vector2 gates, const String &code) {
 +        if (route.size()<2 || route.size()>65536 || !gates.is_finite() ||
 +                gates.x<=0 || gates.x>=gates.y || gates.y>=50000 || code.length()>8192) return false;
@@ -434,6 +900,7 @@ index 0000000..ad0d3b4
 +        }
 +        if (!population.begin(hash ^ program.revision, uint32_t(std::round(length)),
 +                uint32_t(std::round(double(gates.x)*1000)),uint32_t(std::round(double(gates.y)*1000)))) return false;
++        bindings={};
 +        points = route;
 +        distances = offsets;
 +        rules = program;
@@ -448,7 +915,9 @@ index 0000000..ad0d3b4
 +            const Vector3 p = locate(population.position(i).at);
 +            rates[i] = rules.speed(p.x,p.y,-p.z);
 +        }
++        const auto old=population.phase;
 +        population.advance(uint32_t(milliseconds),unsigned(observer),unsigned(closed),&rates);
++        for(unsigned i=0;i<Population::people;++i)resolve(i,old[i],false);
 +        return true;
 +    }
 +
@@ -492,18 +961,24 @@ index 0000000..ad0d3b4
 +        for (uint32_t &word : words) {
 +            for (unsigned shift=0; shift<32; shift+=8) word |= uint32_t(*src++)<<shift;
 +        }
-+        return population.restore(words);
++        if(!population.restore(words))return false;
++        for(unsigned i=0;i<Population::people;++i)resolve(i,0,true);
++        return true;
 +    }
 +};
 +
 +void initialize_gamma_ray_module(ModuleInitializationLevel p_level) {
 +    if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
++        GDREGISTER_CLASS(GammaWorld3D);
++        GDREGISTER_CLASS(GammaRegion3D);
 +        GDREGISTER_CLASS(GammaPatrolGraph);
 +        GDREGISTER_CLASS(GammaDistrictSimulation);
 +#ifdef WINDOWS_ENABLED
 +        GDREGISTER_CLASS(GammaWorldRuntime);
 +        GDREGISTER_CLASS(GammaXRayLevel);
++        GDREGISTER_CLASS(GammaGameEntity);
 +        GDREGISTER_CLASS(GammaR4Runtime);
++        GDREGISTER_CLASS(GammaALife3D);
 +#endif
 +    }
 +}

@@ -1,5 +1,6 @@
 #requires -Version 7.0
-param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly)
+param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry)
+if($ExportGeometry){$GeometryOnly=$true}
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 if(!$Exe){$Exe="$root/.build/gre-source/bin/godot.windows.editor.x86_64.exe"}
@@ -11,9 +12,45 @@ Write-Host $lab
 $null=New-Item -ItemType Directory -Force "$lab/addons"
 Copy-Item -LiteralPath "$root/sdk/addons/gamma_core" -Destination "$lab/addons" -Recurse
 'config_version=5'|Set-Content -LiteralPath "$lab/project.godot" -Encoding ascii
+$work=$lab
+if($GeometryOnly){
+    Copy-Item -LiteralPath "$root/tools/godot-mcp/gre-geometry-test.gd" -Destination "$lab/test.gd"
+    @"
+[application]
+config/name="GRE Native Geometry"
+run/main_scene="res://main.tscn"
+[physics]
+3d/physics_engine="Jolt Physics"
+[rendering]
+rendering_device/driver.windows="d3d12"
+"@ | Add-Content -LiteralPath "$lab/project.godot" -Encoding ascii
+    @"
+[gd_scene load_steps=2 format=3]
+[ext_resource type="Script" path="res://test.gd" id="1"]
+[node name="Native" type="Node"]
+script = ExtResource("1")
+"@ | Set-Content -LiteralPath "$lab/main.tscn" -Encoding ascii
+}
+if($ExportGeometry){
+    $release="$lab-player"
+    $null=New-Item -ItemType Directory -Path $release
+    @"
+[preset.0]
+name="GRE"
+platform="Windows Desktop"
+export_filter="all_resources"
+include_filter=""
+exclude_filter=""
+[preset.0.options]
+binary_format/architecture="x86_64"
+application/modify_resources=false
+debug/export_console_wrapper=0
+gamma_ray/include_r4=false
+"@ | Set-Content -LiteralPath "$lab/export_presets.cfg" -Encoding ascii
+}
 function Invoke-GreNativeStage([string]$stage,[string]$arguments){
     $log="$lab/$stage.log"
-    $p=Start-Process -FilePath $Exe -WorkingDirectory $lab -PassThru -WindowStyle Hidden -ArgumentList ('--audio-driver Dummy --log-file "'+$log+'" '+$arguments)
+    $p=Start-Process -FilePath $Exe -WorkingDirectory $work -PassThru -WindowStyle Hidden -ArgumentList ('--audio-driver Dummy --log-file "'+$log+'" '+$arguments)
     if(!$p.WaitForExit(150000)){$p.Kill();throw "Timeout in $stage"}
     if($p.ExitCode -or !(Test-Path $log) -or (Select-String -LiteralPath $log -Pattern 'ERROR:')){
         throw "Failed $stage. See $log"
@@ -22,7 +59,15 @@ function Invoke-GreNativeStage([string]$stage,[string]$arguments){
 Invoke-GreNativeStage 'import' '--headless --import'
 $driver=if($Compatibility){'--rendering-method gl_compatibility'}else{'--rendering-method forward_plus --rendering-driver d3d12'}
 if($GeometryOnly){
-    Invoke-GreNativeStage 'geometry' ($driver+' --resolution 640x360 --max-fps 60 --script "'+$root+'/tools/godot-mcp/gre-geometry-test.gd"')
+    if($ExportGeometry){
+        Invoke-GreNativeStage 'export' ('--headless --export-release GRE "'+$release+'/Native.exe"')
+        if((Test-Path "$release/GammaXR") -or (Get-ChildItem -LiteralPath $release -Filter 'xr*.dll' -Recurse)){
+            throw "Legacy runtime present in standalone GRE geometry export"
+        }
+        $Exe="$release/Native.exe"
+        $work=$release
+    }
+    Invoke-GreNativeStage 'geometry' ($driver+' --resolution 640x360 --max-fps 60')
     if(!(Select-String -LiteralPath "$lab/geometry.log" -Pattern 'NATIVE GEOMETRY true')){throw 'Native geometry test failed'}
     Get-Content -LiteralPath "$lab/geometry.log" -Tail 10
     return

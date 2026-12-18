@@ -39,6 +39,8 @@ struct Report {
     int error=0;
     unsigned bodies=0,hands=0,bones=0,rayTriangles=0;
 };
+// GRE-owned expanded triangle lists, one immutable VB per part.
+struct Rigid { unsigned mesh; Vec bounds,model[4]; };
 struct View {
     Params camera;
     Vec haze,curve;
@@ -56,6 +58,8 @@ struct View {
     float hudScale=1;
     void* hostQueue=nullptr;
     bool (*present)(const Params&,bool,void*,void*)=nullptr;
+    const Rigid* rigid=nullptr;
+    unsigned rigidCount=0;
 };
 void gatherSkins(const Controls&,void*,Visit);
 void readSkin(const char*);

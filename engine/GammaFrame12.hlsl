@@ -75,6 +75,13 @@ RWByteAddressBuffer posedStream:register(u0);
 [numthreads(64,1,1)]
 void skinCS(uint id:SV_DispatchThreadID){
     if(id>=(uint)axisY.w)return;
+    // A rigid GRE surface already stores deindexed 32-byte vertices.
+    // Use the raster transform for its world-space DXR geometry too.
+    if(axisZ.w>0.5){
+        float3 local=asfloat(bindStream.Load3(id*32));
+        posedStream.Store3(((uint)axisX.w+id)*12,asuint(rotate(local)+translation.xyz));
+        return;
+    }
     uint pair=indexStream.Load((id>>1)*4);
     uint v=((pair>>((id&1)*16))&65535)*56;
     uint2 bones=bindStream.Load2(v+32);
