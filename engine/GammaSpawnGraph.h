@@ -66,6 +66,7 @@ struct Spawn {
 };
 struct Graph {
     std::array<std::string,256> regions{};
+    std::array<std::array<uint8_t,16>,256> region_guids{};
     std::vector<Vertex> vertices;
     std::vector<Edge> edges;
     std::vector<Spawn> spawns;
@@ -86,6 +87,7 @@ struct Graph {
             regions[id]=name;
             in.skip(13);
             if(!in.text(section)||in.n<16)return false;
+            std::memcpy(region_guids[id].data(),in.p,16);
             in.skip(16);
         }
         const size_t vbytes=42ull*nv,ebytes=6ull*ne;

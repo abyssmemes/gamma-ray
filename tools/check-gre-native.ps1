@@ -19,7 +19,13 @@ Copy-Item -LiteralPath "$root/tools/godot-mcp/shared-frame-test.gd" -Destination
 'config_version=5'|Set-Content -LiteralPath "$lab/project.godot" -Encoding ascii
 $work=$lab
 if($GeometryOnly){
-    if($LifeGraph){& "$root/tools/install-gre-orchestrator.ps1" -Target $lab}
+    if($LifeGraph){
+        & "$root/tools/install-gre-orchestrator.ps1" -Target $lab
+    @"
+[gd_scene format=3]
+[node name="NavigationRegion" type="Node3D"]
+"@ | Set-Content -LiteralPath "$lab/nav_region.tscn" -Encoding ascii
+    }
     $test=if($LifeGraph){'gre-life-test.gd'}elseif($checkLevel){'gre-level-test.gd'}else{'gre-geometry-test.gd'}
     Copy-Item -LiteralPath "$root/tools/godot-mcp/$test" -Destination "$lab/test.gd"
     @"
@@ -79,7 +85,7 @@ if($GeometryOnly){
     }
     if($LifeGraph){
         $db=(Resolve-Path -LiteralPath $ArchiveRoot).Path
-        Invoke-GreNativeStage 'routes' ('--headless --fixed-fps 60 --quit-after 240 -- "'+$db+'"')
+        Invoke-GreNativeStage 'routes' ('--headless --fixed-fps 60 --quit-after 2400 -- "'+$db+'"')
         if(!(Select-String -LiteralPath "$lab/routes.log" -Pattern 'GRE LIFE true')){throw 'Life graph test failed'}
         Get-Content -LiteralPath "$lab/routes.log" -Tail 7
         return

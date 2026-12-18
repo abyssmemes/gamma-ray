@@ -1,6 +1,6 @@
 #include "../engine/GammaDatabase.cpp"
 #include "../engine/GammaLevel12.h"
-#include "../engine/GammaSpawnGraph.h"
+#include "../engine/GammaNavigation.h"
 #include <cassert>
 #include <iostream>
 #include <set>
@@ -76,6 +76,54 @@ int wmain(int argc,wchar_t** argv) {
         assert(graph.route(292,868,mask).empty());
         std::cout<<"SPAWN "<<graph.spawns.size()<<" vertices "<<graph.vertices.size()
                  <<" edges "<<graph.edges.size()<<" route "<<path.size()<<std::endl;
+        unsigned regions=0;
+        for(unsigned id=0;id<graph.regions.size();++id){
+            auto& region=graph.regions[id];
+            if(region.empty())continue;
+            auto bytes=read("levels/"+region+"/level.ai");
+            auto* expected=graph.region_guids[id].data();
+            GammaSpawn::Navigation grid;
+            GammaSpawn::Span buffer{bytes.data(),bytes.size()};
+            assert(!grid.load({bytes.data(),bytes.size()-1},expected));
+            bytes[40]^=1;
+            assert(!grid.load(buffer,expected));
+            bytes[40]^=1;
+            assert(grid.load(buffer,expected));
+            auto saved=bytes[56];
+            bytes[56]^=64;
+            GammaSpawn::Navigation wrong;
+            assert(!wrong.load(buffer,expected));
+            bytes[56]=saved;
+            unsigned searched=0,local=0,unreachable=0;
+            for(unsigned j=0;j<graph.vertices.size();++j){
+                auto& from=graph.vertices[j];
+                if(from.region!=id)continue;
+                assert(from.node<grid.count);
+                auto point=grid.center(from.node);
+                assert(grid.nearest(point,0,0)>=0);
+                for(unsigned k=from.first;k<from.first+from.count;++k){
+                    const auto& to=graph.vertices[graph.edges[k].target];
+                    if(to.region!=id)continue;
+                    ++local;
+                    unsigned visited=0;
+                    auto steps=grid.route(from.node,to.node,{},32768,visited);
+                    if(steps.empty()){++unreachable;continue;}
+                    assert(steps.front()==from.node&&steps.back()==to.node);
+                    searched=std::max(searched,visited);
+                    for(size_t q=1;q<steps.size();++q)assert(grid.connected(steps[q-1],steps[q]));
+                    if(j==292&&graph.edges[k].target==6){
+                        assert(!grid.route(from.node,to.node,{steps[12]},32768,visited).empty());
+                        assert(grid.route(from.node,to.node,{to.node},32768,visited).empty());
+                        assert(grid.route(from.node,to.node,{},1,visited).empty()&&visited==1);
+                    }
+                }
+            }
+            std::cout<<"NAV "<<region<<" cells "<<grid.count<<" local "<<local<<" missing "<<unreachable
+                     <<" peak search "<<searched<<std::endl;
+            assert(local && unreachable==0);
+            ++regions;
+        }
+        assert(regions==5);
         auto data=read("LEVELS\\ZATON\\LEVEL"), geom=read("levels/zaton/level.geom");
         auto cform=read("levels/zaton/level.cform");
         GammaLevel12::Layout layout;
