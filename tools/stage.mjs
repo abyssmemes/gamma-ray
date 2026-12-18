@@ -624,7 +624,7 @@ put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
 put(r4+'GammaWaterR4.inc',waterR4Shaders());
 put(r4+'GammaSurfaceR4.inc',surfaceR4Shaders());
 put(r4+'GammaCloudsR4.inc',cloudsR4Shaders());
-for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaDevice12.inl','GammaLighting12.h','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl','GammaSkinSource.inl'])
+for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaDevice12.inl','GammaLighting12.h','GammaLevel12.h','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl','GammaSkinSource.inl'])
   put(r4+file,readFileSync('engine/'+file));
 for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
   put(r4+file,readFileSync('engine/'+file));
@@ -639,7 +639,7 @@ patch('../Layers/xrRenderDX10/dx10ResourceManager_Scripting.cpp',[
 ]);
 patch(r4+'r4_loader.cpp',[
   [/void CRender::level_Load\(IReader\* fs\)/,s=>'#include "../xrRender/dxRainRender.h"\n'+s],
-  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    GammaFrame12::beginLevel();\n    if(GammaPlayActive)GammaPlayActive->drawLevel12=GammaFrame12::drawLevel12;\n    dxRainRender::startLevel();'],
+  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    GammaFrame12::beginLevel();\n    if(GammaPlayActive)GammaPlayActive->drawLevel12=GammaFrame12::prepareLevel(fs)?GammaFrame12::drawLevel12:nullptr;\n    dxRainRender::startLevel();'],
   [/Shaders\.clear_and_free\s*\(\);/,s=>s+'\n    extern void GammaCollectShaderTemps(); GammaCollectShaderTemps();'],
   [/void CRender::level_Unload\(\)/,s=>'#include "GammaR4Release.inl"\n'+s],
   [/Puddles->Load\(\);/,()=> 'if(Puddles){Puddles->Unload();xr_delete(Puddles);}\n    GammaR4Release::release(*this);'],
@@ -650,10 +650,10 @@ patch(r4+'r4_loader.cpp',[
     '\n        LoadBuffers(geom,FALSE);LoadSWIs(geom);LoadBuffers(fast,TRUE);LoadVisuals(visuals);LoadSectors(second);\n    });\n    GammaAtlasR4::mountDetails(*this);'],
   [/fs->r\s*\(&P,sizeof\(P\)\);/,s=>s+
     '\n            if(GammaAtlasR4::loading)for(auto& v:P.vertices)v.add(GammaAtlasR4::loading->offset);'],
-  [/V->Load\(0,chunk,0\);/,s=>s+'\n        GammaAtlasR4::relocate(V,H.type);\n        GammaFrame12::record(chunk,H,V);'],
+  [/V->Load\(0,chunk,0\);/,s=>s+'\n        GammaAtlasR4::relocate(V,H.type);'],
   [/Visuals.clear\s*\(\);/,s=>s+'\n    if(GammaPlayActive)GammaPlayActive->drawLevel12=nullptr;\n    GammaFrame12::endLevel();\n    GammaAtlasR4::release();'],
   [/xr_strcpy\s*\(n_tlist,delim\+1\);/,s=>s+
-    '\n            if(GammaPlayActive)GammaFrame12::material(i,n_sh,n_tlist);\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && (GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)||GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))) GammaCutR4::shaders.push_back(i);'],
+    '\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && (GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)||GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))) GammaCutR4::shaders.push_back(i);'],
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
   [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? (GammaAtlasR4::editingVolumes() ? static_cast<dxRender_Visual*>(xr_new<GammaAtlasR4::Paged<GammaCutR4::Fixed>>()) : xr_new<GammaCutR4::Fixed>()) : GammaAtlasR4::create(*this,H.type);'],
   [/LoadVisuals\s*\(chunk\);/,s=>s+'\n        GammaCutR4::fixed.clear();'],

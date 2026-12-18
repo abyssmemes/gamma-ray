@@ -1,7 +1,8 @@
 // GRE-owned scene submission. No game DLL, swap chain or legacy device.
 #define NOMINMAX
 #include "GammaNative12.h"
-#include "GammaFrame12.h"
+#include "GammaLevel12.h"
+#include <memory>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -19,6 +20,13 @@ struct Part {
     Vec bounds;
     bool moving=false;
 };
+struct StaticLevel {
+    GammaLevel12::Level data;
+    std::vector<std::vector<F::Vertex>> vertices;
+    std::vector<std::vector<uint16_t>> indices;
+    void* host=nullptr;
+    TextureReader reader=nullptr;
+};
 struct World {
     void* queue;
     std::vector<Part> parts;
@@ -32,6 +40,7 @@ struct World {
     unsigned points=0,bytes=0,index=0;
     Image* output=nullptr;
     bool sealed=false;
+    std::unique_ptr<StaticLevel> level;
 };
 // Frame12 owns one level per binary. Only the main render thread enters here.
 static World* current=nullptr;
@@ -39,6 +48,43 @@ World* begin(void* queue){
     if(!queue||current)return nullptr;
     current=new(std::nothrow) World{queue};
     return current;
+}
+bool load_level(World* w,const unsigned char* file,unsigned fileSize,const unsigned char* geom,unsigned geomSize,
+                const float* pose,void* host,TextureReader reader){
+    if(!w||current!=w||w->sealed||w->level||!pose||!file||!geom||!reader||fileSize>(128u<<20)||geomSize>(512u<<20))return false;
+    try{
+        GammaLevel12::Layout layout;
+        auto level=std::make_unique<StaticLevel>();
+        if(!layout.parse({geom,geomSize})||!level->data.parse({file,fileSize},layout,true))return false;
+        level->vertices.resize(layout.vb.size());
+        size_t bytes=0;
+        for(size_t i=0;i<layout.vb.size();++i){
+            bytes+=sizeof(F::Vertex)*layout.vb[i].count;
+            if(bytes>(512ull<<20)||!GammaLevel12::Layout::unpack(layout.vb[i],level->vertices[i]))return false;
+        }
+        level->indices.resize(layout.ib.size());
+        for(size_t i=0;i<layout.ib.size();++i){
+            const auto& span=layout.ib[i];
+            auto& indices=level->indices[i];
+            indices.resize(span.n/2);
+            std::memcpy(indices.data(),span.p,span.n);
+        }
+        // The level root is rigid. Apply the same transform to draw matrices,
+        // culling bounds and camera-local ray geometry as the CFORM body.
+        auto place=[pose](Vec v,float position){
+            auto coord=[&](unsigned j){return v.x*pose[j]+v.y*pose[j+3]+v.z*pose[j+6]+position*pose[j+9];};
+            return Vec{coord(0),coord(1),coord(2),v.w};
+        };
+        for(auto& m:level->data.meshes){
+            m.bounds=place(m.bounds,1);
+            for(unsigned j=0;j<4;++j)m.model[j]=place(m.model[j],j==3?1.f:0.f);
+            const auto* index=level->indices[m.ib].data()+m.start;
+            for(unsigned k=0;k<m.length;++k)if(index[k]>=m.count)return false;
+        }
+        level->host=host;level->reader=reader;
+        w->level=std::move(level);
+        return true;
+    }catch(...){return false;}
 }
 World* begin_shared(){return new(std::nothrow) World{};}
 unsigned seal_shared(World* w){
@@ -145,15 +191,54 @@ static bool upload(){
     for(auto& part:current->parts)F::vertices(i++,part.data.data(),unsigned(part.data.size()));
     i=1;
     for(auto& image:current->images)F::texture(i++,image.data(),unsigned(image.size()));
+    if(current->level){
+        auto& level=*current->level;
+        unsigned vb=unsigned(current->parts.size()),ib=1;
+        for(auto& stream:level.vertices)F::vertices(vb++,stream.data(),unsigned(stream.size()));
+        for(auto& stream:level.indices)F::indices(ib++,stream.data(),unsigned(stream.size()));
+        for(;i<F::materials();++i){
+            const auto* name=F::textureName(i);
+            if(name&&*name)level.reader(level.host,name,i,F::texture);
+        }
+    }
     return true;
 }
-static unsigned read(void* context,Vec,GammaLightR4::Vertex* out,unsigned limit){
+static unsigned read(void* context,Vec eye,GammaLightR4::Vertex* out,unsigned limit){
     unsigned count=0;
     for(auto& part:static_cast<World*>(context)->parts){
         if(part.moving||(part.kind&2))continue;
         for(auto& v:part.data){
             if(count>=limit*3)return limit;
             out[count++]={v.x,v.y,v.z};
+        }
+    }
+    // Only gather nearby opaque surfaces for the camera-local DXR build.
+    const auto* level=static_cast<World*>(context)->level.get();
+    if(level&&count<limit*3){
+        struct Candidate {float distance;const F::Mesh* mesh;};
+        std::vector<Candidate> nearby;
+        for(const auto& m:level->data.meshes){
+            if(m.kind&3)continue;
+            const auto& b=m.bounds;
+            float x=b.x-eye.x,y=b.y-eye.y,z=b.z-eye.z;
+            float squared=x*x+y*y+z*z;
+            if(squared<=(b.w+72)*(b.w+72))nearby.push_back({squared,&m});
+        }
+        std::sort(nearby.begin(),nearby.end(),[](const Candidate& a,const Candidate& b){
+            return a.distance==b.distance?a.mesh<b.mesh:a.distance<b.distance;
+        });
+        for(const auto& item:nearby){
+            const auto& m=*item.mesh;
+            const auto* matrix=m.model;
+            const auto* vertices=level->vertices[m.vb].data()+m.base;
+            const auto* indices=level->indices[m.ib].data()+m.start;
+            for(unsigned k=0;k<m.length;++k){
+                if(count==limit*3)return limit;
+                const auto& v=vertices[indices[k]];
+                out[count++]={v.x*matrix[0].x+v.y*matrix[1].x+v.z*matrix[2].x+matrix[3].x,
+                              v.x*matrix[0].y+v.y*matrix[1].y+v.z*matrix[2].y+matrix[3].y,
+                              v.x*matrix[0].z+v.y*matrix[1].z+v.z*matrix[2].z+matrix[3].z};
+            }
         }
     }
     return count/3;
@@ -163,7 +248,7 @@ static bool present(const F::Params&,bool,void* color,void* depth){
     return true;
 }
 bool frame(World* w,const Camera& c,Image& result){
-    if(!w||w!=current||w->parts.empty()||!c.width||!c.height||c.width>7680||c.height>4320||
+    if(!w||w!=current||(!w->level&&w->parts.empty())||!c.width||!c.height||c.width>7680||c.height>4320||
        c.width*c.height>16777216||c.distance<1||c.distance>20000||!(c.tangent>0&&c.tangent<50))return false;
     if(!w->sealed){
         try{
@@ -177,6 +262,19 @@ bool frame(World* w,const Camera& c,Image& result){
                 m.model[0].x=m.model[1].y=m.model[2].z=m.model[3].w=1;
                 m.shader=part.material;m.bounds=part.bounds;
                 F::mesh(m);
+            }
+            if(w->level){
+                const auto& data=w->level->data;
+                const unsigned base=unsigned(w->images.size());
+                if(base+data.materials.size()>65534)return false;
+                for(unsigned i=1;i<data.materials.size();++i){
+                    const auto& mat=data.materials[i];
+                    F::material(base+i,mat.shader.c_str(),mat.texture.c_str());
+                }
+                for(auto m:data.meshes){
+                    m.shader+=base;m.vb+=id;m.ib+=1;
+                    F::mesh(m);
+                }
             }
             w->sealed=true;
         }catch(...){F::endLevel();return false;}
@@ -196,6 +294,10 @@ bool frame(World* w,const Camera& c,Image& result){
     w->output=nullptr;
     const auto stats=F::report();
     result.draws=stats.opaque+stats.transparent;result.triangles=stats.triangles;
+    if(w->level){
+        result.levelMeshes=unsigned(w->level->data.meshes.size());
+        result.levelTextures=stats.textures>unsigned(w->images.size())?stats.textures-unsigned(w->images.size()):0;
+    }
     const auto report=GammaLightR4::status();
     result.rays=report.triangles;result.builds=report.builds;
     return ok;

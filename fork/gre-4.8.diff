@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..18609f8
+index 0000000..9322c3e
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,910 @@
+@@ -0,0 +1,945 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -120,6 +120,7 @@ index 0000000..18609f8
 +#ifdef WINDOWS_ENABLED
 +#include "GammaEditorCore.h"
 +#include "GammaXRayLevel.h"
++#include "core/io/file_access.h"
 +#include <mutex>
 +
 +#include "GammaR4Session.h"
@@ -143,6 +144,24 @@ index 0000000..18609f8
 +    struct MovingSurface {ObjectID node;Transform3D inverse;unsigned handle;};
 +    LocalVector<MovingSurface> moving;
 +    ObjectID levelRoot;
++    String levelDirectory,textureDirectory;
++    static PackedByteArray levelBytes(const String& path,uint64_t maxBytes){
++        Ref<FileAccess> file=FileAccess::open(path,FileAccess::READ);
++        if(file.is_null())return {};
++        const auto length=file->get_length();
++        if(!length||length>maxBytes)return {};
++        auto data=file->get_buffer(int64_t(length));
++        return uint64_t(data.size())==length?data:PackedByteArray{};
++    }
++    static void readLevelTexture(void* context,const char* name,unsigned slot,GammaNative12::TextureSink supply){
++        auto* self=static_cast<GammaR4Runtime*>(context);
++        const String relative=String(name).replace("\\","/")+".dds";
++        if(relative.is_absolute_path()||relative.contains("..")||relative.contains(":"))return;
++        auto bytes=levelBytes(self->levelDirectory.path_join(relative),64u<<20);
++        if(bytes.is_empty()&&!self->textureDirectory.is_empty())
++            bytes=levelBytes(self->textureDirectory.path_join(relative),64u<<20);
++        if(!bytes.is_empty())supply(slot,bytes.ptr(),unsigned(bytes.size()));
++    }
 +    static bool direct_thread(){
 +        auto* rs=RS::get_singleton();
 +        return Thread::is_main_thread()&&rs&&rs->is_on_render_thread()&&RD::get_singleton()&&
@@ -215,6 +234,7 @@ index 0000000..18609f8
 +        ClassDB::bind_method(D_METHOD("alife_page","first","limit"), &GammaR4Runtime::alife_page);
 +        ClassDB::bind_method(D_METHOD("physics_body","id","impulse"), &GammaR4Runtime::physics_body,DEFVAL(Vector3()));
 +        ClassDB::bind_method(D_METHOD("invoke_lua","source"), &GammaR4Runtime::invoke_lua);
++        ClassDB::bind_method(D_METHOD("load_geometry_level","directory","textures","placement"),&GammaR4Runtime::load_geometry_level);
 +        ClassDB::bind_method(D_METHOD("begin_geometry"),&GammaR4Runtime::begin_geometry);
 +        ClassDB::bind_method(D_METHOD("track_geometry","node"),&GammaR4Runtime::track_geometry);
 +        ClassDB::bind_method(D_METHOD("begin_level_geometry","level"),&GammaR4Runtime::begin_level_geometry);
@@ -247,6 +267,19 @@ index 0000000..18609f8
 +        auto queue=RD::get_singleton()->get_driver_resource(RD::DRIVER_RESOURCE_COMMAND_QUEUE,RID(),0);
 +        geometry=GammaNative12::begin(reinterpret_cast<void*>(queue));
 +        return geometry!=nullptr;
++    }
++    bool load_geometry_level(const String& directory,const String& textures,const Transform3D& placement){
++        if(!geometry||session||!direct_thread()||directory.is_empty()||!GammaBodyOwnership::valid_pose(placement))return false;
++        float pose[12];
++        for(int i=0;i<3;++i)GammaBodyOwnership::write(pose+3*i,placement.basis.get_column(i));
++        GammaBodyOwnership::write(pose+9,placement.origin);
++        const auto data=levelBytes(directory.path_join("level"),128u<<20);
++        if(data.is_empty())return false;
++        const auto buffers=levelBytes(directory.path_join("level.geom"),512u<<20);
++        if(buffers.is_empty()||!GammaNative12::load_level(geometry,data.ptr(),unsigned(data.size()),
++                buffers.ptr(),unsigned(buffers.size()),pose,this,readLevelTexture))return false;
++        levelDirectory=directory;textureDirectory=textures;
++        return true;
 +    }
 +    bool begin_level_geometry(Node3D* level){
 +        if(!session||geometry||!level||!level->is_inside_world()||!direct_thread()||
@@ -332,6 +365,8 @@ index 0000000..18609f8
 +        result["rgba16f"]=peak>1;result["size"]=size;result["linear_depth"]=true;
 +        result["draws"]=image.draws;result["triangles"]=image.triangles;result["ray_triangles"]=image.rays;
 +        result["ray_builds"]=image.builds;
++        result["level_meshes"]=image.levelMeshes;
++        result["level_textures"]=image.levelTextures;
 +        return result;
 +    }
 +    int start(const String &fs) { return start_shared(fs,String(),PackedVector3Array()); }

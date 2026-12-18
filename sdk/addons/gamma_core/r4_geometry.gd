@@ -6,6 +6,14 @@ class_name GammaR4Geometry3D
 @export var source: Node3D
 ## Optional. Send all surfaces to this world's native R4 pass instead of a separate viewport layer.
 @export var game_world: GammaR4World
+## Unpacked static X-Ray level. The level and level.geom files are read directly by GRE.
+@export_dir var level_directory: String
+## Optional shared DDS texture directory. Per-level textures take priority.
+@export_dir var texture_directory: String
+## Stream the level.cform around the target, world observer or current camera.
+@export var level_collision:=false
+@export var collision_target:Node3D
+@export_flags_3d_physics var level_collision_layer:=1
 @export var camera: Camera3D
 @export var sunlight: DirectionalLight3D
 @export var auto_start := true
@@ -26,9 +34,11 @@ class_name GammaR4Geometry3D
 @export var ray_tracing := false
 @export_range(0.0,500.0,0.1,"suffix:m") var focus := 0.0
 @export_range(0.0,1.0,0.01) var aperture := 0.0
+signal collision_window_ready(cell:Vector2i)
 signal started
 signal stopped
 signal failed(reason: String)
+var _level_body:GammaXRayCollision
 var _runtime: Object
 var _owner_world:GammaR4World
 var _shared:=false
@@ -46,6 +56,20 @@ func _ready():
 
 func _exit_tree():
     stop()
+
+func get_level_collision() -> GammaXRayCollision:
+    return _level_body
+
+## Start a local level from a graph. Wait for collision_window_ready before enabling movement.
+func open_static_level(directory:String, textures:String="", with_collision:bool=false) -> bool:
+    if directory.is_empty() or is_instance_valid(game_world):return false
+    for name in ["level","level.geom"]:
+        if not FileAccess.file_exists(directory.path_join(name)):return false
+    if with_collision and not FileAccess.file_exists(directory.path_join("level.cform")):return false
+    level_directory=directory
+    texture_directory=textures
+    level_collision=with_collision
+    return rebuild()
 
 func is_active() -> bool:
     return _runtime != null and (_in_frame if _shared else is_instance_valid(_surface))
@@ -83,6 +107,12 @@ func stop():
         _surface.hide()
         _surface.queue_free()
     _surface = null
+    if is_instance_valid(_level_body):
+        _level_body.collision_layer=0
+        _level_body.collision_mask=0
+        _level_body.set_physics_process(false)
+        _level_body.queue_free()
+    _level_body=null
     if was_running:_restore_layers()
     _originals.clear()
     _frame.clear()
@@ -117,7 +147,11 @@ func _tracks(item:MeshInstance3D) -> bool:
 
 func rebuild() -> bool:
     stop()
-    if not is_inside_tree() or not is_instance_valid(source) or not source.is_inside_tree() or source.get_viewport()!=get_viewport():
+    var has_level:=not level_directory.is_empty()
+    if has_level and is_instance_valid(game_world):return _reject("level_and_game_world")
+    if not is_inside_tree() or (not has_level and not is_instance_valid(source)):
+        return _reject("source")
+    if is_instance_valid(source) and (not source.is_inside_tree() or source.get_viewport()!=get_viewport()):
         return _reject("source")
     if not ClassDB.class_exists(&"GammaR4Runtime") or not ClassDB.class_has_method(&"GammaR4Runtime",&"begin_geometry"):
         return _reject("runtime")
@@ -133,7 +167,12 @@ func rebuild() -> bool:
         _runtime = ClassDB.instantiate(&"GammaR4Runtime")
         if not _runtime.begin_geometry():
             return _reject("device_or_busy")
-    var nodes := source.find_children("*","MeshInstance3D",true,false)
+    var collision_file:=level_directory.path_join("level.cform")
+    if has_level and level_collision and not FileAccess.file_exists(collision_file):
+        return _reject("level_collision")
+    if has_level and not _runtime.load_geometry_level(level_directory,texture_directory,global_transform):
+        return _reject("level_data")
+    var nodes:Array=source.find_children("*","MeshInstance3D",true,false) if is_instance_valid(source) else []
     if source is MeshInstance3D:
         nodes.push_front(source)
     for node in nodes:
@@ -149,7 +188,7 @@ func rebuild() -> bool:
             if moving and not _runtime.track_geometry(item):
                 return _reject("rigid_transform")
         _originals.push_back(item)
-    if _originals.is_empty():
+    if _originals.is_empty() and not has_level:
         return _reject("empty")
     if _shared:
         _revision=_runtime.commit_level_geometry()
@@ -157,6 +196,16 @@ func rebuild() -> bool:
         _owner_world.geometry_presented.connect(_presented)
         _owner_world.stopped.connect(stop)
         return true
+    if has_level and level_collision:
+        _level_body=GammaXRayCollision.new()
+        _level_body.level_file=collision_file
+        _level_body.target=collision_target
+        _level_body.collision_layer=level_collision_layer
+        _level_body.top_level=true
+        _level_body.transform=global_transform
+        _level_body.window_changed.connect(collision_window_ready.emit)
+        _level_body.read_failed.connect(func():failed.emit("level_collision_read"))
+        add_child(_level_body,false,Node.INTERNAL_MODE_BACK)
     return draw()
 
 func _upload(item: MeshInstance3D, index: int) -> bool:

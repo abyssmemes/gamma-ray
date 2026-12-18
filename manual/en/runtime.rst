@@ -98,6 +98,16 @@ Change fog, wetness, focus, aperture, distance or ray tracing on the node. **HDR
 
 One active submission per process supports triangle surfaces with normals and base color, an optional RGBA texture, alpha cutout and alpha blending. Custom shaders, skinning and blend shapes are excluded. The DXR scene uses opaque triangles up to the backend budget.
 
+Loading an unpacked X-Ray level in GRE
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+1. Use a D3D12 project with **Camera3D** and **GammaR4Geometry3D**. Leave **Game World** empty. Set **Level Directory** to the directory holding ``level`` and ``level.geom``. Point **Texture Directory** at the shared DDS tree. Local textures take priority. Files must be accessible as original bytes at runtime. For a PCK, include the raw files explicitly or use an external directory.
+2. Enable **Level Collision** to stream Jolt collision from ``level.cform``. Assign **Collision Target** to the player. Otherwise the component follows the world observer or camera. Set **Level Collision Layer** to a layer included in the character mask. Wait for **collision_window_ready** before enabling movement.
+3. Place and rotate the node without scaling it. Rebuild after moving the level root. The static meshes, DXR geometry and collision share that transform. Optional **Source** meshes already use scene coordinates.
+4. For graph control, disable **Auto Start** and call ``open_static_level(directory, textures, true)``. Use **started** for the first image and ``get_level_collision()`` for the collision body. Call ``stop()`` to release both. Export with the legacy R4 runtime disabled for a standalone GRE project.
+
+This mode reads one static level. Its geometry and base textures load synchronously. Only the collision window moves asynchronously. It does not start xrGame, scripts, NPCs, A-Life or quests. Supply unpacked files. The standalone path does not mount DB archives. The DXR pass uses nearby opaque surfaces within the triangle budget. Material effects are inferred from names. The complete X-Ray shader library, lightmaps and detail grass are outside this import.
+
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

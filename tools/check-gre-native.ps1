@@ -1,6 +1,6 @@
 #requires -Version 7.0
-param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry)
-if($ExportGeometry){$GeometryOnly=$true}
+param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry,[string]$StaticLevel,[string]$Textures)
+if($ExportGeometry -or $StaticLevel){$GeometryOnly=$true}
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 if(!$Exe){$Exe="$root/.build/gre-source/bin/godot.windows.editor.x86_64.exe"}
@@ -15,7 +15,8 @@ Copy-Item -LiteralPath "$root/tools/godot-mcp/shared-frame-test.gd" -Destination
 'config_version=5'|Set-Content -LiteralPath "$lab/project.godot" -Encoding ascii
 $work=$lab
 if($GeometryOnly){
-    Copy-Item -LiteralPath "$root/tools/godot-mcp/gre-geometry-test.gd" -Destination "$lab/test.gd"
+    $test=if($StaticLevel){'gre-level-test.gd'}else{'gre-geometry-test.gd'}
+    Copy-Item -LiteralPath "$root/tools/godot-mcp/$test" -Destination "$lab/test.gd"
     @"
 [application]
 config/name="GRE Native Geometry"
@@ -67,6 +68,15 @@ if($GeometryOnly){
         }
         $Exe="$release/Native.exe"
         $work=$release
+    }
+    if($StaticLevel){
+        $level=(Resolve-Path -LiteralPath $StaticLevel).Path
+        if(!$Textures){$Textures=Join-Path (Split-Path (Split-Path $level)) 'textures'}
+        $images=(Resolve-Path -LiteralPath $Textures).Path
+        Invoke-GreNativeStage 'level' ($driver+' --resolution 1280x720 --max-fps 60 -- "'+$level+'" "'+$images+'" "'+$lab+'"')
+        if(!(Select-String -LiteralPath "$lab/level.log" -Pattern 'NATIVE LEVEL true')){throw 'Native level failed'}
+        Get-Content -LiteralPath "$lab/level.log" -Tail 7
+        return
     }
     Invoke-GreNativeStage 'geometry' ($driver+' --resolution 640x360 --max-fps 60')
     if(!(Select-String -LiteralPath "$lab/geometry.log" -Pattern 'NATIVE GEOMETRY true')){throw 'Native geometry test failed'}
