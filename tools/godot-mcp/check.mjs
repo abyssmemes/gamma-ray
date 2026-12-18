@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
@@ -8,12 +9,17 @@ async function call(name,args={},expected=true){
   const raw=await client.callTool({name,arguments:args},undefined,{timeout:330000});
   const answer=JSON.parse(raw.content[0].text);
   if(!answer.ok && expected)throw Error(answer.error);
+  if(expected&&args.frame){
+    const image=raw.content[1];
+    assert.equal(image.mimeType,'image/jpeg');
+    assert.equal(createHash('sha256').update(Buffer.from(image.data,'base64')).digest('hex'),answer.frame_sha256);
+  }
   assert.equal(answer.ok,expected,JSON.stringify(answer));
   return answer;
 }
 try{
   const {tools}=await client.listTools();
-  assert.equal(tools.length,8);
+  assert.equal(tools.length,9);
   const start=await call('gamma_inspect');
   console.log('MCP',tools.map(t=>t.name),start.mode,start.areas);
   if(process.argv.includes('--live'))assert.equal(start.mode,'editor');
@@ -22,10 +28,17 @@ try{
   assert.match(stale.error,/Scene changed/);
   const published=await call('gamma_export_patrol',{revision:start.revision});
   assert.equal(published.code,start.code);
-  if(process.argv.includes('--game')){
-    const r=await call('gamma_check_patrol',{revision:published.revision});
-    assert.equal(r.modified+r.unchanged,24);
-    console.log('R4',r.modified,'modified',r.unchanged,'unchanged');
+  const game=process.argv.includes('--game');
+  const frame=process.argv.includes('--frame');
+  const args={revision:published.revision,frame};
+  if(game||frame){
+    const r=game?await call('gamma_check_patrol',args):null;
+    const report=await call('gamma_last_report',args);
+    if(game)assert.deepEqual(r,report);
+    assert.equal(report.modified+report.unchanged,24);
+    assert.equal(report.timing.samples,80);
+    await call('gamma_last_report',{revision:'0'.repeat(64)},false);
+    console.log('R4',report.modified,'modified',report.unchanged,'unchanged',report.timing,report.frame_sha256);
   }
   console.log('Export',published.output,published.revision,published.code);
 }finally{await client.close();}

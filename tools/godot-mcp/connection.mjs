@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {readFile,writeFile,rename,unlink,mkdir,stat} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 
 export const root=resolve(fileURLToPath(new URL('../../',import.meta.url)));
@@ -59,16 +59,34 @@ async function offline(command){
   return JSON.parse(line.slice(13));
 }
 
-export async function checkRuntime(revision){
+export async function lastReport(revision,frame){
+  const scene=await request({op:'inspect'});
+  if(!scene.ok)return scene;
+  if(revision!==scene.revision)throw Error('Scene changed. Inspect and retry.');
+  const report=JSON.parse(await readFile(join(dir,'verification.json'),'utf8'));
+  if(report.packet!==scene.code||report.route_hash!==scene.route_hash||!report.timing)
+    throw Error('No measurement matches this route and graph. Run gamma_check_patrol.');
+  const {modified,unchanged,timing,frame_sha256}=report;
+  return withFrame({ok:true,revision,modified,unchanged,timing,frame_sha256},frame);
+}
+async function withFrame(report,frame){
+  if(!frame)return report;
+  if(!report.frame_sha256)throw Error('This run has no image. Use gamma_check_patrol with frame=true.');
+  const image=await readFile(join(dir,'r4-preview.jpg'));
+  if(createHash('sha256').update(image).digest('hex')!==report.frame_sha256)throw Error('R4 preview changed. Retry.');
+  return {...report,image};
+}
+export async function checkRuntime(revision,frame=false){
   if(process.platform!=='win32'||sandbox)throw Error('The R4 runtime probe requires the Windows game checkout.');
   const exported=await request({op:'export',revision});
   if(!exported.ok)return exported;
   const id=randomUUID();
+  const hosts=await readFile(join(dir,'host.json'),'utf8').then(JSON.parse).catch(()=>({}));
   const result=await new Promise((ok,fail)=>{
     // A minimal stdio client can omit PATHEXT. Without .EXE PowerShell
     // detaches Node as a GUI app and returns before verification finishes.
     const env={...process.env,PATHEXT:'.COM;.EXE;.BAT;.CMD',GAMMA_NODE_BIN:process.execPath,GAMMA_PROBE_ID:id};
-    const proc=spawn('pwsh.exe',['-NoProfile','-NonInteractive','-File',join(root,'tools/play.ps1'),'-GodotCheck'],
+    const proc=spawn(hosts.pwsh||'pwsh.exe',['-NoProfile','-NonInteractive','-File',join(root,'tools/play.ps1'),frame?'-GodotFrame':'-GodotCheck'],
       {cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe']});
     let msg='';
     for(const s of [proc.stdout,proc.stderr])s.setEncoding('utf8').on('data',buf=>{msg=(msg+buf).slice(-24000);});
@@ -79,7 +97,7 @@ export async function checkRuntime(revision){
   if(!receipt)throw Error('Missing simulation receipt: '+result.slice(-800));
   const run=JSON.parse(receipt.slice('GAMMA_VERIFIED '.length));
   if(run.run!==id||run.packet!==exported.code||run.route_hash!==exported.route_hash)throw Error('Different simulation receipt: '+JSON.stringify([run.run,id,run.packet,exported.code]));
-  return {ok:true,revision,modified:run.modified,unchanged:run.unchanged};
+  return withFrame({ok:true,revision,modified:run.modified,unchanged:run.unchanged,timing:run.timing,frame_sha256:run.frame_sha256},frame);
 }
 
 export async function request(command){

@@ -30,6 +30,11 @@ struct Walk {
     GammaRules::Program rules;
     bool rulesProbe=false,loggedRules=false;
     unsigned hitsInside=0,hitsOutside=0;
+    // Sample the patrol and resident phases only in the explicit editor probe.
+    // Write after the sample window so logging and JPEG encoding stay outside it.
+    struct PatrolTime { unsigned frame; LONGLONG movement,residents; };
+    std::array<PatrolTime,80> patrolTimes{};
+    unsigned patrolSamples=0;
     void advancePatrol(unsigned dt,unsigned zone){
         if(!rules.count&&!rulesProbe){population.advance(dt,zone,courier.closed);return;}
         GammaDistrict::Population::Rates rates{};
@@ -218,12 +223,28 @@ struct Walk {
             auto& residents=GammaResidents::scene();
             unsigned zone=0;
             for(unsigned index:navigation.gates)if(p.z<=navigation.nodes[index].pos.z)++zone;
+            const bool measure=rulesProbe&&ticks>=25&&ticks<105&&patrolSamples<patrolTimes.size();
+            LARGE_INTEGER t0{},t1{},t2{};
+            if(measure)QueryPerformanceCounter(&t0);
             advancePatrol(Device.dwTimeGlobal-lastPopulation,zone);
+            if(measure)QueryPerformanceCounter(&t1);
             lastPopulation=Device.dwTimeGlobal;
             residents.patrol(population,navigation,p);
             residents.step(base,p);
             if(rulesProbe){
+                if(measure){
+                    QueryPerformanceCounter(&t2);
+                    patrolTimes[patrolSamples++]={Device.dwFrame,t1.QuadPart-t0.QuadPart,t2.QuadPart-t1.QuadPart};
+                }
+                if(ticks==105&&strstr(Core.Params,"-gamma_capture"))capture=true;
                 if(ticks>=120){
+                    LARGE_INTEGER hz{};
+                    QueryPerformanceFrequency(&hz);
+                    Msg("* Gamma patrol timer: %lld",hz.QuadPart);
+                    for(unsigned i=0;i<patrolSamples;++i){
+                        const auto& sample=patrolTimes[i];
+                        Msg("* Gamma patrol timing: %u %lld %lld",sample.frame,sample.movement,sample.residents);
+                    }
                     Msg("* Gamma Godot: %u modified, %u unchanged",hitsInside,hitsOutside);
                     stop("Godot patrol probe finished");
                 }

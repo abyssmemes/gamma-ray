@@ -99,6 +99,21 @@ try{
   const manifest=JSON.parse(readFileSync(join(host,'yanov.json'),'utf8'));
   assert.equal(manifest.route,createHash('sha256').update(exported).digest('hex'));
   assert.equal(manifest.rules,createHash('sha256').update(result.code).digest('hex'));
+  // No report from a previous road, different graph or damaged capture may be returned.
+  const receipt=join(host,'verification.json');
+  const fixture={route_hash:result.route_hash,packet:result.code,timing:{samples:80},modified:6,unchanged:18};
+  const query={revision:result.revision};
+  for(const override of [{route_hash:step.route_hash},{packet:'GRBP1 0\nend\n'}]){
+    writeFileSync(receipt,JSON.stringify({...fixture,...override}));
+    await call('gamma_last_report',query,false);
+  }
+  writeFileSync(receipt,JSON.stringify(fixture));
+  assert.equal((await call('gamma_last_report',query)).timing.samples,80);
+  await call('gamma_last_report',{...query,frame:true},false);
+  writeFileSync(receipt,JSON.stringify({...fixture,frame_sha256:'1'.repeat(64)}));
+  writeFileSync(join(host,'r4-preview.jpg'),'corrupt');
+  await call('gamma_last_report',{...query,frame:true},false);
+  console.log('Receipt revision, route, graph and JPEG mismatch checks OK');
   assert.equal(readRoute(exported)(614)[0],-95.5);
   console.log('Waypoint editing, conflict rejection, survey merge, stable area IDs and bundle hashes OK');
   assert.equal(result.code,edited.code);

@@ -212,6 +212,18 @@ patch('../xrGame/alife_object_registry.cpp',[
   [/\+\+object_count;/,s=>s+'\n    GammaRegistry::capture(object->ID,object->ID_Parent,*object->s_name);']
 ]);
 patch('../xrGame/alife_storage_manager.cpp',[airHeader,
+  // Correlate start-of-game saves with frame outliers during an editor probe.
+  [/void CALifeStorageManager::save\s*\(LPCSTR save_name_no_check,\s*bool update_name\)\s*\{/,s=>s+
+    '\n    const bool gammaMeasureSave = strstr(Core.Params,"-gamma_godot_check")!=nullptr;\n'+
+    '    LARGE_INTEGER gammaStart{},gammaPacked{},gammaCompressed{},gammaEnd{};\n'+
+    '    if(gammaMeasureSave)QueryPerformanceCounter(&gammaStart);'],
+  [/source_count\s*=\s*stream.tell\(\);/,s=>'if(gammaMeasureSave)QueryPerformanceCounter(&gammaPacked);\n        '+s],
+  [/dest_count\s*=\s*rtc_compress\([^;]+\);/,s=>s+'\n        if(gammaMeasureSave)QueryPerformanceCounter(&gammaCompressed);'],
+  [/FS.w_close\s*\(writer\);/,s=>s+
+    '\n    if(gammaMeasureSave){\n'+
+    '        QueryPerformanceCounter(&gammaEnd);\n'+
+    '        Msg("* Gamma save timing: %u %lld %lld %lld",Device.dwFrame,gammaPacked.QuadPart-gammaStart.QuadPart,\n'+
+    '            gammaCompressed.QuadPart-gammaPacked.QuadPart,gammaEnd.QuadPart-gammaCompressed.QuadPart);\n    }'],
   [/#include "script_vars_storage.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.inl"'],
   [/objects\(\)\.save\s*\(stream\);/,s=>'if(strstr(Core.Params,"-gamma_yanov"))GammaRegistry::begin();\n        '+s],
   [/objects\(\)\.load\s*\(source\);/,s=>

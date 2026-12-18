@@ -24,6 +24,9 @@ if($LASTEXITCODE -or $versionText -notmatch '^4\.8\.stable\.official\.6b1d9928d'
 $project=Join-Path $root 'godot'
 $bridge=Join-Path $root '.build/godot-bridge'
 $null=New-Item -ItemType Directory -Path $bridge -Force
+# Explorer and stdio clients can have a different PATH from the setup shell.
+@{pwsh=(Join-Path $PSHOME 'pwsh.exe');node=(Get-Command node.exe).Source} |
+    ConvertTo-Json | Set-Content -LiteralPath "$bridge/host.json" -Encoding utf8
 & node.exe "$root/tools/godot-mcp/prepare.mjs"
 if($LASTEXITCODE){throw 'Could not prepare editor artwork'}
 $service="$root\tools\godot-mcp"

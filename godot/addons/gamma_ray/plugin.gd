@@ -12,6 +12,10 @@ var road_controls := preload("res://addons/gamma_ray/road_controls.gd").new()
 var reload_road := Button.new()
 var probe := Button.new()
 var play := Button.new()
+var photo := Button.new()
+var picture := TextureRect.new()
+var details := Label.new()
+var report_window := AcceptDialog.new()
 var playing := false
 var job := -1
 var notice := Label.new()
@@ -219,6 +223,23 @@ func _enter_tree():
     var footer := HBoxContainer.new()
     notice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     footer.add_child(notice)
+    photo.text = "Кадр R4"
+    photo.tooltip_text = "Последний кадр и время работы движка для текущей дороги и правил"
+    photo.pressed.connect(show_report)
+    footer.add_child(photo)
+    report_window.title = "Gamma-Ray   /   R4"
+    var panel := VBoxContainer.new()
+    panel.add_theme_constant_override("separation",10)
+    picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+    picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    picture.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    panel.add_child(picture)
+    panel.add_child(details)
+    report_window.add_child(panel)
+    report_window.visibility_changed.connect(func():
+        if not report_window.visible:
+            picture.texture = null)
+    dock.add_child(report_window)
     var home := Button.new()
     home.text = "Показать узлы"
     home.pressed.connect(center_graph)
@@ -270,6 +291,7 @@ func refresh():
         road_controls.update_view(info)
         reload_road.disabled = not info.ok
         preview.update_preview(info,folder,current.get_node("Road").result.curve if info.ok else PackedVector3Array())
+        photo.disabled = not (info.ok and preview.report.get("packet","")==info.code and preview.report.get("route_hash","")==info.route_hash and preview.report.has("frame_sha256") and preview.report.has("timing"))
 
 func move_waypoint(id: String, axis: String, value: float, revision: String):
     var cmd := {"op":"waypoint","station":id,"revision":revision}
@@ -338,6 +360,26 @@ func publish():
     var result := Rules.export_scene(EditorInterface.get_edited_scene_root())
     notice.text = "Маршрут и правила сохранены в .build/godot-bridge" if result.ok else result.error
 
+func show_report():
+    refresh()
+    var file := folder.path_join("r4-preview.jpg")
+    if photo.disabled or not FileAccess.file_exists(file) or FileAccess.get_sha256(file)!=preview.report.frame_sha256:
+        notice.text = "Кадр устарел. Запустите проверку в R4."
+        return
+    var image := Image.new()
+    if image.load_jpg_from_buffer(FileAccess.get_file_as_bytes(file))!=OK:
+        notice.text = "Не удалось открыть снимок R4"
+        return
+    picture.texture = ImageTexture.create_from_image(image)
+    var t: Dictionary = preview.report.timing
+    details.text = "Затон   /   %d × %d   /   %d кадров   /   время на основном потоке\n" % [image.get_width(),image.get_height(),t.samples]
+    details.text += "Кадр   ·   медиана %.2f мс     P95 %.2f мс     максимум %.2f мс\n" % [t.frame.median_ms,t.frame.p95_ms,t.frame.max_ms]
+    details.text += "P95   ·   патрули %.3f мс     ближние NPC %.3f мс" % [t.patrol.p95_ms,t.residents.p95_ms]
+    for sample in t.get("saves",[]):
+        if sample.tick==t.max_tick:
+            details.text += "\nКадр %d   ·   сохранение %.2f мс   /   остальные затраты %.2f мс" % [sample.tick,sample.total_ms,maxf(0.0,sample.frame_ms-sample.total_ms)]
+    report_window.popup_centered_clamped(Vector2i(1080,760),0.87)
+
 func launch_probe(interactive := false):
     if job>0:
         return
@@ -348,8 +390,16 @@ func launch_probe(interactive := false):
     var script := ProjectSettings.globalize_path("res://../tools/play.ps1").simplify_path()
     playing = interactive
     var args := PackedStringArray(["-NoProfile","-NonInteractive","-WindowStyle","Hidden","-File",script])
-    args.append_array(PackedStringArray(["-Yanov","-GodotRules","-NewGame"] if playing else ["-GodotCheck"]))
-    job = OS.create_process("pwsh.exe",args)
+    args.append_array(PackedStringArray(["-Yanov","-GodotRules","-NewGame"] if playing else ["-GodotFrame"]))
+    var host_path := folder.path_join("host.json")
+    var hosts = JSON.parse_string(FileAccess.get_file_as_string(host_path)) if FileAccess.file_exists(host_path) else {}
+    var shell := "pwsh.exe"
+    if hosts is Dictionary:
+        if FileAccess.file_exists(hosts.get("pwsh","")):
+            shell = hosts.pwsh
+        if FileAccess.file_exists(hosts.get("node","")):
+            OS.set_environment("GAMMA_NODE_BIN",hosts.node)
+    job = OS.create_process(shell,args)
     probe.disabled = job>0
     play.disabled = job>0
     notice.text = "R4 · запуск игры…" if playing else "R4 · проверка патрулей…"

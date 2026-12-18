@@ -1,8 +1,8 @@
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {z} from 'zod';
-import {request,checkRuntime} from './connection.mjs';
-const server=new McpServer({name:'gamma-ray-godot',version:'0.2.0'});
+import {request,checkRuntime,lastReport} from './connection.mjs';
+const server=new McpServer({name:'gamma-ray-godot',version:'0.3.0'});
 const revision=z.string().regex(/^[a-f0-9]{64}$/).describe('Revision from the latest inspect operation');
 const vector=z.array(z.number().finite().min(-50000).max(50000)).length(3);
 function operation(name,op,description,inputSchema={}){
@@ -28,11 +28,17 @@ operation('gamma_set_waypoint','waypoint','Change X or height Y at a station fro
 });
 operation('gamma_save_scene','save','Save the current Yanov scene in the running editor, including its other unsaved edits.',{revision});
 operation('gamma_export_patrol','export','Publish the route, patrol graph and manifest to .build/godot-bridge for the native Gamma-Ray runtime. Does not save the scene.',{revision});
-server.registerTool('gamma_check_patrol',{description:'Explicit Windows game test. Export this graph, launch the installed Gamma-Ray R4 with no sound, then verify the first simulation step of all 24 patrols. Allow 5 minutes for shader compilation.',inputSchema:{revision},
-  annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},async ({revision})=>{
-  try{
-    const result=await checkRuntime(revision);
-    return {content:[{type:'text',text:JSON.stringify(result)}],isError:!result.ok};
-  }catch(e){return {content:[{type:'text',text:JSON.stringify({ok:false,error:e.message})}],isError:true};}
-});
+function measurement(name,description,reader,readOnlyHint){
+  server.registerTool(name,{description,inputSchema:{revision,frame:z.boolean().optional().describe('Include R4 JPEG. Disabled by default.')},
+    annotations:{readOnlyHint,destructiveHint:false,openWorldHint:false}},async ({revision,frame})=>{
+    try{
+      const {image,...result}=await reader(revision,frame);
+      const content=[{type:'text',text:JSON.stringify(result)}];
+      if(image)content.push({type:'image',mimeType:'image/jpeg',data:image.toString('base64')});
+      return {content,isError:!result.ok};
+    }catch(e){return {content:[{type:'text',text:JSON.stringify({ok:false,error:e.message})}],isError:true};}
+  });
+}
+measurement('gamma_check_patrol','Windows test. Export this graph and route, launch Gamma-Ray R4 without audio and measure the first step of 24 patrols and 80 frames of CPU-side timings. Allow 5 minutes.',checkRuntime,false);
+measurement('gamma_last_report','Read a matching patrol result and 80-frame CPU timings from the latest R4 test without starting the game. Image available only for a capture run.',lastReport,true);
 await server.connect(new StdioServerTransport());

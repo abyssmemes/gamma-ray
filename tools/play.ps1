@@ -36,6 +36,7 @@ param(
     [switch]$Population,
     [switch]$GodotRules,
     [switch]$GodotCheck,
+    [switch]$GodotFrame,
     [switch]$ZoneIndex,
     [switch]$NavCheck,
     [switch]$LowScratch,
@@ -134,6 +135,7 @@ if($ZoneTour){$Unified=$true;$Smoke=$true;$Capture=!$ZoneTiming}
 $profileDisplay=($GunslingerAssets -or $LocalPacks) -and $PSBoundParameters.ContainsKey('Height')
 if($PSBoundParameters.ContainsKey('Height') -and !$Smoke -and !$profileDisplay){throw 'Height requires a diagnostic session or a local visual profile'}
 if($Unified){$Yanov=$true}
+if($GodotFrame){$GodotCheck=$true}
 if($GodotCheck){
     if($NavCheck -or $ZoneTour -or $Unified -or $WorldRuns -or $CourierCheck -or $Capture -or $LoadSlot -or $CreateShortcut){throw 'Run -GodotCheck separately'}
     $GodotRules=$true
@@ -387,7 +389,7 @@ if($ResumeJourney){$arguments+=' -gamma_resume_journey'}
 if($Reverse){$arguments+=' -gamma_reverse'}
 if($FromBlender){$arguments+=' -gamma_custom'}
 if($Lower){$arguments+=' -gamma_lower'}
-if($Capture){$arguments+=' -gamma_capture -ss_jpg'}
+if($Capture -or $GodotFrame){$arguments+=' -gamma_capture -ss_jpg'}
 if($NoGeometryCache){$arguments+=' -no_cdb_cache'}
 if($Side){$arguments+=' -gamma_'+$Side.ToLowerInvariant()}
 if($Road -and $StartId -and !$Smoke){$arguments+=' -gamma_catalog_start'}
@@ -469,7 +471,14 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if(!$log -or $log.LastWriteTimeUtc -lt $started){throw 'No new game log'}
         $nodeBin=if($env:GAMMA_NODE_BIN){$env:GAMMA_NODE_BIN}else{(Get-Command node.exe).Source}
-        & $nodeBin "$PSScriptRoot/verify-godot-patrol.mjs" $log.FullName "$work/gamma-patrol.grbp" "$root/.build/godot-bridge/verification.json"
+        $photoArgs=@()
+        if($GodotFrame){
+            $shots=@(Get-ChildItem "$work/mfs_userdata/screenshots" -File -Filter '*_(zaton).jpg' |
+                Where-Object LastWriteTimeUtc -ge $started)
+            if($shots.Count -ne 1){throw "Expected one new R4 screenshot, found $($shots.Count)"}
+            $photoArgs+= $shots[0].FullName
+        }
+        & $nodeBin "$PSScriptRoot/verify-godot-patrol.mjs" $log.FullName "$work/gamma-patrol.grbp" "$root/.build/godot-bridge/verification.json" @photoArgs
         if($LASTEXITCODE){throw 'Godot patrol verification failed'}
         return
     }
