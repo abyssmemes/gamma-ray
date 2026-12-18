@@ -67,6 +67,9 @@ func _physics_process(_delta: float):
             set_physics_process(false)
             push_error("Cannot start CFORM reader")
 
+func can_retire() -> bool:
+    return not _worker.is_alive()
+
 func _exit_tree():
     if _worker.is_started():
         _worker.wait_to_finish()

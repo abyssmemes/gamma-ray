@@ -1,4 +1,5 @@
 extends SceneTree
+const Atlas = preload("res://addons/gamma_core/xray_atlas.gd")
 const Collision = preload("res://addons/gamma_core/xray_collision.gd")
 
 func _initialize():
@@ -41,5 +42,44 @@ func run():
         print("CFORM OK ",level," ",initial," of ",body.source_faces)
         body.queue_free()
         await process_frame
+    var atlas := Atlas.new()
+    atlas.levels_directory = directory
+    atlas.layout = OS.get_cmdline_user_args()[1]
+    atlas.target = camera
+    atlas.position = Vector3(-100,3,200)
+    atlas.collision_layer = 8
+    camera.position = atlas.position+Vector3(2,15,3)
+    root.add_child(atlas)
+    assert(atlas.regions.size()==5)
+    var wrong: Dictionary = atlas.regions.zaton.duplicate()
+    wrong.offset.y += 0.5
+    assert(not Atlas.matches_file(directory.path_join("zaton/level.cform"),wrong))
+    var old: WeakRef
+    for step in [[3,"zaton"],[616,"zaton","jupiter"],[1283,"jupiter"],[3123,"pripyat"],[3,"zaton"]]:
+        camera.position.z = atlas.position.z+step[0]
+        var ready := false
+        for i in 300:
+            await physics_frame
+            ready = atlas.loaded.size()==step.size()-1
+            for id in step.slice(1):
+                var body: Collision = atlas.loaded.get(id)
+                if not body or body._previous!=Vector2i(0,floori((step[0]-body.position.z)/32.0)):
+                    ready = false
+            if ready:
+                break
+        assert(ready,str(step)+" "+str(atlas.loaded.keys())+str(atlas.unavailable))
+        await physics_frame
+        if step[0]==616:
+            old = weakref(atlas.loaded.zaton)
+        else:
+            if old:
+                assert(not old.get_ref())
+            var start := camera.position+Vector3.UP*300
+            var ray := PhysicsRayQueryParameters3D.create(start,start-Vector3.UP*700,8)
+            var hit := camera.get_world_3d().direct_space_state.intersect_ray(ray)
+            assert(not hit.is_empty() and hit.collider==atlas.loaded[step[1]],str(step))
+        print("ATLAS OK ",step[0]," ",atlas.loaded.keys())
+    atlas.queue_free()
+    await process_frame
     print("XR LEVELS OK")
     quit()
