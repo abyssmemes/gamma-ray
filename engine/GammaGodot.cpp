@@ -1,5 +1,8 @@
 // Minimal GDExtension for the official 64-bit Godot 4.8 ABI.
 // String and StringName are one opaque pointer each in this build.
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include "GammaViewBridge.h"
 #include "gdextension_interface.h"
 #include "GammaVideo.h"
 #include <string>
@@ -64,6 +67,96 @@ void ptrcall(void*,void*,const GDExtensionConstTypePtr*,GDExtensionTypePtr out){
     free_string(out);
     make_string(out,schema.c_str());
 }
+namespace Preview {
+constexpr auto type=GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY;
+GDExtensionPtrBuiltInMethod size,resize;
+GDExtensionPtrConstructor construct;
+GDExtensionPtrDestructor destroy;
+GDExtensionTypeFromVariantConstructorFunc unpack;
+GDExtensionVariantFromTypeConstructorFunc pack;
+GDExtensionInterfacePackedByteArrayOperatorIndexConst read;
+GDExtensionInterfacePackedByteArrayOperatorIndex write;
+GammaView::Channel channel;
+DWORD current=0;
+void stop(){
+    if(channel.data)InterlockedExchange(&channel.data->stop,1);
+    channel.close();current=0;
+}
+void exchange(void* input,void* output){
+    int64_t count=0;
+    size(input,nullptr,&count,0);
+    if(!count){stop();return;}
+    if(count!=32)return;
+    auto* bytes=read(input,0);
+    DWORD id;
+    GammaView::Pose pose;
+    memcpy(&id,bytes,4);
+    memcpy(&pose,bytes+4,sizeof(pose));
+    if(!id||!pose.valid())return;
+    if(current!=id){
+        stop();
+        if(!channel.open(GetCurrentProcessId(),id,true))return;
+        current=id;
+    }
+    auto& shared=*channel.data;
+    InterlockedExchange(&shared.heartbeat,LONG(GetTickCount()));
+    if(shared.lock()){
+        shared.pose=pose;
+        shared.unlock();
+    }
+    if(!InterlockedCompareExchange(&shared.ready,0,0))return;
+    const int64_t length=GammaView::bytes;
+    const void* args[]={&length};
+    int64_t error=0;
+    resize(output,args,&error,1);
+    if(!error)memcpy(write(output,0),shared.pixels,length);
+    InterlockedExchange(&shared.ready,0);
+}
+void invoke(void*,void*,const GDExtensionConstVariantPtr* args,GDExtensionInt count,GDExtensionVariantPtr out,GDExtensionCallError* err){
+    if(count!=1){*err={count?GDEXTENSION_CALL_ERROR_TOO_MANY_ARGUMENTS:GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS,0,1};return;}
+    if(get<GDExtensionInterfaceVariantGetType>("variant_get_type")(args[0])!=type){
+        *err={GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT,0,type};return;
+    }
+    alignas(8) uint8_t input[16],output[16];
+    unpack(input,const_cast<void*>(args[0]));
+    construct(output,nullptr);
+    exchange(input,output);
+    pack(out,output);
+    destroy(output);destroy(input);
+    *err={GDEXTENSION_CALL_OK,0,0};
+}
+void typed(void*,void*,const GDExtensionConstTypePtr* args,GDExtensionTypePtr out){
+    destroy(out);construct(out,nullptr);
+    exchange(const_cast<void*>(args[0]),out);
+}
+void setup(void** empty,void** hint){
+    auto lookup=get<GDExtensionInterfaceVariantGetPtrBuiltinMethod>("variant_get_ptr_builtin_method");
+    void *name=nullptr,*param=nullptr;
+    make_name(&name,"size",false);
+    size=lookup(type,&name,3173160232);free_name(&name);
+    make_name(&name,"resize",false);
+    resize=lookup(type,&name,848867239);free_name(&name);
+    if(!size||!resize)return;
+    construct=get<GDExtensionInterfaceVariantGetPtrConstructor>("variant_get_ptr_constructor")(type,0);
+    destroy=get<GDExtensionInterfaceVariantGetPtrDestructor>("variant_get_ptr_destructor")(type);
+    pack=get<GDExtensionInterfaceGetVariantFromTypeConstructor>("get_variant_from_type_constructor")(type);
+    unpack=get<GDExtensionInterfaceGetVariantToTypeConstructor>("get_variant_to_type_constructor")(type);
+    read=get<GDExtensionInterfacePackedByteArrayOperatorIndexConst>("packed_byte_array_operator_index_const");
+    write=get<GDExtensionInterfacePackedByteArrayOperatorIndex>("packed_byte_array_operator_index");
+    make_name(&name,"view_exchange",false);
+    make_name(&param,"request",false);
+    GDExtensionPropertyInfo result{type,empty,empty,0,hint,6},input{type,&param,empty,0,hint,6};
+    GDExtensionClassMethodArgumentMetadata meta{};
+    GDExtensionClassMethodInfo fn{};
+    fn.name=&name;
+    fn.method_flags=GDEXTENSION_METHOD_FLAG_NORMAL|GDEXTENSION_METHOD_FLAG_STATIC;
+    fn.has_return_value=true;fn.return_value_info=&result;
+    fn.argument_count=1;fn.arguments_info=&input;fn.arguments_metadata=&meta;
+    fn.call_func=invoke;fn.ptrcall_func=typed;
+    get<GDExtensionInterfaceClassdbRegisterExtensionClassMethod>("classdb_register_extension_class_method")(library,&class_name,&fn);
+    free_name(&param);free_name(&name);
+}
+}
 void init(void*,GDExtensionInitializationLevel level){
     if(level!=GDEXTENSION_INITIALIZATION_SCENE)return;
     schema=describe();
@@ -87,10 +180,12 @@ void init(void*,GDExtensionInitializationLevel level){
     fn.call_func=call;
     fn.ptrcall_func=ptrcall;
     get<GDExtensionInterfaceClassdbRegisterExtensionClassMethod>("classdb_register_extension_class_method")(library,&class_name,&fn);
+    Preview::setup(&empty,&hint);
     free_name(&method);free_name(&parent);free_name(&empty);free_string(&hint);
 }
 void deinit(void*,GDExtensionInitializationLevel level){
     if(level!=GDEXTENSION_INITIALIZATION_SCENE)return;
+    Preview::stop();
     get<GDExtensionInterfaceClassdbUnregisterExtensionClass>("classdb_unregister_extension_class")(library,&class_name);
     free_name(&class_name);
 }

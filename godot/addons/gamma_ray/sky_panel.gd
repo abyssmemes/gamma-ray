@@ -49,6 +49,8 @@ func button(parent: Control, caption: String, callback: Callable) -> Button:
     parent.add_child(b)
     return b
 
+var content: HBoxContainer
+
 func _ready():
     size_flags_vertical = Control.SIZE_EXPAND_FILL
     add_theme_constant_override("separation",12)
@@ -76,7 +78,7 @@ func _ready():
     play = button(toolbar,"Запустить",func(): launch(true))
     play.icon = EditorInterface.get_editor_theme().get_icon("Play","EditorIcons")
     add_child(toolbar)
-    var content := HBoxContainer.new()
+    content = HBoxContainer.new()
     content.size_flags_vertical = Control.SIZE_EXPAND_FILL
     content.add_theme_constant_override("separation",16)
     add_child(content)

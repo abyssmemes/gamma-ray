@@ -8,7 +8,7 @@ $null=New-Item -ItemType Directory -Path "$dir/godot","$dir/worlds","$dir/.build
 Copy-Item -LiteralPath godot/addons,godot/worlds,godot/project.godot,godot/branding,godot/native -Destination "$dir/godot" -Recurse
 Copy-Item -LiteralPath worlds/yanov.route -Destination "$dir/worlds"
 $plugin="$dir/godot/addons/gamma_ray/plugin.gd"
-$code=(Get-Content -Raw -LiteralPath $plugin).Replace('    if capture_ui and launch_frames>72', "    check_scene_switch()`n    if capture_ui and launch_frames>72").Replace('        capture_ui = false','        pass')
+$code=(Get-Content -Raw -LiteralPath $plugin).Replace('    if capture_ui and launch_frames>72', "    check_scene_switch()`n    if false and launch_frames>72")
 Set-Content -LiteralPath $plugin -Value ($code+"`n"+(Get-Content -Raw -LiteralPath tools/godot-mcp/world-test.gd))
 Write-Host $dir
 $sdkDir="$PWD\.build\godot48-standard"

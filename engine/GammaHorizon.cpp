@@ -19,6 +19,7 @@
 #include <fstream>
 #include <filesystem>
 #ifdef GAMMA_MARSH_DEMO
+#include "GammaViewBridge.h"
 #include <xaudio2.h>
 #pragma comment(lib,"xaudio2.lib")
 #pragma comment(lib,"ole32.lib")
@@ -2796,6 +2797,7 @@ static bool lightLab=false;
 #include "GammaMarshBench.inl"
 #include "GammaDescent.inl"
 #include "GammaDescentTiming.inl"
+#include "GammaStudioView.inl"
 #endif
 static int run(bool probe,bool airTest,bool film){
     HWND wnd=nullptr;
@@ -2806,7 +2808,10 @@ static int run(bool probe,bool airTest,bool film){
     std::unique_ptr<void,decltype(&LocalFree)> argvOwner(args,LocalFree);
     bool benchmark=false;
 #ifdef GAMMA_MARSH_DEMO
-    const bool shot=argc==3&&!wcscmp(args[1],L"--studio-shot");
+    const bool viewport=argc==5&&!wcscmp(args[1],L"--studio-view");
+    GammaView::Channel channel;
+    if(viewport&&!channel.open(wcstoul(args[3],nullptr,10),wcstoul(args[4],nullptr,10),false))return 1;
+    const bool shot=viewport||(argc==3&&!wcscmp(args[1],L"--studio-shot"));
     const bool studio=shot||(argc==3&&!wcscmp(args[1],L"--studio-play"));
     std::wstring studioDir;
     if(studio){
@@ -2843,6 +2848,7 @@ static int run(bool probe,bool airTest,bool film){
         check(valid,"Invalid GRV1 profile");
         s.normalizeScale();
         if(shot)s.v[Fullscreen]=0;
+        if(viewport)s.rows(GammaView::height);
         menu.current=s;menu.path=studioDir+L"preview.ini";
         rows=reserve=s.height();
         if(!shot)reserve=1440;
@@ -3015,9 +3021,13 @@ static int run(bool probe,bool airTest,bool film){
     if(underground&&!film)cam.y=1.88f;
     if(shot){
         applyVideo(r,nullptr,menu.current);
-        // Fixed pose, clock and history length for comparable captures. No HUD or audio.
-        for(int i=0;i<28;++i)r.render(cam,6.f+i/60.f);
-        r.snapshot(nullptr,false,(studioDir+L"frame.bmp").c_str());
+        if(viewport){
+            if(studioViewLoop(r,*channel.data))return 1;
+        }else{
+            // Fixed pose, clock and history length for comparable captures. No HUD or audio.
+            for(int i=0;i<28;++i)r.render(cam,6.f+i/60.f);
+            r.snapshot(nullptr,false,(studioDir+L"frame.bmp").c_str());
+        }
         FILE* report=nullptr;
         _wfopen_s(&report,(studioDir+L"render.json").c_str(),L"wb");
         check(report!=nullptr,"Cannot write studio results");
@@ -3356,7 +3366,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     *wcsrchr(path,L'\\')=0;
     if(!SetCurrentDirectoryW(path))return 2;
     GammaHorizon::lightLab=wcscmp(args,L"--verify-light")==0;
-    const bool verify=!wcsncmp(args,L"--studio-shot ",14)||GammaHorizon::lightLab||wcscmp(args,L"--sound-check")==0||wcscmp(args,L"--verify")==0||
+    const bool verify=!wcsncmp(args,L"--studio-view ",14)||!wcsncmp(args,L"--studio-shot ",14)||GammaHorizon::lightLab||wcscmp(args,L"--sound-check")==0||wcscmp(args,L"--verify")==0||
         wcscmp(args,L"--benchmark")==0||wcsncmp(args,L"--benchmark ",12)==0;
     GammaHorizon::tour.enabled=true;
     GammaHorizon::Passage::enabled=!verify&&wcsncmp(args,L"--record ",9)&&GetFileAttributesW(L"descent.flag")!=INVALID_FILE_ATTRIBUTES;

@@ -7,6 +7,9 @@ const Area = preload("res://addons/gamma_ray/area.gd")
 var gizmo := Gizmo.new()
 var world_view := preload("res://addons/gamma_ray/world_view.gd").new()
 var in_3d := false
+var atmosphere := Button.new()
+var lighting := PopupPanel.new()
+var shading := preload("res://addons/gamma_ray/viewport.gd").new()
 var dock := VBoxContainer.new()
 var page := VBoxContainer.new()
 var sky := preload("res://addons/gamma_ray/sky_panel.gd").new()
@@ -195,7 +198,34 @@ func add_block(id: String, heading: String, x: float, control: Control, source: 
     block.set_slot(0, not source, 1, Color("83eac5"), source, 1, Color("83eac5"))
     graph.add_child(block)
 
+func open_lighting():
+    if not in_3d or not sky.ready_ui or lighting.visible:
+        return
+    sky.refresh()
+    if sky.info.is_empty():
+        return
+    var side := sky.group.get_parent()
+    side.reparent(lighting,false)
+    var pos := Vector2i(atmosphere.get_screen_position()+Vector2(atmosphere.size.x,atmosphere.size.y))
+    var width := maxi(420,ceili(side.get_combined_minimum_size().x)+20)
+    lighting.popup(Rect2i(pos.x-width,pos.y,width,mini(608,get_window().size.y-160)))
+
+func restore_lighting():
+    if sky.ready_ui and sky.group.get_parent().get_parent()==lighting:
+        var side := sky.group.get_parent()
+        side.reparent(sky.content,false)
+        sky.content.move_child(side,0)
+
 func _enter_tree():
+    add_child(lighting)
+    lighting.popup_hide.connect(restore_lighting)
+    atmosphere.icon = EditorInterface.get_editor_theme().get_icon("WorldEnvironment","EditorIcons")
+    atmosphere.tooltip_text = "Окружение"
+    atmosphere.flat = true
+    atmosphere.pressed.connect(open_lighting)
+    add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,atmosphere)
+    shading.setup()
+    add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
     add_node_3d_gizmo_plugin(gizmo)
     main_screen_changed.connect(func(next: String): in_3d = next=="3D")
     dock.name = "Gamma-Ray"
@@ -281,6 +311,13 @@ func _enter_tree():
 
 func _exit_tree():
     set_process(false)
+    shading.stop()
+    restore_lighting()
+    remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,atmosphere)
+    atmosphere.queue_free()
+    lighting.queue_free()
+    remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
+    shading.menu.queue_free()
     world_view.detach()
     if FileAccess.get_file_as_string(folder.path_join("editor.pid")).strip_edges()==channel:
         DirAccess.remove_absolute(folder.path_join("editor.pid"))
@@ -424,6 +461,7 @@ func launch_probe(interactive := false):
 
 func _process(delta: float):
     on_workspace_frame()
+    shading.tick(EditorInterface.get_edited_scene_root(),in_3d)
     interval += delta
     if interval<0.15:
         return
@@ -431,7 +469,10 @@ func _process(delta: float):
     identity()
     if DisplayServer.get_name()!="headless":
         world_view.update(EditorInterface.get_edited_scene_root(),in_3d)
-    if sky.visible or sky.walk>0:
+    atmosphere.visible = in_3d and sky.ready_ui and not shading.menu.is_item_disabled(shading.HORIZON)
+    if lighting.visible and not atmosphere.visible:
+        lighting.hide()
+    if sky.visible or lighting.visible or sky.walk>0:
         sky.refresh()
     sky.poll()
     if job>0 and not OS.is_process_running(job):

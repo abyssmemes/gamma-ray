@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Open,[switch]$ReinstallDependencies,[switch]$Environment,[switch]$World)
+param([switch]$Open,[switch]$ReinstallDependencies,[switch]$Environment,[switch]$World,[switch]$Horizon)
 $root=Split-Path $PSScriptRoot
 $ErrorActionPreference='Stop'
 $version='4.8-stable'
@@ -84,7 +84,16 @@ $view.Arguments=$link.Arguments+' --gamma-3d'
 $view.IconLocation=$link.IconLocation
 $view.Description='Gamma-Ray Editor / 3D'
 $view.Save()
+$horizonPath=Join-Path $root 'out/Gamma-Ray Horizon.lnk'
+$preview=$shell.CreateShortcut($horizonPath)
+$preview.TargetPath=$link.TargetPath
+$preview.WorkingDirectory=$project
+$preview.Arguments=$view.Arguments+' --gamma-horizon'
+$preview.IconLocation=$link.IconLocation
+$preview.Description='Gamma-Ray Editor / 3D / Horizon'
+$preview.Save()
 if($Environment){$path=$skyPath}
 if($World){$path=$worldPath}
+if($Horizon){$path=$horizonPath}
 Write-Host "Gamma-Ray Editor $path"
 if($Open){Start-Process -FilePath $path}
