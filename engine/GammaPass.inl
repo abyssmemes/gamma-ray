@@ -1,6 +1,7 @@
 #include "GammaPass.h"
 namespace GammaPass {
 static CDB::MODEL* native[2]{};
+static unsigned roadSector[2]{};
 static Road guide{};
 static Edges edges;
 static std::vector<Fvector> lip[2];
@@ -39,6 +40,7 @@ static void cut(CDB::MODEL* model,Fvector*& verts,int& nv,CDB::TRI*& tris,int& n
     std::vector<CDB::TRI> extra;
     std::vector<Fvector> points;
     double area=0;
+    std::vector<double> bySector;
     for(int i=0;i<nt;i++){
         const auto& t=tris[i];
         const bool wall=t.material==45||t.material==0;
@@ -51,7 +53,12 @@ static void cut(CDB::MODEL* model,Fvector*& verts,int& nv,CDB::TRI*& tris,int& n
         GammaCut::Slice slice;
         const float opening[]={-122.f,-77.f,-806.f,-480.f};
         if(!slice.split(a,b,c,wall?opening:rect,wall))continue;
-        if(!wall)area+=slice.inside.area();
+        if(!wall){
+            const double surface=slice.inside.area();
+            area+=surface;
+            if(t.sector>=bySector.size())bySector.resize(t.sector+1);
+            bySector[t.sector]+=surface;
+        }
         removed.push_back(i);
         if(!wall)edges.collect(slice.inside);
         for(auto& poly:slice.outside)poly.triangles([&](Fvector u,Fvector v,Fvector w){
@@ -74,6 +81,9 @@ static void cut(CDB::MODEL* model,Fvector*& verts,int& nv,CDB::TRI*& tris,int& n
     memcpy(newT+dst,extra.data(),extra.size()*sizeof(*tris));
     memcpy(newV,verts,nv*sizeof(*verts));
     memcpy(newV+nv,points.data(),points.size()*sizeof(*verts));
+    R_ASSERT2(!bySector.empty(),"No terrain at the road cut");
+    roadSector[j]=unsigned(std::max_element(bySector.begin(),bySector.end())-bySector.begin());
+    Msg("* Gamma road sector: %d uses %u",j,roadSector[j]);
     CFREE(verts);CFREE(tris);
     verts=newV;tris=newT;nv+=int(points.size());nt=total;
 }
@@ -98,7 +108,7 @@ static void build(GammaSpatial::Part& pass,int base){
         CDB::TRI t{};
         t.verts[0]=a;t.verts[1]=b;t.verts[2]=c;t.dummy=0;
         t.material=tag==8?4:7;
-        t.sector=v[a].z<=-618?268:115;
+        t.sector=roadSector[v[a].z<=-618];
         pass.surfaces.push_back(tag);faces.push_back(t);
     };
     if(strstr(Core.Params,"-gamma_unified"))

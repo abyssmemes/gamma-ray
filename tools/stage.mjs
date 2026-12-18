@@ -299,6 +299,11 @@ patch('../xrGame/alife_update_manager.cpp',[airHeader,
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaSave.h"\n#include "GammaRegistry.h"'],
   [/new_game\s*\(game_name\);/,s=>'GammaAirApi::loading(nullptr,0);\n        if(strstr(Core.Params,"-gamma_yanov")){GammaSave::newGame();GammaRegistry::newGame();}\n        '+s]
 ]);
+patch('../xrCore/LocatorAPI.cpp',[
+  [/while \(!hdr->eof\(\)\)\s*\{\s*archive_file_header header/,s=>"// Only mounted when the optional visual profile is selected. The two HUD\n// skeletons use different clip sets. Keep Gunslinger hand data addressable\n// without replacing AXR's native active player_hud bindings.\nconst bool gammaVisual=strstr(Core.Params,\"-gamma_guns_assets\")&&strstr(A.path.c_str(),\"guns_data_\");\nunsigned gammaShared=0,gammaPrivate=0;\n"+s],
+  [/strconcat\(full, fs_entry_point, header.name\);/,()=>readFileSync('engine/GammaPackEntry.inl','utf8').trim()],
+  [/hdr->close\(\);\s*\}\s*void CLocatorAPI::archive::open/,s=>'if(gammaVisual)Msg("* Gamma visual pack: %s shared %u private %u",A.path.c_str(),gammaShared,gammaPrivate);\n    '+s]
+]);
 // xrMemory is shared across DLLs. Preserve its exported layout and make
 // updates from both navigation workers and the legacy queues atomic.
 put('../xrCore/GammaHeap.inl',readFileSync('engine/GammaHeap.inl'));

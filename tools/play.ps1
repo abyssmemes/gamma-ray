@@ -23,6 +23,8 @@ param(
     [switch]$GroveSurvey,
     [switch]$GroveDrive,
     [switch]$GroveTurn,
+    [switch]$LocalPacks,
+    [switch]$GunslingerAssets,
     [switch]$GroveDay,
     [switch]$CpuGroves,
     [switch]$X8Stairs,
@@ -127,7 +129,8 @@ if($TrailMovie){$TrailCheck=$true;$Capture=$true}
 if($TrailCheck){$Unified=$true;$Smoke=$true}
 if($Movie){$ZoneTour=$true}
 if($ZoneTour){$Unified=$true;$Smoke=$true;$Capture=!$ZoneTiming}
-if($PSBoundParameters.ContainsKey('Height') -and !$Smoke){throw 'Height requires a diagnostic session'}
+$profileDisplay=($GunslingerAssets -or $LocalPacks) -and $PSBoundParameters.ContainsKey('Height')
+if($PSBoundParameters.ContainsKey('Height') -and !$Smoke -and !$profileDisplay){throw 'Height requires a diagnostic session or a local visual profile'}
 if($Unified){$Yanov=$true}
 if($Population){$Yanov=$true}
 if($ZoneIndex){$Atlas=$true}
@@ -190,6 +193,16 @@ if($Yanov){
     if(!$GamePath -and (Test-Path "$work\resources")){$GamePath=Split-Path (Get-Item "$work\resources").LinkTarget}
     $work="$root\.build\yanov"
 }
+$surveyRoot="$root\.build\cop"
+$runtimeData="$data\gamedata"
+if($GunslingerAssets){$LocalPacks=$true}
+if($LocalPacks){
+    if(!$Yanov){throw 'Use -LocalPacks with a Yanov or unified run'}
+    $surveyRoot="$root\.build\local-packs\profile"
+    $runtimeData="$surveyRoot\gamedata"
+    if(!(Test-Path "$surveyRoot\manifest.json")){throw 'Prepare the optional local content profile first'}
+    $work="$root\.build\yanov-packs"
+}
 if(!$GamePath -and (Test-Path "$work\resources")){
     $mount=Get-Item -LiteralPath "$work\resources"
     if($mount.LinkType -eq 'Junction'){$GamePath=Split-Path $mount.LinkTarget}
@@ -208,7 +221,7 @@ foreach($asset in 'resources\configs.db','resources\resources.db0','levels\level
 $null=New-Item -ItemType Directory -Path "$work\mfs_userdata\logs" -Force
 # Only mount the archive directories. All writes use the project's private data root.
 foreach($dir in 'levels','localization','resources','patches','mp','gamedata'){
-    $src=if($dir -eq 'gamedata'){"$data\gamedata"}else{"$game\$dir"}
+    $src=if($dir -eq 'gamedata'){$runtimeData}else{"$game\$dir"}
     if($dir -eq 'mp' -and !(Test-Path -LiteralPath $src)){continue}
     $dst=Join-Path $work $dir
     if(Test-Path -LiteralPath $dst){
@@ -221,16 +234,34 @@ foreach($dir in 'levels','localization','resources','patches','mp','gamedata'){
     }
 }
 Copy-Item -LiteralPath "$data\fsgame.ltx" -Destination "$work\fsgame.ltx"
+if($GunslingerAssets){
+    $library="$root\.build\local-packs\guns"
+    $files=Get-Content -Raw -LiteralPath "$library-manifest.json" | ConvertFrom-Json
+    $archives=Get-ChildItem -LiteralPath $library -Force
+    if($files.Count -ne 22 -or $archives.Count -ne 22){throw 'Incomplete Gunslinger visual archives'}
+    foreach($archive in $archives){
+        if($archive.LinkType -or $archive.PSIsContainer -or $archive.Name -notmatch '^guns_data_(camanims|hands|meshes(_[a-z]+)?|textures_(common|wpn_[a-z_0-9]+))\.db$' -or
+            $archive.Length -ne ($files | Where-Object name -EQ $archive.Name).size){throw "Unexpected archive $archive"}
+    }
+    $link="$work\gamma_visual"
+    if(!(Test-Path -LiteralPath $link)){$null=New-Item -ItemType Junction -Path $link -Target $library}
+    if((Get-Item -LiteralPath $link).LinkTarget -ne $library){throw 'Unexpected visual archive mount'}
+    $lines=Get-Content -LiteralPath "$data\fsgame.ltx"
+    $lines | ForEach-Object {
+        if($_ -match '^\$game_data\$\s*='){'$arch_dir_gamma$ = false| false| $fs_root$| gamma_visual\'}
+        $_
+    } | Set-Content -LiteralPath "$work\gamma-visual.ltx" -Encoding ascii
+}
 if($Yanov){Copy-Item -LiteralPath "$root/worlds/yanov.route" -Destination "$work/yanov.route"}
 if($Unified){
-    node "$root/tools/zone-build.mjs" "$root/.build/cop/gamma-regions.csv" "$work/gamma-zones.gru"
+    node "$root/tools/zone-build.mjs" "$surveyRoot/gamma-regions.csv" "$work/gamma-zones.gru"
     if($LASTEXITCODE){throw 'Run -ZoneIndex -Smoke first or inspect the survey'}
 }
 if($X8Stairs){
     node "$root/tools/zone-stairs.mjs" "$work/gamma-zones.gru" "$work/gamma-door-samples.csv" "$work/gamma-stairs.grs"
     if($LASTEXITCODE){throw 'Run -DoorSurvey first or inspect the landing samples'}
 }
-$cfg=if($Smoke){'gamma-smoke.ltx'}else{'user.ltx'}
+$cfg=if($Smoke){'gamma-smoke.ltx'}elseif($profileDisplay){"gamma-local-$Height.ltx"}else{'user.ltx'}
 if($Smoke -or !(Test-Path "$work\mfs_userdata\$cfg")){
     $display=@('renderer renderer_r4')
     if($Preset){$display+="_preset $Preset"}
@@ -285,6 +316,7 @@ if($Road){$arguments+=' -gamma_road'}
 if($Seam){$arguments+=' -gamma_seam'}
 if($Terrain){$arguments+=' -gamma_land'}
 if($Jupiter){$arguments+=' -gamma_link'}
+if($GunslingerAssets){$arguments+=' -gamma_guns_assets -fsltx gamma-visual.ltx'}
 if($Atlas){$arguments+=' -gamma_atlas'}
 if($Unified){$arguments+=' -gamma_unified'}
 if($HorizonR4){$arguments+=' -gamma_scatter'}
@@ -365,6 +397,8 @@ if($CreateShortcut){
     if($Atlas){$name='Gamma-Ray - Atlas'}
     if($Yanov){$name='Gamma-Ray - Yanov Pass'}
     if($Unified){$name='Gamma-Ray - Zone R4'}
+    if($LocalPacks){$name+=' - Autumn'}
+    if($GunslingerAssets){$name+=' - Gunslinger Assets'}
     if($FromBlender){$name+=' (Blender)'}
     $path="$root\out\$name.lnk"
     $shell=New-Object -ComObject WScript.Shell
@@ -424,6 +458,12 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log'|Sort-Object LastWriteTime -Descending|Select-Object -First 1
         Copy-Item -LiteralPath $log.FullName -Destination "$out/engine.log"
         $mode=if($CpuGroves){'--cpu'}else{'--gpu'}
+        if($LocalPacks){
+            $assetArgs=@()
+            if($GunslingerAssets){$assetArgs+='--guns'}
+            node "$root/tools/verify-zone-packs.mjs" "$out/engine.log" @assetArgs
+            if($LASTEXITCODE){throw 'Local pack or texture validation failed'}
+        }
         if($GroveDrive){Write-Host "Grove drive $out";return}
         node "$root/tools/verify-groves.mjs" "$out/engine.log" --survey --paging $mode
         if($LASTEXITCODE){throw 'Grove inventory or gate failed'}

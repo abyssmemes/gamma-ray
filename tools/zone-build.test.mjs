@@ -3,6 +3,35 @@ import assert from 'node:assert/strict';
 import {compile} from './zone-build.mjs';
 import {verifyResidency,verifyWalkResidency} from './verify-zone-residency.mjs';
 
+import {surveyWithTerrain} from './zone-packs.mjs';
+import {inventory} from './guns-data.mjs';
+
+test('map overlays keep the calibrated road ends while taking vertical bounds from CFORM',()=>{
+  const input=survey();
+  function header(zone){
+    const b=Buffer.alloc(36);
+    b.writeUInt32LE(4);
+    const bounds=input.split('\n').find(s=>s.startsWith('bounds,'+zone+',')).split(',').slice(2).map(Number);
+    bounds[4]+=1;
+    bounds.forEach((v,i)=>b.writeFloatLE(v,12+4*i));
+    return b;
+  }
+  assert.match(surveyWithTerrain(input,header),/bounds,zaton,.*85\.000000/);
+  assert.throws(()=>surveyWithTerrain(input,z=>{const b=header(z);b.writeFloatLE(10,12);return b;}),/horizontal/);
+});
+test('visual package inventory ignores executables and rejects partial or overlapping payloads',()=>{
+  let ini='';
+  for(let i=0;i<59;i++){
+    const path=i<22?'patches\\guns_data_textures_wpn_x'+i+'.db':'bin\\example.dll';
+    ini+='[file_'+i+']\r\npath='+path+'\r\noffset='+(i+1)*100+'\r\nsize=50\r\ncrc32=00000000\r\n';
+  }
+  ini+='[main]\r\nbuild_id=Build 15.11.2024\r\nfiles_count=59\r\n';
+  assert.equal(inventory(ini,6000).length,22);
+  assert.throws(()=>inventory(ini.replace('offset=200','offset=101'),6000),/range/);
+  assert.throws(()=>inventory(ini.replace('textures_wpn_x1.db','plaintext.db'),6000),/archive list/);
+  assert.throws(()=>inventory(ini,5800),/range/);
+});
+
 function survey(interiorY=22){
   return [
     'GRZ1',
