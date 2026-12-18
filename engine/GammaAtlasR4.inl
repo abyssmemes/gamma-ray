@@ -2,6 +2,7 @@
 #include "../xrRender/ftreevisual.h"
 #include "../xrRender/FLOD.h"
 #include "../xrRender/FVisual.h"
+#include "../../xrEngine/Environment.h"
 extern "C" __declspec(dllimport) void GammaIdentifyGpu(ID3D11Device*);
 
 #include <set>
@@ -71,8 +72,13 @@ static void vertices(bool alt,unsigned id,BYTE* data,unsigned count,unsigned str
         v.add(loading->offset);
         memcpy(data+i*stride,&v,sizeof v);
     }
+    if(mounting>=GammaAtlas::Pripyat){
+        if(!alt&&meshes)meshes->regions[mounting].blocks.back().local=std::move(local);
+        if(alt&&shadows)shadows->vertexHash(data,count*stride);
+        if(!alt&&meshes)meshes->vertexHash(data,count*stride);
+    }
 }
-template<class Base> struct Tree final : Base {
+template<class Base> struct Tree final : Paged<Base> {
     void Load(LPCSTR name,IReader* reader,u32 flags) override{
         Base::Load(name,reader,flags);
         this->xform.c.add(loading->offset);
@@ -82,6 +88,10 @@ static dxRender_Visual* create(CRender& r,unsigned type){
     if(type<12)++counts[mounting][type];
     if(loading&&type==MT_TREE_ST)return xr_new<Tree<FTreeVisual_ST>>();
     if(loading&&type==MT_TREE_PM)return xr_new<Tree<FTreeVisual_PM>>();
+    if(loading&&meshes&&mounting>=GammaAtlas::Pripyat){
+        if(type==MT_NORMAL)return xr_new<Paged<Fvisual>>();
+        if(type==MT_PROGRESSIVE)return xr_new<Paged<FProgressive>>();
+    }
     return r.Models->Instance_Create(type);
 }
 static void relocate(dxRender_Visual* v,unsigned type){
@@ -127,6 +137,7 @@ static void shaders(CRender& r,IReader* file){
 }
 static std::vector<dxRender_Visual*> canopy;
 static void release(){
+    xr_delete(meshes);
     xr_delete(shadows);
     xr_delete(stream);
     for(auto*& item:canopy){item->Release();xr_delete(item);}
@@ -151,6 +162,8 @@ template<class Loader> void mount(CRender& r,Loader load){
         stream=xr_new<MapStream>();
         if(!(HW.pDevice->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED)){
             stream->worker.open(1);
+            meshes=xr_new<MainStream>();
+            if(!meshes->worker.open(1))xr_delete(meshes);
             shadows=xr_new<ShadowStream>();
             if(!shadows->worker.open(1))xr_delete(shadows);
         }
@@ -187,6 +200,11 @@ template<class Loader> void mount(CRender& r,Loader load){
     R_ASSERT(r.Sectors.size()==w->zones[mounting].sectors);
     store->exchange(r);
     if(shadows&&mounting>=GammaAtlas::Pripyat)shadows->regions[mounting].index(*store);
+    if(meshes&&mounting>=GammaAtlas::Pripyat){
+        auto& region=meshes->regions[mounting];region.index(*store);
+        Msg("* Gamma geometry: indexed %s %u meshes %u bytes eligible %d",
+            atlas->zones[mounting].name,region.attached,region.bytes,int(region.eligible));
+    }
     sectors.insert(sectors.end(),r.Sectors.begin(),r.Sectors.end());sectors.swap(r.Sectors);
     portals.insert(portals.end(),r.Portals.begin(),r.Portals.end());portals.swap(r.Portals);
     }

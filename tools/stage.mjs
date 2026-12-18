@@ -368,6 +368,7 @@ put('GammaRoad.h',readFileSync('engine/GammaRoad.h'));
 put('../xrCDB/GammaSpatial.h',readFileSync('engine/GammaSpatial.h'));
 put('../xrCDB/GammaRoom.h',readFileSync('engine/GammaRoom.h'));
 put('../xrCDB/GammaCauseway.inl',readFileSync('engine/GammaCauseway.inl'));
+put('../xrCDB/GammaCollisionPages.inl',readFileSync('engine/GammaCollisionPages.inl'));
 put('../xrCDB/GammaSpatial.inl',readFileSync('engine/GammaSpatial.inl'));
 put('../xrCDB/GammaSpatialRelease.inl',readFileSync('engine/GammaSpatialRelease.inl'));
 patch('../xrCDB/ISpatial.h',[
@@ -572,8 +573,8 @@ patch(r4+'r4_loader.cpp',[
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
   [/V = Models->Instance_Create\s*\(H.type\);/,()=> 'V = std::binary_search(GammaCutR4::fixed.begin(),GammaCutR4::fixed.end(),index) ? xr_new<GammaCutR4::Fixed>() : GammaAtlasR4::create(*this,H.type);'],
   [/LoadVisuals\s*\(chunk\);/,s=>s+'\n        GammaCutR4::fixed.clear();'],
-  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaAtlasR4::shadowBlock(!!_alternative,true,fs->tell(),vCount*vSize,vSize);\n            GammaAtlasR4::vertices(!!_alternative,i,pData,vCount,vSize,dcl);\n            GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            '+s],
-  [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaAtlasR4::shadowBlock(!!_alternative,false,fs->tell(),iCount*2,2);\n            GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
+  [/dx10BufferUtils::CreateVertexBuffer/,s=>'GammaAtlasR4::geometryBlock(!!_alternative,true,fs->tell(),vCount*vSize,vSize,pData);\n            GammaAtlasR4::vertices(!!_alternative,i,pData,vCount,vSize,dcl);\n            GammaCutR4::vertices(!!_alternative,i,pData,vCount,vSize);\n            '+s],
+  [/dx10BufferUtils::CreateIndexBuffer/,s=>'GammaAtlasR4::geometryBlock(!!_alternative,false,fs->tell(),iCount*2,2,pData);\n            GammaCutR4::indices(!!_alternative,i,(u16*)pData,iCount);\n            '+s],
   [/FS.r_close\s*\(geom\);\s*\}\s*\/\/ Visuals/,s=>s+'\n        GammaCutR4::finish();'],
   [/void CRender::LoadSectors\(IReader\* fs\)\s*\{/,s=>s+
     '\n    auto* gammaBase=g_pGameLevel->ObjectSpace.GetStaticModel();'+
@@ -635,7 +636,8 @@ patch('../xrCDB/xrCDB.cpp',[
   [/#include "xrCDB\.h"/,s=>s+'\n#include "GammaSpatial.inl"'],
   [/\/\/ Release data pointers/,s=>'GammaSpatial::replaceTerrain(this,verts,verts_count,tris,tris_count);\n    '+s],
   [/MODEL::~MODEL\(\)\s*\{/,s=>s+'\n    GammaSpatial::release(this);'],
-  [/status = S_READY;\s*\}/,()=> 'status = S_READY;\n    GammaSpatial::attach(this);\n}'],
+  [/syncronize\(\);\s*\/\/ maybe model still in building/,s=>s+'\n    GammaPages::detach(this,tree,verts,tris);'],
+  [/status = S_READY;\s*\}/,()=> 'status = S_READY;\n    GammaPages::adopt(this,tree,verts,tris);\n    GammaSpatial::attach(this);\n}'],
   [/tree->Load\(rstream\);\s*status = S_READY;/,s=>s+'\n    GammaSpatial::attach(this);']
 ]);
 patchPhysics(patch);

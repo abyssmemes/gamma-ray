@@ -90,6 +90,7 @@ void selectDetails(CRender& r){
     if(!atlas||!r.Details)return;
     const unsigned zone=cameraZone();
     if(stream)stream->update(*atlas,zone);
+    if(meshes)meshes->update(zone);
     if(shadows)shadows->update(zone);
     const unsigned next=foliage[zone]?zone:0;
     if(next==detailZone)return;

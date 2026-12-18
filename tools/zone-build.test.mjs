@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {compile} from './zone-build.mjs';
-import {verifyResidency} from './verify-zone-residency.mjs';
+import {verifyResidency,verifyWalkResidency} from './verify-zone-residency.mjs';
 
 function survey(interiorY=22){
   return [
@@ -42,4 +42,15 @@ test('Portal requests and complete shadow resource cycles are required',()=>{
   assert.throws(()=>verifyResidency(log.replace('restored pripyat 32','restored pripyat 31')),/Unbalanced/);
   assert.throws(()=>verifyResidency(line.slice(0,-1).join('\n')),/Incomplete/);
   assert.throws(()=>verifyResidency(log+'\n! Gamma shadow: fallback labx8'),/failed/);
+});
+test('The walking route requires a complete native mesh before arrival and two collision restores',()=>{
+  const log=['Gamma geometry: indexed pripyat 3 meshes 32 bytes eligible 1',
+    'Gamma geometry: retired pripyat 32 bytes','Gamma geometry: restored pripyat 32 bytes',
+    'Gamma geometry: bound pripyat 3','Gamma atlas: camera 2 sector 578',
+    ...[1,2].flatMap(i=>['Gamma CDB: cold '+i+' samples 2 -> 0 ok 1','Gamma CDB: warm '+i+' samples 0 -> 2 ok 1'])].join('\n');
+  assert.equal(verifyWalkResidency(log).meshes,3);
+  assert.throws(()=>verifyWalkResidency(log.replace('bound pripyat 3','bound pripyat 2')),/Incomplete/);
+  assert.throws(()=>verifyWalkResidency(log+'\nGamma geometry: urgent pripyat'),/Synchronous/);
+  assert.throws(()=>verifyWalkResidency(log.replace('warm 1','warm 4')),/collision/);
+  assert.throws(()=>verifyWalkResidency('Gamma atlas: camera 2 sector 578\n'+log),/ahead/);
 });

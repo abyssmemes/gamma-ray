@@ -164,6 +164,8 @@ static void onFrame(bool smoke) {
     const char* world=pApp->Levels[pApp->Level_Current].folder;
     if(!world || (_stricmp(world,"zaton\\") && _stricmp(world,"zaton"))) return;
     if(auto* actor=g_pGameLevel->CurrentEntity()){
+        if(strstr(Core.Params,"-gamma_unified"))GammaAtlas::streamPhysics(g_pGameLevel->ObjectSpace.GetStaticModel(),
+            actor->Position(),Device.fTimeDelta,Device.dwTimeGlobal);
         if(smoke&&GammaZoneTour::enabled())GammaZoneTour::step(actor);
         else if(GammaPassWalk::enabled()){
             auto& pass=GammaPassWalk::walk();

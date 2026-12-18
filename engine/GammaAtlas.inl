@@ -78,7 +78,7 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
     auto& p=data[0];p.base=owner->get_tris_count();p.bounds=w.jupiter;
     if(pass)GammaPass::native[1]=&p.model;
     struct Build {World* world;CDB::build_callback* materials;} args{&w,callback};
-    if(unified){GammaCauseway::readLine();GammaCauseway::cutting=&p.model;}
+    if(unified){GammaPages::expect(&p.model,Jupiter);GammaCauseway::readLine();GammaCauseway::cutting=&p.model;}
     p.model.build(v,h.vertcount,(CDB::TRI*)f,h.facecount,[](Fvector* v,int nv,CDB::TRI* t,int nt,void* ctx){
         auto& b=*static_cast<Build*>(ctx);
         b.materials(v,nv,t,nt,nullptr);
@@ -133,6 +133,7 @@ void load(CDB::MODEL* owner,Fbox& bounds,CDB::build_callback* callback){
                 auto& package=data[parts++];
                 package.base=next;package.bounds=zone.bounds;
                 struct Context {Region* zone;CDB::build_callback* materials;} ctx{&zone,callback};
+                GammaPages::expect(&package.model,i);
                 if(i==Pripyat)GammaCauseway::cutting=&package.model;
                 package.model.build(points,hdr.vertcount,(CDB::TRI*)tris,hdr.facecount,[](Fvector* v,int nv,CDB::TRI* t,int nt,void* raw){
                     const auto& b=*static_cast<Context*>(raw);

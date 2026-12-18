@@ -51,6 +51,7 @@ struct World {
     Fvector local(Fvector global)const{return global.sub(offset);}
 };
 XRCDB_API const World* current(const CDB::MODEL* owner);
+XRCDB_API void streamPhysics(const CDB::MODEL* owner,const Fvector& position,float dt,unsigned now);
 struct Placement {
     Fvector position;
     unsigned id;

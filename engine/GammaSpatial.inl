@@ -10,6 +10,7 @@
 #include "GammaAtlas.h"
 #include "GammaPass.inl"
 #include "GammaCauseway.inl"
+#include "GammaCollisionPages.inl"
 
 namespace GammaSpatial {
 static CDB::MODEL* pending=nullptr;
@@ -88,6 +89,7 @@ void release(CDB::MODEL* owner){
     GammaPass::release(owner);
     if(owner==pending)pending=nullptr;
     if(owner!=root)return;
+    GammaPages::close();
     GammaAtlas::refresh(owner,nullptr,0);
     root=nullptr;
     gallery=Room{};recordView(0);supports.store(0);

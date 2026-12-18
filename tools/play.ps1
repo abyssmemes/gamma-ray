@@ -442,7 +442,7 @@ if($Smoke){
         }
         Copy-Item -LiteralPath "$work/mfs_userdata/$cfg" -Destination "$out/graphics.ltx"
         if($Preset -and !(Select-String -LiteralPath "$out/graphics.ltx" -Pattern "^_preset $Preset\s*$")){throw 'Quality preset mismatch'}
-        if($HorizonR4 -and (Select-String -LiteralPath $log.FullName -Pattern 'Gamma shader incompatible|Gamma: near scatter unavailable|Gamma shadow: fallback|Gamma shadow: read unavailable')){throw 'Zone renderer fell back, inspect engine.log'}
+        if($HorizonR4 -and (Select-String -LiteralPath $log.FullName -Pattern 'Gamma shader incompatible|Gamma: near scatter unavailable|Gamma (shadow|geometry): (fallback|read unavailable)')){throw 'Zone renderer fell back, inspect engine.log'}
         Write-Host "Tour output $out"
         if($marks.Count -ne 6){throw 'Incomplete zone tour'}
         for($i=0;$i -lt 6;$i++){
