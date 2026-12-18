@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([Parameter(Mandatory)][string]$Lab,[string]$Exe)
+param([Parameter(Mandatory)][string]$Lab,[string]$Exe,[switch]$DXR)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 if(!$Exe){$Exe="$root/.build/gre-source/bin/godot.windows.editor.x86_64.exe"}
@@ -12,6 +12,20 @@ $null=New-Item -ItemType Directory -Path "$src/addons",$dest -Force
 Copy-Item -LiteralPath "$root/sdk/addons/gamma_core" -Destination "$src/addons" -Recurse
 Copy-Item -LiteralPath "$root/sdk/branding" -Destination $src -Recurse
 Copy-Item "$Lab/attempt_*.torch","$Lab/author.tscn" -Destination $src
+# Exercise the exported visual nodes. Change only the isolated copy.
+$variant=''
+if($DXR){
+    $graph=@(Get-ChildItem -Path "$src/attempt_*_gamma_optics.torch")
+    if($graph.Count -ne 1){throw 'Expected a single Gamma Optics graph'}
+    $text=[IO.File]::ReadAllText($graph[0].FullName)
+    foreach($pin in 'dx12','shadows','mirrors','bounce','fog'){
+        $pattern='("pin_name":\s*&"'+$pin+'"[^{}]*?"dv":\s*)false'
+        if([regex]::Matches($text,$pattern).Count -ne 1){throw "Missing disabled Gamma Optics pin $pin"}
+        $text=$text -replace $pattern,'$1true'
+    }
+    [IO.File]::WriteAllText($graph[0].FullName,$text)
+    $variant=' dxr'
+}
 Copy-Item -LiteralPath "$root/tools/godot-mcp/blueprint-player-test.gd" -Destination "$src/player.gd"
 @"
 config_version=5
@@ -57,6 +71,6 @@ foreach($file in 'Launch.exe','Launch.pck','GammaXR/GammaXR.dll','orchestrator.w
     if(!(Test-Path "$dest/$file")){throw "Missing $file"}
 }
 if((Test-Path "$dest/GammaXR/local.txt") -or (Test-Path "$dest/orchestrator.windows.64.editor.dll")){throw 'Leaked local or editor files'}
-Run-GrePlayerStep "$dest/Launch.exe" 'run' "--max-fps 60 -- `"$root/.build/gre-cop/fsgame.ltx`"" $dest
+Run-GrePlayerStep "$dest/Launch.exe" 'run' "--max-fps 60 -- `"$root/.build/gre-cop/fsgame.ltx`"$variant" $dest
 if(!(Select-String -LiteralPath "$folder/run.log" -Pattern 'GRE PLAYER OK')){throw 'Graph did not finish'}
 Get-Content "$folder/run.log" -Tail 4
