@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {join,dirname} from 'node:path';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,renameSync} from 'node:fs';
 const [logPath,packet,output]=process.argv.slice(2);
@@ -25,11 +27,12 @@ for(const row of log.matchAll(/Gamma rule step: (\d+) ([\d.-]+) ([\d.-]+) ([\d.-
 assert.equal(seen.size,24);
 assert.match(log,/Gamma pass: Godot patrol probe finished/);
 assert.doesNotMatch(log,/FATAL ERROR|stack trace:|invalid Godot patrol rules/);
+const route_hash=createHash('sha256').update(readFileSync(join(dirname(packet),'yanov.route'))).digest('hex');
 if(output){
-  writeFileSync(output+'.tmp',JSON.stringify({packet:readFileSync(packet,'utf8'),modified,unchanged:seen.size-modified,walkers}));
+  writeFileSync(output+'.tmp',JSON.stringify({route_hash,packet:readFileSync(packet,'utf8'),modified,unchanged:seen.size-modified,walkers}));
   renameSync(output+'.tmp',output);
 }
 if(process.env.GAMMA_PROBE_ID){
-  console.log('GAMMA_VERIFIED '+JSON.stringify({run:process.env.GAMMA_PROBE_ID,packet:readFileSync(packet,'utf8'),modified,unchanged:seen.size-modified}));
+  console.log('GAMMA_VERIFIED '+JSON.stringify({route_hash,run:process.env.GAMMA_PROBE_ID,packet:readFileSync(packet,'utf8'),modified,unchanged:seen.size-modified}));
 }
 console.log('Verified movement in micrometres',{modified,unchanged:seen.size-modified});

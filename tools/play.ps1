@@ -261,11 +261,15 @@ if($GunslingerAssets){
     } | Set-Content -LiteralPath "$work\gamma-visual.ltx" -Encoding ascii
 }
 if($GodotRules){
-    $sourceRules="$root/.build/godot-bridge/gamma-patrol.grbp"
-    if(!(Test-Path -LiteralPath $sourceRules)){throw 'Export a patrol graph with Gamma-Ray in Godot first'}
-    Copy-Item -LiteralPath $sourceRules -Destination "$work/gamma-patrol.grbp"
+    $bridge="$root/.build/godot-bridge"
+    if(!(Test-Path -LiteralPath "$bridge/yanov.json")){throw 'Export the route and patrol graph with Gamma-Ray Editor first'}
+    $manifest=Get-Content -Raw -LiteralPath "$bridge/yanov.json" | ConvertFrom-Json
+    Copy-Item -LiteralPath "$bridge/gamma-patrol.grbp","$bridge/yanov.route" -Destination $work
+    if($manifest.version -ne 1 -or (Get-FileHash "$work/gamma-patrol.grbp").Hash -ne $manifest.rules -or (Get-FileHash "$work/yanov.route").Hash -ne $manifest.route){
+        throw 'Route and patrol rules do not match the export manifest. Export again.'
+    }
 }
-if($Yanov){Copy-Item -LiteralPath "$root/worlds/yanov.route" -Destination "$work/yanov.route"}
+elseif($Yanov){Copy-Item -LiteralPath "$root/worlds/yanov.route" -Destination "$work/yanov.route"}
 if($Unified){
     node "$root/tools/zone-build.mjs" "$surveyRoot/gamma-regions.csv" "$work/gamma-zones.gru"
     if($LASTEXITCODE){throw 'Run -ZoneIndex -Smoke first or inspect the survey'}

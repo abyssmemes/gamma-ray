@@ -2,6 +2,7 @@
 extends RefCounted
 
 const Area = preload("res://addons/gamma_ray/area.gd")
+const Road = preload("res://addons/gamma_ray/route.gd")
 const SCENE = "res://worlds/yanov.tscn"
 const OUTPUT = "res://../.build/godot-bridge"
 const MAX_AREAS = 64
@@ -16,6 +17,11 @@ static func valid_id(id: String) -> bool:
 static func inspect_scene(root: Node) -> Dictionary:
     if not root is Node3D or root.scene_file_path != SCENE:
         return invalid("Open " + SCENE)
+    var road = root.get_node_or_null("Road")
+    if not road is Road or not road.global_transform.is_equal_approx(Transform3D.IDENTITY):
+        return invalid("Маршрут Road должен быть в мировых координатах")
+    if not road.result.get("ok",false):
+        return invalid(road.result.get("error","Маршрут не загружен"))
     var seen := {}
     var list := []
     var instructions := PackedStringArray()
@@ -66,7 +72,10 @@ static func inspect_scene(root: Node) -> Dictionary:
     for line in instructions:
         code += line + "\n"
     code += "end\n"
-    return {"ok":true, "scene":SCENE, "areas":list, "code":code, "revision":JSON.stringify(list).sha256_text()}
+    var guide: Dictionary = road.result
+    var revision: String = (JSON.stringify(list)+"|"+guide.hash+"|"+guide.source_hash+"|"+JSON.stringify(road.authoring.get("edits",{}))).sha256_text()
+    return {"ok":true,"scene":SCENE,"areas":list,"code":code,"revision":revision,
+        "knots":guide.knots,"route_hash":guide.hash,"source_hash":guide.source_hash}
 
 static func export_scene(root: Node) -> Dictionary:
     var info := inspect_scene(root)
@@ -75,17 +84,30 @@ static func export_scene(root: Node) -> Dictionary:
     var dir := ProjectSettings.globalize_path(OUTPUT).simplify_path()
     if DirAccess.make_dir_recursive_absolute(dir) != OK:
         return invalid("Cannot create export folder")
-    var path := dir.path_join("gamma-patrol.grbp")
+    var guide: Dictionary = root.get_node("Road").result
+    var files := {"gamma-patrol.grbp":info.code, "yanov.route":guide.text}
+    # Publish the manifest last. The launcher verifies both staged files
+    # against one manifest before handing the pair to R4.
+    files["yanov.json"] = JSON.stringify({"version":1,"route":guide.hash,"rules":info.code.sha256_text()})
+    for name in files:
+        var error := write_atomic(dir.path_join(name),files[name])
+        if error!=OK:
+            return invalid("Ошибка записи "+name+" · "+error_string(error))
+    info.output = dir.path_join("gamma-patrol.grbp")
+    info.route_output = dir.path_join("yanov.route")
+    return info
+
+static func write_atomic(path: String, text: String) -> Error:
     var tmp := path + "." + str(OS.get_process_id()) + ".tmp"
     var out := FileAccess.open(tmp, FileAccess.WRITE)
     if not out:
-        return invalid("Cannot write " + tmp)
-    out.store_string(info.code)
+        return FileAccess.get_open_error()
+    out.store_string(text)
     out.flush()
     var error := out.get_error()
     out.close()
-    if error != OK or DirAccess.rename_absolute(tmp, path) != OK:
+    if error == OK:
+        error = DirAccess.rename_absolute(tmp,path)
+    if error != OK:
         DirAccess.remove_absolute(tmp)
-        return invalid("Could not publish patrol rules")
-    info.output = path
-    return info
+    return error

@@ -8,7 +8,11 @@ var gizmo := Gizmo.new()
 var dock := VBoxContainer.new()
 var graph := GraphEdit.new()
 var preview := preload("res://addons/gamma_ray/route_map.gd").new()
+var road_controls := preload("res://addons/gamma_ray/road_controls.gd").new()
+var reload_road := Button.new()
 var probe := Button.new()
+var play := Button.new()
+var playing := false
 var job := -1
 var notice := Label.new()
 var speed := SpinBox.new()
@@ -71,6 +75,12 @@ func brand_header():
     section.add_theme_font_size_override("font_size",18)
     section.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     header.add_child(section)
+    play.text = "Играть в R4"
+    play.tooltip_text = "Экспортировать маршрут с областями и запустить новую игру"
+    play.icon = EditorInterface.get_editor_theme().get_icon("Play","EditorIcons")
+    play.pressed.connect(launch_probe.bind(true))
+    play.visible = OS.get_name()=="Windows"
+    header.add_child(play)
     var view := Button.new()
     view.text = "К сцене 3D"
     view.pressed.connect(func():
@@ -102,6 +112,19 @@ func start_workspace():
                 DisplayServer.set_icon(mark.get_image())
         identity()
 
+func center_graph():
+    if graph.size.x<1:
+        return
+    graph.zoom = 1.0
+    var left := graph.get_node("Inside") as GraphNode
+    var right := graph.get_node("Speed") as GraphNode
+    var y := maxf(55,(graph.size.y-maxf(left.size.y,right.size.y))*0.5)
+    var gap := clampf((graph.size.x-left.size.x-right.size.x)*0.42,30,260)
+    var x := (graph.size.x-left.size.x-right.size.x-gap)*0.5
+    left.position_offset = Vector2(x,y)
+    right.position_offset = Vector2(x+left.size.x+gap,y)
+    graph.set_deferred("scroll_offset",Vector2.ZERO)
+
 func on_workspace_frame():
     if not show_home and not capture_ui and launch_frames>=25:
         return
@@ -116,11 +139,11 @@ func on_workspace_frame():
         screen.make_visible()
         window_caption = ""
         identity()
-    if launch_frames==25 and graph.size.x>0:
-        graph.get_node("Inside").position_offset = Vector2(graph.size.x*0.22-55, maxf(62,graph.size.y*0.5-38))
-        graph.get_node("Speed").position_offset = Vector2(graph.size.x*0.66-45, maxf(62,graph.size.y*0.5-38))
+    if launch_frames==25:
+        center_graph()
     if capture_ui and launch_frames>72 and workspace.visible and DisplayServer.get_name()!="headless":
         capture_ui = false
+        print("Gamma UI ",graph.size," ",graph.scroll_offset," ",graph.get_node("Inside").position_offset," ",graph.get_node("Speed").position_offset)
         var frame := EditorInterface.get_base_control().get_viewport().get_texture().get_image()
         if frame:
             frame.save_png(folder.path_join("editor-preview.png"))
@@ -145,9 +168,13 @@ func _enter_tree():
     title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     bar.add_child(title)
     var open := Button.new()
-    open.text = "Открыть маршрут"
+    open.text = "Открыть"
     open.pressed.connect(func(): EditorInterface.open_scene_from_path(Rules.SCENE))
     bar.add_child(open)
+    reload_road.text = "Обновить"
+    reload_road.tooltip_text = "Повторно импортировать worlds/yanov.route и сохранить ручные правки"
+    reload_road.pressed.connect(func(): apply_road({"op":"reimport","revision":road_controls.revision}))
+    bar.add_child(reload_road)
     var button := Button.new()
     button.text = "Экспорт в Gamma-Ray"
     button.pressed.connect(publish)
@@ -157,6 +184,13 @@ func _enter_tree():
     probe.pressed.connect(launch_probe)
     probe.visible = OS.get_name()=="Windows"
     bar.add_child(probe)
+    dock.add_child(road_controls)
+    road_controls.pick.connect(preview.set_station)
+    road_controls.change.connect(apply_road)
+    road_controls.profile.connect(preview.set_profile)
+    road_controls.create_area.connect(new_area)
+    preview.picked.connect(road_controls.select_id)
+    preview.moved.connect(move_waypoint)
     var content := VSplitContainer.new()
     content.size_flags_vertical = Control.SIZE_EXPAND_FILL
     dock.add_child(content)
@@ -165,7 +199,9 @@ func _enter_tree():
     graph.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     graph.size_flags_vertical = Control.SIZE_EXPAND_FILL
     graph.show_grid = true
-    notice.text = "Свяжите условие и действие. Правой кнопкой можно удалить связь."
+    notice.text = "Перетаскивайте точки дороги. Правой кнопкой можно удалить связь графа."
+    notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    notice.custom_minimum_size.y = 25
     notice.add_theme_color_override("font_color",Color("acbbc5"))
     graph.minimap_enabled = false
     graph.right_disconnects = true
@@ -180,7 +216,14 @@ func _enter_tree():
     speed.suffix = "%"
     speed.value_changed.connect(change_speed)
     add_block("Speed","Скорость патруля",335,speed,false)
-    dock.add_child(notice)
+    var footer := HBoxContainer.new()
+    notice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    footer.add_child(notice)
+    var home := Button.new()
+    home.text = "Показать узлы"
+    home.pressed.connect(center_graph)
+    footer.add_child(home)
+    dock.add_child(footer)
     start_workspace()
     folder = ProjectSettings.globalize_path(Rules.OUTPUT).simplify_path()
     DirAccess.make_dir_recursive_absolute(folder)
@@ -223,7 +266,52 @@ func refresh():
             graph.disconnect_node("Inside",0,"Speed",0)
     updating = false
     if not folder.is_empty():
-        preview.update_preview(Rules.inspect_scene(current),folder)
+        var info := Rules.inspect_scene(current)
+        road_controls.update_view(info)
+        reload_road.disabled = not info.ok
+        preview.update_preview(info,folder,current.get_node("Road").result.curve if info.ok else PackedVector3Array())
+
+func move_waypoint(id: String, axis: String, value: float, revision: String):
+    var cmd := {"op":"waypoint","station":id,"revision":revision}
+    cmd[axis] = value
+    apply_road(cmd)
+
+func apply_road(cmd: Dictionary):
+    var root := EditorInterface.get_edited_scene_root()
+    var answer := Ops.perform(root,cmd,get_undo_redo())
+    if not answer.ok:
+        notice.text = answer.error
+        road_controls.update_view(Rules.inspect_scene(root),true)
+        return
+    notice.text = "Изменение можно отменить через Ctrl+Z. Ctrl+S сохранит сцену."
+    if not answer.changed:
+        notice.text = "Маршрут уже актуален."
+    refresh()
+
+func new_area(knot: Dictionary):
+    var root := EditorInterface.get_edited_scene_root()
+    var base := "zone_"+str(knot.id).replace(".","_")
+    var id := base
+    var index := 1
+    var data := Rules.inspect_scene(root)
+    if not data.ok:
+        notice.text = data.error
+        return
+    while data.areas.any(func(a): return a.id==id) or root.has_node("Zone_"+id):
+        index += 1
+        id = base+"_"+str(index)
+    var cmd := {"op":"set","id":id,"center":[knot.x,knot.y,float(knot.id)],"size":[45,30,65],
+        "speed":80,"connected":true,"revision":road_controls.revision}
+    var answer := Ops.perform(root,cmd,get_undo_redo())
+    if not answer.ok:
+        notice.text = answer.error
+        return
+    var item := root.get_node("Zone_"+id)
+    EditorInterface.get_selection().clear()
+    EditorInterface.get_selection().add_node(item)
+    EditorInterface.inspect_object(item)
+    notice.text = "Добавлена область "+id+". Ctrl+Z отменяет создание."
+    refresh()
 
 func edit(key: String, value: Variant):
     if updating or not is_instance_valid(zone) or zone.get(key)==value:
@@ -248,9 +336,9 @@ func disconnect_rule(_a: StringName,_b: int,_c: StringName,_d: int):
 
 func publish():
     var result := Rules.export_scene(EditorInterface.get_edited_scene_root())
-    notice.text = "Пакет записан в " + result.output if result.ok else result.error
+    notice.text = "Маршрут и правила сохранены в .build/godot-bridge" if result.ok else result.error
 
-func launch_probe():
+func launch_probe(interactive := false):
     if job>0:
         return
     var packet := Rules.export_scene(EditorInterface.get_edited_scene_root())
@@ -258,9 +346,15 @@ func launch_probe():
         notice.text = packet.error
         return
     var script := ProjectSettings.globalize_path("res://../tools/play.ps1").simplify_path()
-    job = OS.create_process("pwsh.exe",["-NoProfile","-NonInteractive","-WindowStyle","Hidden","-File",script,"-GodotCheck"])
+    playing = interactive
+    var args := PackedStringArray(["-NoProfile","-NonInteractive","-WindowStyle","Hidden","-File",script])
+    args.append_array(PackedStringArray(["-Yanov","-GodotRules","-NewGame"] if playing else ["-GodotCheck"]))
+    job = OS.create_process("pwsh.exe",args)
     probe.disabled = job>0
-    notice.text = "R4 · проверка патрулей…" if job>0 else "Не удалось запустить PowerShell 7"
+    play.disabled = job>0
+    notice.text = "R4 · запуск игры…" if playing else "R4 · проверка патрулей…"
+    if job<=0:
+        notice.text = "Не удалось запустить PowerShell 7"
 
 func _process(delta: float):
     on_workspace_frame()
@@ -271,7 +365,10 @@ func _process(delta: float):
     identity()
     if job>0 and not OS.is_process_running(job):
         var complete := OS.get_process_exit_code(job)==0
-        notice.text = "R4 · проверка завершена" if complete else "Ошибка R4 · проверьте .build/yanov/mfs_userdata/logs"
+        notice.text = "R4 · игра запущена" if playing else "R4 · проверка завершена"
+        if not complete:
+            notice.text = "Ошибка R4 · проверьте, закрыта ли игра, и журнал .build/yanov/mfs_userdata/logs"
+        play.disabled = false
         job = -1
         probe.disabled = false
         preview.report_time = -1
@@ -315,7 +412,7 @@ func handle(filename: String):
                 result.saved = result.ok
     else:
         result = Ops.perform(scene,query,get_undo_redo())
-        if result.ok and query.get("op")=="set":
+        if result.ok and query.get("op") in ["set","waypoint","reimport"]:
             result.saved = false
             notice.text = "MCP · изменение можно отменить через Ctrl+Z"
     result.mode = "editor"

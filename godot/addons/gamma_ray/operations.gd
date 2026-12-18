@@ -1,5 +1,6 @@
 @tool
 extends RefCounted
+const Survey = preload("res://addons/gamma_ray/survey.gd")
 const Rules = preload("res://addons/gamma_ray/rules.gd")
 const Area = preload("res://addons/gamma_ray/area.gd")
 
@@ -22,6 +23,8 @@ static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = n
         return Rules.invalid("Scene changed. Inspect and retry with the current revision.")
     if op == "export":
         return Rules.export_scene(root)
+    if op in ["reimport","waypoint"]:
+        return edit_road(root,cmd,before,undo)
     if op != "set" or not cmd.get("id") is String or not Rules.valid_id(cmd.id):
         return Rules.invalid("Invalid operation or area ID")
     var center = vec(cmd.get("center"))
@@ -68,4 +71,39 @@ static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = n
             area.set(key,changes[key])
     var result := Rules.inspect_scene(root)
     result.created = create
+    return result
+
+static func edit_road(root: Node, cmd: Dictionary, before: Dictionary, undo: EditorUndoRedoManager) -> Dictionary:
+    var road = root.get_node("Road")
+    var original: Dictionary = road.authoring
+    var next := original.duplicate(true)
+    var action := "Обновить маршрут"
+    if cmd.op=="reimport":
+        next.source = Survey.source_text()
+    else:
+        var id: String = cmd.get("station","")
+        if not before.knots.any(func(p): return p.id==id):
+            return Rules.invalid("Неизвестная точка "+id)
+        if not cmd.get("reset",false) and not cmd.has("x") and not cmd.has("y"):
+            return Rules.invalid("Укажите X или высоту")
+        for key in ["x","y"]:
+            if cmd.has(key) and (not (cmd[key] is float or cmd[key] is int) or not is_finite(cmd[key])):
+                return Rules.invalid("Некорректная координата")
+        next = Survey.changed(original,id,cmd)
+        action = "Точка "+id+" м"
+    var test := Survey.compile(next)
+    if not test.ok:
+        return test
+    if original==next:
+        before.changed = false
+        return before
+    if undo:
+        undo.create_action("Gamma-Ray · "+action,UndoRedo.MERGE_DISABLE,root)
+        undo.add_do_property(road,"authoring",next)
+        undo.add_undo_property(road,"authoring",original)
+        undo.commit_action()
+    else:
+        road.authoring = next
+    var result := Rules.inspect_scene(root)
+    result.changed = true
     return result

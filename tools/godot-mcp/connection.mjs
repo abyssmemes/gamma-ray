@@ -78,7 +78,7 @@ export async function checkRuntime(revision){
   const receipt=result.split(/\r?\n/).find(line=>line.startsWith('GAMMA_VERIFIED '));
   if(!receipt)throw Error('Missing simulation receipt: '+result.slice(-800));
   const run=JSON.parse(receipt.slice('GAMMA_VERIFIED '.length));
-  if(run.run!==id||run.packet!==exported.code)throw Error('Different simulation receipt: '+JSON.stringify([run.run,id,run.packet,exported.code]));
+  if(run.run!==id||run.packet!==exported.code||run.route_hash!==exported.route_hash)throw Error('Different simulation receipt: '+JSON.stringify([run.run,id,run.packet,exported.code]));
   return {ok:true,revision,modified:run.modified,unchanged:run.unchanged};
 }
 
@@ -86,7 +86,7 @@ export async function request(command){
   await mkdir(dir,{recursive:true});
   const pid=await editor();
   if(pid)return live(pid,command);
-  if(command.op!=='set')return offline(command);
+  if(!['set','waypoint','reimport'].includes(command.op))return offline(command);
   const lock=join(dir,'writing.lock');
   await writeFile(lock,String(process.pid),{flag:'wx'});
   try{

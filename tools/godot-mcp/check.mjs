@@ -13,7 +13,7 @@ async function call(name,args={},expected=true){
 }
 try{
   const {tools}=await client.listTools();
-  assert.equal(tools.length,6);
+  assert.equal(tools.length,8);
   const start=await call('gamma_inspect');
   console.log('MCP',tools.map(t=>t.name),start.mode,start.areas);
   if(process.argv.includes('--live'))assert.equal(start.mode,'editor');
