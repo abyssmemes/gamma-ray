@@ -1,8 +1,9 @@
 #requires -Version 7.0
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='All')]
 param(
     [ValidateRange(1,16)][int]$Jobs=3,
-    [switch]$EngineOnly,
+    [Parameter(ParameterSetName='Engine')][switch]$EngineOnly,
+    [Parameter(ParameterSetName='Renderer')][switch]$RendererOnly,
     [switch]$SkipProbe
 )
 $ErrorActionPreference='Stop'
@@ -52,7 +53,7 @@ try {
     Get-GammaDependency 'https://api.nuget.org/v3-flatcontainer/microsoft.dxsdk.d3dx/9.29.952.8/microsoft.dxsdk.d3dx.9.29.952.8.nupkg' 'EAD0906AE8A26C18A7525DA7490127A2110F7C58F18293738283E30E97C6EA4B' ".build/axr/SourcesAXR/packages/$id" 'build/native/Microsoft.DXSDK.D3DX.targets'
     . "$PSScriptRoot/ray-query.ps1"
     Build-GammaRayQuery '.build/axr/SourcesAXR/xrEngine'
-    $target=if($EngineOnly){'xrEngine'}else{'xrGame;xrRender_R4;xrParticles'}
+    $target=if($EngineOnly){'xrEngine'}elseif($RendererOnly){'xrRender_R4'}else{'xrGame;xrRender_R4;xrParticles'}
     $binaryDirectory='.build/axr/OutputDirectory/Binaries/Release'
     $versions=[ordered]@{
         upstream=git -C Advanced-X-Ray rev-parse HEAD
@@ -69,7 +70,8 @@ try {
     & $ms .build/axr/SourcesAXR/engine.sln "/t:$target" /m:2 /nr:false /p:Configuration=Release /p:Platform=x64 "/p:CL_MPCount=$Jobs" /nologo /clp:ErrorsOnly /fl '/flp:logfile=.build/axr.log;verbosity=normal;encoding=UTF-8'
     if($LASTEXITCODE){throw "MSBuild exited with $LASTEXITCODE"}
     $outputs=@('AdvancedXRay.exe','xrCore.dll')
-    if(!$EngineOnly){$outputs+=@('xrRender_R4.dll','xrGame.dll','xrParticles.dll')}
+    if(!$EngineOnly){$outputs+='xrRender_R4.dll'}
+    if(!$EngineOnly -and !$RendererOnly){$outputs+=@('xrGame.dll','xrParticles.dll')}
     foreach ($file in $outputs) {
         if(!(Test-Path "$binaryDirectory/$file")){throw "No $file after build"}
     }

@@ -20,11 +20,11 @@ static func frame_id(world:GammaR4World) -> int:
     world.native_frame.disconnect(collect)
     return -1 if frames.is_empty() else frames.back()
 
-static func check_dispatch(world:GammaR4World, direct:bool) -> bool:
+static func check_dispatch(world:GammaR4World, direct:bool,initial:bool=true) -> bool:
     # Sample both endpoints before _physics_process, including when called from a render timer.
     await world.get_tree().physics_frame
     var first:=world.last_step
-    if direct:
+    if direct and initial:
         print("R4 PRECACHE native=",first.direct_precache," legacy=",first.legacy_precache," total legacy passes=",first.legacy_passes)
         if not first.render_ready or first.direct_precache<60 or first.legacy_precache!=0 or first.legacy_passes!=0:return false
         if not world.runtime.horizon_options(PackedInt32Array([1])).is_empty():return false

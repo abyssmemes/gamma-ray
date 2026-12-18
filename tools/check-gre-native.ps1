@@ -81,13 +81,41 @@ debug/export_console_wrapper=0
 gamma_ray/include_r4=false
 "@ | Set-Content -LiteralPath "$lab/export_presets.cfg" -Encoding ascii
 }
+function Confirm-GreLevelResidency([datetime]$since,[bool]$restore){
+    # Only the local CoP fixture has a known X-Ray log path and level layout.
+    if($Compatibility -or [IO.Path]::GetFullPath($Mount) -ne [IO.Path]::GetFullPath("$root/.build/gre-cop/fsgame.ltx")){return}
+    $logs=@(Get-ChildItem -LiteralPath "$root/.build/gre-cop/mfs_userdata/logs" -File -Filter 'xray_*.log' |
+        Where-Object LastWriteTimeUtc -ge $since |
+        Where-Object {Select-String -LiteralPath $_.FullName -SimpleMatch 'GRE Frame12: decoded' -Quiet})
+    if($logs.Count -ne 1){throw "Expected a single fresh level log, found $($logs.Count)"}
+    $lines=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE R4 residency |\[Loading (VB|IB)\]' | ForEach-Object Line)
+    $lines | Where-Object {$_ -match 'GRE R4 residency '} | Tee-Object -FilePath "$lab/residency.log"
+    if(!$lines.Count -or $lines[0] -notmatch 'residency native sectors=([1-9]\d*) visuals=0 vb=0 ib=0 shaders=0 details=0'){
+        throw "D3D11 level resources were allocated during native startup. See $($logs[0].Name)"
+    }
+    $sectors=$Matches[1]
+    if(!$restore){
+        if($lines.Count -ne 1){throw 'Unexpected D3D11 geometry on the native path'}
+        return
+    }
+    if($lines[-1] -notmatch "residency restored sectors=$sectors visuals=[1-9]\d* vb=([1-9]\d*) ib=([1-9]\d*) shaders=[1-9]\d* details=1"){
+        throw "Compatibility resources were not restored. See $($logs[0].Name)"
+    }
+    $vb=[int]$Matches[1]
+    $ib=[int]$Matches[2]
+    if(@($lines -match '\[Loading VB\]').Count -ne $vb -or @($lines -match '\[Loading IB\]').Count -ne $ib -or $lines.Count -ne (2+$vb+$ib)){
+        throw 'Unexpected buffer count or repeated restoration'
+    }
+}
 function Invoke-GreNativeStage([string]$stage,[string]$arguments){
+    $since=[datetime]::UtcNow
     $log="$lab/$stage.log"
     $p=Start-Process -FilePath $Exe -WorkingDirectory $work -PassThru -WindowStyle Hidden -ArgumentList ('--audio-driver Dummy --log-file "'+$log+'" '+$arguments)
     if(!$p.WaitForExit(150000)){$p.Kill();throw "Timeout in $stage"}
     if($p.ExitCode -or !(Test-Path $log) -or (Select-String -LiteralPath $log -Pattern 'ERROR:')){
         throw "Failed $stage. See $log"
     }
+    if($stage -in 'shared-skin','native-world'){Confirm-GreLevelResidency $since ($stage -eq 'native-world')}
 }
 Invoke-GreNativeStage 'import' '--headless --import'
 $driver=if($Compatibility){'--rendering-method gl_compatibility'}else{'--rendering-method forward_plus --rendering-driver d3d12'}

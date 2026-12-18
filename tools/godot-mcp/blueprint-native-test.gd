@@ -179,6 +179,15 @@ return true"""
     if not await wait_for_frame(false,true):return false
     if not await preload("res://shared-frame-test.gd").check_dispatch(world,false):return false
     await snap("native-restored")
+    if d3d12:
+        # A second switch must reuse the compatibility hierarchy without
+        # re-registering sectors or overwriting the current gameplay state.
+        var initial_cycle:int=world.last_step.load_cycle
+        if not world.configure_native_frame(true,true,520,1) or not await wait_for_frame(true,true):return false
+        if not await preload("res://shared-frame-test.gd").check_dispatch(world,true,false):return false
+        if not world.configure_native_frame(false,true,520,1) or not await wait_for_frame(false,true):return false
+        if not await preload("res://shared-frame-test.gd").check_dispatch(world,false):return false
+        if initial_cycle!=world.last_step.load_cycle or not world.last_step.ready:return false
     return true
 
 func check_characters() -> bool:
