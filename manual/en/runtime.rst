@@ -98,7 +98,7 @@ Change fog, wetness, focus, aperture, distance or ray tracing on the node. **HDR
 
 One active submission per process supports triangle surfaces with normals and base color, an optional RGBA texture, alpha cutout and alpha blending. Custom shaders, skinning and blend shapes are excluded. The DXR scene uses opaque triangles up to the backend budget.
 
-Loading an unpacked X-Ray level in GRE
+Loading an X-Ray level in GRE
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 1. Use a D3D12 project with **Camera3D** and **GammaR4Geometry3D**. Leave **Game World** empty. Set **Level Directory** to the directory holding ``level`` and ``level.geom``. Point **Texture Directory** at the shared DDS tree. Local textures take priority. Files must be accessible as original bytes at runtime. For a PCK, include the raw files explicitly or use an external directory.
@@ -106,7 +106,13 @@ Loading an unpacked X-Ray level in GRE
 3. Place and rotate the node without scaling it. Rebuild after moving the level root. The static meshes, DXR geometry and collision share that transform. Optional **Source** meshes already use scene coordinates.
 4. For graph control, disable **Auto Start** and call ``open_static_level(directory, textures, true)``. Use **started** for the first image and ``get_level_collision()`` for the collision body. Call ``stop()`` to release both. Export with the legacy R4 runtime disabled for a standalone GRE project.
 
-This mode reads one static level. Its geometry and base textures load synchronously. Only the collision window moves asynchronously. It does not start xrGame, scripts, NPCs, A-Life or quests. Supply unpacked files. The standalone path does not mount DB archives. The DXR pass uses nearby opaque surfaces within the triangle budget. Material effects are inferred from names. The complete X-Ray shader library, lightmaps and detail grass are outside this import.
+To use the original local CoP DB archives on Windows, leave **Level Directory** empty. Set **Archive Root** to the installation containing the levels, resources, localization and patches folders. Enter the folder name, for example ``zaton``, in **Archive Level**. Graphs can call ``open_archive_level(root, id, true)``. Keep the installation external to the project and supply the path on each machine.
+
+With both directories set, **Level Directory** supplies the entire geometry and collision set. GRE looks for DDS files there, then in **Texture Directory**, then in the archived level of the same folder name and finally in the archived shared textures. Patch archives override base entries. Clear **Archive Root** to work entirely from loose files.
+
+For direct graph access, create a **GammaXRayDatabase**, call ``mount(absolute_directory)`` once on the main thread, then ``has_file(path)`` or ``read_file(path, limit)`` with a gamedata-relative key. The default read limit is 64 MiB and the maximum is 512 MiB. A missing entry, bad CRC or exceeded limit returns an empty byte array.
+
+This mode reads one static level. Its geometry and base textures load synchronously. Only the collision window moves asynchronously. It does not start xrGame, scripts, NPCs, A-Life or quests. The DXR pass uses nearby opaque surfaces within the triangle budget. Material effects are inferred from names. The complete X-Ray shader library, lightmaps and detail grass are outside this import.
 
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

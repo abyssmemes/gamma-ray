@@ -4,6 +4,7 @@ class_name GammaXRayCollision
 # Local X-Ray CFORM coordinates become Godot coordinates with Z reversed.
 # The body transform places the region in the larger world.
 signal read_failed
+var database:RefCounted
 var archive_id := ""
 var archive_bounds: AABB
 signal window_changed(cell: Vector2i)
@@ -72,10 +73,12 @@ static func _read_archive(id: String, bounds: AABB) -> PackedByteArray:
             break
     return PackedByteArray()
 
-static func read_window(reader: RefCounted, path: String, cell: Vector2i, id: String, bounds: AABB) -> Dictionary:
+static func read_window(reader: RefCounted, path: String, cell: Vector2i, id: String, bounds: AABB, db:RefCounted=null) -> Dictionary:
     var count := 0
     if not id.is_empty():
-        count = reader.open_memory(_read_archive(id,bounds))
+        var bytes:PackedByteArray=db.read_file("levels/"+id+"/level.cform",512<<20) if db else _read_archive(id,bounds)
+        if bytes.is_empty():return {}
+        count = reader.open_memory(bytes)
     elif path.begins_with("res://"):
         var file := FileAccess.open(path, FileAccess.READ)
         if not file or file.get_length()<36 or file.get_length()>512*1024*1024:
@@ -160,7 +163,7 @@ func _physics_process(_delta: float):
         if path.begins_with("user://"):
             path = ProjectSettings.globalize_path(path)
         var id := archive_id if not source_faces else ""
-        if _worker.start(read_window.bind(_reader,path,cell,id,archive_bounds))!=OK:
+        if _worker.start(read_window.bind(_reader,path,cell,id,archive_bounds,database))!=OK:
             read_failed.emit()
             set_physics_process(false)
             push_error("Cannot start CFORM reader")

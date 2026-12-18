@@ -1,6 +1,9 @@
 #requires -Version 7.0
-param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry,[string]$StaticLevel,[string]$Textures)
-if($ExportGeometry -or $StaticLevel){$GeometryOnly=$true}
+param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry,[string]$StaticLevel,[string]$Textures,[string]$ArchiveRoot,[string]$ArchiveLevel)
+if($ArchiveLevel -and ($StaticLevel -or !$ArchiveRoot -or $ArchiveLevel -notmatch '^[a-zA-Z_][a-zA-Z_0-9]*$')){throw 'Specify a DB root and a level identifier without a loose level'}
+if($ArchiveRoot -and !$StaticLevel -and !$ArchiveLevel){throw 'Specify a level'}
+$checkLevel=$StaticLevel -or $ArchiveLevel
+if($ExportGeometry -or $checkLevel){$GeometryOnly=$true}
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 if(!$Exe){$Exe="$root/.build/gre-source/bin/godot.windows.editor.x86_64.exe"}
@@ -15,7 +18,7 @@ Copy-Item -LiteralPath "$root/tools/godot-mcp/shared-frame-test.gd" -Destination
 'config_version=5'|Set-Content -LiteralPath "$lab/project.godot" -Encoding ascii
 $work=$lab
 if($GeometryOnly){
-    $test=if($StaticLevel){'gre-level-test.gd'}else{'gre-geometry-test.gd'}
+    $test=if($checkLevel){'gre-level-test.gd'}else{'gre-geometry-test.gd'}
     Copy-Item -LiteralPath "$root/tools/godot-mcp/$test" -Destination "$lab/test.gd"
     @"
 [application]
@@ -69,11 +72,13 @@ if($GeometryOnly){
         $Exe="$release/Native.exe"
         $work=$release
     }
-    if($StaticLevel){
-        $level=(Resolve-Path -LiteralPath $StaticLevel).Path
-        if(!$Textures){$Textures=Join-Path (Split-Path (Split-Path $level)) 'textures'}
-        $images=(Resolve-Path -LiteralPath $Textures).Path
-        Invoke-GreNativeStage 'level' ($driver+' --resolution 1280x720 --max-fps 60 -- "'+$level+'" "'+$images+'" "'+$lab+'"')
+    if($checkLevel){
+        $level=if($StaticLevel){(Resolve-Path -LiteralPath $StaticLevel).Path}else{'-'}
+        if(!$Textures -and $StaticLevel){$Textures=Join-Path (Split-Path (Split-Path $level)) 'textures'}
+        $images=if($Textures){(Resolve-Path -LiteralPath $Textures).Path}else{'-'}
+        $db=if($ArchiveRoot){(Resolve-Path -LiteralPath $ArchiveRoot).Path}else{'-'}
+        if(!$ArchiveLevel){$ArchiveLevel='-'}
+        Invoke-GreNativeStage 'level' ($driver+' --resolution 1280x720 --max-fps 60 -- "'+$level+'" "'+$images+'" "'+$lab+'" "'+$db+'" "'+$ArchiveLevel+'"')
         if(!(Select-String -LiteralPath "$lab/level.log" -Pattern 'NATIVE LEVEL true')){throw 'Native level failed'}
         Get-Content -LiteralPath "$lab/level.log" -Tail 7
         return

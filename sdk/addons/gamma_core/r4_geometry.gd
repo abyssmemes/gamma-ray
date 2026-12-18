@@ -8,6 +8,10 @@ class_name GammaR4Geometry3D
 @export var game_world: GammaR4World
 ## Unpacked static X-Ray level. The level and level.geom files are read directly by GRE.
 @export_dir var level_directory: String
+## Installation containing levels, resources and patches. Shared by geometry and Jolt.
+@export_global_dir var archive_root:String
+## Level folder inside the archives. Leave level_directory empty to use archived geometry.
+@export var archive_level:String
 ## Optional shared DDS texture directory. Per-level textures take priority.
 @export_dir var texture_directory: String
 ## Stream the level.cform around the target, world observer or current camera.
@@ -68,6 +72,16 @@ func open_static_level(directory:String, textures:String="", with_collision:bool
     if with_collision and not FileAccess.file_exists(directory.path_join("level.cform")):return false
     level_directory=directory
     texture_directory=textures
+    level_collision=with_collision
+    return rebuild()
+
+## Open a level from local DB files without the game runtime.
+func open_archive_level(root:String, id:String, with_collision:bool=false) -> bool:
+    if not root.is_absolute_path() or not id.is_valid_ascii_identifier() or is_instance_valid(game_world):
+        return false
+    level_directory=""
+    archive_root=root
+    archive_level=id
     level_collision=with_collision
     return rebuild()
 
@@ -147,7 +161,10 @@ func _tracks(item:MeshInstance3D) -> bool:
 
 func rebuild() -> bool:
     stop()
-    var has_level:=not level_directory.is_empty()
+    var loose:=not level_directory.is_empty()
+    var has_level:=loose or not archive_root.is_empty()
+    var database:RefCounted
+    var id:=level_directory.trim_suffix("/").get_file() if loose else archive_level
     if has_level and is_instance_valid(game_world):return _reject("level_and_game_world")
     if not is_inside_tree() or (not has_level and not is_instance_valid(source)):
         return _reject("source")
@@ -167,10 +184,16 @@ func rebuild() -> bool:
         _runtime = ClassDB.instantiate(&"GammaR4Runtime")
         if not _runtime.begin_geometry():
             return _reject("device_or_busy")
-    var collision_file:=level_directory.path_join("level.cform")
-    if has_level and level_collision and not FileAccess.file_exists(collision_file):
-        return _reject("level_collision")
-    if has_level and not _runtime.load_geometry_level(level_directory,texture_directory,global_transform):
+    if not archive_root.is_empty():
+        if not ClassDB.class_exists(&"GammaXRayDatabase") or not id.is_valid_ascii_identifier():
+            return _reject("archive")
+        database=ClassDB.instantiate(&"GammaXRayDatabase")
+        if not database.mount(archive_root):return _reject("archive_mount")
+    var collision_file:=level_directory.path_join("level.cform") if loose else ""
+    if has_level and level_collision:
+        if loose and not FileAccess.file_exists(collision_file):return _reject("level_collision")
+        if not loose and not database.has_file("levels/"+id+"/level.cform"):return _reject("level_collision")
+    if has_level and not _runtime.load_geometry_level(level_directory,texture_directory,global_transform,database,id):
         return _reject("level_data")
     var nodes:Array=source.find_children("*","MeshInstance3D",true,false) if is_instance_valid(source) else []
     if source is MeshInstance3D:
@@ -199,6 +222,9 @@ func rebuild() -> bool:
     if has_level and level_collision:
         _level_body=GammaXRayCollision.new()
         _level_body.level_file=collision_file
+        if not loose:
+            _level_body.database=database
+            _level_body.archive_id=id
         _level_body.target=collision_target
         _level_body.collision_layer=level_collision_layer
         _level_body.top_level=true

@@ -1,0 +1,67 @@
+#include "../engine/GammaDatabase.cpp"
+#include "../engine/GammaLevel12.h"
+#include <cassert>
+#include <iostream>
+#include <set>
+
+using namespace GammaCore;
+
+static void test_codecs() {
+    assert(crc32(reinterpret_cast<const Byte*>("123456789"),9)==0xcbf43926u);
+    Bytes compressed{21,'a','b','c','d',76,0,17,0,0};
+    Byte result[7];
+    expand(compressed,result,sizeof(result));
+    assert(!std::memcmp(result,"abcdabc",7));
+    auto reject=[&](const Bytes& input,size_t size){
+        try { expand(input,result,size); } catch(const std::runtime_error&) {return;}
+        assert(false);
+    };
+    reject(compressed,6);
+    compressed[6]=80;
+    reject(compressed,7);
+    compressed.resize(3);
+    reject(compressed,7);
+    try { DirectoryDecoder(Bytes{9,0,0,0,0}).decode(); assert(false); }
+    catch(const std::runtime_error&) {}
+    assert(!valid_key("../textures/a") && !valid_key("a/../../b") && !valid_key("a:/b"));
+}
+
+int wmain(int argc,wchar_t** argv) {
+    test_codecs();
+    for (int i=1;i<argc;++i) {
+        auto db=std::unique_ptr<Database,decltype(&close_database)>(open_database(argv[i]),close_database);
+        assert(db && !file_size(db.get(),"../level"));
+        auto read=[&](std::string key){
+            Bytes bytes(file_size(db.get(),key.c_str()));
+            assert(!bytes.empty() && !read_file(db.get(),key.c_str(),bytes.data(),unsigned(bytes.size()-1)));
+            assert(read_file(db.get(),key.c_str(),bytes.data(),unsigned(bytes.size())));
+            return bytes;
+        };
+        // A payload with an altered checksum must not be returned to the caller.
+        auto& entry=db->records.at("levels/zaton/level");
+        entry.crc^=1;
+        Bytes bad(entry.size);
+        assert(!read_file(db.get(),"levels/zaton/level",bad.data(),entry.size));
+        entry.crc^=1;
+        auto data=read("LEVELS\\ZATON\\LEVEL"), geom=read("levels/zaton/level.geom");
+        auto cform=read("levels/zaton/level.cform");
+        GammaLevel12::Layout layout;
+        GammaLevel12::Level level;
+        assert(layout.parse({geom.data(),geom.size()}));
+        assert(level.parse({data.data(),data.size()},layout,true));
+        std::set<std::string> names;
+        for (auto& m:level.materials) if (!m.texture.empty()) names.insert(normalize(m.texture));
+        unsigned found=0;
+        for (auto& name:names) {
+            auto key="levels/zaton/"+name+".dds";
+            if (!file_size(db.get(),key.c_str())) key="textures/"+name+".dds";
+            if (!file_size(db.get(),key.c_str())) {std::cout<<"Missing "<<key<<std::endl;continue;}
+            auto dds=read(key);
+            assert(dds.size()>=128 && dword(dds.data())==0x20534444);
+            ++found;
+        }
+        std::cout<<"DB entries "<<db->records.size()<<" meshes "<<level.meshes.size()
+                 <<" DDS "<<found<<"/"<<names.size()<<" CFORM "<<cform.size()<<std::endl;
+        assert(found==names.size() && found>=300 && level.meshes.size()>=13000);
+    }
+}

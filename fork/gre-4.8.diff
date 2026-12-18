@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..9322c3e
+index 0000000..ad8b199
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,945 @@
+@@ -0,0 +1,995 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -133,6 +133,38 @@ index 0000000..9322c3e
 +#include "core/os/os.h"
 +#include "core/config/engine.h"
 +
++#include <GammaDatabase.h>
++
++class GammaXRayDatabase : public RefCounted {
++    GDCLASS(GammaXRayDatabase, RefCounted);
++    GammaCore::Database *db=nullptr;
++protected:
++    static void _bind_methods() {
++        ClassDB::bind_method(D_METHOD("mount","directory"),&GammaXRayDatabase::mount);
++        ClassDB::bind_method(D_METHOD("has_file","path"),&GammaXRayDatabase::has_file);
++        ClassDB::bind_method(D_METHOD("read_file","path","limit"),&GammaXRayDatabase::read_file,DEFVAL(64<<20));
++    }
++public:
++    // Publish once on the main thread. Workers retain the same immutable index.
++    bool mount(const String& directory) {
++        if(db||!Thread::is_main_thread()||!directory.is_absolute_path())return false;
++        db=GammaCore::open_database(reinterpret_cast<const wchar_t*>(directory.utf16().get_data()));
++        return db!=nullptr;
++    }
++    bool has_file(const String& path) const {
++        return GammaCore::file_size(db,path.utf8().get_data())!=0;
++    }
++    PackedByteArray read_file(const String& path,int limit) const {
++        const auto key=path.utf8();
++        auto size=GammaCore::file_size(db,key.get_data());
++        PackedByteArray bytes;
++        if(limit<=0||!size||size>unsigned(limit)||bytes.resize(size)!=OK||
++           !GammaCore::read_file(db,key.get_data(),bytes.ptrw(),size))return {};
++        return bytes;
++    }
++    ~GammaXRayDatabase(){GammaCore::close_database(db);}
++};
++
 +class GammaR4Runtime : public RefCounted {
 +    GDCLASS(GammaR4Runtime, RefCounted);
 +    friend class GammaALife3D;
@@ -144,7 +176,8 @@ index 0000000..9322c3e
 +    struct MovingSurface {ObjectID node;Transform3D inverse;unsigned handle;};
 +    LocalVector<MovingSurface> moving;
 +    ObjectID levelRoot;
-+    String levelDirectory,textureDirectory;
++    String levelDirectory,textureDirectory,archiveDirectory;
++    Ref<GammaXRayDatabase> database;
 +    static PackedByteArray levelBytes(const String& path,uint64_t maxBytes){
 +        Ref<FileAccess> file=FileAccess::open(path,FileAccess::READ);
 +        if(file.is_null())return {};
@@ -157,9 +190,15 @@ index 0000000..9322c3e
 +        auto* self=static_cast<GammaR4Runtime*>(context);
 +        const String relative=String(name).replace("\\","/")+".dds";
 +        if(relative.is_absolute_path()||relative.contains("..")||relative.contains(":"))return;
-+        auto bytes=levelBytes(self->levelDirectory.path_join(relative),64u<<20);
++        PackedByteArray bytes;
++        if(!self->levelDirectory.is_empty())
++            bytes=levelBytes(self->levelDirectory.path_join(relative),64u<<20);
 +        if(bytes.is_empty()&&!self->textureDirectory.is_empty())
 +            bytes=levelBytes(self->textureDirectory.path_join(relative),64u<<20);
++        if(bytes.is_empty()&&self->database.is_valid()){
++            bytes=self->database->read_file(self->archiveDirectory.path_join(relative),64<<20);
++            if(bytes.is_empty())bytes=self->database->read_file(String("textures/")+relative,64<<20);
++        }
 +        if(!bytes.is_empty())supply(slot,bytes.ptr(),unsigned(bytes.size()));
 +    }
 +    static bool direct_thread(){
@@ -234,7 +273,7 @@ index 0000000..9322c3e
 +        ClassDB::bind_method(D_METHOD("alife_page","first","limit"), &GammaR4Runtime::alife_page);
 +        ClassDB::bind_method(D_METHOD("physics_body","id","impulse"), &GammaR4Runtime::physics_body,DEFVAL(Vector3()));
 +        ClassDB::bind_method(D_METHOD("invoke_lua","source"), &GammaR4Runtime::invoke_lua);
-+        ClassDB::bind_method(D_METHOD("load_geometry_level","directory","textures","placement"),&GammaR4Runtime::load_geometry_level);
++        ClassDB::bind_method(D_METHOD("load_geometry_level","directory","textures","placement","database","level"),&GammaR4Runtime::load_geometry_level,DEFVAL(Ref<GammaXRayDatabase>()),DEFVAL(String()));
 +        ClassDB::bind_method(D_METHOD("begin_geometry"),&GammaR4Runtime::begin_geometry);
 +        ClassDB::bind_method(D_METHOD("track_geometry","node"),&GammaR4Runtime::track_geometry);
 +        ClassDB::bind_method(D_METHOD("begin_level_geometry","level"),&GammaR4Runtime::begin_level_geometry);
@@ -268,17 +307,26 @@ index 0000000..9322c3e
 +        geometry=GammaNative12::begin(reinterpret_cast<void*>(queue));
 +        return geometry!=nullptr;
 +    }
-+    bool load_geometry_level(const String& directory,const String& textures,const Transform3D& placement){
-+        if(!geometry||session||!direct_thread()||directory.is_empty()||!GammaBodyOwnership::valid_pose(placement))return false;
++    bool load_geometry_level(const String& directory,const String& textures,const Transform3D& placement,
++                             const Ref<GammaXRayDatabase>& db,const String& level){
++        if(!geometry||session||!direct_thread()||!GammaBodyOwnership::valid_pose(placement))return false;
++        if(db.is_valid()&&!level.is_valid_ascii_identifier())return false;
++        if(directory.is_empty()&&db.is_null())return false;
++        const String prefix=String("levels/")+level;
++        auto read=[&](const String& file,int limit){
++            if(!directory.is_empty())return levelBytes(directory.path_join(file),limit);
++            return db->read_file(prefix.path_join(file),limit);
++        };
 +        float pose[12];
 +        for(int i=0;i<3;++i)GammaBodyOwnership::write(pose+3*i,placement.basis.get_column(i));
 +        GammaBodyOwnership::write(pose+9,placement.origin);
-+        const auto data=levelBytes(directory.path_join("level"),128u<<20);
++        const auto data=read("level",128<<20);
 +        if(data.is_empty())return false;
-+        const auto buffers=levelBytes(directory.path_join("level.geom"),512u<<20);
++        const auto buffers=read("level.geom",512<<20);
 +        if(buffers.is_empty()||!GammaNative12::load_level(geometry,data.ptr(),unsigned(data.size()),
 +                buffers.ptr(),unsigned(buffers.size()),pose,this,readLevelTexture))return false;
 +        levelDirectory=directory;textureDirectory=textures;
++        database=db;archiveDirectory=prefix;
 +        return true;
 +    }
 +    bool begin_level_geometry(Node3D* level){
@@ -662,6 +710,7 @@ index 0000000..9322c3e
 +        levelRoot=ObjectID();moving.clear();
 +        GammaNative12::close(geometry);geometry=nullptr;
 +        GammaR4::close(session);
++        database.unref();
 +        session=nullptr;
 +    }
 +    ~GammaR4Runtime(){ stop(); }
@@ -1048,6 +1097,7 @@ index 0000000..9322c3e
 +        GDREGISTER_CLASS(GammaWorldRuntime);
 +        GDREGISTER_CLASS(GammaXRayLevel);
 +        GDREGISTER_CLASS(GammaGameEntity);
++        GDREGISTER_CLASS(GammaXRayDatabase);
 +        GDREGISTER_CLASS(GammaR4Runtime);
 +        GDREGISTER_CLASS(GammaALife3D);
 +#endif

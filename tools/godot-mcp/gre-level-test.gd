@@ -20,8 +20,13 @@ func exercise(args:PackedStringArray) -> bool:
     var level:=GammaR4Geometry3D.new()
     level.camera=camera
     level.auto_start=false
-    if OS.has_feature("editor"):level.level_directory=args[0]
-    level.texture_directory=args[1] if args.size()>1 else ""
+    var archived:=args[0]=="-"
+    var database:=args.size()>4 and args[3]!="-"
+    if database:
+        level.archive_root=args[3]
+        if archived:level.archive_level=args[4]
+    if OS.has_feature("editor") and not archived:level.level_directory=args[0]
+    level.texture_directory=args[1] if args.size()>1 and args[1]!="-" else ""
     level.distance=650
     level.sun_direction=Vector3(.5,.9,.3)
     level.fog=.0015
@@ -38,11 +43,19 @@ func exercise(args:PackedStringArray) -> bool:
     camera.look_at_from_position(origin,origin+Vector3.DOWN,Vector3.FORWARD)
     await get_tree().process_frame
     if not OS.has_feature("editor"):
-        print("LEVEL METHOD open_static_level")
-        if not level.open_static_level(args[0],level.texture_directory,true):return false
+        if archived:
+            print("LEVEL METHOD open_archive_level")
+            if not level.open_archive_level(args[3],args[4],true):return false
+        else:
+            print("LEVEL METHOD open_static_level")
+            if not level.open_static_level(args[0],level.texture_directory,true):return false
     elif not level.rebuild():return false
     if level.open_static_level("",level.texture_directory,true):return false
     var body:=level.get_level_collision()
+    if archived:
+        if not body or not body.database or body.database.mount(args[3]):return false
+        if not body.database.has_file("LEVELS/"+args[4]+"/LEVEL.GEOM"):return false
+        if not body.database.read_file("levels/"+args[4]+"/level.geom",32).is_empty():return false
     if not body or not body.global_transform.is_equal_approx(level.global_transform):return false
     for i in 600:
         await get_tree().physics_frame
@@ -104,6 +117,7 @@ func exercise(args:PackedStringArray) -> bool:
               " draws ",info.draws," triangles ",info.triangles," DXR ",info.ray_triangles," light ",lo," ",hi)
         if args.size()>2:image.save_png(args[2].path_join("level-%d.png"%phase))
         if info.level_meshes<1 or info.level_textures<1 or hi-lo<.03 or info.triangles<1:return false
+        if database and info.level_textures<300:return false
         if phase==0:initial=info.triangles
         elif phase==1 and (info.triangles==initial or info.ray_triangles==0):return false
         elif phase==2 and info.triangles!=initial:return false
