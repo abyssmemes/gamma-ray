@@ -1,10 +1,15 @@
 extends SceneTree
 
 func _initialize():
+    var saved:=0
     for i in Engine.get_script_language_count():
         var lang:=Engine.get_script_language(i)
         if not lang.has_method("get_blueprint_templates"):continue
         for template in lang.get_blueprint_templates("Node"):
+            if template.name=="Gamma Inventory":
+                var starter:String=template.content.replace('"dv": ""','"dv": "bandage"')
+                var item_graph:Script=lang.make_blueprint(starter,"Rules","Node")
+                if item_graph and ResourceSaver.save(item_graph,"res://inventory.torch")==OK:saved+=1
             if template.name!="Gamma Routes":continue
             var body:String=template.content
             for pin in ["id","destination"]:
@@ -14,6 +19,5 @@ func _initialize():
             var graph:Script=lang.make_blueprint(body,"Rules","Node")
             if graph and ResourceSaver.save(graph,"res://routes.torch")==OK:
                 print("ROUTE TEMPLATE SAVED")
-                quit(0)
-                return
-    quit(2)
+                saved+=1
+    quit(0 if saved==2 else 2)

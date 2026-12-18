@@ -13,7 +13,7 @@ const Form = preload("res://addons/gamma_core/profile_panel.gd")
 var history: EditorUndoRedoManager
 
 func _can_handle(object: Object) -> bool:
-    return object.get_script()==Blueprints.Routes or object.get_script()==Blueprints.R4 or object is Stream or object is Component or object is Profile or object is World or object is Area
+    return object.get_script()==Blueprints.Bag or object.get_script()==Blueprints.Routes or object.get_script()==Blueprints.R4 or object is Stream or object is Component or object is Profile or object is World or object is Area
 
 func _graph_button(host: Node, label: String, title: String):
     var button := Button.new()
@@ -23,6 +23,10 @@ func _graph_button(host: Node, label: String, title: String):
     add_custom_control(button)
 
 func _parse_begin(object: Object):
+    if object.get_script()==Blueprints.Bag:
+        if Blueprints.language():
+            _graph_button(object,"Блюпринт инвентаря…","Gamma Inventory")
+        return
     if object.get_script()==Blueprints.Routes:
         if Blueprints.language():
             _graph_button(object,"Блюпринт маршрута A-Life…","Gamma Routes")

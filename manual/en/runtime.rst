@@ -139,6 +139,18 @@ Use **GammaLifeRoutes3D** with a matching CoP version 10 ``level.ai``. The loade
 * For a moving character set the scene root at its feet, with the collision shape above the origin. Enable **Follow Floor** and include terrain in its collision mask. **Floor Probe** controls vertical support search and **Step Height** bounds step clearance. Sweeps check every segment crossed. The **rerouted** signal reports a replacement path around a blocked cell. **Max Detours** caps retries per edge. The character stops when no passage is found.
 * ``path_cells(id)`` returns the current local route. To restore a save in the middle of a local edge, first load its matching grid. GRE reconstructs path geometry from validated cell IDs. Unmounted maps use the coarser game graph. A directed link between maps represents transit, without a walkable corridor across the map boundary.
 
+LTX settings, inventories and consumables
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**GammaSettings** reads a CoP-style LTX tree. Use **load_directory** for UTF-8 project data. Include all original LTX files in the export filter. For a local CoP database use **load_archive** with the default Windows-1251 decoding. Includes are relative to the including file under the configs root. Later parents override earlier parents and explicit values override both. Read the resolved fields with **get_fields** or **get_text**. A failed load keeps the previous tree intact. Use **last_error** in a log. Loading is synchronous.
+
+#. Add **GammaInventory** to a character. Assign its **Holder** and a unique **Inventory Key**. By default the key is the scene path. For placed objects assign **GammaSpawnLayer3D** to **Layer** and leave **Config Directory** empty to share the settings of the routes node. For custom supplies select **Config Directory** or call **configure** with a shared settings object.
+#. Create **Gamma Inventory** from the inspector. After **inventory_ready** the graph calls **grant**. Enter a section, condition and ammunition count. An empty section does nothing. The value −1 uses a full box or empty magazine. IDs from 65536 belong to generated supplies. They have no placement to drop back into the world.
+#. Call **pickup** on a nearby live spawn, **move_item** with ``ruck``, ``slot`` or ``belt``, and **drop** to return a placed item to its level. **transfer_to** requires distinct keys and shared settings. Placed items also require the same layer. Quest items cannot be transferred or dropped. Connect **load_changed** or query **can_walk** in your controller. Players can pick up excess weight. NPCs reject overweight transfers.
+#. **reload_weapon**, **unload_weapon** and **spend_round** account for loaded rounds and partial boxes. Each magazine holds one cartridge type. Firing cadence, projectile hits, attachment bonuses and upgrade effects are outside this component.
+#. Assign **GammaActorCondition** for immediate and timed consumable effects. **use_item** consumes one portion on success. Boosters of the same type replace each other. Disable **Automatic** and call **advance** in seconds for an external clock. Modifiers affect health, power, radiation, bleeding, satiety and carrying capacity. Other booster values are exposed for graph consumers.
+#. Save the binary Variant returned by **capture_state** for each component. Restore the matching graph and spawn layer before inventories and conditions. **restore_state** rejects incompatible ownership and invalid ammunition counts. These records use GRE serialization. Original xrGame saves require a separate importer.
+
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

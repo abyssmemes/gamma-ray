@@ -1,6 +1,7 @@
 #include "../engine/GammaDatabase.cpp"
 #include "../engine/GammaLevel12.h"
 #include "../engine/GammaNavigation.h"
+#include "../engine/GammaLtx.h"
 #include <cassert>
 #include <iostream>
 #include <set>
@@ -27,8 +28,32 @@ static void test_codecs() {
     assert(!valid_key("../textures/a") && !valid_key("a/../../b") && !valid_key("a:/b"));
 }
 
+static void test_settings() {
+    std::unordered_map<std::string,std::string> files{
+        {"system.ltx","#include \"items\\food.ltx\"\n[med]:base,food\nprice=40\nflag\n"},
+        {"items/food.ltx","#include \"../base.ltx\"\n[food]:base\nclass = FOOD ; ignore\ntext=\"keep ; //\n two\" // ignore\n"},
+        {"base.ltx","[Base]\nclass=OBJECT\nweight=0.3\nprice=12\n"}
+    };
+    GammaLtx::Settings ini;
+    std::string error;
+    auto read=[&](const std::string& path,std::string& out){
+        if(!files.count(path))return false;
+        out=files.at(path);return true;
+    };
+    assert(GammaLtx::load(ini,"system.ltx",read,error));
+    assert(ini.files.size()==3 && ini.names.size()==3);
+    assert(*ini.lookup("MED","class")=="FOOD" && *ini.lookup("med","price")=="40");
+    assert(*ini.lookup("med","text")=="\"keep ; //\r\n two\"" && ini.lookup("med","flag")->empty());
+    for(auto malformed:{"#include \"system.ltx\"","#include \"../../bad.ltx\"","[x]:missing","[x]\na=\"bad","[x]\n[X]"}){
+        files["system.ltx"]=malformed;
+        assert(!GammaLtx::load(ini,"system.ltx",read,error));
+        assert(!error.empty() && *ini.lookup("med","weight")=="0.3");
+    }
+}
+
 int wmain(int argc,wchar_t** argv) {
     test_codecs();
+    test_settings();
     for (int i=1;i<argc;++i) {
         auto db=std::unique_ptr<Database,decltype(&close_database)>(open_database(argv[i]),close_database);
         assert(db && !file_size(db.get(),"../level"));
@@ -76,6 +101,27 @@ int wmain(int argc,wchar_t** argv) {
         assert(graph.route(292,868,mask).empty());
         std::cout<<"SPAWN "<<graph.spawns.size()<<" vertices "<<graph.vertices.size()
                  <<" edges "<<graph.edges.size()<<" route "<<path.size()<<std::endl;
+        GammaLtx::Settings config;
+        std::string error;
+        assert(GammaLtx::load(config,"system.ltx",[&](const std::string& key,std::string& out){
+            auto bytes=read("configs/"+key);
+            out.assign(bytes.begin(),bytes.end());
+            return true;
+        },error));
+        assert(config.files.size()==187 && config.names.size()==4109);
+        assert(*config.lookup("medkit","class")=="S_FOOD");
+        unsigned items=0;
+        for(auto& s:graph.spawns){
+            const auto* section=config.find(s.section);
+            if(!section||!section->values.count("inv_weight"))continue;
+            GammaSpawn::ItemState state;
+            bool gun=section->values.count("ammo_mag_size")&&section->values.count("ammo_class");
+            assert(state.read(s,gun,section->values.count("box_size")&&!gun));
+            if(s.section=="ammo_5.45x39_fmj")assert(state.rounds<=60);
+            ++items;
+        }
+        assert(items==1234);
+        std::cout<<"SETTINGS "<<config.files.size()<<" files "<<config.names.size()<<" sections "<<items<<" individual items"<<std::endl;
         unsigned regions=0;
         for(unsigned id=0;id<graph.regions.size();++id){
             auto& region=graph.regions[id];

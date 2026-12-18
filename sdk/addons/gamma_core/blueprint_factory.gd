@@ -14,6 +14,7 @@ const Squad = preload("res://addons/gamma_core/r4_squad.gd")
 const Dialogue = preload("res://addons/gamma_core/dialogue.gd")
 const Save = preload("res://addons/gamma_core/r4_save.gd")
 const Progress = preload("res://addons/gamma_core/progress.gd")
+const Bag = preload("res://addons/gamma_core/inventory.gd")
 const Routes = preload("res://addons/gamma_core/life_routes.gd")
 const Patrol = preload("res://addons/gamma_core/district_patrol.gd")
 
@@ -83,6 +84,8 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
             elif title=="Gamma Outpost":
                 content = content.replace('"../Weather"','".."')
                 names = {"Progress":"","Trigger":"","Patrol":""}
+        "Gamma Inventory":
+            if host.get_script()!=Bag:return null
         "Gamma Routes":
             if host.get_script()!=Routes:return null
         "Gamma Optics","Gamma Simulation","Gamma Dynamics":

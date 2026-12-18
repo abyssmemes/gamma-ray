@@ -23,6 +23,8 @@ var _positions:Dictionary={}
 var _live:Dictionary={}
 var _saved:Dictionary={}
 var _removed:Dictionary={}
+var _dropped:Dictionary={}
+var _owners:Dictionary={}
 var _time:=0.0
 var _busy:=false
 var _source:RefCounted
@@ -49,6 +51,8 @@ func rebuild() -> bool:
     if _source!=routes.graph:
         _saved.clear()
         _removed.clear()
+        _dropped.clear()
+        _owners.clear()
     _source=routes.graph
     _reindex()
     _time=interval
@@ -118,16 +122,63 @@ func _release(id:int,keep:bool):
         object.queue_free()
     left.emit(id)
 
-func take_object(id:int) -> Dictionary:
+func take_object(id:int,inventory_key:String="") -> Dictionary:
     if _busy or not get_object(id):return {}
     _busy=true
     var record:Dictionary=_source.get_spawn(id)
+    if _dropped.has(id):record.item=_dropped[id].duplicate(true)
+    _dropped.erase(id)
+    if not inventory_key.is_empty():_owners[id]=inventory_key
     _removed[id]=true
     _saved.erase(id)
     _release(id,false)
     _busy=false
     consumed.emit(id,record.section)
     return record
+
+func spawn_guid() -> String:
+    return _source.get_spawn_guid() if _source else ""
+
+func is_taken(id:int) -> bool:
+    return _removed.has(id)
+
+func item_owner(id:int) -> String:
+    return _owners.get(id,"")
+
+func owned_ids(key:String) -> Array:
+    var ids:=[]
+    for id in _owners:
+        if _owners[id]==key:ids.append(id)
+    return ids
+
+func change_item_owner(id:int,previous:String,next:String) -> bool:
+    if _busy or previous.is_empty() or item_owner(id)!=previous:return false
+    if next.is_empty():_owners.erase(id)
+    else:_owners[id]=next
+    return true
+
+func item_data(id:int,settings:GammaSettings) -> Dictionary:
+    if _busy or not settings or not get_object(id):return {}
+    if _dropped.has(id):return _dropped[id].duplicate(true)
+    return settings.spawn_item(_source,id)
+
+## A returned item keeps its original identity. The scene is streamed by refresh.
+func return_item(item:Dictionary,world_position:Vector3,inventory_key:String) -> bool:
+    if _busy or not _source or not world_position.is_finite() or not item.get("id") is int:return false
+    var id:int=item.id
+    if not _removed.has(id) or _live.has(id) or inventory_key.is_empty() or item_owner(id)!=inventory_key:return false
+    var original:Dictionary=_source.get_spawn(id)
+    if original.is_empty() or original.section!=item.get("section") or not scenes.get(original.section):return false
+    var anchor:=routes._anchor(original.region)
+    if not anchor or not _available(anchor,world_position):return false
+    var local:=anchor.to_local(world_position)
+    _saved[id]={"pose":Transform3D(Basis.IDENTITY,local),"linear":Vector3.ZERO,"angular":Vector3.ZERO}
+    _dropped[id]=item.duplicate(true)
+    _owners.erase(id)
+    _removed.erase(id)
+    _index(id,original.region,local)
+    _time=interval
+    return true
 
 func _create(id:int,pose:Transform3D,anchor:Node3D):
     var record:Dictionary=_source.get_spawn(id)
@@ -141,6 +192,7 @@ func _create(id:int,pose:Transform3D,anchor:Node3D):
     object.top_level=true
     object.transform=pose
     object.set_meta(&"gamma_spawn_id",id)
+    if _dropped.has(id):object.set_meta(&"gamma_item",_dropped[id].duplicate(true))
     if _saved.has(id) and object is RigidBody3D:
         object.linear_velocity=anchor.global_basis*_saved[id].linear
         object.angular_velocity=anchor.global_basis*_saved[id].angular
@@ -200,11 +252,20 @@ func capture_state() -> Dictionary:
     for id in _live:
         var object:=get_object(id)
         if object:_remember(id,object)
-    return {"guid":_source.get_spawn_guid(),"saved":_saved.duplicate(true),"removed":_removed.duplicate()}
+    return {"guid":_source.get_spawn_guid(),"saved":_saved.duplicate(true),"removed":_removed.duplicate(),"dropped":_dropped.duplicate(true),"owners":_owners.duplicate()}
 
 func restore_state(data:Dictionary) -> bool:
     if _busy or not _source or data.get("guid")!=_source.get_spawn_guid():return false
     if not data.get("saved") is Dictionary or not data.get("removed") is Dictionary:return false
+    var owners:Variant=data.get("owners",{})
+    if not owners is Dictionary:return false
+    for id in owners:
+        if not data.removed.has(id) or not owners[id] is String or owners[id].is_empty():return false
+    var dropped:Variant=data.get("dropped",{})
+    if not dropped is Dictionary:return false
+    for id in dropped:
+        if not id is int or not data.saved.has(id) or not dropped[id] is Dictionary:return false
+        if dropped[id].get("id")!=id or _source.get_spawn(id).get("section")!=dropped[id].get("section"):return false
     for id in data.removed:
         if not id is int or id<0 or id>=_source.get_spawn_count() or data.removed[id]!=true:return false
     for id in data.saved:
@@ -217,6 +278,8 @@ func restore_state(data:Dictionary) -> bool:
     for id in _live.keys():_release(id,false)
     _saved=data.saved.duplicate(true)
     _removed=data.removed.duplicate()
+    _dropped=dropped.duplicate(true)
+    _owners=owners.duplicate()
     _reindex()
     _busy=false
     _time=interval

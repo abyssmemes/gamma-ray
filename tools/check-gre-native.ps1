@@ -21,6 +21,22 @@ $work=$lab
 if($GeometryOnly){
     if($LifeGraph){
         & "$root/tools/install-gre-orchestrator.ps1" -Target $lab
+        $null=New-Item -ItemType Directory -Path "$lab/test-config" -Force
+        @"
+[base]
+class = S_FOOD
+inv_weight = 0.33
+slot = -1
+cost = 2
+eat_portions_num = 2
+"@ | Set-Content -LiteralPath "$lab/test-config/base.ltx" -Encoding utf8NoBOM
+        @"
+#include "base.ltx"
+[fruit]:base
+inv_name = "Тестовый фрукт"
+cost = 7
+eat_satiety = 0.2
+"@ | Set-Content -LiteralPath "$lab/test-config/system.ltx" -Encoding utf8NoBOM
     @"
 [gd_scene format=3]
 [node name="NavigationRegion" type="Node3D"]
@@ -45,6 +61,7 @@ script = ExtResource("1")
 "@ | Set-Content -LiteralPath "$lab/main.tscn" -Encoding ascii
 }
 if($ExportGeometry){
+    $includeFiles=if($LifeGraph){"test-config/*.ltx"}else{""}
     $release="$lab-player"
     $null=New-Item -ItemType Directory -Path $release
     @"
@@ -52,7 +69,7 @@ if($ExportGeometry){
 name="GRE"
 platform="Windows Desktop"
 export_filter="all_resources"
-include_filter=""
+include_filter="$includeFiles"
 exclude_filter=""
 [preset.0.options]
 binary_format/architecture="x86_64"

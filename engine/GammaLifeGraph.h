@@ -5,6 +5,7 @@
 // also come from FileAccess or a project-owned asset provider.
 class GammaLifeGraph : public RefCounted {
     GDCLASS(GammaLifeGraph,RefCounted);
+    friend class GammaSettings;
     GammaSpawn::Graph graph;
     static Vector3 point(const GammaSpawn::Point& p) { return Vector3(p[0],p[1],-p[2]); }
 protected:

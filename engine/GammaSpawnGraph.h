@@ -63,6 +63,41 @@ struct Spawn {
     Point position,angles;
     unsigned graph,node,flags,story;
     float distance;
+    unsigned version;
+    std::vector<uint8_t> specific;
+};
+struct ItemState {
+    float condition=1.f;
+    unsigned rounds=0,ammo=0,addons=0;
+    std::string visual;
+    std::vector<std::string> upgrades;
+
+    // CSE_ALifeDynamicObjectVisual then CSE_ALifeInventoryItem. The
+    // concrete packet layout is selected by the matching LTX definition.
+    bool read(const Spawn& s,bool weapon,bool ammunition){
+        Span data{s.specific.data(),s.specific.size()};
+        if(!data.n||!data.text(visual)||data.n<5)return false;
+        condition=data.scalar(1);
+        if(!(condition>=0.f&&condition<=1.f))return false;
+        data.skip(5);
+        if(s.version>123){
+            if(data.n<4)return false;
+            unsigned count=data.u32(0);
+            if(count>256)return false;
+            data.skip(4);
+            upgrades.resize(count);
+            for(auto& entry:upgrades)if(!data.text(entry))return false;
+        }
+        if(weapon){
+            if(data.n<7)return false;
+            rounds=data.u16(2);
+            addons=data.p[5];ammo=data.p[6];
+        }else if(ammunition){
+            if(data.n<2)return false;
+            rounds=data.u16(0);
+        }
+        return true;
+    }
 };
 struct Graph {
     std::array<std::string,256> regions{};
@@ -144,6 +179,8 @@ struct Graph {
             auto* end=static_cast<const uint8_t*>(std::memchr(packet.p,0,packet.n-8));
             if(!end)return false;
             s.story=packet.u32(size_t(end-packet.p)+1);
+            s.version=version;
+            s.specific.assign(end+9,packet.p+packet.n);
         }
         return !list.n;
     }

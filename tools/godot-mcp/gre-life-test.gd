@@ -136,7 +136,8 @@ func test_layer(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D) -> bo
     if not layer.restore_state(saved) or not layer.refresh() or not layer.get_object(id):return false
     if not layer.restore_state(consumed) or not layer.refresh() or layer.get_object(id):return false
     print("LAYER ",id," Jolt moved ",local.distance_to(record.position)," taken ",consumed.removed)
-    return true
+    if not layer.restore_state(saved) or not layer.refresh():return false
+    return await test_inventory(layer,observer,anchor,packed)
 
 func test_actor(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D,save:Dictionary,id:int,next:int) -> bool:
     var scene:=PackedScene.new()
@@ -357,3 +358,118 @@ func test_stream(world:GammaWorld3D,routes:GammaLifeRoutes3D) -> bool:
         if region.get_content() or routes.navigation("labx8"):return false
     print("REGION GRID ",received)
     return not routes.navigation("jupiter") and received==[["labx8",6781],["labx8",6781]]
+
+func test_inventory(layer:GammaSpawnLayer3D,observer:Node3D,anchor:Node3D,packed:PackedScene) -> bool:
+    var routes:=layer.routes
+    var authored:=GammaInventory.new()
+    authored.config_directory="res://test-config"
+    observer.add_child(authored)
+    var fruit:=authored.grant("fruit")
+    if fruit<0 or authored.get_item(fruit).cost!=7 or authored.get_item(fruit).name_key!='"Тестовый фрукт"':return false
+    if authored.use_item(fruit).get("eat_satiety")!=.2 or authored.get_item(fruit).portions!=1:return false
+    if authored.use_item(fruit).is_empty() or not authored.item_ids().is_empty():return false
+    var config:=routes.game_settings()
+    if not config or config.source_count()!=187 or config.sections().size()!=4109:return false
+    if config.get_text("medkit","class")!="S_FOOD":return false
+    var count:=0
+    for i in routes.graph.get_spawn_count():
+        if not config.spawn_item(routes.graph,i).is_empty():count+=1
+    if count!=1234:return false
+    if not is_equal_approx(config.spawn_item(routes.graph,3438).condition,.9):return false
+    var condition:=GammaActorCondition.new()
+    condition.automatic=false
+    condition.health=.5
+    condition.bleeding=.4
+    observer.add_child(condition)
+    var bag:=GammaInventory.new()
+    bag.actor_condition=condition
+    bag.inventory_key="player"
+    bag.layer=layer
+    bag.holder=observer
+    observer.add_child(bag)
+    if bag.max_weight()!=50 or bag.max_walk_weight()!=60:return false
+    var npc:=GammaInventory.new()
+    npc.inventory_key="trader"
+    npc.player=false
+    npc.layer=layer
+    npc.holder=observer
+    npc.carry_limit=.05
+    observer.add_child(npc)
+    var med:=159
+    if not layer.get_object(med) or npc.pickup(med) or layer.is_taken(med):return false
+    bag.carry_limit=.05
+    bag.walk_limit=.09
+    if not bag.pickup(med) or bag.pickup(med) or not bag.overloaded() or bag.can_walk():return false
+    var effects:=bag.use_item(med)
+    if effects.get("boost_time")!=10.0 or bag.total_weight()!=0 or not bag.can_walk():return false
+    if not condition.advance(4) or not is_equal_approx(condition.health,.54):return false
+    var mid_effect:Dictionary=bytes_to_var(var_to_bytes(condition.capture_state()))
+    if not condition.advance(8) or not is_equal_approx(condition.health,.6):return false
+    if not condition.restore_state(mid_effect) or condition.seconds_left("boost_health_restore")!=6.0:return false
+    if not condition.advance(6) or not is_equal_approx(condition.bleeding,.35):return false
+    bag.walk_limit=-1
+    bag.carry_limit=-1
+    for section in ["wpn_ak74","ammo_5.45x39_fmj","toolkit_1","wpn_svd"]:
+        layer.scenes[section]=packed
+    layer.activation_budget=32
+    if not layer.rebuild():return false
+    var gun:=664
+    var box:=663
+    for id in [gun,box,1232,713]:
+        observer.global_position=anchor.to_global(routes.graph.get_spawn(id).position)
+        if not layer.refresh() or not bag.pickup(id):return false
+    if bag.transfer_to(gun,npc)!=-1 or not npc.item_ids().is_empty():return false
+    if bag.slot_item(2)!=gun or bag.get_item(713).rounds!=1:return false
+    if bag.drop(1232,observer.global_position) or bag.get_item(1232).tradable:return false
+    var initial:=bag.total_weight()
+    if bag.reload_weapon(gun)!=30 or bag.get_item(box).rounds!=30:return false
+    if not is_equal_approx(initial,bag.total_weight()) or bag.get_item(box).cost!=325:return false
+    if not bag.spend_round(gun) or bag.get_item(gun).rounds!=29:return false
+    if not is_equal_approx(initial-bag.total_weight(),.32/60.0):return false
+    if bag.reload_weapon(gun,"ammo_5.45x39_ap")!=0:return false
+    var bag_save:Dictionary=bytes_to_var(var_to_bytes(bag.capture_state()))
+    var layer_save:=layer.capture_state()
+    if not bag.drop(gun,observer.global_position) or bag.restore_state(bag_save):return false
+    var dropped:=layer.capture_state()
+    if not layer.restore_state(dropped) or not layer.refresh() or not bag.pickup(gun):return false
+    if bag.get_item(gun).rounds!=29 or bag.unload_weapon(gun)!=29 or bag.get_item(box).rounds!=59:return false
+    if not layer.restore_state(layer_save) or not bag.restore_state(bag_save):return false
+    var invalid:=bag_save.duplicate(true)
+    invalid.items[gun].rounds=31
+    if bag.restore_state(invalid) or bag.capture_state()!=bag_save:return false
+    npc.carry_limit=20.0
+    if bag.transfer_to(1232,npc)!=-1 or bag.transfer_to(gun,npc)!=gun:return false
+    if layer.item_owner(gun)!="trader" or npc.get_item(gun).rounds!=29:return false
+    if bag.restore_state(bag_save) or not bag.get_item(gun).is_empty():return false
+    if npc.transfer_to(gun,bag)!=gun or layer.item_owner(gun)!="player":return false
+    var starter:=GammaInventory.new()
+    starter.inventory_key="starter"
+    starter.layer=layer
+    var logic:=Node.new()
+    var rules:=load("res://inventory.torch") as Script
+    if not rules or not rules.can_instantiate():return false
+    logic.set_script(rules)
+    starter.add_child(logic)
+    observer.add_child(starter)
+    for i in 3:await get_tree().process_frame
+    if starter.item_ids().size()!=1 or starter.get_item(65536).section!="bandage":return false
+    print("INVENTORY BLUEPRINT ",starter.get_item(65536).section," owner ",layer.item_owner(gun))
+    for i in 2:
+        var booster:=bag.grant("drug_booster")
+        if booster<0 or bag.use_item(booster).is_empty():return false
+        if bag.max_weight()!=70 or bag.max_walk_weight()!=80:return false
+        if not condition.advance(10):return false
+    if condition.seconds_left("boost_max_weight")!=290.0:return false
+    if not condition.advance(400) or bag.max_weight()!=50 or bag.max_walk_weight()!=60:return false
+    if not condition.apply_effects({"eat_health":.2,"apply_time_sec":2.0}):return false
+    var food:=bag.grant("bread")
+    if food<0 or not bag.use_item(food).is_empty() or bag.get_item(food).is_empty():return false
+    if not condition.advance(4) or not is_equal_approx(condition.health,.8):return false
+    if bag.use_item(food).is_empty():return false
+    print("CONDITION health ",condition.health," bleeding ",condition.bleeding," max kg ",bag.max_walk_weight())
+    var suit:=bag.grant("stalker_outfit")
+    var stone:=bag.grant("af_medusa")
+    if suit<0 or stone<0 or not bag.move_item(stone,"belt") or bag.move_item(suit,"ruck"):return false
+    if not bag.move_item(stone,"ruck") or not bag.move_item(suit,"ruck"):return false
+    print("INVENTORY sections ",config.sections().size()," items ",count," gun ",bag.get_item(gun).rounds," box ",bag.get_item(box).rounds," kg ",bag.total_weight())
+    return true

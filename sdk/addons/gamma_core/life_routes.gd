@@ -56,6 +56,7 @@ var _ticket:=0
 var _loading:=""
 var _loading_ticket:=0
 var _database:RefCounted
+var _settings:GammaSettings
 var _grids:Dictionary={}
 var _paths:Dictionary={}
 var _rerouted:Array[int]=[]
@@ -99,6 +100,7 @@ func _load(data:PackedByteArray,db:RefCounted) -> bool:
     _requests.clear()
     _retiring.clear()
     _streamed.clear()
+    _settings=null
     _database=db
     _paths.clear()
     _grids=grids
@@ -107,6 +109,14 @@ func _load(data:PackedByteArray,db:RefCounted) -> bool:
     _clock=0.0
     graph_loaded.emit(graph.get_vertex_count(),graph.get_spawn_count())
     return true
+
+## Share one immutable-by-convention settings tree among world components.
+func game_settings() -> GammaSettings:
+    if not _settings and _database:
+        var config:=GammaSettings.new()
+        if not config.load_archive(_database):return null
+        _settings=config
+    return _settings
 
 func get_graph() -> RefCounted:
     return graph
