@@ -54,6 +54,8 @@ struct View {
     void (*gather)(const Controls&,void*,Visit)=nullptr;
     void (*readSkin)(const char*)=nullptr;
     float hudScale=1;
+    void* hostQueue=nullptr;
+    bool (*present)(const Params&,bool,void*,void*)=nullptr;
 };
 void gatherSkins(const Controls&,void*,Visit);
 void readSkin(const char*);

@@ -16,6 +16,12 @@ var _expected := ""
 @export_flags_3d_physics var trigger_layer := 0
 @export_range(0.05,2.0,0.05,"suffix:m") var trigger_radius := 0.32
 @export_range(-2.0,2.0,0.05,"suffix:m") var trigger_height := 0.85
+## Only dedicated RigidBody3D layers. Keep them out of the passive sensor layer.
+@export_flags_3d_physics var contact_mask := 0
+@export_range(0.0,1.0,0.01) var restitution := 0.1
+@export_range(0.1,10000.0,0.1) var max_impulse := 200.0
+signal contact_impulse(id: int, other: RigidBody3D, impulse: Vector3)
+var _query: PhysicsShapeQueryParameters3D
 var _sensor: AnimatableBody3D
 var _sphere: SphereShape3D
 @export_range(0.1,30.0,0.1,"suffix:s") var server_interval := 1.0
@@ -136,6 +142,41 @@ func track(id: int) -> bool:
     source = 0
     object_id = id
     return true
+
+func apply_impulse(impulse: Vector3) -> bool:
+    if not online or not is_instance_valid(world) or _id!=tracked_id() or not impulse.is_finite():
+        return false
+    return not world.physics_body(_id,impulse.limit_length(clampf(max_impulse,0.1,10000))).is_empty()
+
+func _physics_process(_delta: float):
+    if not contact_mask or not online or not is_instance_valid(world) or _id!=tracked_id() or world._resuming:
+        return
+    # Use the current server record instead of the throttled display snapshot.
+    var record:=world.alife_record(_id)
+    if not record.get("online",false) or record.section!=section:
+        return
+    if not _query:
+        _query=PhysicsShapeQueryParameters3D.new()
+        _query.shape=SphereShape3D.new()
+    var sphere:=_query.shape as SphereShape3D
+    if not is_equal_approx(sphere.radius,trigger_radius):
+        sphere.radius=trigger_radius
+    _query.transform=Transform3D(Basis.IDENTITY,record.position+Vector3.UP*trigger_height)
+    _query.collision_mask=contact_mask
+    var hit:=get_world_3d().direct_space_state.get_rest_info(_query)
+    if hit.is_empty():return
+    var other:=instance_from_id(hit.collider_id) as RigidBody3D
+    if not other or other.freeze or other.is_queued_for_deletion():return
+    var body:=world.physics_body(_id)
+    if body.is_empty() or not is_finite(body.mass) or body.mass<=0.0:return
+    var normal: Vector3=hit.normal
+    var closing:=normal.dot(other.linear_velocity-body.velocity)
+    if closing<=0.01:return
+    var strength: float=(1.0+clampf(restitution,0,1))*closing/(1.0/body.mass+1.0/other.mass)
+    var impulse:=normal*minf(strength,clampf(max_impulse,0.1,10000))
+    if apply_impulse(impulse):
+        other.apply_central_impulse(-impulse)
+        contact_impulse.emit(_id,other,impulse)
 
 func _move_sensor(point: Vector3):
     if not is_instance_valid(_sensor):

@@ -200,6 +200,14 @@ bool renderWorld(){
     }
     View view={data,{e.fog_color.x,e.fog_color.y,e.fog_color.z,e.weight},curve,mode,Device.dwFrame,
         GammaPlayActive->needsDepth(GammaPlayActive->self),loadLevel,send};
+    if(GammaPlayActive->surface && GammaPlayActive->surface(GammaPlayActive->self,&view.hostQueue,nullptr,nullptr,0,nullptr)){
+        view.present=[](const Params& p,bool hdr,void* color,void* depth){
+            auto* host=GammaPlayActive;
+            GammaPlay::Camera camera={p.eye.x,p.eye.y,-p.eye.z,p.forward.x,p.forward.y,-p.forward.z,
+                p.up.x,p.up.y,-p.up.z,1/p.up.w,unsigned(hdr)};
+            return host->surface(host->self,nullptr,color,depth,(uint64_t(p.w)<<32)|p.h,&camera);
+        };
+    }
     view.weather={e.rain_density,e.wind_direction,e.wind_velocity,GammaPostR4::environment().ripples};
     for(int i=0;i<2;i++)if(env.Current[i])view.sky[i]=env.Current[i]->sky_texture_name.c_str();
     view.reloadSky=loadSky;

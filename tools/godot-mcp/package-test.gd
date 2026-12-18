@@ -10,13 +10,13 @@ func run():
     assert(ClassDB.class_exists("GammaR4Runtime") and ClassDB.class_has_method("GammaR4Runtime","execute_lua"))
     assert(ClassDB.class_exists("GammaDistrictSimulation") and ClassDB.class_exists("GammaXRayLevel"))
     assert(ClassDB.class_has_method("GammaWorldRuntime","exchange_layers"))
-    for native in [["GammaWorld3D","ray_query"],["GammaRegion3D","restore_region"],["GammaR4Runtime","collision_window"],["GammaR4Runtime","start_shared"]]:
+    for native in [["GammaWorld3D","ray_query"],["GammaRegion3D","restore_region"],["GammaR4Runtime","collision_window"],["GammaR4Runtime","start_shared"],["GammaR4Runtime","step"],["GammaR4Runtime","alife_page"],["GammaR4Runtime","physics_body"],["GammaR4Runtime","invoke_lua"]]:
         if not ClassDB.class_has_method(native[0],native[1]):
             push_error("Missing world binding "+str(native))
             quit(2)
             return
     assert(not ClassDB.class_exists("GammaRuntime"))
-    var missing := ["Gamma R4","Gamma Stalker","Gamma Outpost","Gamma Atmosphere","Gamma Dialogue","Gamma Rangers","Gamma Air","Gamma Optics"]
+    var missing := ["Gamma R4","Gamma Stalker","Gamma Outpost","Gamma Atmosphere","Gamma Dialogue","Gamma Rangers","Gamma Air","Gamma Optics","Gamma Simulation"]
     for i in Engine.get_script_language_count():
         var language = Engine.get_script_language(i)
         if language.has_method("get_blueprint_templates"):

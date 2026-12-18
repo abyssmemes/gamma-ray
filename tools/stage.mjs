@@ -92,7 +92,7 @@ function patch(name,edits) {
   }
   put(name,Buffer.from(src,'latin1'));
 }
-for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayGeometry.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
+for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayStep.inl','GammaPlayGeometry.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
 patch('../Layers/xrRender/dxRenderDeviceRender.cpp',[
   [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\nnamespace GammaFrame12 {bool submitted(unsigned);}\n#endif'],
   [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(!GammaPlayActive||!GammaFrame12::submitted(Device.dwFrame)){\n        if(GammaPlayActive)GammaPlayPresent(HW.m_pSwapChain);\n        '+s+'\n        }']
@@ -782,6 +782,7 @@ patch('x_ray.cpp',[
     'if (!GammaPlayActive && !strstr(lpCmdLine, "-gamma_smoke")) {\n        bool usedFile = false;\n        logoWindow = GammaShowSplash(hInstance, true, false, usedFile);\n    }'],
   [/ShowWindow\( Device.m_hWnd , SW_SHOWNORMAL \);/,s=>'if (!GammaPlayActive && !strstr(Core.Params, "-gamma_smoke")) '+s],
   [/g_discord\.Initialize\(\);/,s=>'if (!GammaPlayActive && !strstr(Core.Params, "-gamma_smoke")) '+s],
+  [/PostQuitMessage\s*\(0\);/,s=>'if(GammaPlayActive)GammaPlayActive->exiting=1;else '+s],
   [/int APIENTRY WinMain\([^)]*\)\s*\{/,s=>s+'\n    extern int GammaProbe();\n'+
     '    extern int GammaHorizonRun(bool,bool=true,bool=false,bool=false);\n'+
     '    if (strncmp(lpCmdLine,"-gamma_horizon_film ",20)==0) return GammaHorizonRun(true,true,false,true);\n'+
@@ -866,7 +867,7 @@ patch('xr_ioc_cmd.cpp',[
   [/("rs_fps_limit",\s*&fps_limit,\s*10\.f,\s*)900\.f/,s=>s.replace('900.f','144.f')]
 ]);
 patch('device.cpp',[
-  [/while \(msg.message != WM_QUIT\) \{/,s=>s+'\n        if(GammaPlayActive&&GammaPlayActive->stopping(GammaPlayActive->self)){\n            static bool closing=false;\n            if(!closing&&g_loading_events.empty()){closing=true;Engine.Event.Defer("KERNEL:disconnect");Engine.Event.Defer("KERNEL:quit");}\n        }'],
+  [/void CRenderDevice::message_loop\(\)\s*\{/,s=>s+'\n    #include "GammaPlayStep.inl"'],
   [/const u64 frameEndTime = TimerGlobal.GetElapsed_ms\(\);[\s\S]*?(?=#ifdef MOVE_CURRENT_FRAME_COUNTR)/,()=> ''],
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaFramePacer.h"\n#include "GammaPlay.h"'],
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaReplayClock.h"'],
@@ -893,7 +894,7 @@ patch('device.cpp',[
     '\n    GammaWorld::onFrame(gammaSmoke);'+
     '\n    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().worldEnd=GammaThreadTrace::stamp();'],
   [/g_pGameLevel->ApplyCamera\(\); \/\/ Apply camera params[^\r\n]*/,s=>s+'\n        if(gammaSmoke)GammaZoneTour::applyView();'],
-  [/if \(psDeviceFlags.test\(rsConstantFPS\)\)/,()=> 'if (psDeviceFlags.test(rsConstantFPS)||(strstr(Core.Params,"-gamma_yanov")&&strstr(Core.Params,"-gamma_smoke")))'],
+  [/if \(psDeviceFlags.test\(rsConstantFPS\)\)/,()=> 'if(GammaPlayActive){\n        static double elapsed=0.0;\n        const double delta=Paused()?0.0:GammaPlayActive->seconds;\n        elapsed+=delta;fTimeDelta=float(delta); fTimeGlobal=float(elapsed);\n        const u32 previous=dwTimeGlobal;dwTimeGlobal=u32(u64(elapsed*1000.0+0.5));\n        dwTimeDelta=dwTimeGlobal-previous;dwTimeContinual=dwTimeGlobal;Timer.Start();\n    } else if (psDeviceFlags.test(rsConstantFPS)||(strstr(Core.Params,"-gamma_yanov")&&strstr(Core.Params,"-gamma_smoke")))'],
   [/if\(wi\.dwWindowStatus!=WS_ACTIVECAPTION\)/,()=>
     'if (wi.dwWindowStatus != WS_ACTIVECAPTION && !GammaPlayActive && !strstr(Core.Params, "-gamma_smoke"))'],
   [/const u64 frameStartTime = TimerGlobal.GetElapsed_ms\(\);/,()=>
@@ -905,7 +906,7 @@ patch('device.cpp',[
     '    if (GammaThreadTrace::enabled()) GammaThreadTrace::trace().frameStart=GammaThreadTrace::stamp();\n'+
     '    static GammaFramePacer gammaPacer;\n'+
     '    const bool gammaPaused = Device.Paused() || bMainMenuActive();\n'+
-    '    gammaPacer.wait(gammaPaused && fps_limit > 125.f ? 125.f : fps_limit);'],
+    '    if(!GammaPlayActive)gammaPacer.wait(gammaPaused && fps_limit > 125.f ? 125.f : fps_limit);'],
   [/syncFrameDone\.Wait\(\);\s*\/\/ wait until secondary thread[^\r\n]*/,s=>
     'if(GammaThreadTrace::enabled())GammaThreadTrace::trace().wait=GammaThreadTrace::stamp();\n    if(!gammaWaited)'+s+'\n'+
     '    if(GammaThreadTrace::enabled())GammaThreadTrace::trace().done=GammaThreadTrace::stamp();\n'+

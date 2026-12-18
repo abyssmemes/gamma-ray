@@ -21,7 +21,7 @@ What runs where
    * - Patrols
      - GammaPatrolGraph evaluates the shared GRBP1 rules. LimboAI consumes the result via the agent blackboard.
    * - R4 game session
-     - GammaR4Runtime loads GammaXR, xrRender_R4, xrGame and xrScripts in the GRE play process. A dedicated thread owns X-Ray objects, game logic, A-Life and Lua.
+     - GammaR4Runtime loads GammaXR, xrRender_R4, xrGame and xrScripts in the GRE play process. The GRE main thread advances the level, A-Life and Lua on the scene physics tick.
 
 Native API
 ----------
@@ -78,7 +78,7 @@ Only run trusted projects. On Start loads a local Lua file in preference to Star
 
 Use short, nonblocking scripts. The queue holds 32 requests. Up to four run per game tick. Each chunk accepts at most 8,191 UTF-8 bytes and returns one string, number, boolean or nil. Text is limited to 2,047 bytes. Script errors return a nonzero status. The VM is shared with the game.
 
-A session starts a new game and runs once per play process. Stop play before restarting. X-Ray audio is disabled. R4 uses D3D11 and transfers images through CPU memory. It retains its own physics, lighting and object ownership. GRE meshes are depth-composited, without shared shadows or reflections. Client snapshots contain at most 4,096 objects. Editing spawn files and navigation graphs is outside this interface.
+A session starts a new game and runs once per play process. Stop play before restarting. X-Ray audio is disabled. R4 requires D3D11 at startup. Native Level keeps color and depth on the GPU when sharing a D3D12 queue. Other paths transfer frames through CPU memory. See the shared world section for collision, impulses, A-Life queries and Lua events. GRE meshes are depth-composited, without shared shadows or reflections. Client snapshots contain at most 4,096 objects. Editing spawn files and navigation graphs is outside this interface.
 
 Build boundaries
 ----------------

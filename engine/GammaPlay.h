@@ -1,8 +1,8 @@
 #pragma once
-// C ABI. Callbacks execute on the X-Ray thread. No Godot object, xrCore
-// allocation or pointer to frame data may escape its owning thread.
+// The host and gameplay share a thread. Exchange values at the completed-frame
+// boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaPlay {
-constexpr unsigned version=6, limit=4096;
+constexpr unsigned version=7, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -23,6 +23,8 @@ struct State {
     float hour,sun[3],fog[3],density;
     Object objects[limit];
 };
+struct Resident {unsigned id,parent,graph,node,online;float x,y,z;char section[64];};
+struct Body {float mass,vx,vy,vz;};
 struct Host {
     unsigned abi;
     void* self;
@@ -44,6 +46,15 @@ struct Host {
     char level[64];
     // X-Ray thread only. Never import a second copy into GRE physics.
     unsigned firstAuthored;
+    void (*finishStep)(void*);
+    double seconds;
+    unsigned exiting, gameFrame, gameTime, owner;
+    // Valid only between a completed level frame and the next step.
+    unsigned (*residents)(unsigned,Resident*,unsigned);
+    bool (*body)(unsigned,Body*,float,float,float);
+    void (*script)(const Command*,Reply*);
+    void (*event)(void*,const char*,const char*);
+    bool (*surface)(void*,void*,void*,void*,unsigned long long,const Camera*);
 };
 }
 #ifdef ENGINE_API

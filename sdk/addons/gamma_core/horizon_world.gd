@@ -27,6 +27,7 @@ shader_type spatial;
 render_mode unshaded, fog_disabled, cull_disabled, shadows_disabled;
 uniform sampler2D horizon_color : source_color, filter_linear, repeat_disable;
 uniform bool linear_depth = false;
+uniform bool depth_in_alpha = false;
 uniform sampler2D horizon_z : filter_nearest, repeat_disable;
 void vertex() {
     POSITION = vec4(VERTEX.xy, 1.0, 1.0);
@@ -40,7 +41,8 @@ void fragment() {
     ALBEDO = texture(horizon_color,uv).rgb;
     // Horizon stores reversed infinite Z with a 15 cm near plane.
     // Reproject to the actual GRE camera, including GLES clip space.
-    float z = texture(horizon_z,uv).r;
+    vec4 source_z = texture(horizon_z,uv);
+    float z = depth_in_alpha ? source_z.a : source_z.r;
     if (linear_depth) z = z > 0.01 && z < 65000.0 ? 0.15/z : 0.0;
     vec4 clip = PROJECTION_MATRIX * vec4(0.0,0.0,-0.15,max(z,0.0));
     float d = (clip.z/clip.w - CLIP_SPACE_FAR)/(1.0 - CLIP_SPACE_FAR);
@@ -174,14 +176,23 @@ static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictiona
     var size: Vector2i = layers.size
     var color_size := size if linear else Vector2i(1280,720)
     var format := Image.FORMAT_RGBAH if layers.get("rgba16f",false) else Image.FORMAT_RGBA8
-    var image := Image.create_from_data(color_size.x,color_size.y,false,format,layers.color)
-    var z := Image.create_from_data(size.x,size.y,false,Image.FORMAT_RH if linear else Image.FORMAT_RF,layers.depth)
-    var color_texture: ImageTexture
-    var z_texture: ImageTexture
+    var gpu := layers.has("gpu_color") and layers.has("gpu_depth")
+    if is_instance_valid(surface):
+        var old: Texture2D=surface.get_meta(&"gamma_color")
+        if gpu and old==layers.gpu_color and surface.get_meta(&"gamma_z_texture")==layers.gpu_depth:
+            return surface
+        if gpu or old is Texture2DRD:
+            surface.hide()
+            surface.queue_free()
+            surface=null
+    var image := null if gpu else Image.create_from_data(color_size.x,color_size.y,false,format,layers.color)
+    var z := null if gpu else Image.create_from_data(size.x,size.y,false,Image.FORMAT_RH if linear else Image.FORMAT_RF,layers.depth)
+    var color_texture: Texture2D
+    var z_texture: Texture2D
     if not is_instance_valid(surface):
         surface = MeshInstance3D.new()
-        color_texture = ImageTexture.create_from_image(image)
-        z_texture = ImageTexture.create_from_image(z)
+        color_texture = layers.gpu_color if gpu else ImageTexture.create_from_image(image)
+        z_texture = layers.gpu_depth if gpu else ImageTexture.create_from_image(z)
         var shader := Shader.new()
         shader.code = COMPOSITE
         var material := ShaderMaterial.new()
@@ -189,6 +200,7 @@ static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictiona
         material.set_shader_parameter("horizon_color",color_texture)
         material.set_shader_parameter("horizon_z",z_texture)
         material.set_shader_parameter("linear_depth",linear)
+        material.set_shader_parameter("depth_in_alpha",gpu)
         var quad := QuadMesh.new()
         quad.size = Vector2(2,2)
         quad.material = material

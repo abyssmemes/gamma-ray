@@ -4,6 +4,12 @@ class_name GammaR4World
 ## A single native X-Ray session inside the GRE game process.
 ## Use only trusted local projects. Lua runs in the live xrGame VM.
 signal world_ready
+signal simulation_advanced(tick: int, frame: int, time_ms: int)
+signal script_event(topic: String, payload: String)
+var last_step: Dictionary = {}
+signal resident_changed(id: int, record: Dictionary)
+signal resident_removed(id: int)
+var _watched: Dictionary={}
 signal collision_changed(cell: Vector3i, faces: int)
 signal collision_unavailable
 @export_enum("In GammaWorld3D", "Always", "Off") var static_collision := 0
@@ -137,7 +143,7 @@ func _submit_placements():
         _placement_cursor += 1
 
 var runtime: RefCounted
-var texture: ImageTexture
+var texture: Texture2D
 var current := {}
 var _eye := Vector3.ZERO
 var _forward := Vector3.ZERO
@@ -395,7 +401,7 @@ func _display_peak() -> int:
 func _present(frame: Dictionary):
     _eye = frame.position
     _forward = frame.forward
-    var composite: bool = is_instance_valid(scene_camera) and frame.has("depth") and not current.is_empty() and frame.lens>0.01
+    var composite: bool = is_instance_valid(scene_camera) and (frame.has("depth") or frame.has("gpu_depth")) and not current.is_empty() and frame.lens>0.01
     if composite and frame.forward.length_squared()>0.1 and frame.up.cross(frame.forward).length_squared()>0.01:
         var size: Vector2i = frame.size
         var screen_size := get_viewport().get_visible_rect().size
@@ -418,8 +424,13 @@ func _present(frame: Dictionary):
         texture = null
     _screen.show()
     var format := Image.FORMAT_RGBAH if frame.get("rgba16f",false) else Image.FORMAT_RGBA8
+    if frame.has("gpu_color"):
+        texture=frame.gpu_color
+        _screen.texture=texture
+        texture.set_meta(&"gamma_format",format)
+        return
     var img := Image.create_from_data(frame.size.x,frame.size.y,false,format,frame.color)
-    if not texture:
+    if not texture or texture is Texture2DRD:
         texture = ImageTexture.create_from_image(img)
         _screen.texture = texture
     elif texture.get_size()!=Vector2(frame.size) or texture.get_meta(&"gamma_format",Image.FORMAT_RGBA8)!=format:
@@ -509,7 +520,72 @@ func configure_static_collision(mode: int, layer: int) -> bool:
     static_layer=layer
     return true
 
-func _physics_process(_delta: float):
+## Server IDs are sparse. Continue at last.id + 1 until a short page.
+func alife_page(first: int, limit: int = 64) -> Array:
+    if not runtime or _resuming:
+        return []
+    var rows: Array = runtime.alife_page(first,limit)
+    for row in rows:
+        row.position=to_global(row.position)
+    return rows
+
+func watch_alife(id: int, enabled: bool = true) -> bool:
+    if id<0 or id>=65535:return false
+    if not enabled:
+        _watched.erase(id)
+        return true
+    if not _watched.has(id):
+        if _watched.size()>=64:return false
+        _watched[id]={}
+    return true
+
+func _update_watches():
+    for id in _watched.keys():
+        if not runtime or _resuming:return
+        if not _watched.has(id):continue
+        var next:=alife_record(id)
+        var previous: Dictionary=_watched[id]
+        if next==previous:continue
+        _watched[id]=next
+        if next.is_empty():
+            resident_removed.emit(id)
+        else:
+            resident_changed.emit(id,next.duplicate())
+
+func alife_record(id: int) -> Dictionary:
+    var page := alife_page(id,1)
+    return page[0] if page.size() and page[0].id==id else {}
+
+## Call on the main thread between steps. The asynchronous execute_lua
+## queue is still available for scripts that must run inside CLevel::OnFrame.
+func invoke_lua(source: String) -> Dictionary:
+    return runtime.invoke_lua(source) if runtime and not _resuming else {}
+
+func physics_body(id: int, impulse: Vector3 = Vector3.ZERO) -> Dictionary:
+    if not runtime or _resuming or not impulse.is_finite():
+        return {}
+    var axes := global_basis.orthonormalized()
+    var state: Dictionary=runtime.physics_body(id,axes.transposed()*impulse)
+    if not state.is_empty():
+        state.velocity=axes*state.velocity
+    return state
+
+func _physics_process(delta: float):
+    if runtime and delta>0:
+        last_step=runtime.step(delta)
+        if not runtime.active():
+            shutdown()
+            return
+        if not last_step.is_empty() and last_step.ready and not _resuming:
+            simulation_advanced.emit(last_step.tick,last_step.frame,last_step.time_ms)
+            _update_watches()
+            for i in 128:
+                if not runtime or _resuming:
+                    break
+                var message: Dictionary=runtime.pop_event()
+                if message.is_empty():
+                    break
+                script_event.emit(message.name,message.data)
     var enabled := static_collision==1 or (static_collision==0 and is_instance_valid(_world_root))
     if not enabled or not runtime or current.is_empty() or _resuming:
         _drop_collision()
@@ -532,6 +608,8 @@ func _physics_process(_delta: float):
     _collision.sync_runtime(focus.global_position if focus else to_global(_eye))
 
 func shutdown():
+    _watched.clear()
+    last_step={}
     _drop_collision()
     _restore_output()
     set_process(false)

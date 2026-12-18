@@ -6,6 +6,7 @@ var actor: GammaR4Object
 var windows := []
 var errors := 0
 var replies: Dictionary={}
+var received: Array=[]
 
 func _initialize():
     run.call_deferred()
@@ -23,6 +24,9 @@ func run():
     game.name="Legacy"
     game.filesystem=OS.get_cmdline_user_args()[0]
     game.take_input=false
+    game.simulation_advanced.connect(func(_tick,_frame,_time):
+        if not game.runtime.step(0.016).is_empty():errors+=1)
+    game.script_event.connect(func(topic,data):received.append([topic,data]))
     game.static_layer=8
     var wall:=StaticBody3D.new()
     wall.name="Block"
@@ -64,6 +68,41 @@ func exercise() -> bool:
             break
     if windows.is_empty() or not actor.online or errors:return false
     await physics_frame
+    var step:=game.last_step.duplicate()
+    if not step.get("ready",false):return false
+    var rows:=game.alife_page(0,32)
+    var record:=game.alife_record(0)
+    print("ALIFE ",rows.size()," ACTOR ",record," STEP ",step)
+    if rows.size()!=32 or record.get("id")!=0 or not record.online:return false
+    var next_page:=game.alife_page(rows.back().id+1,32)
+    if next_page.size()!=32 or next_page[0].id<=rows.back().id:return false
+    var script:=game.invoke_lua("gre_emit('world.ready','awake') return level.get_time_hours()")
+    if script.get("status")!=0:return false
+    await physics_frame
+    if not received.has(["world.ready","awake"]) or game.last_step.thread!=step.thread:return false
+    if game.last_step.frame!=step.frame+1 or game.last_step.time_ms-step.time_ms not in [16,17]:return false
+    var at_pause: Dictionary=game.runtime.snapshot(false)
+    paused=true
+    for i in 6:await physics_frame
+    paused=false
+    var after: Dictionary=game.runtime.snapshot(false)
+    print("LUA ",script," EVENTS ",received," PAUSE ",at_pause.frame," -> ",after.frame)
+    if at_pause.frame!=after.frame:return false
+    for i in 5:await physics_frame
+    if game.runtime.snapshot(false).frame<=after.frame:return false
+    var props:=0
+    var lightest:=1000.0
+    var prop_id: int=-1
+    for id in game.objects:
+        var state:=game.physics_body(id)
+        if not state.is_empty():
+            if props<2:print("XR BODY ",id," ",game.objects[id]," ",state)
+            props+=1
+            if state.mass>0.05 and state.mass<lightest and game.alife_record(id).get("section") == game.objects[id].section:
+                lightest=state.mass
+                prop_id=id
+    print("ACTIVE SHELLS ",props)
+    if prop_id<0 or not await contact_test(prop_id):return false
     var before:=camera.global_position
     var hit:=ground(before)
     print("LIVE WALL ",hit," XR POSITION ",actor.global_position)
@@ -97,3 +136,46 @@ func exercise() -> bool:
     await physics_frame
     await physics_frame
     return not world.get_entity("Legacy/cform") and ground(camera.global_position).is_empty() and not errors
+
+func contact_test(id: int) -> bool:
+    var proxy:=GammaR4Object.new()
+    proxy.object_id=id
+    proxy.trigger_height=0
+    proxy.trigger_radius=.4
+    proxy.contact_mask=64
+    var impulses: Array=[]
+    proxy.contact_impulse.connect(func(_id,_other,value):impulses.append(value))
+    game.add_child(proxy)
+    for i in 5:
+        await physics_frame
+        if proxy.online:break
+    var start_body:=game.physics_body(id)
+    var target:=game.alife_record(id)
+    if start_body.is_empty() or target.is_empty():return false
+    var ball:=RigidBody3D.new()
+    ball.mass=2
+    ball.collision_layer=64
+    ball.collision_mask=0
+    ball.gravity_scale=0
+    ball.linear_damp_mode=RigidBody3D.DAMP_MODE_REPLACE
+    ball.linear_damp=0
+    ball.linear_velocity=Vector3(3,0,0)
+    var shape:=CollisionShape3D.new()
+    shape.shape=SphereShape3D.new()
+    shape.shape.radius=.25
+    ball.add_child(shape)
+    ball.position=target.position-Vector3.RIGHT*.76
+    root.add_child(ball)
+    for i in 24:
+        await physics_frame
+        if not impulses.is_empty():break
+    proxy.contact_mask=0
+    for i in 2:await physics_frame
+    var end_body:=game.physics_body(id)
+    print("CONTACT ",id," ",target.section," BEFORE ",start_body," AFTER ",end_body," JOLT ",ball.linear_velocity," PAIR ",impulses)
+    var ok:=not impulses.is_empty() and not end_body.is_empty() and ball.linear_velocity.x<2.95
+    if ok:
+        ok=absf((3-ball.linear_velocity.x)*ball.mass-impulses[0].x)<.01 and end_body.velocity.x>start_body.velocity.x+.01
+    proxy.queue_free()
+    ball.queue_free()
+    return ok

@@ -36,6 +36,13 @@ struct Batch { const Mesh* mesh;float depth;unsigned slot,kind; };
 struct FrameDriver final:GammaLightR4::Bridge {
     UINT w,h,detail;
     bool hdr;
+    bool shared=false,displaySampled=false,sceneSampled=false;
+    static void markSurface(const Resource& image){
+        // The GRE D3D12 driver retains the texture and imports it shader-readable.
+        static const GUID tag={0x8fc3e76c,0x3410,0x49ad,{0x91,0x48,0x37,0x86,0xad,0x47,0xc1,0xc4}};
+        const UINT version=1;
+        check(image->SetPrivateData(tag,sizeof(version),&version));
+    }
     Resource sceneColor,zBuffer,display,opaqueImage,cubes[2];
     unsigned extra()const{return unsigned(library.size())+2+512;}
     ComPtr<ID3D12PipelineState> solid[2],glass[2],skinned[2],skinCompute,dome,outputPSO[2];
@@ -48,6 +55,12 @@ struct FrameDriver final:GammaLightR4::Bridge {
         UINT64 order=0;
     } frames[3];
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT colorRow{},depthRow{};
+    void bindDisplay(){
+        D3D12_RENDER_TARGET_VIEW_DESC target={};
+        target.Format=hdr?DXGI_FORMAT_R16G16B16A16_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM;
+        target.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
+        device->CreateRenderTargetView(display.Get(),&target,rtv(1));
+    }
     UINT64 latest=0;
     std::vector<Resource> vbs,ibs,surfaces,staging;
     std::vector<D3D12_VERTEX_BUFFER_VIEW> vertexViews;
@@ -71,6 +84,15 @@ struct FrameDriver final:GammaLightR4::Bridge {
     explicit FrameDriver(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& view):
         Bridge(gpu,ctx,view.camera,true),w(view.camera.w),h(view.camera.h),detail(view.mode.detail),hdr(view.mode.peak>1.f){
         if(sizeof(code::worldVS)<4)throw E_NOINTERFACE;
+        if(view.hostQueue&&view.present){
+            auto* host=static_cast<ID3D12CommandQueue*>(view.hostQueue);
+            ComPtr<IUnknown> gre,local;
+            if(SUCCEEDED(host->GetDevice(IID_PPV_ARGS(&gre)))&&SUCCEEDED(device.As(&local))&&
+               gre.Get()==local.Get()&&host->GetDesc().Type==D3D12_COMMAND_LIST_TYPE_DIRECT){
+                queue=host;
+                shared=true;
+            }
+        }
         D3D12_DESCRIPTOR_RANGE srv={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};
         D3D12_ROOT_PARAMETER params[12]={};
         for(unsigned i=8;i<=10;i++){
@@ -106,10 +128,11 @@ struct FrameDriver final:GammaLightR4::Bridge {
             resource=allocate(d,D3D12_HEAP_TYPE_DEFAULT,initial);
         };
         target(sceneColor,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,D3D12_RESOURCE_STATE_RENDER_TARGET);
-        target(display,hdr?DXGI_FORMAT_R16G16B16A16_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        target(display,hdr?DXGI_FORMAT_R16G16B16A16_FLOAT:(shared?DXGI_FORMAT_R8G8B8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_UNORM),D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,D3D12_RESOURCE_STATE_RENDER_TARGET);
         target(zBuffer,DXGI_FORMAT_D32_FLOAT,D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        if(shared){markSurface(display);markSurface(sceneColor);}
         device->CreateRenderTargetView(sceneColor.Get(),nullptr,rtv(0));
-        device->CreateRenderTargetView(display.Get(),nullptr,rtv(1));
+        bindDisplay();
         makePipelines();
         device->CreateDepthStencilView(zBuffer.Get(),nullptr,dsv->GetCPUDescriptorHandleForHeapStart());
         device->CreateShaderResourceView(sceneColor.Get(),nullptr,descriptor(0));
@@ -127,7 +150,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
             device->CreateShaderResourceView(history[i].Get(),nullptr,descriptor(extra()+4+i));
             device->CreateRenderTargetView(history[i].Get(),nullptr,rtv(2+i));
         }
-        for(auto& f:frames){f.pixels=readback(display,colorRow);f.parameters=buffer(256,true);}
+        for(auto& f:frames){if(!shared)f.pixels=readback(display,colorRow);f.parameters=buffer(256,true);}
         check(cmd->Reset(slots[0].alloc.Get(),nullptr));
     }
     void drain(){
@@ -524,19 +547,23 @@ struct FrameDriver final:GammaLightR4::Bridge {
             drain();
             hdr=requestedHDR;
             auto desc=display->GetDesc();
-            desc.Format=hdr?DXGI_FORMAT_R16G16B16A16_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc.Format=hdr?DXGI_FORMAT_R16G16B16A16_FLOAT:(shared?DXGI_FORMAT_R8G8B8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_UNORM);
             display=allocate(desc,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_RENDER_TARGET);
-            device->CreateRenderTargetView(display.Get(),nullptr,rtv(1));
+            if(shared)markSurface(display);
+            displaySampled=false;
+            bindDisplay();
             for(auto& output:frames){
                 output.order=0;
-                output.pixels=readback(display,colorRow);
+                if(!shared)output.pixels=readback(display,colorRow);
             }
         }
-        deliver(view);
+        if(!shared)deliver(view);
         auto& slot=slots[cursor];auto& out=frames[cursor];
         if(fence->GetCompletedValue()<slot.serial)return;
         list(view);
         check(slot.alloc->Reset());check(cmd->Reset(slot.alloc.Get(),nullptr));
+        if(displaySampled)transition(display,D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if(sceneSampled)transition(sceneColor,D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         const Params& p=view.camera;
         bool trace=canTrace&&(p.flags&GammaLightR4::Rays)&&geo.owner;
         GammaLightR4::Report lightReport=GammaLightR4::status();
@@ -605,6 +632,12 @@ struct FrameDriver final:GammaLightR4::Bridge {
         cmd->DrawInstanced(3,1,0,0);
         cmd->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
         transition(history[write],D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        if(shared){
+            // Submission order on the GRE graphics queue protects both sides.
+            transition(display,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+            transition(sceneColor,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+            displaySampled=sceneSampled=true;
+        }else{
         transition(display,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
         copy(out.pixels,colorRow,display);
         transition(display,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -615,10 +648,12 @@ struct FrameDriver final:GammaLightR4::Bridge {
             copy(out.z,depthRow,sceneColor);
             transition(sceneColor,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         }else transition(sceneColor,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
         check(cmd->Close());
         ID3D12CommandList* commands[]={cmd.Get()};queue->ExecuteCommandLists(1,commands);
         check(queue->Signal(fence.Get(),++serial));
         slot.serial=out.order=serial;out.camera=p;
+        if(shared&&view.present&&view.present(p,hdr,display.Get(),view.wantsDepth?sceneColor.Get():nullptr))++stats.returned;
         ++stats.frames;cursor=(cursor+1)%3;
         lightReport.active=GammaLightR4::Direct12|(p.flags&(GammaLightR4::Hdr|GammaLightR4::Reflection));
         if(trace)lightReport.active|=p.flags&GammaLightR4::Rays;
@@ -672,7 +707,7 @@ bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& view,GammaLig
     }
     if(failed||meshes.empty())return false;
     try{
-        if(native&&(native->w!=view.camera.w||native->h!=view.camera.h||native->detail!=view.mode.detail))native.reset();
+        if(native&&(native->w!=view.camera.w||native->h!=view.camera.h||native->detail!=view.mode.detail||(native->shared&&view.hostQueue!=native->queue.Get())))native.reset();
         if(!native){
             GammaLightR4::release();
             native=std::make_unique<FrameDriver>(gpu,ctx,view);

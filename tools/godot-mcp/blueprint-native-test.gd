@@ -65,6 +65,8 @@ func exercise() -> bool:
     await create_timer(.6).timeout
     if not world.configure_native_frame(true,true,520,1):return false
     if not await wait_for_frame(true,true):return false
+    print("NATIVE COLOR ",world.texture.get_class())
+    if RenderingServer.get_current_rendering_driver_name()=="d3d12" and not world.texture is Texture2DRD:return false
     await snap("native-level")
     if not await check_characters():return false
     if active!=16256:return false
@@ -100,7 +102,9 @@ return true"""
     world.request_horizon_state()
     await create_timer(.18).timeout
     if not is_instance_valid(world._surface) or active!=896:return false
-    print("NATIVE DEPTH ",world.scene_camera.global_position," LIGHT ",active)
+    var z_texture: Texture2D=world._surface.get_meta(&"gamma_z_texture")
+    print("NATIVE DEPTH ",world.scene_camera.global_position," LIGHT ",active," ",z_texture.get_class())
+    if RenderingServer.get_current_rendering_driver_name()=="d3d12" and not z_texture is Texture2DRD:return false
     var levels := []
     for ev in [-150,90]:
         if not climate.configure_color_grade(ev,100,100,20):return false

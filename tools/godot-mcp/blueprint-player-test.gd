@@ -6,6 +6,11 @@ func _ready():
     var stage := load("res://author.tscn").instantiate() as Node3D
     var world := stage.get_node("World") as GammaR4World
     var panel := world.get_node("Dialogue") as GammaDialogue
+    var notices: Array=[]
+    var live_ids: Array=[]
+    world.script_event.connect(func(topic,_payload):notices.append(topic))
+    world.resident_changed.connect(func(id,record):
+        if record.online and not live_ids.has(id):live_ids.append(id))
     world.take_input = false
     world.filesystem = OS.get_cmdline_user_args()[0]
     var squad := stage.get_node("World/Rangers") as GammaR4Squad
@@ -74,7 +79,9 @@ func _ready():
         var driver := RenderingServer.get_current_rendering_driver_name()
         await RenderingServer.frame_post_draw
         print("EXPORTED OUTPUT ",driver," HDR REQUEST ",world.display_hdr," LINEAR ",get_window().get_output_max_linear_value())
-        ok = ok and driver=="d3d12" and world.native_level and world.display_hdr and not native_frames.is_empty() and world.texture!=null
+        ok = ok and driver=="d3d12" and world.native_level and world.display_hdr and not native_frames.is_empty() and world.texture is Texture2DRD
+    print("EXPORTED SIMULATION ",notices," ",live_ids)
+    ok = ok and notices.has("simulation.ready") and live_ids.has(0)
     world.shutdown()
     if ok:
         print("GRE PLAYER OK ",items)

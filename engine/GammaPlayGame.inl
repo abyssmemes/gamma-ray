@@ -141,7 +141,55 @@ static int GammaPlayVertex(lua_State* vm){
     return 2;
 }
 
-static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimulator* sim,lua_State* vm){
+#include "PhysicsShellHolder.h"
+#include "../xrPhysics/PhysicsShell.h"
+static int GammaPlayEvent(lua_State* vm){
+    size_t n=0,m=0;
+    const char* name=luaL_checklstring(vm,1,&n);
+    const char* value=luaL_optlstring(vm,2,"",&m);
+    auto* h=GammaPlayActive;
+    if(!h||!h->event||!n||n>=96||m>=1024||strlen(name)!=n||strlen(value)!=m)
+        return luaL_error(vm,"Invalid GRE event");
+    h->event(h->self,name,value);return 0;
+}
+static unsigned GammaPlayResidents(unsigned from,GammaPlay::Resident* rows,unsigned limit){
+    auto* sim=ai().get_alife();
+    if(!g_pGameLevel||!sim||!rows||from>=65535)return 0;
+    const auto &all=sim->objects().objects();
+    unsigned n=0;
+    for(auto it=all.lower_bound(u16(from));it!=all.end()&&n<limit;++it){
+        auto* o=it->second;
+        if(!o)continue;
+        auto &r=rows[n++];
+        r.id=o->ID;r.parent=o->ID_Parent;r.graph=o->m_tGraphID;
+        r.node=o->m_tNodeID;r.online=!!o->m_bOnline;
+        auto* local=r.online?Level().Objects.net_Find(o->ID):nullptr;
+        const auto& p=local?local->Position():o->o_Position;
+        r.x=p.x;r.y=p.y;r.z=-p.z;
+        strncpy_s(r.section,*o->s_name,_TRUNCATE);
+    }
+    return n;
+}
+static bool GammaPlayBody(unsigned id,GammaPlay::Body* out,float x,float y,float z){
+    if(!g_pGameLevel||id>=65535||!out)return false;
+    auto *o=smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(u16(id)));
+    if(!o||o->getDestroy()||o->H_Parent())return false;
+    auto* shell=o->PPhysicsShell();
+    if(!shell||!shell->isActive())return false;
+    Fvector velocity,impulse;
+    impulse.set(x,y,-z);
+    const float magnitude=impulse.magnitude();
+    if(!_valid(impulse)||!(magnitude<=10000.f))return false;
+    if(magnitude>EPS_S){
+        impulse.mul(1.f/magnitude);
+        shell->applyImpulse(impulse,magnitude);
+    }
+    o->PHGetLinearVell(velocity);
+    out->mass=shell->getMass();
+    out->vx=velocity.x;out->vy=velocity.y;out->vz=-velocity.z;
+    return _valid(velocity);
+}
+static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimulator* sim,lua_State* vm,GammaPlay::Reply* immediate=nullptr){
     GammaPlay::Reply out{};
     out.token=request.token;
     if(request.lookup>=0){
@@ -154,6 +202,7 @@ static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimul
         }else out.status=-1;
     }else if(vm){
         const int top=lua_gettop(vm);
+        lua_register(vm,"gre_emit",GammaPlayEvent);
         lua_register(vm,"gre_level_vertex",GammaPlayVertex);
         lua_register(vm,"gre_r4_lights",GammaPlayLights::status);
         lua_register(vm,"gre_weapon_action",GammaPlayWeapon);
@@ -170,10 +219,11 @@ static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimul
         else if(!lua_isnil(vm,-1))out.status=-3;
         lua_settop(vm,top);
     }else out.status=-2;
-    GammaPlayActive->reply(GammaPlayActive->self,&out);
+    if(immediate)*immediate=out;
+    else GammaPlayActive->reply(GammaPlayActive->self,&out);
 }
 
-// Only the X-Ray game thread accesses the live CDB. GRE consumes the
+// Only the X-Ray level update accesses the live CDB. GRE consumes the
 // resulting bounded window on its own physics tick, in GRE coordinates.
 static void GammaPlayCollision(CLevel& level){
     auto *host=GammaPlayActive;
@@ -211,6 +261,12 @@ static void GammaPlayCollision(CLevel& level){
 }
 static void GammaPlayPublish(CLevel& level){
     if(!GammaPlayActive || !level.bReady || !level.game || Device.dwPrecacheFrame)return;
+    GammaPlayActive->residents=GammaPlayResidents;
+    GammaPlayActive->body=GammaPlayBody;
+    GammaPlayActive->script=[](const GammaPlay::Command* c,GammaPlay::Reply* r){
+        if(!g_pGameLevel){r->status=-2;return;}
+        GammaPlayCommand(*c,ai().get_alife(),ai().script_engine().lua(),r);
+    };
     GammaPlayCollision(level);
     gammaTrigger.update();
     GammaPlayLights::tick();

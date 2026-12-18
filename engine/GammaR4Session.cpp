@@ -1,7 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#include <process.h>
+#include <array>
 #include <atomic>
 #include <algorithm>
 #include <mutex>
@@ -18,7 +18,32 @@ using Run=int(*)(GammaPlay::Host*,const char*);
 static std::atomic_flag claimed=ATOMIC_FLAG_INIT;
 struct Session {
     GammaPlay::Host host{};
-    HANDLE thread=nullptr;
+    // WinMain_impl and xrGame require a large stack and frame-spanning
+    // locals. A fiber provides that stack, never a second game thread.
+    DWORD owner=GetCurrentThreadId();
+    LPVOID hostStack=nullptr,gameStack=nullptr;
+    bool converted=false,finished=false,inside=false;
+    struct Event {char name[96],data[1024];};
+    std::array<Event,128> events{};
+    unsigned writeEvent=0,readEvent=0;
+    static void emit(void* raw,const char* name,const char* data){
+        auto& s=*static_cast<Session*>(raw);
+        if(s.writeEvent-s.readEvent>=s.events.size())return;
+        auto &e=s.events[s.writeEvent++%s.events.size()];
+        strcpy_s(e.name,name);strcpy_s(e.data,data);
+    }
+    static void yieldFrame(void* raw){
+        auto &s=*static_cast<Session*>(raw);
+        SwitchToFiber(s.hostStack);
+    }
+    bool onHost() const{
+        return owner==GetCurrentThreadId()&&IsThreadAFiber()&&GetCurrentFiber()==hostStack&&!inside;
+    }
+    void resume(){
+        inside=true;
+        SwitchToFiber(gameStack);
+        inside=false;
+    }
     Run run=nullptr;
     char fs[240]{};
     std::atomic<bool> quit{false},waiting{false};
@@ -87,9 +112,23 @@ struct Session {
         return true;
     }
     unsigned width=0,height=0;
-    static unsigned __stdcall entry(void* raw){
+    void* graphicsQueue=nullptr;
+    void* gpuColor=nullptr;
+    void* gpuZ=nullptr;
+    static bool surface(void* raw,void* query,void* color,void* z,unsigned long long size,const GammaPlay::Camera* view){
         auto& s=*static_cast<Session*>(raw);
-        return s.run(&s.host,s.fs);
+        if(!s.graphicsQueue||s.owner!=GetCurrentThreadId())return false;
+        if(query){*static_cast<void**>(query)=s.graphicsQueue;return true;}
+        if(!view||!color||!requested(raw))return false;
+        s.width=unsigned(size>>32);s.height=unsigned(size);
+        s.camera=*view;s.gpuColor=color;s.gpuZ=z;s.waiting=true;
+        return true;
+    }
+    static void WINAPI entry(void* raw){
+        auto& s=*static_cast<Session*>(raw);
+        s.run(&s.host,s.fs);
+        s.finished=true;
+        SwitchToFiber(s.hostStack);
     }
     static bool stop(void* raw){return static_cast<Session*>(raw)->quit.load();}
     static bool requested(void* raw){
@@ -170,18 +209,64 @@ Session* open(const wchar_t* dll,const char* fs,unsigned* error,
         strcpy_s(s->host.level,level);
     }
     strcpy_s(s->fs,fs);s->run=run;
-    s->thread=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,8*1024*1024,Session::entry,s.get(),0,nullptr));
-    if(!s->thread){*error=ERROR_NOT_ENOUGH_MEMORY;return nullptr;}
+    s->host.finishStep=Session::yieldFrame;
+    s->host.event=Session::emit;
+    s->host.surface=Session::surface;
+    s->host.seconds=1.0/60;
+    s->converted=!IsThreadAFiber();
+    s->hostStack=s->converted?ConvertThreadToFiberEx(nullptr,FIBER_FLAG_FLOAT_SWITCH):GetCurrentFiber();
+    if(!s->hostStack){*error=GetLastError();claimed.clear();return nullptr;}
+    s->gameStack=CreateFiberEx(0,8*1024*1024,FIBER_FLAG_FLOAT_SWITCH,Session::entry,s.get());
+    if(!s->gameStack){
+        *error=GetLastError();
+        if(s->converted)ConvertFiberToThread();
+        claimed.clear();return nullptr;
+    }
     return s.release();
 }
 void close(Session* s) noexcept{
     if(!s)return;
+    if(!s->onHost())return;
     s->quit=true;
-    WaitForSingleObject(s->thread,INFINITE);
-    CloseHandle(s->thread);
+    if(!s->finished&&s->host.owner)s->resume();
+    if(!s->host.owner)claimed.clear();
+    DeleteFiber(s->gameStack);
+    if(s->converted)ConvertFiberToThread();
     delete s;
 }
-bool running(Session* s) noexcept{return s&&WaitForSingleObject(s->thread,0)==WAIT_TIMEOUT;}
+bool running(Session* s) noexcept{return s&&s->onHost()&&!s->finished&&!s->quit;}
+bool service_ready(Session* s) noexcept{
+    return running(s)&&s->host.owner==s->owner&&s->host.script!=nullptr;
+}
+bool step(Session* s,double seconds,Tick& tick) noexcept{
+    if(!running(s)||!std::isfinite(seconds)||seconds<=0)return false;
+    s->host.seconds=std::min(seconds,.1);
+    s->resume();
+    if(!running(s)||s->host.owner!=s->owner)return false;
+    tick={s->host.gameFrame,s->host.gameTime,s->host.owner,service_ready(s)};
+    return true;
+}
+unsigned residents(Session* s,unsigned first,GammaPlay::Resident* out,unsigned limit) noexcept{
+    if(!service_ready(s)||!s->host.residents||limit>256)return 0;
+    return s->host.residents(first,out,limit);
+}
+bool body(Session* s,unsigned id,GammaPlay::Body& info,float x,float y,float z) noexcept{
+    return service_ready(s)&&s->host.body&&s->host.body(id,&info,x,y,z);
+}
+bool direct(Session* s,const char* source,GammaPlay::Reply& out) noexcept{
+    if(!service_ready(s)||!source||!*source||strlen(source)>=8192)return false;
+    GammaPlay::Command request{};
+    request.lookup=-1;
+    strcpy_s(request.code,source);
+    s->host.script(&request,&out);
+    return true;
+}
+bool pop_event(Session* s,char (&name)[96],char (&data)[1024]) noexcept{
+    if(!running(s)||s->readEvent==s->writeEvent)return false;
+    const auto& e=s->events[s->readEvent++%s->events.size()];
+    strcpy_s(name,e.name);strcpy_s(data,e.data);
+    return true;
+}
 void lighting(Session* s,float sunlight,float fog) noexcept{
     if(!s||!std::isfinite(sunlight)||!std::isfinite(fog))return;
     s->sun=std::clamp(sunlight,0.f,4.f);s->fog=std::clamp(fog,0.f,4.f);
@@ -241,7 +326,6 @@ void request_window(Session* s,int x,int y,int z,bool enabled) noexcept{
 }
 bool read_window(Session* s,void* target,void(*receive)(void*,GammaPlay::Window,const GammaPlay::CollisionFace*,unsigned)) noexcept{
     if(!s||!receive)return false;
-    std::vector<GammaPlay::CollisionFace> authored;
     std::vector<GammaPlay::CollisionFace> faces;
     GammaPlay::Window window{};unsigned count=0;
     {
@@ -252,8 +336,18 @@ bool read_window(Session* s,void* target,void(*receive)(void*,GammaPlay::Window,
     }
     receive(target,window,faces.data(),count);return true;
 }
+void graphics_queue(Session* s,void* graphics) noexcept{
+    if(running(s))s->graphicsQueue=graphics;
+}
+bool take_surface(Session* s,unsigned* size,GammaPlay::Camera* camera,void** color,void** z) noexcept{
+    if(!running(s)||!s->waiting||!s->gpuColor)return false;
+    *color=s->gpuColor;*z=s->gpuZ;*camera=s->camera;
+    size[0]=s->width;size[1]=s->height;
+    s->gpuColor=s->gpuZ=nullptr;s->waiting=false;
+    return true;
+}
 bool image(Session* s,unsigned* dimensions,unsigned char* pixels,unsigned capacity,GammaPlay::Camera* cam,unsigned char* z) noexcept{
-    if(!s||!s->waiting)return false;
+    if(!s||!s->waiting||s->gpuColor)return false;
     std::lock_guard<std::mutex> guard(s->screenMutex);
     dimensions[0]=s->width;dimensions[1]=s->height;dimensions[2]=s->depth.empty()?0u:1u;
     if(cam)*cam=s->camera;
