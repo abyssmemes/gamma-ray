@@ -12,7 +12,7 @@ var program := {}
 var sampler: Blueprint.Sampler
 
 func _generate_name() -> String:
-    return "Gamma-Ray · скорость патруля"
+    return "Gamma Ray · скорость патруля"
 
 func _setup():
     var root := get_scene_root() as Node3D

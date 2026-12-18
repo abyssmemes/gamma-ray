@@ -54,7 +54,7 @@ static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = n
     var parent = Rules.survey(root) if create else area.get_parent()
     var changes := {"position":parent.to_local(Rules.survey(root).to_global(center)), "size_m":size, "speed_percent":int(speed), "connected":cmd.connected}
     if undo != null:
-        undo.create_action("Gamma-Ray · " + str(cmd.id), UndoRedo.MERGE_DISABLE, root)
+        undo.create_action("Gamma Ray · " + str(cmd.id), UndoRedo.MERGE_DISABLE, root)
         if create:
             undo.add_do_method(parent,"add_child",area,true)
             undo.add_do_property(area,"owner",root)
@@ -100,7 +100,7 @@ static func edit_road(root: Node, cmd: Dictionary, before: Dictionary, undo: Edi
         before.changed = false
         return before
     if undo:
-        undo.create_action("Gamma-Ray · "+action,UndoRedo.MERGE_DISABLE,root)
+        undo.create_action("Gamma Ray · "+action,UndoRedo.MERGE_DISABLE,root)
         undo.add_do_property(road,"authoring",next)
         undo.add_undo_property(road,"authoring",original)
         undo.commit_action()

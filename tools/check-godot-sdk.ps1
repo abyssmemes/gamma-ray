@@ -1,11 +1,26 @@
 #requires -Version 7.0
-param([switch]$Horizon,[switch]$Terrain)
+param([switch]$Horizon,[switch]$Terrain,[switch]$Portable)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try{
     $dir=Join-Path $PWD.Path ('.build/sdk-test-'+[guid]::NewGuid().ToString('N').Substring(0,8))
     $null=New-Item -ItemType Directory -Path $dir
-    Copy-Item -LiteralPath sdk/project.godot,sdk/ai,sdk/addons,sdk/branding,sdk/native -Destination $dir -Recurse
+    if($Portable){
+        $editor="$dir/Редактор GRE"
+        [IO.Compression.ZipFile]::ExtractToDirectory("$PWD/out/GRE-win64.zip",$editor)
+        $launcher="$editor/Gamma Ray Editor.exe"
+        $exe="$editor/Engine/Godot.exe"
+        $dir="$dir/Мой проект"
+        $argsNew=@('--import','--new',"`"$dir`"")
+        $process=Start-Process -FilePath $launcher -WindowStyle Hidden -ArgumentList $argsNew -PassThru
+        if(!$process.WaitForExit(90000) -or $process.ExitCode -or (Select-String -LiteralPath "$editor/import.log" -Pattern 'ERROR:')){throw 'Project creation failed'}
+        $hash=(Get-FileHash -LiteralPath "$dir/project.godot").Hash
+        $process=Start-Process -FilePath $launcher -WindowStyle Hidden -ArgumentList $argsNew -PassThru
+        if(!$process.WaitForExit(10000) -or !$process.ExitCode -or $hash -ne (Get-FileHash -LiteralPath "$dir/project.godot").Hash){throw 'Project overwrite guard failed'}
+    }else{
+        Copy-Item -LiteralPath sdk/project.godot,sdk/ai,sdk/addons,sdk/branding,sdk/native -Destination $dir -Recurse
+        $exe=Join-Path $PWD.Path '.build/godot48-standard/Godot_v4.8-stable_win64.exe'
+    }
     $plugin=Join-Path $dir 'addons/gamma_core/plugin.gd'
     $source=(Get-Content -LiteralPath $plugin -Raw).Replace('    set_process(true)',"    set_process(true)`n    exercise.call_deferred()")
     Set-Content -LiteralPath $plugin -Value ($source+"`n"+(Get-Content -LiteralPath tools/godot-mcp/sdk-test.gd -Raw))
@@ -29,7 +44,6 @@ position = Vector3(0, 0.8, 0)
 mesh = SubResource("Ball")
 '@ | Set-Content -LiteralPath "$dir/studio.tscn"
     Write-Host $dir
-    $exe=Join-Path $PWD.Path '.build/godot48-standard/Godot_v4.8-stable_win64.exe'
     $limit=if(($Horizon -or $Terrain) -and !(Test-Path "$dir/native/shader-cache")){'11000'}else{'1200'}
     $arguments=@('--editor','--path',"`"$dir`"",'--audio-driver','Dummy','--windowed','--resolution','1560x955','--max-fps','40','--quit-after',$limit,'--log-file',"`"$dir.log`"",'res://studio.tscn')
     if($Terrain){

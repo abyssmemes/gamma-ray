@@ -170,7 +170,7 @@ static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = n
     var node := component(root)
     var replacement := make_profile(values)
     if undo:
-        undo.create_action("Gamma-Ray · окружение",UndoRedo.MERGE_DISABLE,root)
+        undo.create_action("Gamma Ray · окружение",UndoRedo.MERGE_DISABLE,root)
         if node and values!=info.values:
             undo.add_do_property(node,"preset",replacement)
             undo.add_undo_property(node,"preset",node.preset)

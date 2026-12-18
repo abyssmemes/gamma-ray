@@ -11,7 +11,7 @@ func _has_gizmo(node: Node3D) -> bool:
     return node is Area
 
 func _get_gizmo_name() -> String:
-    return "Gamma-Ray · A-Life"
+    return "Gamma Ray · A-Life"
 
 func _redraw(gizmo: EditorNode3DGizmo) -> void:
     gizmo.clear()

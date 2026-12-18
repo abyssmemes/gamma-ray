@@ -21,7 +21,7 @@ func _ready():
     var row := HBoxContainer.new()
     add_child(row)
     var heading := Label.new()
-    heading.text = "Gamma-Ray"
+    heading.text = "Gamma Ray Engine"
     heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     row.add_child(heading)
     actions = MenuButton.new()
@@ -110,7 +110,7 @@ func assign_values(values: Dictionary):
         return
     var property := "parameters" if target is Profile else "preset"
     var next: Variant = values if target is Profile else (null if values.is_empty() else Model.make_profile(values))
-    history.create_action("Gamma-Ray · пресет",UndoRedo.MERGE_DISABLE,target)
+    history.create_action("Gamma Ray · пресет",UndoRedo.MERGE_DISABLE,target)
     history.add_do_property(target,property,next)
     history.add_undo_property(target,property,target.get(property))
     history.commit_action()
@@ -124,7 +124,7 @@ func choose(action: int):
     var json := action==IMPORT or action==EXPORT
     dialog.access = EditorFileDialog.ACCESS_FILESYSTEM if json else EditorFileDialog.ACCESS_RESOURCES
     dialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE if action==IMPORT else EditorFileDialog.FILE_MODE_SAVE_FILE
-    dialog.add_filter("*.json" if json else "*.tres","Gamma-Ray")
+    dialog.add_filter("*.json" if json else "*.tres","Gamma Ray Engine")
     if action!=IMPORT:
         dialog.current_file = "environment.json" if json else "environment.tres"
     dialog.title = actions.get_popup().get_item_text(actions.get_popup().get_item_index(action))

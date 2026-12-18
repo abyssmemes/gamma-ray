@@ -53,7 +53,7 @@ func identity():
     if DisplayServer.get_name()=="headless":
         return
     var scene := EditorInterface.get_edited_scene_root()
-    var caption := "Gamma-Ray Editor"
+    var caption := "Gamma Ray Editor"
     if scene:
         var unsaved := EditorInterface.get_unsaved_scenes().has(scene.scene_file_path)
         caption += "   /   " + scene.scene_file_path.get_file() + (" *" if unsaved else "")
@@ -74,7 +74,7 @@ func brand_header():
     badge.custom_minimum_size = Vector2(42,42)
     header.add_child(badge)
     var wordmark := Label.new()
-    wordmark.text = "GAMMA-RAY"
+    wordmark.text = "GAMMA RAY"
     wordmark.add_theme_font_size_override("font_size",24)
     wordmark.add_theme_color_override("font_color",Color("ff812b"))
     wordmark.add_theme_font_override("font",EditorInterface.get_editor_theme().get_font("bold","EditorFonts"))
@@ -126,7 +126,7 @@ func start_workspace():
     page.add_child(sky)
     sky.hide()
     workspace.add_child(page)
-    screen.title = "Gamma-Ray"
+    screen.title = "Gamma Ray"
     screen.default_slot = EditorDock.DOCK_SLOT_MAIN_SCREEN
     screen.available_layouts = EditorDock.DOCK_LAYOUT_MAIN_SCREEN
     screen.dock_icon = brand_icon()
@@ -226,7 +226,7 @@ func _enter_tree():
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.camera_menu)
     main_screen_changed.connect(func(next: String): in_3d = next=="3D")
-    dock.name = "Gamma-Ray"
+    dock.name = "Gamma Ray"
     brand_header()
     var bar := HBoxContainer.new()
     dock.add_child(bar)
@@ -241,7 +241,7 @@ func _enter_tree():
     reload_road.pressed.connect(func(): apply_road({"op":"reimport","revision":road_controls.revision}))
     bar.add_child(reload_road)
     var button := Button.new()
-    button.text = "Экспорт в Gamma-Ray"
+    button.text = "Экспорт в Gamma Ray Engine"
     button.pressed.connect(publish)
     bar.add_child(button)
     probe.text = "Проверить в R4"
@@ -283,7 +283,7 @@ func _enter_tree():
     photo.tooltip_text = "Последний снимок из игры"
     photo.pressed.connect(show_report)
     footer.add_child(photo)
-    report_window.title = "Gamma-Ray   /   R4"
+    report_window.title = "Gamma Ray   /   R4"
     var panel := VBoxContainer.new()
     panel.add_theme_constant_override("separation",10)
     picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -399,7 +399,7 @@ func edit(key: String, value: Variant):
     if updating or not is_instance_valid(zone) or zone.get(key)==value:
         return
     var undo := get_undo_redo()
-    undo.create_action("Gamma-Ray · " + zone.area_id, UndoRedo.MERGE_DISABLE, zone)
+    undo.create_action("Gamma Ray · " + zone.area_id, UndoRedo.MERGE_DISABLE, zone)
     undo.add_do_property(zone,key,value)
     undo.add_undo_property(zone,key,zone.get(key))
     undo.commit_action()

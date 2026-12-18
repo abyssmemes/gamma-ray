@@ -11,9 +11,12 @@ var shading: RefCounted
 var sdk := false
 var interval := 0.0
 var caption := ""
+var launcher := ""
+const NEW_PROJECT := "Новый проект Gamma Ray…"
+const OPEN_PROJECT := "Открыть проект Gamma Ray…"
 
 func _enter_tree():
-    sdk = ProjectSettings.get_setting("application/config/name")=="Gamma-Ray SDK"
+    sdk = not ProjectSettings.get_setting("gamma_ray/editor/custom_viewport",false)
     if not ProjectSettings.has_setting(Model.PROJECT):
         ProjectSettings.set_setting(Model.PROJECT,"")
     ProjectSettings.set_initial_value(Model.PROJECT,"")
@@ -35,10 +38,19 @@ func _enter_tree():
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,add)
     if sdk and DisplayServer.get_name()!="headless":
         DisplayServer.set_native_icon(ProjectSettings.globalize_path("res://branding/gamma-ray.ico"))
+    if DisplayServer.get_name()!="headless":
+        var exe := OS.get_executable_path().get_base_dir().path_join("../Gamma Ray Editor.exe").simplify_path()
+        if FileAccess.file_exists(exe):
+            launcher = exe
+            add_tool_menu_item(NEW_PROJECT,choose_project.bind(true))
+            add_tool_menu_item(OPEN_PROJECT,choose_project.bind(false))
     set_process(true)
 
 func _exit_tree():
     set_process(false)
+    if not launcher.is_empty():
+        remove_tool_menu_item(NEW_PROJECT)
+        remove_tool_menu_item(OPEN_PROJECT)
     baker.close()
     if shading:
         shading.stop()
@@ -63,7 +75,7 @@ func _process(delta: float):
     var root := EditorInterface.get_edited_scene_root()
     add.disabled = not root is Node3D
     if sdk and DisplayServer.get_name()!="headless":
-        var name_text := "Gamma-Ray SDK"
+        var name_text := "Gamma Ray Editor"
         if root:
             name_text += "   /   "+(root.name if root.scene_file_path.is_empty() else root.scene_file_path.get_file())
             if EditorInterface.get_unsaved_scenes().has(root.scene_file_path):
@@ -71,6 +83,23 @@ func _process(delta: float):
         if caption!=name_text:
             DisplayServer.window_set_title(name_text)
             caption = name_text
+
+func choose_project(create: bool):
+    var dialog := EditorFileDialog.new()
+    dialog.access = EditorFileDialog.ACCESS_FILESYSTEM
+    dialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_DIR if create else EditorFileDialog.FILE_MODE_OPEN_FILE
+    dialog.title = "Выберите пустую папку проекта" if create else "Открыть проект Gamma Ray"
+    if not create:
+        dialog.add_filter("project.godot","Gamma Ray Engine")
+    add_child(dialog)
+    dialog.current_dir = launcher.get_base_dir().path_join("Projects")
+    var choose := func(path: String):
+        OS.create_process(launcher,PackedStringArray(["--new" if create else "--project",path]))
+        dialog.queue_free()
+    dialog.dir_selected.connect(choose)
+    dialog.file_selected.connect(choose)
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_file_dialog()
 
 func export_patrol():
     var root := EditorInterface.get_edited_scene_root() as Node3D
@@ -84,7 +113,7 @@ func export_patrol():
     var dialog := EditorFileDialog.new()
     dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
     dialog.access = EditorFileDialog.ACCESS_FILESYSTEM
-    dialog.add_filter("*.grbp","Gamma-Ray")
+    dialog.add_filter("*.grbp","Gamma Ray Engine")
     dialog.current_file = "patrol.grbp"
     dialog.title = "Сохранить правила патруля"
     add_child(dialog)
@@ -114,7 +143,7 @@ func select_terrain(world: Node3D):
     var dialog := EditorFileDialog.new()
     dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
     dialog.access = EditorFileDialog.ACCESS_FILESYSTEM
-    dialog.add_filter("*.grh","Gamma-Ray")
+    dialog.add_filter("*.grh","Gamma Ray Engine")
     dialog.current_file = "terrain.grh"
     dialog.title = "Сохранить рельеф"
     add_child(dialog)
@@ -136,7 +165,7 @@ func finish_bake():
         return
     if world.terrain!=baker.path or world.generated_geometry!=result.instances.path:
         var history := get_undo_redo()
-        history.create_action("Gamma-Ray · рельеф",UndoRedo.MERGE_DISABLE,world)
+        history.create_action("Gamma Ray · рельеф",UndoRedo.MERGE_DISABLE,world)
         history.add_do_property(world,"terrain",baker.path)
         history.add_undo_property(world,"terrain",world.terrain)
         history.add_do_property(world,"generated_geometry",result.instances.path)
@@ -152,7 +181,7 @@ func add_environment():
         node = Component.new()
         node.name = "GammaEnvironment"
         var history := get_undo_redo()
-        history.create_action("Добавить окружение Gamma-Ray",UndoRedo.MERGE_DISABLE,root)
+        history.create_action("Добавить окружение Gamma Ray",UndoRedo.MERGE_DISABLE,root)
         history.add_do_method(root,"add_child",node,true)
         history.add_do_property(node,"owner",root)
         history.add_do_reference(node)

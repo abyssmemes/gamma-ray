@@ -39,7 +39,7 @@ func fit_region(area: Node3D):
     var box: Dictionary = area.region_box()
     if box.is_empty():
         return
-    history.create_action("Gamma-Ray · регион патруля",UndoRedo.MERGE_DISABLE,area)
+    history.create_action("Gamma Ray · регион патруля",UndoRedo.MERGE_DISABLE,area)
     history.add_do_property(area,"global_position",box.position)
     history.add_do_property(area,"size_m",box.size)
     history.add_undo_property(area,"global_position",area.global_position)

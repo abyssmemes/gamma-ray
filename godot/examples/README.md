@@ -1,6 +1,6 @@
-# Примеры Gamma-Ray
+# Примеры Gamma Ray Engine
 
-Скопируйте каталог `examples` в корень проекта с установленным Gamma-Ray SDK. Файл проекта заменять не нужно.
+Скопируйте каталог `examples` в корень проекта Gamma Ray Engine. По умолчанию GRE создаёт его в `Projects/Workspace`. Файл проекта заменять не нужно.
 
 Перетащите `examples/atmosphere/drizzle.tscn` в 3D-сцену без другого узла GammaEnvironment. Это готовый узел мороси с тёплой лампой у начала координат. Для сцены с существующим GammaEnvironment назначьте ему ресурс `drizzle.tres` через поле Preset.
 

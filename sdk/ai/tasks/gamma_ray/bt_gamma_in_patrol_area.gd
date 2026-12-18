@@ -9,7 +9,7 @@ class_name BTGammaInPatrolArea
 @export var area_variable: StringName = &"patrol_area_id"
 
 func _generate_name() -> String:
-    return "Gamma-Ray · область патруля" if area_id.is_empty() else "Gamma-Ray · "+area_id
+    return "Gamma Ray · область патруля" if area_id.is_empty() else "Gamma Ray · "+area_id
 
 func _tick(_delta: float) -> Status:
     var board := get_blackboard()

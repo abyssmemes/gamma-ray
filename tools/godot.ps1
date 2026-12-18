@@ -75,9 +75,9 @@ if($Sdk){
     $link.WorkingDirectory=$project
     $link.Arguments='--editor --path "'+$project+'"'
     $link.IconLocation="$root\branding\gamma-ray.ico,0"
-    $link.Description='Gamma-Ray SDK'
+    $link.Description='Gamma Ray Editor (GRE)'
     $link.Save()
-    Write-Host "Gamma-Ray SDK $path"
+    Write-Host "Gamma Ray Editor $path"
     if($Open){Start-Process -FilePath $path}
     return
 }
@@ -88,7 +88,7 @@ $link.TargetPath=Join-Path $sdkDir 'Godot_v4.8-stable_win64.exe'
 $link.WorkingDirectory=$project
 $link.Arguments='--editor --path "'+$project+'" res://worlds/yanov.tscn -- --gamma-home'
 $link.IconLocation="$root\branding\gamma-ray.ico,0"
-$link.Description='Gamma-Ray Editor / A-Life / Godot 4.8'
+$link.Description='Gamma Ray Editor / A-Life'
 $link.Save()
 $check=$shell.CreateShortcut($path)
 if($check.Arguments -ne $link.Arguments -or $check.TargetPath -ne $link.TargetPath){throw 'Invalid editor shortcut'}
@@ -98,7 +98,7 @@ $sky.TargetPath=$link.TargetPath
 $sky.WorkingDirectory=$project
 $sky.Arguments=$link.Arguments+' --gamma-environment --gamma-snapshot'
 $sky.IconLocation=$link.IconLocation
-$sky.Description='Gamma-Ray Editor / Horizon'
+$sky.Description='Gamma Ray Editor / Horizon'
 $sky.Save()
 $worldPath=Join-Path $root 'out/Gamma-Ray 3D.lnk'
 $view=$shell.CreateShortcut($worldPath)
@@ -106,7 +106,7 @@ $view.TargetPath=$link.TargetPath
 $view.WorkingDirectory=$project
 $view.Arguments=$link.Arguments+' --gamma-3d'
 $view.IconLocation=$link.IconLocation
-$view.Description='Gamma-Ray Editor / 3D'
+$view.Description='Gamma Ray Editor / 3D'
 $view.Save()
 $horizonPath=Join-Path $root 'out/Gamma-Ray Horizon.lnk'
 $preview=$shell.CreateShortcut($horizonPath)
@@ -114,10 +114,10 @@ $preview.TargetPath=$link.TargetPath
 $preview.WorkingDirectory=$project
 $preview.Arguments=$view.Arguments+' --gamma-horizon'
 $preview.IconLocation=$link.IconLocation
-$preview.Description='Gamma-Ray Editor / 3D / Horizon'
+$preview.Description='Gamma Ray Editor / 3D / Horizon'
 $preview.Save()
 if($Environment){$path=$skyPath}
 if($World){$path=$worldPath}
 if($Horizon){$path=$horizonPath}
-Write-Host "Gamma-Ray Editor $path"
+Write-Host "Gamma Ray Editor $path"
 if($Open){Start-Process -FilePath $path}
