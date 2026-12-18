@@ -2,9 +2,10 @@
 // function-local static. A target reset releases the deferred context too.
 #include "GammaVolumeR4.h"
 #include "GammaCloudsR4.h"
+#include "GammaPostR4.h"
 namespace GammaVolumeR4 {
 inline GammaCloudsR4::Output sky(){
-    if(!g_pGamePersistent||!g_pGameLevel)return {};
+    if(!g_pGamePersistent||!g_pGameLevel||!GammaPostR4::environment().clouds)return {};
     const auto& env=*g_pGamePersistent->Environment().CurrentEnv;
     Fvector wind;wind.setHP(-env.wind_direction,0).mul(std::clamp(env.wind_velocity,0.f,20.f));
     auto eye=Device.vCameraPosition,sun=env.sun_dir;sun.normalize_safe();
@@ -34,6 +35,8 @@ struct Host {
     bool tried=false,ready=false,valid=false;
     UINT stamp=0;
     void update(const Fmatrix* projection,ID3D11ShaderResourceView* shadow,const Fvector* axis=nullptr){
+        const auto settings=GammaPostR4::environment();
+        if(!settings.multiple){valid=false;stamp=Device.dwFrame;return;}
         if(!tried){
             tried=true;ready=field.init(HW.pDevice);
             if(!ready){field=Field{};Msg("! Gamma: near scatter unavailable, using the far LUT");}
@@ -53,6 +56,8 @@ struct Host {
         Fvector wind;wind.setHP(-env.wind_direction,0).mul(env.wind_velocity);
         p.wind={wind.x,wind.z,std::clamp(env.clouds_color.w,0.f,1.f),0};
         GammaAirApi::Frame data{};GammaAirApi::frameV2(data);p.local(data);
+        p.walls.z=settings.cloudShade-0.68f;
+        p.walls.w=settings.falloff;
         stamp=Device.dwFrame;valid=field.update(HW.pContext,p,shadow,sky().shadow);
     }
 };
@@ -64,6 +69,8 @@ struct Binding {
         if(!strstr(Core.Params,"-gamma_scatter"))return;
         auto& h=host();
         if(!h.valid||h.stamp!=Device.dwFrame)h.update(nullptr,nullptr);
+        const auto cloud=sky();
+        GammaPostR4::recordSky((cloud.dome?1u:0u)|(cloud.shadow?2u:0u)|(h.valid?4u:0u));
         if(!h.valid)return;
         HW.pContext->PSGetShaderResources(45,1,&saved);
         HW.pContext->PSSetShaderResources(45,1,h.field.read[0].GetAddressOf());

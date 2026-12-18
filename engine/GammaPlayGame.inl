@@ -4,6 +4,22 @@
 #include "GammaPlayLights.inl"
 #include "../xrEngine/GammaAirApi.h"
 
+// Versioned copy-only boundary. No renderer resources cross into the Lua VM.
+static int GammaPlayHorizon(lua_State* vm){
+    using Exchange=int (__cdecl *)(const int*,unsigned,char*,unsigned);
+    const HMODULE module=GetModuleHandleW(L"xrRender_R4.dll");
+    const auto exchange=module?reinterpret_cast<Exchange>(GetProcAddress(module,"GammaHorizonOptionsV1")):nullptr;
+    if(!exchange)return luaL_error(vm,"R4 Horizon renderer unavailable");
+    const int count=lua_gettop(vm);
+    if(count!=0&&count!=4)return luaL_error(vm,"Expected mode mask, quality, focus cm and radius");
+    int opts[4]={};
+    for(int i=0;i<count;i++)opts[i]=luaL_checkint(vm,i+1);
+    char answer[256]={};
+    if(!exchange(opts,unsigned(count),answer,sizeof(answer)))return luaL_error(vm,"Invalid Horizon options");
+    lua_pushstring(vm,answer);
+    return 1;
+}
+
 static int GammaPlayAir(lua_State* vm){
     const int kind=luaL_checkint(vm,1);
     bool ok=false;
@@ -143,6 +159,7 @@ static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimul
         lua_register(vm,"gre_weapon_action",GammaPlayWeapon);
         lua_register(vm,"gre_trace",GammaPlayTrace);
         lua_register(vm,"gre_air",GammaPlayAir);
+        lua_register(vm,"gre_horizon",GammaPlayHorizon);
         lua_register(vm,"gre_capacity",GammaPlayCapacity);
         int rc=luaL_loadbuffer(vm,request.code,strlen(request.code),"@GRE");
         if(!rc)rc=lua_pcall(vm,0,1,0);

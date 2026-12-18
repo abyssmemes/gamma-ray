@@ -82,6 +82,9 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
             elif title=="Gamma Outpost":
                 content = content.replace('"../Weather"','".."')
                 names = {"Progress":"","Trigger":"","Patrol":""}
+        "Gamma Optics":
+            if host.get_script()!=R4:
+                return null
         "Gamma Air":
             if host.get_script()!=R4:
                 return null

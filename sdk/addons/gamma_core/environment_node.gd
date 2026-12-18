@@ -261,6 +261,9 @@ func configure_color_grade(hundredths_ev: int, contrast: int, saturation: int, b
 func configure_horizon_glow(red: int, green: int, blue: int, azimuth: int, intensity: int) -> bool:
     return apply_parameters({"BandR":red,"BandG":green,"BandB":blue,"BandYaw":azimuth,"BandLight":intensity})
 
+func configure_atmosphere_layers(volume_clouds: bool, multiple_scatter: bool) -> bool:
+    return apply_parameters({"Clouds":int(volume_clouds),"MultipleScatter":int(multiple_scatter)})
+
 func configure_image_quality(upscaler: int, quality: int, reflection_mode: int, clouds: bool, contact_shadows: bool, taa: bool, autofocus: bool, multiple_scattering: bool) -> bool:
     return apply_parameters({"Dynamic":upscaler,"Effects":quality,"Reflections":reflection_mode,"Clouds":int(clouds),"Contacts":int(contact_shadows),"TAA":int(taa),"Autofocus":int(autofocus),"MultipleScatter":int(multiple_scattering)})
 

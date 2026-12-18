@@ -1,4 +1,4 @@
-#include "GammaCloudProjection.hlsl"
+#define GAMMA_VOLUME_CONTROL
 // The direct shadow map has a short lifetime in R4. Sample it before
 // another cascade or local lamp reuses the depth surface.
 cbuffer EnvironmentR4:register(b0){
@@ -10,6 +10,7 @@ cbuffer EnvironmentR4:register(b0){
     float4 roomMin[9],roomMax[9],doorStart[12],doorEnd[12],airWalls;
     float4 puffs[12],media[12];
 }
+#include "GammaCloudProjection.hlsl"
 Texture2D<float> sunShadow:register(t0);
 Texture3D<float4> scatterGrid:register(t45);
 RWTexture3D<float4> scatterWrite:register(u0);
@@ -33,7 +34,7 @@ void scatterDensityCS(uint3 id:SV_DispatchThreadID){
     float3 p=(scatterBase()+float3(id)+.5)*1.5;
     float2 drift=p.xz-windCover.xy*camera.w*.24;
     float cloud=.5+.25*sin(dot(drift,float2(.033,.024)))+.25*cos(dot(drift,float2(-.02,.047)));
-    float low=exp(-.28*max(0,p.y-airProfile.y));
+    float low=exp(-(airWalls.w>0?airWalls.w:.28)*max(0,p.y-airProfile.y));
     float thickness=airProfile.x*(1+.85*airProfile.w+2*low*airProfile.z);
     [loop]for(int i=0;i<int(windCover.w);i++){
         int room=int(media[i].w);
@@ -44,7 +45,7 @@ void scatterDensityCS(uint3 id:SV_DispatchThreadID){
     }
     float tau=1.5*thickness,transmit=exp(-tau),collision=.92*(1-transmit);
     uint w,h;gammaCloudCover.GetDimensions(w,h);
-    float through=visibility(p)*(w==256?gammaCloudTransmission(p,sun):1-windCover.z*(.2+.68*cloud));
+    float through=visibility(p)*(w==256?gammaCloudTransmission(p,sun):1-windCover.z*(.2+(.68+airWalls.z)*cloud));
     scatterWrite[id]=float4(transmit,collision,collision*through,tau);
 }
 #include "GammaScatterTransport.hlsl"

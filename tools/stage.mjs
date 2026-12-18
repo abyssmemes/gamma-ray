@@ -579,7 +579,7 @@ put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
 put(r4+'GammaWaterR4.inc',waterR4Shaders());
 put(r4+'GammaSurfaceR4.inc',surfaceR4Shaders());
 put(r4+'GammaCloudsR4.inc',cloudsR4Shaders());
-for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h'])
+for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl'])
   put(r4+file,readFileSync('engine/'+file));
 for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
   put(r4+file,readFileSync('engine/'+file));
@@ -659,6 +659,16 @@ patch(r4+'r4_rendertarget_accum_spot.cpp',[
     '\n        }']
 ]);
 patch(r4+'r4_R_render.cpp',[
+  [/#include "..\/..\/xrEngine\/customhud.h"/,s=>s+'\n#include "GammaPostR4.h"'],
+  [/void\s+CRender::Render\s*\(\s*\)[\s\S]+/,s=>{
+    let count=0;
+    const next=s.replace(/r_dsgraph_render_hud\s*\(\);/g,match=>{
+      count++;
+      return match+'\n        if(currentViewPort==MAIN_VIEWPORT&&!o.dx10_msaa)GammaPostR4::markWeapon(HW.pContext,HW.pBaseZB,Device.dwFrame);';
+    });
+    if(count!==2)throw Error('Expected two R4 weapon paths');
+    return next;
+  }],
   [/#include "stdafx.h"/,s=>s+'\nnamespace GammaPortals {void observe(CRender&);}\nnamespace GammaAtlasR4 {void visible(CRender&);bool sheltered();}'],
   [/if\s*\(o\.sunstatic\)\s*bSUN\s*=\s*FALSE;/,s=>s+'\n    const bool gammaBelow=GammaAtlasR4::sheltered();\n    if(gammaBelow)bSUN=FALSE;'],
   [/if \(ps_r2_ls_flags\.test\(R3FLAG_DYN_WET_SURF\) && !bWinterMode\)/,s=>s.replace('if (','if (!gammaBelow && ')],

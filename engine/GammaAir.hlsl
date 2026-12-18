@@ -1729,6 +1729,9 @@ groupshared float centreDepth[25];
 void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
     float2 uv=.5+(float2(cell.xy)-2)*.006*viewport.y/viewport.xy;
     float d=focusDepth(uv);
+#ifdef GRE_R4_LENS
+    if(viewmodel(uv))d=4000;
+#endif
     centreDepth[i]=d;
     GroupMemoryBarrierWithGroupSync();
     // Rank ties by lane so exactly one thread owns the median.
@@ -1745,24 +1748,47 @@ void autofocusCS(uint3 cell:SV_GroupThreadID,uint i:SV_GroupIndex){
     // A few moving twigs cannot keep pulling focus across the frame.
     // A narrow field of view should also let the player inspect props
     // across a flooded bay. Use the live lens, including the zoom ramp.
+#ifdef GRE_R4_LENS
+    bool inspect=focusMode.x==1;
+    bool cinema=focusMode.x==2;
+    float range=cinema?7.5:inspect?3.8:2.2;
+    float dwell=cinema?.075:inspect?.12:.18;
+    float motion=cinema?0:focusMode.z;
+    float aim=cinema?0:focusMode.y;
+    float target=d<range&&d>.12&&support>=13&&motion<.95&&aim<.3?rcp(max(.22,d)):0;
+#else
     float zoom=marsh.x<0?1-smoothstep(.39,.66,upAxis.w):0;
     float range=marsh.x<0?7.5+4*zoom:5.2;
     float target=d<range&&support>=10?rcp(max(.22,d)):0;
+    float dwell=.06;
+#endif
     float tolerance=max(.028,.17*target);
     if(abs(target-state.z)>tolerance)state.w=0;
     state.z=target;
     state.w=min(1,state.w+dt);
-    if(state.w>=(target>0?.06:.095)){
+#ifdef GRE_R4_LENS
+    if(motion>.2||aim>.05)state.y*=exp(-22*dt*max(motion,aim));
+    if(state.w<dwell&&state.x>0&&target>0&&abs(target-state.x)>.25*state.x)state.y*=exp(-12*dt);
+#endif
+    if(state.w>=(target>0?dwell:.095)){
         // Keep the same subject detection and dwell time for slow camera moves.
         float drive=dt*saturate(-optics.y);
+#ifdef GRE_R4_LENS
+        float strength=target>0?(1-smoothstep(cinema?3.8:inspect?1.2:.72,range,d))*(1-motion)*(1-aim):0;
+#else
         float strength=target>0?1-smoothstep(marsh.x<0?3.8+3.2*zoom:2.4,range,d):0;
+#endif
         if(target>0){
             if(state.y<.1)state.x=target;
             else if(abs(state.x-target)>.012*target)
                 state.x=lerp(state.x,target,1-exp(-18*drive));
         }
         // Keep the last plane while opening back out to a wide view.
+#ifdef GRE_R4_LENS
+        float maxRadius=min(optics.z,cinema?20:inspect?13:7)*viewport.y/1440.;
+#else
         float maxRadius=clamp((marsh.x<0?16+6*zoom:13)*viewport.y/1440.,5,22);
+#endif
         state.y=lerp(state.y,strength*maxRadius,1-exp(-12*drive));
         if(state.y<.1&&strength==0)state.xy=0;
     }
@@ -1777,19 +1803,31 @@ float signedBlur(float d){
     float2 lens=lensSettings();
     float relative=1-lens.x/max(.05,d);
     float tolerance=optics.y<0?.09:.045;
+#ifdef GRE_R4_LENS
+    if(optics.y<0&&focusMode.x==0)tolerance=.18;
+    lens.y*=focusMode.x==2?1:1-smoothstep(.04,.65,focusMode.y);
+    return sign(relative)*min(min(24,lens.y),max(0,abs(relative)-tolerance)*lens.y);
+#else
     return sign(relative)*min(24,max(0,abs(relative)-tolerance)*lens.y);
+#endif
 }
 // Reuse the mirror after water composition. The half-size RGB taps cover
 // the gaps between aperture samples. Alpha is signed circle of confusion.
 float4 lensPrefilterPS(Sky input):SV_Target{
     if(lensSettings().y<.01)return 0;
     float2 uv=input.clip.xy*2/viewport.xy;
+#ifdef GRE_R4_LENS
+    if(viewmodel(uv))return float4(sceneColour.SampleLevel(frameFilter,frameUV(uv),0).rgb,0);
+#endif
     return float4(sceneColour.SampleLevel(frameFilter,frameUV(uv),0).rgb,signedBlur(focusDepth(uv)));
 }
 float4 lensPS(Sky input):SV_Target{
     float2 uv=input.clip.xy/viewport.xy;
     float3 c=sceneColour.Load(int3(int2(input.clip.xy),0)).rgb;
     if(lensSettings().y<.01)return float4(c,1);
+#ifdef GRE_R4_LENS
+    if(viewmodel(uv))return float4(c,1);
+#endif
     float coc=signedBlur(focusDepth(uv)),radius=abs(coc);
     [branch]if(radius<.55)return float4(c,1);
     float3 sum=c;

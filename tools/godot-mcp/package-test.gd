@@ -11,7 +11,7 @@ func run():
     assert(ClassDB.class_exists("GammaDistrictSimulation") and ClassDB.class_exists("GammaXRayLevel"))
     assert(ClassDB.class_has_method("GammaWorldRuntime","exchange_layers"))
     assert(not ClassDB.class_exists("GammaRuntime"))
-    var missing := ["Gamma R4","Gamma Stalker","Gamma Outpost","Gamma Atmosphere","Gamma Dialogue","Gamma Rangers","Gamma Air"]
+    var missing := ["Gamma R4","Gamma Stalker","Gamma Outpost","Gamma Atmosphere","Gamma Dialogue","Gamma Rangers","Gamma Air","Gamma Optics"]
     for i in Engine.get_script_language_count():
         var language = Engine.get_script_language(i)
         if language.has_method("get_blueprint_templates"):

@@ -36,6 +36,31 @@ const Profile = preload("res://addons/gamma_core/environment_preset.gd")
 @export_color_no_alpha var sun_tint := Color.WHITE
 @export_color_no_alpha var ambient_tint := Color.WHITE
 @export_color_no_alpha var fog_tint := Color.WHITE
+@export_group("Horizon")
+@export_enum("Environment", "Override", "Off") var post_mode := 0
+@export_range(0,3) var post_quality := 2
+@export var color_grading := true
+@export var bloom := true
+@export var contact_shading := true
+@export var temporal_filter := true
+@export_enum("Off", "Auto", "Manual") var lens_mode := 1
+@export_enum("Gameplay", "Inspection", "Cinematic") var focus_style := 0
+signal lens_state(weapon_mask: bool, aiming: float, movement: float)
+var _subject: WeakRef
+var _subject_offset := Vector3.ZERO
+var _subject_smoothing := 0.12
+@export_range(0.22,500,0.01,"suffix:m") var focus_distance := 2.0
+@export_range(1,24,1,"suffix:px") var aperture_radius := 16
+signal horizon_applied(revision: int, active_mask: int, size: Vector2i)
+signal horizon_state(requested: int, applied: int, active_mask: int, frames: int, size: Vector2i, status: int, accumulated: int)
+signal horizon_failed(reason: String)
+signal atmosphere_state(cloud_dome: bool, cloud_shadows: bool, multiple_scattering: bool)
+var _post_sent := ""
+var _post_token := 0
+var _post_waiting := 0
+var _post_check := false
+var _post_start := 0
+var _post_poll := 0
 @export_group("Lua")
 @export_file("*.lua","*.script") var on_start := ""
 @export_multiline var startup_lua := ""
@@ -116,6 +141,7 @@ func _ready():
         push_error("R4 startup failed (%d)" % error)
         return
     runtime.set_depth(is_instance_valid(scene_camera))
+    reply.connect(_post_reply)
     _apply_weather()
     var layer := CanvasLayer.new()
     layer.layer = -1
@@ -193,6 +219,7 @@ func set_weather_value(parameter: String, value: int) -> bool:
 
 func change_weather(profile: Profile) -> void:
     weather = profile
+    _weather_tick = 1.0
 
 func inspect_alife(id: int) -> void:
     if not query_alife(id):
@@ -293,6 +320,10 @@ func _process(delta: float):
     if not runtime.active():
         shutdown()
         return
+    if not current.is_empty() and not _resuming:
+        if _subject:
+            _follow_subject(delta)
+        _update_post()
     _weather_tick += delta
     if _weather_tick>=0.25:
         _weather_tick = 0
@@ -475,3 +506,150 @@ func _squad_nodes() -> Dictionary:
         if is_instance_valid(node) and node.is_inside_tree() and node.world==self:
             nodes[str(get_path_to(node))] = node
     return nodes
+
+## Settings are sent only when the effective configuration changes. Sending
+## is separate from acknowledgement by the render thread.
+func configure_horizon(quality: int, grade: bool, glow: bool, contacts: bool, temporal: bool) -> bool:
+    if quality<0 or quality>3:
+        return false
+    post_mode = 1
+    post_quality = quality
+    color_grading = grade
+    bloom = glow
+    contact_shading = contacts
+    temporal_filter = temporal
+    return true
+
+func configure_lens(mode: int, metres: float, pixels: int) -> bool:
+    if mode<0 or mode>2 or not is_finite(metres) or metres<0.22 or metres>500 or pixels<1 or pixels>24:
+        return false
+    if post_mode==0 and weather and Model.initialize():
+        var v := Model.profile_values(weather)
+        if Model.validate(v).is_empty():
+            configure_horizon(v.Effects,true,v.Bloom>0,v.Contacts!=0,v.TAA!=0)
+    post_mode = 1
+    _subject = null
+    lens_mode = mode
+    focus_distance = metres
+    aperture_radius = pixels
+    return true
+
+func focus_on_point(point: Vector3, pixels: int) -> bool:
+    if current.is_empty() or not point.is_finite() or look_direction().is_zero_approx():
+        return false
+    var distance := (point-eye_position()).dot(look_direction())/global_basis.z.length()
+    return configure_lens(2,distance,pixels)
+
+func set_focus_style(style: int) -> bool:
+    if style<0 or style>2:
+        return false
+    focus_style = style
+    return true
+
+func track_focus(subject: Node3D, local_offset: Vector3, seconds: float, pixels: int) -> bool:
+    if not is_instance_valid(subject) or not subject.is_inside_tree() or not local_offset.is_finite() or not is_finite(seconds) or seconds<0 or seconds>5:
+        return false
+    if not focus_on_point(subject.to_global(local_offset),pixels):
+        return false
+    _subject = weakref(subject)
+    _subject_offset = local_offset
+    _subject_smoothing = seconds
+    return true
+
+func _follow_subject(delta: float):
+    var target := _subject.get_ref() as Node3D
+    if not is_instance_valid(target) or not target.is_inside_tree() or not target.is_visible_in_tree():
+        _subject = null
+        lens_mode = 1
+        return
+    var z := (target.to_global(_subject_offset)-eye_position()).dot(look_direction())/global_basis.z.length()
+    if not is_finite(z) or z<0.22 or z>500:
+        _subject = null
+        lens_mode = 1
+        return
+    # Interpolate dioptres to avoid large focus jumps near the camera.
+    var weight := 1.0 if _subject_smoothing==0 else 1.0-exp(-delta/_subject_smoothing)
+    focus_distance = 1.0/lerpf(1.0/maxf(0.22,focus_distance),1.0/z,weight)
+
+func use_environment_post(enabled: bool) -> void:
+    _subject = null
+    post_mode = 0 if enabled else 2
+
+func request_horizon_state() -> bool:
+    if not runtime or current.is_empty():
+        return false
+    _post_check = true
+    return true
+
+func _post_key() -> String:
+    var mask := 0
+    var quality := post_quality
+    var cm := 0
+    var atmosphere := 0
+    if weather and Model.initialize():
+        var v := Model.profile_values(weather)
+        if Model.validate(v).is_empty():
+            atmosphere = (0 if v.Clouds else 32) | (0 if v.MultipleScatter else 64)
+            if post_mode==0:
+                quality = int(v.Effects)
+                mask = 1 | (2 if v.Bloom>0 else 0) | (4 if v.Autofocus else 0) | (8 if v.Contacts else 0) | (16 if v.TAA else 0)
+    if post_mode==1:
+        mask = int(color_grading) | (int(bloom)<<1) | (int(lens_mode!=0)<<2) | (int(contact_shading)<<3) | (int(temporal_filter)<<4)
+        if lens_mode==2:
+            cm = roundi(focus_distance*100)
+    mask |= atmosphere
+    if mask==0 or OS.get_cmdline_args().has("--gre-basic-r4") or OS.get_cmdline_user_args().has("--gre-basic-r4"):
+        return "0,0,0,0"
+    return "%d,%d,%d,%d"%[mask,quality | (focus_style<<2),cm,aperture_radius]
+
+func _update_post():
+    if _post_token:
+        return
+    var now := Time.get_ticks_msec()
+    if now<_post_poll and not _post_check:
+        return
+    _post_poll = now+(16 if _subject else 75)
+    var key := _post_key()
+    if _post_sent=="" and key=="0,0,0,0":
+        _post_sent = key
+    if key!=_post_sent:
+        _post_token = execute_lua("return gre_horizon("+key+")")
+        if _post_token:
+            _post_sent = key
+            _post_waiting = -1
+            _post_start = now
+    elif _post_check or _post_waiting:
+        if _post_waiting and now-_post_start>6000:
+            _post_waiting = 0
+            horizon_failed.emit("Horizon render acknowledgement timed out")
+        else:
+            _post_token = execute_lua("return gre_horizon()")
+    if _post_token:
+        _post_check = false
+
+func _post_reply(token: int, data: Dictionary):
+    if token!=_post_token or not token:
+        return
+    _post_token = 0
+    var fields := str(data.text).split("|")
+    if data.status or fields.size()!=12:
+        _post_waiting = 0
+        horizon_failed.emit(str(data.text))
+        return
+    var requested := fields[0].to_int()
+    var applied := fields[1].to_int()
+    var mask := fields[2].to_int()
+    var size := Vector2i(fields[4].to_int(),fields[5].to_int())
+    var status := fields[6].to_int()
+    if _post_waiting==-1:
+        _post_waiting = requested
+    elif _post_waiting and status<0:
+        _post_waiting = 0
+        horizon_failed.emit("R4 post pass failed (%d)"%status)
+    if _post_waiting and applied==_post_waiting:
+        _post_waiting = 0
+        horizon_applied.emit(applied,mask,size)
+    lens_state.emit(fields[9].to_int()!=0,fields[10].to_int()*.001,fields[11].to_int()*.001)
+    var sky := fields[8].to_int()
+    atmosphere_state.emit(bool(sky&1),bool(sky&2),bool(sky&4))
+    horizon_state.emit(requested,applied,mask,fields[3].to_int(),size,status,fields[7].to_int())

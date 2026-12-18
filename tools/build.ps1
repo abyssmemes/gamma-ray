@@ -17,6 +17,7 @@ try {
     $toolset=(Get-Content -Raw "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt").Trim()
     node tools/stage.mjs
     if ($LASTEXITCODE){throw 'AXR preparation failed'}
+    if(!$EngineOnly){& "$PSScriptRoot/build-r4-post.ps1"}
     function Get-GammaDependency([string]$Uri,[string]$Digest,[string]$Target,[string]$Check) {
         if(Test-Path -LiteralPath "$Target/$Check"){return}
         $file=Join-Path '.build' ([IO.Path]::GetFileName($Uri))

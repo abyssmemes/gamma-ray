@@ -37,7 +37,7 @@ inline bool injectWater(std::string& text){
     float gammaFootprint=max(length(ddx(gammaSurface)),length(ddy(gammaSurface)));
     float gammaRain=saturate(rain_params.x)*rain_cover;
     float2 gammaRings=gammaRainSlopes(gammaSurface,timers.x,gammaRain,length(Pv),gammaFootprint);
-    basenormal.xy+=Ripples*is_raining*rain_cover+.081*gammaRings*max(0,G_SSR_WATER_RAIN/1.25);
+    basenormal.xy+=(1+gammaWeatherOptics.y)*(Ripples*is_raining*rain_cover+.081*gammaRings*max(0,G_SSR_WATER_RAIN/1.25));
     basenormal.xy*=1-.72*smoothstep(.08,.65,gammaFootprint);
 )");
     text.insert(0,

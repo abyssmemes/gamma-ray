@@ -95,3 +95,83 @@ request_air returns a request token. The air_state signal reports the
 token, cloud counts per medium, volume count including the exterior,
 door count and occupied volume bit mask. Token 0 means rejection before
 submission. Keep the layout compatible when loading a saved world.
+
+First-person optics
+--------------------
+
+Select GammaR4World → «Блюпринт оптики…» and save Gamma Optics in the
+project. The graph enables post-processing and autofocus on world_ready.
+Set Post Mode to Environment to read the GammaEnvironment profile.
+With no profile this leaves the native R4 image intact. Override uses the
+node controls. Off restores the stock path. The profile still supplies
+weather and colour parameters independently of the focus mode.
+
+.. list-table:: Initial GRE calibration
+   :header-rows: 1
+
+   * - Focus Style
+     - Capture limit
+     - Dwell
+     - Maximum radius at 1440p
+   * - Gameplay (0)
+     - 2.2 m
+     - 180 ms
+     - 7 pixels
+   * - Inspection (1)
+     - 3.8 m
+     - 120 ms
+     - 13 pixels
+   * - Cinematic (2)
+     - 7.5 m
+     - 75 ms
+     - 20 pixels
+
+Aperture Radius sets an additional limit at a reference height of 1440
+pixels. Automatic focus takes the median of 25 centre depth samples on the
+GPU and requires at least 13 supporting samples. In Gameplay and Inspection,
+movement and turns reduce blur. Aiming follows the actual weapon animation.
+The first-person depth range provides a separate hand and weapon mask.
+Cinematic allows focus on the weapon. The HUD is drawn afterwards.
+
+Graph controls
+~~~~~~~~~~~~~~
+
+* set_focus_style selects the profile. configure_lens takes mode 0 (off),
+  1 (auto) or 2 (manual), distance from 0.22 to 500 m, and radius from
+  1 to 24. Manual focus uses distance along the camera axis.
+* focus_on_point sets a fixed plane. track_focus follows a Node3D with a
+  local offset and smoothing of 0–5 seconds. Removing or hiding the target
+  or moving it behind the camera restores autofocus. Tracking currently
+  has no wall occlusion test.
+* configure_horizon controls quality 0–3, grading, glow, contact shading
+  and temporal filtering. Configure the lens separately. Call
+  use_environment_post(true) to follow the environment profile again.
+* On GammaEnvironment use configure_color_grade, configure_sky,
+  configure_precipitation and configure_atmosphere_layers. The last call
+  controls volume clouds and near-field multiple scattering. Disabling
+  volume clouds keeps the native R4 sky.
+
+horizon_applied follows submission to the D3D11 context. The active mask
+uses 1 for grade, 2 for glow, 4 for lens, 8 for contact shading and 16 for
+temporal filtering. request_horizon_state requests horizon_state,
+atmosphere_state and lens_state. The latter reports mask availability,
+aiming and motion from 0 to 1. The game screen has no status labels.
+
+R4 limitations
+~~~~~~~~~~~~~~
+
+This path uses R4 colour before the HUD and opaque depth. Transparent
+water may report the bottom depth. Grading works in linear space after
+decoding the LDR buffer. Lost HDR highlights cannot be recovered fully.
+Contact shading and colour transfer use half width and height.
+Temporal filtering accounts for camera motion. Object deformation vectors
+and Horizon projection jitter are pending. Without compatible depth only
+grade and glow are available. Use R4 without MSAA for the full path.
+An incompatible output buffer preserves the stock frame and reports
+failure to the graph. DX12, DXR and Horizon reconstruction remain separate.
+
+Design references include
+`Infinity Ward on first-person weapons <https://developer.nvidia.com/gpugems/gpugems3/part-iv-image-effects/chapter-28-practical-post-process-depth-field>`_,
+`AMD on circle of confusion limits <https://gpuopen.com/manuals/fidelityfx_sdk/techniques/depth-of-field/>`_
+and `Epic on tracking focus <https://dev.epicgames.com/documentation/unreal-engine/cinematic-cameras-in-unreal-engine?lang=en-US>`_.
+The numerical defaults are specific to GRE.

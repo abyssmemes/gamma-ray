@@ -14,6 +14,8 @@ func run():
     var game := world.get_node("Gameplay") as GammaR4Gameplay
     var panel := world.get_node("Dialogue") as GammaDialogue
     var squad := world.get_node("Rangers") as GammaR4Squad
+    var optics := []
+    world.horizon_applied.connect(func(_r,m,_size): optics.append(m))
     var bursts := []
     var emitter := world.get_node("Emitter") as GammaAirEmitter
     emitter.emitted.connect(func(token): bursts.append(token))
@@ -95,6 +97,8 @@ func run():
     var follower := world.get_node("StalkerLink2") as GammaR4Object
     print("LINK TARGETS ",leader.tracked_id()," ",follower.tracked_id())
     valid = valid and leader.tracked_id()==squad.commander_id and leader.tracked_id()>0 and follower.tracked_id()>0 and follower.tracked_id()==world.get_node("Stalker2").spawned_id
+    print("OPTICS GRAPH ",optics," ",world.aperture_radius)
+    valid = valid and optics.has(31) and world.post_mode==1 and world.aperture_radius==14
     world.shutdown()
     if valid:
         print("GRE AUTHOR PLAY OK")

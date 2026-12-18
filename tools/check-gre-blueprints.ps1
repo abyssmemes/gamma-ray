@@ -26,7 +26,7 @@ function Invoke-GammaBlueprintCheck([string]$Stage,[string[]]$Options){
     $p=Start-Process -FilePath $Exe -WorkingDirectory $lab -WindowStyle Hidden -PassThru -ArgumentList (@('--audio-driver','Dummy','--path',('"' + $lab + '"'),'--log-file',('"' + $log + '"'))+$Options)
     if(!$p.WaitForExit(150000)){$p.Kill();throw "Timeout in $Stage"}
     $text=Get-Content -Raw -LiteralPath $log
-    $markers=@{air='GRE AIR OK';airResume='GRE AIR OK';squad='GRE SQUAD OK';squadResume='GRE SQUAD OK';resume='GRE RESUME OK';save='GRE SAVE OK';systems='BLUEPRINT SYSTEMS OK';gameplay='GRE GAMEPLAY OK';game='GRAPH RESULT 0.75 0.5';editor='BLUEPRINT EDITOR visible nodes 9';reopen='GRE AUTHOR PLAY OK'}
+    $markers=@{optics='GRE OPTICS OK';air='GRE AIR OK';airResume='GRE AIR OK';squad='GRE SQUAD OK';squadResume='GRE SQUAD OK';resume='GRE RESUME OK';save='GRE SAVE OK';systems='BLUEPRINT SYSTEMS OK';gameplay='GRE GAMEPLAY OK';game='GRAPH RESULT 0.75 0.5';editor='BLUEPRINT EDITOR visible nodes 9';reopen='GRE AUTHOR PLAY OK'}
     if($p.ExitCode -or $text -match 'ERROR:|SCRIPT ERROR:' -or ($markers.ContainsKey($Stage) -and !$text.Contains($markers[$Stage]))){
         throw "$Stage failed ($($p.ExitCode)). See $log"
     }
@@ -42,6 +42,7 @@ Invoke-GammaBlueprintCheck 'squad' @('--headless','--max-fps','60','--script',('
 Invoke-GammaBlueprintCheck 'squadResume' @('--headless','--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-squad-test.gd"'),'--',('"' + $mount + '"'),'resume')
 $airDisplay=if($Capture){@('--rendering-method','gl_compatibility','--resolution','1280x720')}else{@('--headless')}
 $airArgs=@('--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-air-test.gd"'),'--',('"' + $mount + '"'))
+Invoke-GammaBlueprintCheck 'optics' (@($airDisplay)+@('--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-optics-test.gd"'),'--',('"' + $mount + '"')))
 Invoke-GammaBlueprintCheck 'air' (@($airDisplay)+$airArgs)
 Invoke-GammaBlueprintCheck 'airResume' (@('--headless')+$airArgs+@('resume'))
 if($Capture){

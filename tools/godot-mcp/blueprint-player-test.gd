@@ -9,6 +9,8 @@ func _ready():
     world.take_input = false
     world.filesystem = OS.get_cmdline_user_args()[0]
     var squad := stage.get_node("World/Rangers") as GammaR4Squad
+    var optics := []
+    world.horizon_applied.connect(func(_r,m,_size): optics.append(m))
     var bursts := []
     var emitter := world.get_node("Emitter") as GammaAirEmitter
     emitter.emitted.connect(func(token): bursts.append(token))
@@ -19,7 +21,7 @@ func _ready():
     while Time.get_ticks_msec()-start<45000 and not panel.is_open():
         await get_tree().process_frame
     var ok := panel.choose(0)
-    while Time.get_ticks_msec()-start<50000 and (bursts.is_empty() or items.is_empty() or squad.is_busy() or squad.squad_id<1):
+    while Time.get_ticks_msec()-start<50000 and (not optics.has(31) or bursts.is_empty() or items.is_empty() or squad.is_busy() or squad.squad_id<1):
         await get_tree().process_frame
     ok = ok and not OS.has_feature("editor") and items.size()==1 and items[0][0]=="medkit" and items[0][1]>0
     print("AIR GRAPH ",bursts)
@@ -29,6 +31,8 @@ func _ready():
     var follower := world.get_node("StalkerLink2") as GammaR4Object
     print("LINK TARGETS ",leader.tracked_id()," ",follower.tracked_id())
     ok = ok and leader.tracked_id()==squad.commander_id and leader.tracked_id()>0 and follower.tracked_id()>0 and follower.tracked_id()==world.get_node("Stalker2").spawned_id
+    print("OPTICS GRAPH ",optics," ",world.aperture_radius)
+    ok = ok and optics.has(31) and world.post_mode==1 and world.aperture_radius==14
     world.shutdown()
     if ok:
         print("GRE PLAYER OK ",items)

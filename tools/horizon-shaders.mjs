@@ -52,3 +52,27 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   if(process.argv[7])writeFileSync(process.argv[7],surfaceR4Shaders());
   if(process.argv[8])writeFileSync(process.argv[8],cloudsR4Shaders());
 }
+
+// Horizon's optical response, aperture filter, focus controller and GTAO
+// integral are shared. R4 supplies view-space metres instead of reversed Z.
+export function postR4Shaders(){
+  const source=materialShader('GammaAir').replaceAll('\r\n','\n');
+  function section(a,b){
+    const i=source.indexOf(a),j=source.indexOf(b,i+1);
+    if(i<0||j<0)throw Error('Horizon shader section missing: '+a);
+    return source.slice(i,j);
+  }
+  const lens=section('RWTexture2D<float> nextLens','// Scatter a small share')
+    .replace('groupshared float centreDepth', '#ifdef GRE_AUTOFOCUS\ngroupshared float centreDepth')
+    .replace('float2 lensSettings()', '#endif\nfloat2 lensSettings()')
+    .replace('register(t41)','register(t5)')
+    .replace('register(u6)','register(u0)')
+    .replace('int taps=optics.y<0?18:48;', 'int taps=quality>=3?28:quality>=2?18:10;')
+    .replace('frameFilter,halfUV(tap),0','frameFilter,halfUV(tap),clamp(log2(max(1,radius*.23)),0,2)')
+    .trimEnd();
+  if(!lens.includes('GRE_R4_LENS')||!lens.includes('log2(max(1,radius'))throw Error('Horizon lens changed');
+  return Buffer.from(materialShader('GammaPostR4')
+    .replace('// SHARED_OPTICS',()=>lens)
+    .replace('// SHARED_FILMIC',()=>section('float3 filmic(', '// Film lens.'))
+    .replace('// SHARED_CONTACT',()=>section('float sideIntegral(', 'ContactLight groundTruthAO(')));
+}
