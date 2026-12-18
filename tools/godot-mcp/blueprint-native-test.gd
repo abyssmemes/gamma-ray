@@ -128,6 +128,8 @@ return true"""
     # 2.4 stops before tone mapping and gamma must not be applied twice.
     if levels[0]<=0 or levels[1]<levels[0]*1.2 or levels[1]>levels[0]*4.0:return false
     if RenderingServer.get_current_rendering_driver_name()=="d3d12":
+        var before_hdr:=await preload("res://shared-frame-test.gd").frame_id(world)
+        if before_hdr<1:return false
         var saved := root.hdr_output_requested
         world.configure_display_hdr(true)
         await create_timer(.45).timeout
@@ -141,6 +143,7 @@ return true"""
             await create_timer(.12).timeout
             if world.texture and world.texture.get_meta(&"gamma_format",-1)==Image.FORMAT_RGBAH:break
         if not world.texture or world.texture.get_meta(&"gamma_format",-1)!=Image.FORMAT_RGBAH:return false
+        var during_hdr:=await preload("res://shared-frame-test.gd").frame_id(world)
         var half := world.texture.get_image()
         var high := 0.0
         for y in range(0,half.get_height(),4):
@@ -155,6 +158,9 @@ return true"""
             await create_timer(.12).timeout
             if world.texture and world.texture.get_meta(&"gamma_format",-1)==Image.FORMAT_RGBA8:break
         if not world.texture or world.texture.get_meta(&"gamma_format",-1)!=Image.FORMAT_RGBA8 or root.hdr_output_requested!=saved:return false
+        var after_hdr:=await preload("res://shared-frame-test.gd").frame_id(world)
+        print("HDR CONTINUITY ",before_hdr," -> ",during_hdr," -> ",after_hdr)
+        if during_hdr<=before_hdr or after_hdr<=during_hdr:return false
     world.scene_camera.queue_free()
     world.scene_camera=null
     climate.queue_free()

@@ -1,5 +1,6 @@
 #pragma once
-#include "GammaLightR4.h"
+#include "GammaLighting12.h"
+struct IDXGIAdapter;
 namespace GammaFrame12 {
 using GammaLightR4::Params;
 using GammaLightR4::Vec;
@@ -85,7 +86,7 @@ void skyTexture(unsigned,const unsigned char*,unsigned);
 void texture(unsigned,const unsigned char*,unsigned);
 unsigned materials();
 const char* textureName(unsigned);
-bool render(ID3D11Device*,ID3D11DeviceContext*,const View&,GammaLightR4::Geometry);
+bool render(IDXGIAdapter*,const View&,GammaLightR4::Geometry);
 bool submitted(unsigned frame);
 Report report();
 Controls controls();

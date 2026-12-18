@@ -1,7 +1,8 @@
 #pragma once
 #include <d3d11.h>
+#include "GammaLighting12.h"
 namespace GammaPostR4 {
-struct Vec { float x,y,z,w; };
+using GammaLightR4::Vec;
 struct View {
     Vec right,up,forward,eye,grade;
     float delta,bounce,aim;

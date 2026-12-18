@@ -174,7 +174,7 @@ static bool submitWorld(bool directOnly){
     if(!GammaPlayActive||RImplementation.currentViewPort!=MAIN_VIEWPORT||!g_pGameLevel||!g_pGamePersistent)return false;
     const auto mode=controls();
     if(!mode.distance){
-        if(report().frames||report().error)render(nullptr,nullptr,View{},{});
+        if(report().frames||report().error)render(nullptr,View{},{});
         return false;
     }
     auto& env=g_pGamePersistent->Environment();
@@ -224,7 +224,7 @@ static bool submitWorld(bool directOnly){
     view.hudScale=hud._22/Device.mProject._22;
     view.ready=[](){return GammaPlayActive&&GammaPlayActive->wantsFrame(GammaPlayActive->self);};
     if(directOnly&&!view.present)return false;
-    if(!render(view.present?nullptr:HW.pDevice,view.present?nullptr:HW.pContext,view,
+    if(!render(view.present?nullptr:HW.m_pAdapter,view,
         {g_pGameLevel->ObjectSpace.GetStaticModel(),GammaPostR4::localTriangles}))return false;
     acknowledge(view,flags&31);
     return true;

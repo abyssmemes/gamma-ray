@@ -61,7 +61,10 @@ static void animated(const frame::Controls&,void* context,frame::Visit visit){
     const unsigned short index[]={0,1,2};
     visit(context,{1,points,index,3,3,model,bones,4,"wall",false});
 }
-static void checkFrame(ID3D11Device* gpu,ID3D11DeviceContext* ctx,Params p){
+static void checkFrame(ID3D11Device* gpu,Params p){
+    ComPtr<IDXGIDevice> dx;
+    ComPtr<IDXGIAdapter> adapter;
+    check(gpu->QueryInterface(IID_PPV_ARGS(&dx)));check(dx->GetAdapter(&adapter));
     frame::beginLevel();
     frame::material(1,"solid","wall");frame::material(2,"glass","window");
     for(unsigned i=1;i<=2;i++){
@@ -74,7 +77,7 @@ static void checkFrame(ID3D11Device* gpu,ID3D11DeviceContext* ctx,Params p){
     for(int mode=1;mode>=0;--mode){
         view.mode.transparency=mode!=0;
         for(int i=0;i<25;i++){
-            ++view.frame;assert(frame::render(gpu,ctx,view,{}));
+            ++view.frame;assert(frame::render(adapter.Get(),view,{}));
             assert(frame::submitted(view.frame));
             Sleep(3);
         }
@@ -87,22 +90,22 @@ static void checkFrame(ID3D11Device* gpu,ID3D11DeviceContext* ctx,Params p){
         assert(status().history==1);
     }
     view.camera.eye.x=4;view.frame++;
-    assert(frame::render(gpu,ctx,view,{}));
+    assert(frame::render(adapter.Get(),view,{}));
     assert(status().history==0);
     view.ready=[](){return false;};
     auto submitted=frame::report().frames;
-    ++view.frame;assert(frame::render(gpu,ctx,view,{}));
+    ++view.frame;assert(frame::render(adapter.Get(),view,{}));
     assert(frame::report().frames==submitted);
     view.ready=nullptr;
     view.camera.eye.x=0;view.mode.peak=5;view.curve.x=20;
     for(int i=0;i<15;i++){
         view.frame++;
-        assert(frame::render(gpu,ctx,view,{}));Sleep(3);
+        assert(frame::render(adapter.Get(),view,{}));Sleep(3);
     }
     printf("NATIVE HDR FP16 red %.3f peak 5\n",brightest);
     assert(brightest>1&&brightest<=5&&uploads==1);
     view.mode.peak=0;view.curve.x=1;
-    ++view.frame;assert(frame::render(gpu,ctx,view,{}));
+    ++view.frame;assert(frame::render(adapter.Get(),view,{}));
     assert(uploads==1&&frame::report().frames>submitted);
     // A skinned triangle two metres to the right blocks the angled sun,
     // without covering the centre sample. Move only its bones to clear it.
@@ -112,7 +115,7 @@ static void checkFrame(ID3D11Device* gpu,ID3D11DeviceContext* ctx,Params p){
     const auto readShadow=[&](bool enabled,float shift){
         view.mode.rayGeometry=enabled;poseShift=shift;
         for(int i=0;i<14;i++){
-            ++view.frame;assert(frame::render(gpu,ctx,view,{&view,plane}));Sleep(3);
+            ++view.frame;assert(frame::render(adapter.Get(),view,{&view,plane}));Sleep(3);
         }
         assert(frame::report().bodies==1&&frame::report().bones==4&&std::abs(depth-4)<.01f);
         assert(frame::report().rayTriangles==unsigned(enabled));
@@ -223,6 +226,6 @@ int main(){
     p.light.w=0;
     assert(draw(Contact)==0&&visibility<.999f);
     release();
-    test::checkFrame(dev.Get(),ctx.Get(),p);
+    test::checkFrame(dev.Get(),p);
     puts("R4 LIGHT OK");
 }

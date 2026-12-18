@@ -105,7 +105,7 @@ Set **Game World** on **GammaR4Geometry3D** to the **GammaR4World** of the same 
 
 A successful ``rebuild()`` queues a submission. Wait for **started** before relying on its presence in the frame. Only then does GRE clear the original draw layers. The masks return on fallback, world shutdown or ``stop()``. The latter detaches the geometry while the game keeps running. Only one submission can own a world. A replacement uploads just the new set. Level buffers stay resident. The graphics queue retains earlier sets until their frames finish. Building a large replacement still takes work on the main thread. Use transforms and visibility for movement. Keep the world's transform rigid. This feature adds rendering only. Use physics bodies for collision.
 
-The game loader still requires D3D11. Only the standalone geometry path runs without the legacy runtime.
+The standalone frame uses only D3D12 and eight Shader Model 6 programs. Build it with the Windows SDK including DXC. The compiler dependency check rejects D3D11 headers in the two native graphics units. Switching between SDR and HDR replaces the output surface and resets temporal history while retaining geometry and ray acceleration structures. The full game loader still needs D3D11.
 
 Presentation in the Windows editor
 ----------------------------------

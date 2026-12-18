@@ -33,7 +33,7 @@ void material(unsigned id,const char* shader,const char* name){
 void mesh(const Mesh& m){if(m.length&&m.count&&m.shader<library.size())meshes.push_back(m);}
 unsigned materials(){return unsigned(library.size());}
 struct Batch { const Mesh* mesh;float depth;unsigned slot,kind; };
-struct FrameDriver final:GammaLightR4::Bridge {
+struct FrameDriver final:GammaLightR4::Device12 {
     UINT w,h,detail;
     bool hdr;
     bool shared=false,displaySampled=false,sceneSampled=false;
@@ -95,8 +95,8 @@ struct FrameDriver final:GammaLightR4::Bridge {
         view.reloadSky();flushUpload(true);setSkyNames(view);valid=false;
     }
     UINT64 textureBytes=0,uploadBytes=0;
-    explicit FrameDriver(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& view):
-        Bridge(gpu,ctx,view.camera,true,view.present?static_cast<ID3D12CommandQueue*>(view.hostQueue):nullptr),w(view.camera.w),h(view.camera.h),detail(view.mode.detail),hdr(view.mode.peak>1.f){
+    explicit FrameDriver(IDXGIAdapter* adapter,const View& view):
+        Device12(adapter,view.present?static_cast<ID3D12CommandQueue*>(view.hostQueue):nullptr,D3D12_FENCE_FLAG_NONE),w(view.camera.w),h(view.camera.h),detail(view.mode.detail),hdr(view.mode.peak>1.f){
         if(sizeof(code::worldVS)<4)throw E_NOINTERFACE;
         if(view.hostQueue&&view.present){
             auto* host=static_cast<ID3D12CommandQueue*>(view.hostQueue);
@@ -629,6 +629,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         if(hdr!=requestedHDR){
             drain();
             hdr=requestedHDR;
+            valid=false;
             auto desc=display->GetDesc();
             desc.Format=hdr?DXGI_FORMAT_R16G16B16A16_FLOAT:(shared?DXGI_FORMAT_R8G8B8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_UNORM);
             display=allocate(desc,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -864,7 +865,7 @@ void FrameDriver::updateSubmission(const Scene* next,Output& out){
     set->geometry.push_back(ibs[ib]);
     out.submitted=activeSet=set;
 }
-bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& input,GammaLightR4::Geometry geo){
+bool render(IDXGIAdapter* adapter,const View& input,GammaLightR4::Geometry geo){
     auto view=input;
     if(!view.mode.distance){
         if(native||failed){native.reset();failed=false;publish({});}
@@ -882,10 +883,13 @@ bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& input,GammaLi
             }
             view.rigid=attachedPoses.data();view.rigidCount=view.authored->partCount;
         }
-        if(native&&(native->w!=view.camera.w||native->h!=view.camera.h||native->detail!=view.mode.detail||native->hdr!=(view.mode.peak>1.f)||(native->shared&&view.hostQueue!=native->queue.Get())))native.reset();
+        // HDR changes only the output surface. Keep level buffers and DXR data.
+        const auto host=view.present?view.hostQueue:nullptr;
+        if(native&&(native->w!=view.camera.w||native->h!=view.camera.h||native->detail!=view.mode.detail||
+                   host!=(native->shared?native->queue.Get():nullptr)))native.reset();
         if(!native){
             GammaLightR4::release();
-            native=std::make_unique<FrameDriver>(gpu,ctx,view);
+            native=std::make_unique<FrameDriver>(adapter,view);
             for(auto& m:library)m.slot=0;
             if(!view.load()||native->vbs.empty()||native->ibs.empty()||native->surfaces.empty())throw E_FAIL;
             native->flushUpload(true);native->setSkyNames(view);

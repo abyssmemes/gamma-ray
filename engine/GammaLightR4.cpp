@@ -1,29 +1,13 @@
 #define NOMINMAX
 #include "GammaLightR4.h"
-#include "GammaFrame12.h"
-#include <string>
-#include <unordered_map>
 #include <d3d11_4.h>
-#include <d3d12.h>
 #include <d3d11on12.h>
-#include <wrl/client.h>
-#include <algorithm>
-#include <cmath>
-#include <memory>
-#include <mutex>
-#include <vector>
+#include "GammaDevice12.inl"
 
 namespace GammaLightR4 {
-using Microsoft::WRL::ComPtr;
 namespace code {
 #include "GammaLightR4.bytecode.h"
 }
-static_assert(sizeof(Params)==128);
-static Report latest;
-static std::mutex reporting;
-Report status(){std::lock_guard<std::mutex> lock(reporting);return latest;}
-static void publish(Report s){std::lock_guard<std::mutex> lock(reporting);latest=s;}
-static void check(HRESULT hr){if(FAILED(hr))throw hr;}
 struct Handle {
     HANDLE value=nullptr;
     ~Handle(){if(value)CloseHandle(value);}
@@ -61,57 +45,27 @@ struct Raster {
     }
 };
 
-using Resource=ComPtr<ID3D12Resource>;
-struct Accel {
-    Resource vertices,instances,scratch,bottom,top;
-    Vec centre{};
-    unsigned count=0;
-    void* owner=nullptr;
-};
-struct Bridge {
-    ComPtr<ID3D12Device5> device;
-    ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12GraphicsCommandList4> cmd;
-    ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12DescriptorHeap> heap;
+static ComPtr<IDXGIAdapter> rasterAdapter(ID3D11Device* gpu){
+    if(!gpu)throw E_INVALIDARG;
+    ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;
+    check(gpu->QueryInterface(IID_PPV_ARGS(&dx)));check(dx->GetAdapter(&adapter));
+    return adapter;
+}
+struct Bridge final:Device12 {
     ComPtr<ID3D12PipelineState> pipeline,ray;
     ComPtr<ID3D11Device5> dev11;
     ComPtr<ID3D11DeviceContext4> ctx11;
-    ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D11Fence> shared;
     Resource textures[4];
     ComPtr<ID3D11Texture2D> imported[4];
     ComPtr<ID3D11ShaderResourceView> water;
     ComPtr<ID3D11ShaderResourceView> output;
-    struct Slot {
-        ComPtr<ID3D12CommandAllocator> alloc;
-        UINT64 serial=0;
-        std::shared_ptr<Accel> scene;
-    } slots[3];
-    unsigned cursor=0;
-    UINT64 serial=0;
-    std::shared_ptr<Accel> scene;
     // Native colour/depth targets. Only the resolved FP16 output crosses back to R4.
     ComPtr<ID3D12PipelineState> capturePSO,resolvePSO;
-    ComPtr<ID3D12DescriptorHeap> rtvs,dsv;
-    Resource atlas,depth,raw,history[2];
-    Params last{};
+    Resource atlas,depth,raw;
     Vec centre{};
-    UINT age=0,write=0;
-    bool valid=false,hasProbe=false;
-    unsigned lastMode=0;
+    UINT age=0;
     void* lastOwner=nullptr;
-
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv(unsigned i)const{
-        auto h=rtvs->GetCPUDescriptorHandleForHeapStart();
-        h.ptr+=i*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-        return h;
-    }
-    D3D12_GPU_DESCRIPTOR_HANDLE gpuAt(unsigned i)const{
-        auto h=heap->GetGPUDescriptorHandleForHeapStart();
-        h.ptr+=i*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        return h;
-    }
     void setupGraphics(const Params& p){
         D3D12_DESCRIPTOR_HEAP_DESC handles={D3D12_DESCRIPTOR_HEAP_TYPE_RTV,4};
         check(device->CreateDescriptorHeap(&handles,IID_PPV_ARGS(&rtvs)));
@@ -163,20 +117,6 @@ struct Bridge {
         g.DSVFormat=DXGI_FORMAT_UNKNOWN;
         check(device->CreateGraphicsPipelineState(&g,IID_PPV_ARGS(&resolvePSO)));
     }
-    void transition(Resource& r,D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after){
-        D3D12_RESOURCE_BARRIER bar={};bar.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        bar.Transition={r.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};
-        cmd->ResourceBarrier(1,&bar);
-    }
-    void viewport(UINT x,UINT y,UINT w,UINT h){
-        D3D12_VIEWPORT v={float(x),float(y),float(w),float(h),0,1};
-        D3D12_RECT scissor={LONG(x),LONG(y),LONG(x+w),LONG(y+h)};
-        cmd->RSSetViewports(1,&v);cmd->RSSetScissorRects(1,&scissor);
-    }
-    static float distance2(Vec a,Vec b){
-        float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;
-        return x*x+y*y+z*z;
-    }
     void capture(const Params& p,Report& report){
         transition(atlas,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         auto colour=rtv(0),z=dsv->GetCPUDescriptorHandleForHeapStart();
@@ -224,33 +164,11 @@ struct Bridge {
         report.history=prior[3].w>0;
         ++report.resolves;
     }
-    PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize=nullptr;
-    Bridge(ID3D11Device* gpu,ID3D11DeviceContext* context,const Params& p,bool standalone=false,ID3D12CommandQueue* direct=nullptr){
-        static HMODULE library=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if(!library||sizeof(code::lighting12)<4)throw E_NOINTERFACE;
-        const auto create=reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(library,"D3D12CreateDevice"));
-        serialize=reinterpret_cast<PFN_D3D12_SERIALIZE_ROOT_SIGNATURE>(GetProcAddress(library,"D3D12SerializeRootSignature"));
-        if(!create||!serialize)throw E_NOINTERFACE;
-        D3D12_COMMAND_QUEUE_DESC q={};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(standalone&&direct){
-            if(direct->GetDesc().Type!=q.Type)throw E_INVALIDARG;
-            check(direct->GetDevice(IID_PPV_ARGS(&device)));
-            queue=direct;
-        }else{
-            if(!gpu||(!standalone&&!context))throw E_INVALIDARG;
-            ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;
-            check(gpu->QueryInterface(IID_PPV_ARGS(&dx)));check(dx->GetAdapter(&adapter));
-            if(!standalone){
-                check(gpu->QueryInterface(IID_PPV_ARGS(&dev11)));check(context->QueryInterface(IID_PPV_ARGS(&ctx11)));
-            }
-            check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)));
-            check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
-        }
-        for(auto& s:slots)check(device->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&s.alloc)));
-        check(device->CreateCommandList(0,q.Type,slots[0].alloc.Get(),nullptr,IID_PPV_ARGS(&cmd)));
-        check(cmd->Close());
-        check(device->CreateFence(0,standalone?D3D12_FENCE_FLAG_NONE:D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)));
-        if(standalone)return;
+    Bridge(ID3D11Device* gpu,ID3D11DeviceContext* context,const Params& p):
+        Device12(rasterAdapter(gpu).Get(),nullptr,D3D12_FENCE_FLAG_SHARED){
+        if(!context||sizeof(code::lighting12)<4)throw E_NOINTERFACE;
+        check(gpu->QueryInterface(IID_PPV_ARGS(&dev11)));
+        check(context->QueryInterface(IID_PPV_ARGS(&ctx11)));
         Handle h;
         check(device->CreateSharedHandle(fence.Get(),nullptr,GENERIC_ALL,nullptr,&h.value));
         check(dev11->OpenSharedFence(h.value,IID_PPV_ARGS(&shared)));
@@ -331,62 +249,6 @@ struct Bridge {
         if(ctx11)ctx11->Flush();
         Handle done;done.value=CreateEventW(nullptr,FALSE,FALSE,nullptr);
         if(done.value&&SUCCEEDED(fence->SetEventOnCompletion(serial,done.value)))WaitForSingleObject(done.value,5000);
-    }
-    Resource buffer(UINT64 bytes,bool upload,bool structure=false){
-        if(!bytes||bytes>(64ull<<20))throw E_OUTOFMEMORY;
-        D3D12_HEAP_PROPERTIES hp={};hp.Type=upload?D3D12_HEAP_TYPE_UPLOAD:D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
-        D3D12_RESOURCE_DESC b={};b.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;b.Width=bytes;
-        b.Height=b.SampleDesc.Count=1;b.DepthOrArraySize=b.MipLevels=1;b.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if(!upload)b.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        Resource out;
-        check(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&b,upload?D3D12_RESOURCE_STATE_GENERIC_READ:
-            structure?D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE:D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&out)));
-        return out;
-    }
-    void build(Geometry geometry,Vec eye,bool rays,Report& report){
-        const auto sq=[](float x){return x*x;};
-        if(scene&&(!rays||scene->top||!scene->count)&&scene->owner==geometry.owner&&sq(eye.x-scene->centre.x)+sq(eye.y-scene->centre.y)+sq(eye.z-scene->centre.z)<64)return;
-        hasProbe=valid=false;
-        auto next=std::make_shared<Accel>();
-        constexpr unsigned maxTriangles=98304;
-        std::vector<Vertex> points(maxTriangles*3);
-        unsigned n=geometry.read(geometry.owner,eye,points.data(),maxTriangles);
-        next->count=n;next->owner=geometry.owner;next->centre=eye;
-        if(!n){scene=next;return;}
-        auto put=[&](Resource& target,const void* data,size_t size){
-            target=buffer(size,true);
-            void* ptr=nullptr;check(target->Map(0,nullptr,&ptr));memcpy(ptr,data,size);target->Unmap(0,nullptr);
-        };
-        put(next->vertices,points.data(),size_t(n)*3*sizeof(Vertex));
-        if(!rays){scene=next;return;}
-        D3D12_RAYTRACING_GEOMETRY_DESC g={};
-        g.Type=D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;g.Flags=D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-        g.Triangles.VertexBuffer={next->vertices->GetGPUVirtualAddress(),sizeof(Vertex)};
-        g.Triangles.VertexFormat=DXGI_FORMAT_R32G32B32_FLOAT;g.Triangles.VertexCount=n*3;
-        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom={},top={};
-        bottom.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-        bottom.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
-        bottom.Inputs.NumDescs=1;bottom.Inputs.pGeometryDescs=&g;
-        top.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        top.Inputs.NumDescs=1;
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO a={},b={};
-        device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs,&a);
-        device->GetRaytracingAccelerationStructurePrebuildInfo(&top.Inputs,&b);
-        next->bottom=buffer(a.ResultDataMaxSizeInBytes,false,true);
-        next->top=buffer(b.ResultDataMaxSizeInBytes,false,true);
-        next->scratch=buffer(std::max(a.ScratchDataSizeInBytes,b.ScratchDataSizeInBytes),false);
-        D3D12_RAYTRACING_INSTANCE_DESC instance={};
-        for(int i=0;i<3;i++)instance.Transform[i][i]=1;
-        instance.InstanceMask=255;instance.AccelerationStructure=next->bottom->GetGPUVirtualAddress();
-        put(next->instances,&instance,sizeof(instance));
-        bottom.DestAccelerationStructureData=instance.AccelerationStructure;
-        top.DestAccelerationStructureData=next->top->GetGPUVirtualAddress();
-        top.Inputs.InstanceDescs=next->instances->GetGPUVirtualAddress();
-        bottom.ScratchAccelerationStructureData=top.ScratchAccelerationStructureData=next->scratch->GetGPUVirtualAddress();
-        D3D12_RESOURCE_BARRIER barrier={};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        cmd->BuildRaytracingAccelerationStructure(&bottom,0,nullptr);cmd->ResourceBarrier(1,&barrier);
-        cmd->BuildRaytracingAccelerationStructure(&top,0,nullptr);cmd->ResourceBarrier(1,&barrier);
-        scene=next;++report.builds;
     }
     ID3D11ShaderResourceView* draw(ID3D11Resource** source,const Params& p,Geometry geo,Report& report){
         auto& slot=slots[cursor];

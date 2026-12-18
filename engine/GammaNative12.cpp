@@ -192,7 +192,7 @@ bool frame(World* w,const Camera& c,Image& result){
     view.rigid=w->poses.data();view.rigidCount=unsigned(w->poses.size());
     view.hostQueue=w->queue;view.wantsDepth=true;view.load=upload;view.present=present;
     w->output=&result;
-    bool ok=F::render(nullptr,nullptr,view,{w,read});
+    bool ok=F::render(nullptr,view,{w,read});
     w->output=nullptr;
     const auto stats=F::report();
     result.draws=stats.opaque+stats.transparent;result.triangles=stats.triangles;
