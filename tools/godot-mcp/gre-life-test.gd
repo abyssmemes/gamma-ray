@@ -82,7 +82,8 @@ func exercise() -> bool:
     state=routes.spawn_state(id)
     print("ARRIVAL ",state.region," ",state.vertex," events ",events)
     if state.region!="labx8" or state.vertex!=finish or events[-1]!=[id,finish] or events[-2]!=[id,"pripyat","labx8"]:return false
-    return await test_layer(world,routes,anchor)
+    if not await test_layer(world,routes,anchor):return false
+    return await test_actor(world,routes,anchor,save,id,path[1])
 
 func test_layer(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D) -> bool:
     var meds:PackedInt32Array=routes.graph.find_spawns("medkit","zaton")
@@ -136,3 +137,74 @@ func test_layer(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D) -> bo
     if not layer.restore_state(consumed) or not layer.refresh() or layer.get_object(id):return false
     print("LAYER ",id," Jolt moved ",local.distance_to(record.position)," taken ",consumed.removed)
     return true
+
+func test_actor(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D,save:Dictionary,id:int,next:int) -> bool:
+    var scene:=PackedScene.new()
+    var actor:=CharacterBody3D.new()
+    var shape:=CollisionShape3D.new()
+    var capsule:=CapsuleShape3D.new()
+    capsule.radius=.2
+    capsule.height=1.7
+    shape.shape=capsule
+    actor.add_child(shape)
+    shape.owner=actor
+    var err:=scene.pack(actor)
+    actor.free()
+    if err!=OK:return false
+    var focus:=Node3D.new()
+    world.add_child(focus)
+    routes.time_scale=0
+    if not routes.restore_state(save) or not routes.set_actor_scene(id,scene):return false
+    var state:=routes.spawn_state(id)
+    var start:Vector3=state.world_position
+    var finish:=anchor.to_global(routes.get_vertex(next).position)
+    if start.distance_to(finish)<3:return false
+    var obstacle:=StaticBody3D.new()
+    var collision:=CollisionShape3D.new()
+    collision.shape=BoxShape3D.new()
+    obstacle.add_child(collision)
+    obstacle.position=start.lerp(finish,.5)
+    world.add_child(obstacle)
+    routes.observer=focus
+    focus.global_position=start
+    var events:=[]
+    routes.obstruction_changed.connect(func(a,blocked):events.append([a,blocked]))
+    var dt:float=routes.graph.edge_cost(state.vertex,next)/3.0
+    for i in 2:await get_tree().physics_frame
+    if not routes.advance(dt):return false
+    var body:=routes.actor_body(id)
+    if not body or not routes.is_obstructed(id) or world.get_entity(routes.actor_key(id))!=body:return false
+    if not body.global_position.is_equal_approx(start) or not routes.spawn_state(id).world_position.is_equal_approx(start):return false
+    var paused:=routes.capture_state()
+    focus.global_position+=Vector3.UP*200
+    await get_tree().physics_frame
+    if not routes.advance(dt) or routes.actor_body(id) or world.get_entity(routes.actor_key(id)):return false
+    if not routes.restore_state(paused) or not routes.advance(dt) or routes.capture_state()!=paused:return false
+    focus.global_position=start
+    await get_tree().physics_frame
+    if not routes.advance(dt) or not routes.actor_body(id) or not routes.is_obstructed(id):return false
+    obstacle.queue_free()
+    for i in 2:await get_tree().physics_frame
+    if not routes.advance(dt) or routes.is_obstructed(id):return false
+    state=routes.spawn_state(id)
+    body=routes.actor_body(id)
+    if not body or state.vertex!=next or not body.global_position.is_equal_approx(finish):return false
+    routes.tick_seconds=.5
+    routes.time_scale=1.0
+    var last:=finish
+    var steps:=0
+    for i in 8:
+        await get_tree().physics_frame
+        if not is_instance_valid(body) or not routes.spawn_state(id).world_position.is_equal_approx(body.global_position):return false
+        var step:=last.distance_to(body.global_position)
+        if step>.1:return false
+        if step>.0001:steps+=1
+        last=body.global_position
+    if steps<7:return false
+    var checkpoint:=routes.capture_state()
+    if not routes.restore_state(checkpoint):return false
+    await get_tree().physics_frame
+    var resumed:=routes.actor_body(id)
+    if not resumed or resumed.global_position.distance_to(last)>.1:return false
+    print("ACTOR blocked/reload/resumed ",events," moved ",start.distance_to(finish)," smooth steps ",steps)
+    return events==[[id,true],[id,false]] and routes.set_actor_scene(id,null)
