@@ -426,7 +426,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         }
         // Each buffered output owns its own BLAS and TLAS. Reuse it only after
         // its fence, with the same static scene and exactly the same rigid poses.
-        const bool cacheable=!stats.bodies&&!nearby.empty();
+        const bool cacheable=(!view.mode.rayGeometry||!stats.bodies)&&!nearby.empty();
         if(cacheable&&out.rigidScene.lock()==scene&&out.rigidPose.size()==nearby.size()&&
            std::equal(nearby.begin(),nearby.end(),out.rigidPose.begin(),[](const Rigid& a,const Rigid& b){
                return a.mesh==b.mesh&&!memcmp(a.model,b.model,sizeof(a.model));
@@ -446,7 +446,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         };
         for(const auto& instance:instances){
             const auto& m=*instance.shape;
-            if(instance.hands||distance2(instance.model[3],p.eye)>24.f*24.f||m.indices>maxVertices-count)continue;
+            if(!view.mode.rayGeometry||instance.hands||distance2(instance.model[3],p.eye)>24.f*24.f||m.indices>maxVertices-count)continue;
             beginOutput();
             Vec args[4];memcpy(args,instance.model,sizeof(args));
             args[0].w=float(count);args[1].w=float(m.indices);args[2].w=0;
@@ -634,7 +634,8 @@ struct FrameDriver final:GammaLightR4::Bridge {
         trace=trace&&scene&&(scene->top||view.rigidCount);
         prepareSkins(view,out);
         stats.rayTriangles=0;
-        if(trace&&view.mode.rayGeometry&&(stats.bodies||view.rigidCount))traceDynamic(view,out,lightReport);
+        // Trace Characters only controls skins. GRE surfaces have their own visibility.
+        if(trace&&((view.mode.rayGeometry&&stats.bodies)||view.rigidCount))traceDynamic(view,out,lightReport);
         trace=trace&&(scene->top||stats.rayTriangles);
         stats.opaque=unsigned(opaque.size())+stats.hands+stats.bodies;stats.transparent=unsigned(alpha.size());
         stats.triangles=0;stats.textures=unsigned(surfaces.size());
@@ -732,8 +733,30 @@ struct FrameDriver final:GammaLightR4::Bridge {
 };
 static std::unique_ptr<FrameDriver> native;
 static bool failed=false;
+static unsigned attachedRevision=0,baseMeshes=0,baseMaterials=0;
+static std::vector<Rigid> attachedPoses;
+static void detach(){
+    if(!attachedRevision)return;
+    native.reset();
+    meshes.resize(baseMeshes);library.resize(baseMaterials);
+    attachedRevision=0;attachedPoses.clear();
+}
+static void attach(const Scene* source){
+    if(attachedRevision==(source?source->revision:0u))return;
+    detach();
+    if(!source)return;
+    native.reset();
+    if(!source->partCount||!source->imageCount||!source->parts||!source->images||!source->poses||
+       source->imageCount>4096||source->partCount>8192||library.size()+source->imageCount>=65534)throw E_INVALIDARG;
+    baseMeshes=unsigned(meshes.size());
+    baseMaterials=unsigned(library.size());
+    attachedRevision=source->revision;
+    meshes.resize(baseMeshes+source->partCount);
+    library.resize(baseMaterials+source->imageCount);
+    attachedPoses.resize(source->partCount);
+}
 void endLevel(){
-    native.reset();meshes.clear();library.clear();lastFrame=~0u;failed=false;publish({});
+    detach();native.reset();meshes.clear();library.clear();lastFrame=~0u;failed=false;publish({});
 }
 void beginLevel(){endLevel();}
 void vertices(unsigned id,const Vertex* data,unsigned count){
@@ -750,7 +773,7 @@ void indices(unsigned id,const unsigned short* data,unsigned count){
     native->ibs.push_back(r);
 }
 const char* textureName(unsigned id){
-    if(!native||id>=library.size())return nullptr;
+    if(!native||id>=library.size()||(attachedRevision&&id>=baseMaterials))return nullptr;
     auto& m=library[id];
     auto it=native->lookup.find(m.name);
     if(it!=native->lookup.end()){m.slot=it->second;return nullptr;}
@@ -762,19 +785,52 @@ void skinTexture(const char* name,const unsigned char* data,unsigned bytes){
     Material mat{name};
     if(native)native->dds(mat,data,bytes);
 }
-bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& view,GammaLightR4::Geometry geo){
+static void uploadAttached(const Scene& source){
+    std::vector<unsigned short> sequential(65535);
+    for(unsigned i=0;i<sequential.size();++i)sequential[i]=static_cast<unsigned short>(i);
+    const unsigned ib=unsigned(native->ibs.size());
+    indices(ib,sequential.data(),unsigned(sequential.size()));
+    for(unsigned i=0;i<source.imageCount;++i){
+        auto& mat=library[baseMaterials+i];
+        mat.name="$gre/"+std::to_string(i);
+        const auto& img=source.images[i];
+        texture(baseMaterials+i,img.data,img.bytes);
+        if(!mat.slot)throw E_FAIL;
+    }
+    for(unsigned i=0;i<source.partCount;++i){
+        const auto& part=source.parts[i];
+        if(!part.vertices||!part.count||part.count>65535||part.count%3||part.texture>=source.imageCount)throw E_INVALIDARG;
+        auto& m=meshes[baseMeshes+i];
+        m.ib=ib;m.vb=unsigned(native->vbs.size());
+        m.count=m.length=part.count;m.shader=baseMaterials+part.texture;m.kind=part.kind;
+        vertices(m.vb,part.vertices,part.count);
+    }
+}
+bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& input,GammaLightR4::Geometry geo){
+    auto view=input;
     if(!view.mode.distance){
         if(native||failed){native.reset();failed=false;publish({});}
         return false;
     }
     if(failed||meshes.empty())return false;
     try{
+        attach(view.authored);
+        if(view.authored){
+            if(attachedPoses.size()!=view.authored->partCount)throw E_INVALIDARG;
+            for(unsigned i=0;i<view.authored->partCount;++i){
+                auto& part=attachedPoses[i];
+                part=view.authored->poses[i];
+                part.mesh=baseMeshes+i;
+            }
+            view.rigid=attachedPoses.data();view.rigidCount=view.authored->partCount;
+        }
         if(native&&(native->w!=view.camera.w||native->h!=view.camera.h||native->detail!=view.mode.detail||native->hdr!=(view.mode.peak>1.f)||(native->shared&&view.hostQueue!=native->queue.Get())))native.reset();
         if(!native){
             GammaLightR4::release();
             native=std::make_unique<FrameDriver>(gpu,ctx,view);
             for(auto& m:library)m.slot=0;
             if(!view.load()||native->vbs.empty()||native->ibs.empty()||native->surfaces.empty())throw E_FAIL;
+            if(view.authored)uploadAttached(*view.authored);
             native->flushUpload(true);native->setSkyNames(view);
         }else native->updateSky(view);
         native->drawFrame(view,geo);

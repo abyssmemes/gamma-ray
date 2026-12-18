@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..aace6dc
+index 0000000..2e12b72
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,874 @@
+@@ -0,0 +1,907 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -142,6 +142,7 @@ index 0000000..aace6dc
 +    GammaNative12::World* geometry=nullptr;
 +    struct MovingSurface {ObjectID node;Transform3D inverse;unsigned handle;};
 +    LocalVector<MovingSurface> moving;
++    ObjectID levelRoot;
 +    static bool direct_thread(){
 +        auto* rs=RS::get_singleton();
 +        return Thread::is_main_thread()&&rs&&rs->is_on_render_thread()&&RD::get_singleton()&&
@@ -216,6 +217,9 @@ index 0000000..aace6dc
 +        ClassDB::bind_method(D_METHOD("invoke_lua","source"), &GammaR4Runtime::invoke_lua);
 +        ClassDB::bind_method(D_METHOD("begin_geometry"),&GammaR4Runtime::begin_geometry);
 +        ClassDB::bind_method(D_METHOD("track_geometry","node"),&GammaR4Runtime::track_geometry);
++        ClassDB::bind_method(D_METHOD("begin_level_geometry","level"),&GammaR4Runtime::begin_level_geometry);
++        ClassDB::bind_method(D_METHOD("commit_level_geometry"),&GammaR4Runtime::commit_level_geometry);
++        ClassDB::bind_method(D_METHOD("end_level_geometry"),&GammaR4Runtime::end_level_geometry);
 +        ClassDB::bind_method(D_METHOD("add_geometry","vertices","rgba","size","kind"),&GammaR4Runtime::add_geometry);
 +        ClassDB::bind_method(D_METHOD("draw_geometry","camera","fov","size","sun","light","ambient","haze","fog","wetness","seconds","distance","peak","rays","focus","aperture"),&GammaR4Runtime::draw_geometry);
 +        ClassDB::bind_method(D_METHOD("read_entity","id","first"),&GammaR4Runtime::read_entity,DEFVAL(0));
@@ -243,6 +247,23 @@ index 0000000..aace6dc
 +        geometry=GammaNative12::begin(reinterpret_cast<void*>(queue));
 +        return geometry!=nullptr;
 +    }
++    bool begin_level_geometry(Node3D* level){
++        if(!session||geometry||!level||!level->is_inside_world()||!direct_thread()||
++           !GammaBodyOwnership::valid_pose(level->get_global_transform()))return false;
++        geometry=GammaNative12::begin_shared();
++        if(!geometry)return false;
++        levelRoot=level->get_instance_id();
++        return true;
++    }
++    unsigned commit_level_geometry(){
++        if(!session||levelRoot.is_null()||!direct_thread())return 0;
++        return GammaNative12::seal_shared(geometry);
++    }
++    void end_level_geometry(){
++        if(!Thread::is_main_thread()||levelRoot.is_null())return;
++        levelRoot=ObjectID();moving.clear();
++        GammaNative12::close(geometry);geometry=nullptr;
++    }
 +    bool add_geometry(const PackedFloat32Array& vertices,const PackedByteArray& rgba,Vector2i size,int kind){
 +        if(!geometry||!direct_thread()||vertices.size()>48000000||rgba.size()>67108864)return false;
 +        return GammaNative12::add(geometry,vertices.ptr(),vertices.size(),rgba.ptr(),rgba.size(),size.x,size.y,kind);
@@ -257,6 +278,15 @@ index 0000000..aace6dc
 +        return true;
 +    }
 +    bool update_geometry(){
++        Transform3D toLevel;
++        if(!levelRoot.is_null()){
++            auto* level=Object::cast_to<Node3D>(ObjectDB::get_instance(levelRoot));
++            if(!level||!level->is_inside_world()||!GammaBodyOwnership::valid_pose(level->get_global_transform()))return false;
++            toLevel=level->get_global_transform().inverse();
++            // GRE looks along -Z. The game frame uses X-Ray's +Z.
++            toLevel.basis[2]*=-1;
++            toLevel.origin.z*=-1;
++        }
 +        for(const auto& link:moving){
 +            auto* node=Object::cast_to<Node3D>(ObjectDB::get_instance(link.node));
 +            if(!node||!node->is_inside_world()||node->is_queued_for_deletion()||!node->is_visible_in_tree()){
@@ -264,7 +294,7 @@ index 0000000..aace6dc
 +                continue;
 +            }
 +            // Non-uniform rest scale is baked into vertices and inverse-transpose normals.
-+            const Transform3D delta=node->get_global_transform_interpolated()*link.inverse;
++            const Transform3D delta=toLevel*node->get_global_transform_interpolated()*link.inverse;
 +            if(!delta.is_finite()||!delta.basis.is_orthonormal())return false;
 +            float axes[12];
 +            for(int d=0;d<3;++d){
@@ -278,7 +308,7 @@ index 0000000..aace6dc
 +    Dictionary draw_geometry(Transform3D camera,float fov,Vector2i size,Vector3 sun,Color light,Color ambient,Color haze,
 +                             float fog,float wetness,float seconds,int distance,float peak,bool rays,float focus,float aperture){
 +        Dictionary result;
-+        if(!geometry||!direct_thread()||!camera.is_finite()||!camera.basis.is_orthonormal()||
++        if(session||!geometry||!direct_thread()||!camera.is_finite()||!camera.basis.is_orthonormal()||
 +           !sun.is_finite()||sun.is_zero_approx()||
 +           !Math::is_finite(fog)||!Math::is_finite(wetness)||!Math::is_finite(seconds)||!Math::is_finite(peak)||
 +           !Math::is_finite(focus)||!Math::is_finite(aperture)||!(fov>0&&fov<178))return result;
@@ -417,7 +447,9 @@ index 0000000..aace6dc
 +        locomotion.sync(session,delta,false);
 +        bodies.sync(session,false);
 +        GammaR4::Tick result{};
-+        if(!GammaR4::step(session,delta,result))return d;
++        const auto* scene=GammaNative12::shared_scene(geometry);
++        if(scene&&!update_geometry())scene=nullptr;
++        if(!GammaR4::step(session,delta,result,scene))return d;
 +        last_step=tick;
 +        d["tick"]=tick;d["frame"]=result.frame;d["time_ms"]=result.time;
 +        d["thread"]=result.thread;d["ready"]=result.ready;
@@ -537,6 +569,7 @@ index 0000000..aace6dc
 +                GammaR4::graphics_queue(session,nullptr);
 +                return result;
 +            }
++            result["scene_revision"]=camera.sceneRevision;
 +            result["gpu_color"]=gpu_color.texture;
 +            if(linear)result["gpu_depth"]=gpu_depth.texture;
 +            result["rgba16f"]=bool(camera.rgba16f);
@@ -588,7 +621,7 @@ index 0000000..aace6dc
 +        locomotion.sync(session,0,true);
 +        bodies.sync(session,true);
 +        gpu_color.reset();gpu_depth.reset();
-+        moving.clear();
++        levelRoot=ObjectID();moving.clear();
 +        GammaNative12::close(geometry);geometry=nullptr;
 +        GammaR4::close(session);
 +        session=nullptr;

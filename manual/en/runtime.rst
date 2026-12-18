@@ -96,7 +96,16 @@ DXR includes opaque moving parts whose bounding spheres intersect the 24 m camer
 
 Change fog, wetness, focus, aperture, distance or ray tracing on the node. **HDR Peak** above 1 selects FP16 output to GRE. This does not configure an HDR monitor. Query ``frame_data()`` for draw counts and ray geometry. Use the **started**, **failed** and **stopped** signals to drive a graph. Stop restores source visibility. Call ``rebuild()`` after changing static meshes or materials. It performs a synchronous upload.
 
-One active submission per process supports triangle surfaces with normals and base color, an optional RGBA texture, alpha cutout and alpha blending. Custom shaders, skinning and blend shapes are excluded. The DXR scene uses opaque triangles up to the backend budget. The existing **GammaR4World** game loader and legacy Horizon preview still require D3D11. The shared D3D12 path is independent of both.
+One active submission per process supports triangle surfaces with normals and base color, an optional RGBA texture, alpha cutout and alpha blending. Custom shaders, skinning and blend shapes are excluded. The DXR scene uses opaque triangles up to the backend budget.
+
+Rendering GRE objects in a game level
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set **Game World** on **GammaR4Geometry3D** to the **GammaR4World** of the same viewport. Enable **Native Level** on that world and select a source subtree. The game supplies camera, weather, exposure and ray settings. The layer uses the level's D3D12 color and depth targets. All submitted meshes follow rigid transforms, including edits from a graph. **Trace Characters** controls character skins independently.
+
+A successful ``rebuild()`` queues a submission. Wait for **started** before relying on its presence in the frame. Only then does GRE clear the original draw layers. The masks return on fallback, world shutdown or ``stop()``. The latter detaches the geometry while the game keeps running. Only one submission can own a world. Replacing the submission reloads level render resources synchronously. Use transforms and visibility for movement. Keep the world's transform rigid. This feature adds rendering only. Use physics bodies for collision.
+
+The game loader still requires D3D11. Only the standalone geometry path runs without the legacy runtime.
 
 Presentation in the Windows editor
 ----------------------------------

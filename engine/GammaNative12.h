@@ -1,4 +1,5 @@
 #pragma once
+namespace GammaFrame12 {struct Scene;}
 namespace GammaNative12 {
 struct World;
 struct Image {
@@ -16,6 +17,9 @@ bool add(World*,const float* stream,unsigned floats,const unsigned char* rgba,un
          unsigned w,unsigned h,unsigned kind);
 // Track the last surface before sealing. Pose axes are columns in GRE space.
 int track(World*);
+World* begin_shared();
+unsigned seal_shared(World*);
+const GammaFrame12::Scene* shared_scene(World*);
 bool pose(World*,unsigned handle,const float* axes,bool visible);
 bool frame(World*,const Camera&,Image&);
 void close(World*);

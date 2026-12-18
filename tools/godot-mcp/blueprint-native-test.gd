@@ -70,6 +70,11 @@ func exercise() -> bool:
     await snap("native-level")
     if not await check_characters():return false
     if active!=16256:return false
+    if RenderingServer.get_current_rendering_driver_name()=="d3d12":
+        if not world.configure_native_characters(true,false,90,false):return false
+        if not await preload("res://shared-frame-test.gd").check(world,true):return false
+        world.configure_native_characters(false,false,90)
+        draw.clear()
     var move := """if level.name()~="zaton" then return false end
 local id,y=gre_level_vertex(270,-7.47,274)
 db.actor:set_actor_position(vector():set(270,y+.1,274))

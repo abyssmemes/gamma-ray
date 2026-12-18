@@ -25,6 +25,9 @@ struct World {
     struct Range {unsigned first,end;};
     std::vector<Range> moving;
     std::vector<F::Rigid> poses;
+    std::vector<F::ScenePart> partsView;
+    std::vector<F::SceneImage> imagesView;
+    F::Scene submission{};
     std::vector<std::vector<unsigned char>> images;
     unsigned points=0,bytes=0,index=0;
     Image* output=nullptr;
@@ -37,15 +40,38 @@ World* begin(void* queue){
     current=new(std::nothrow) World{queue};
     return current;
 }
+World* begin_shared(){return new(std::nothrow) World{};}
+unsigned seal_shared(World* w){
+    if(!w||w->queue||w->sealed||w->parts.empty()||w->poses.size()!=w->parts.size())return 0;
+    static unsigned next=0;
+    try{
+        w->partsView.resize(w->parts.size());
+        w->imagesView.resize(w->images.size());
+        for(unsigned i=0;i<w->parts.size();++i){
+            const auto& part=w->parts[i];
+            if(w->poses[i].mesh!=i)return 0;
+            w->partsView[i]={part.data.data(),unsigned(part.data.size()),part.material-1,part.kind};
+        }
+        for(unsigned i=0;i<w->images.size();++i){
+            const auto& d=w->images[i];
+            w->imagesView[i]={d.data(),unsigned(d.size())};
+        }
+    }catch(...){return 0;}
+    if(!++next)++next;
+    w->submission={next,unsigned(w->parts.size()),unsigned(w->images.size()),
+                   w->partsView.data(),w->imagesView.data(),w->poses.data()};
+    w->sealed=true;
+    return next;
+}
+const F::Scene* shared_scene(World* w){return w&&w->submission.revision?&w->submission:nullptr;}
 void close(World* w){
-    if(!w||current!=w)return;
-    F::endLevel();
-    current=nullptr;
+    if(!w)return;
+    if(current==w){F::endLevel();current=nullptr;}
     delete w;
 }
 bool add(World* w,const float* stream,unsigned floats,const unsigned char* rgba,unsigned bytes,
          unsigned width,unsigned height,unsigned kind){
-    if(!w||current!=w||w->sealed||!stream||!floats||floats%24||!rgba||
+    if(!w||(w->queue&&current!=w)||w->sealed||!stream||!floats||floats%24||!rgba||
        (kind>2&&kind!=6&&kind!=16)||!width||!height||width>4096||height>4096||
        bytes!=width*height*4||bytes>256u*1024*1024-w->bytes||floats/8>6000000-w->points||
        w->images.size()>=4096)return false;
@@ -80,7 +106,7 @@ bool add(World* w,const float* stream,unsigned floats,const unsigned char* rgba,
     }catch(...){w->parts.resize(start);return false;}
 }
 int track(World* w){
-    if(!w||w!=current||w->sealed||w->parts.empty()||w->parts.back().moving)return -1;
+    if(!w||(w->queue&&w!=current)||w->sealed||w->parts.empty()||w->parts.back().moving)return -1;
     const unsigned material=w->parts.back().material;
     size_t first=w->parts.size()-1;
     while(first&&w->parts[first-1].material==material)--first;
@@ -99,7 +125,7 @@ int track(World* w){
     return int(w->moving.size()-1);
 }
 bool pose(World* w,unsigned handle,const float* axes,bool visible){
-    if(!w||w!=current||handle>=w->moving.size()||(visible&&!axes))return false;
+    if(!w||(w->queue&&w!=current)||handle>=w->moving.size()||(visible&&!axes))return false;
     const auto span=w->moving[handle];
     for(unsigned i=span.first;i<span.end;++i){
         auto& r=w->poses[i];

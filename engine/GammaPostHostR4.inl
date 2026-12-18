@@ -201,10 +201,12 @@ bool renderWorld(){
     View view={data,{e.fog_color.x,e.fog_color.y,e.fog_color.z,e.weight},curve,mode,Device.dwFrame,
         GammaPlayActive->needsDepth(GammaPlayActive->self),loadLevel,send};
     if(GammaPlayActive->surface && GammaPlayActive->surface(GammaPlayActive->self,&view.hostQueue,nullptr,nullptr,0,nullptr)){
+        view.authored=GammaPlayActive->scene;
         view.present=[](const Params& p,bool hdr,void* color,void* depth){
             auto* host=GammaPlayActive;
             GammaPlay::Camera camera={p.eye.x,p.eye.y,-p.eye.z,p.forward.x,p.forward.y,-p.forward.z,
                 p.up.x,p.up.y,-p.up.z,1/p.up.w,unsigned(hdr)};
+            camera.sceneRevision=host->scene?host->scene->revision:0;
             return host->surface(host->self,nullptr,color,depth,(uint64_t(p.w)<<32)|p.h,&camera);
         };
     }

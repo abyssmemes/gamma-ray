@@ -1,13 +1,14 @@
 #pragma once
 // The host and gameplay share a thread. Exchange values at the completed-frame
 // boundary only. Neither side retains pointers into the other's object graph.
+namespace GammaFrame12 { struct Scene; }
 namespace GammaPlay {
-constexpr unsigned version=13, limit=4096;
+constexpr unsigned version=14, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
 struct Object { unsigned id; float x,y,z; char section[64]; };
-struct Camera { float x,y,z,dx,dy,dz,ux,uy,uz,lens; unsigned rgba16f; };
+struct Camera { float x,y,z,dx,dy,dz,ux,uy,uz,lens; unsigned rgba16f,sceneRevision; };
 struct Input { unsigned char keys[256]; unsigned buttons; int dx,dy,wheel; };
 struct Command { unsigned token; int lookup; char code[8192]; };
 struct Reply {
@@ -103,6 +104,8 @@ struct Host {
     bool (*entity)(unsigned,unsigned,Entity*);
     // Snapshot sampled by GRE only at a yielded game step.
     unsigned loadCycle,loadStage,loadTotal,loadDraws,loading;
+    // Borrowed only while the game fiber is running. Never retained by R4.
+    const GammaFrame12::Scene* scene;
 };
 }
 #ifdef ENGINE_API

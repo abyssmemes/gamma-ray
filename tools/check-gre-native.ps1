@@ -11,6 +11,7 @@ $lab="$root/.build/native-r4-"+[guid]::NewGuid().ToString('N').Substring(0,8)
 Write-Host $lab
 $null=New-Item -ItemType Directory -Force "$lab/addons"
 Copy-Item -LiteralPath "$root/sdk/addons/gamma_core" -Destination "$lab/addons" -Recurse
+Copy-Item -LiteralPath "$root/tools/godot-mcp/shared-frame-test.gd" -Destination $lab
 'config_version=5'|Set-Content -LiteralPath "$lab/project.godot" -Encoding ascii
 $work=$lab
 if($GeometryOnly){

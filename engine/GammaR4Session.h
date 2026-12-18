@@ -13,7 +13,7 @@ struct Tick {
     unsigned loadCycle,loadStage,loadTotal,loadDraws;
     bool loading;
 };
-bool step(Session*,double,Tick&) noexcept;
+bool step(Session*,double,Tick&,const GammaFrame12::Scene* scene=nullptr) noexcept;
 bool service_ready(Session*) noexcept;
 unsigned residents(Session*,unsigned,GammaPlay::Resident*,unsigned) noexcept;
 bool body(Session*,unsigned,GammaPlay::Body&,float,float,float) noexcept;

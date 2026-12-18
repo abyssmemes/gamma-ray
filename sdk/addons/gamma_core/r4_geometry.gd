@@ -4,6 +4,8 @@ class_name GammaR4Geometry3D
 ## MeshInstance3D surfaces on the GRE Direct3D 12 queue.
 ## Physics bodies keep their original scene hierarchy and solver.
 @export var source: Node3D
+## Optional. Send all surfaces to this world's native R4 pass instead of a separate viewport layer.
+@export var game_world: GammaR4World
 @export var camera: Camera3D
 @export var sunlight: DirectionalLight3D
 @export var auto_start := true
@@ -28,6 +30,10 @@ signal started
 signal stopped
 signal failed(reason: String)
 var _runtime: Object
+var _owner_world:GammaR4World
+var _shared:=false
+var _revision:=0
+var _in_frame:=false
 var _surface: MeshInstance3D
 var _originals: Array[MeshInstance3D] = []
 var _layer_masks:Dictionary={}
@@ -42,10 +48,34 @@ func _exit_tree():
     stop()
 
 func is_active() -> bool:
-    return _runtime != null and is_instance_valid(_surface)
+    return _runtime != null and (_in_frame if _shared else is_instance_valid(_surface))
 
 func frame_data() -> Dictionary:
     return _frame.duplicate()
+
+func _restore_layers():
+    for item in _originals:
+        if not is_instance_valid(item):continue
+        var id:=item.get_instance_id()
+        if _layer_masks.has(id):
+            if item.layers==0:item.layers=_layer_masks[id]
+        elif not _shared:
+            item.show()
+    _layer_masks.clear()
+
+func _presented(revision:int):
+    var visible_now:=revision==_revision and _revision!=0
+    if _in_frame==visible_now:return
+    _in_frame=visible_now
+    if visible_now:
+        for item in _originals:
+            if not is_instance_valid(item):continue
+            _layer_masks[item.get_instance_id()]=item.layers
+            item.layers=0
+        started.emit()
+    else:
+        _restore_layers()
+        stopped.emit()
 
 func stop():
     var was_running := not _layer_masks.is_empty() or is_active()
@@ -53,20 +83,21 @@ func stop():
         _surface.hide()
         _surface.queue_free()
     _surface = null
-    if was_running:
-        for item in _originals:
-            if is_instance_valid(item):
-                var id:=item.get_instance_id()
-                if _layer_masks.has(id):
-                    if item.layers==0:item.layers=_layer_masks[id]
-                else:
-                    item.show()
-    _layer_masks.clear()
+    if was_running:_restore_layers()
     _originals.clear()
     _frame.clear()
-    if _runtime:
+    if _shared:
+        if is_instance_valid(_owner_world):
+            if _owner_world.geometry_presented.is_connected(_presented):_owner_world.geometry_presented.disconnect(_presented)
+            if _owner_world.stopped.is_connected(stop):_owner_world.stopped.disconnect(stop)
+        if _runtime:_runtime.end_level_geometry()
+    elif _runtime:
         _runtime.stop()
-        _runtime = null
+    _runtime=null
+    _owner_world=null
+    _shared=false
+    _revision=0
+    _in_frame=false
     if was_running:
         stopped.emit()
 
@@ -90,9 +121,18 @@ func rebuild() -> bool:
         return _reject("source")
     if not ClassDB.class_exists(&"GammaR4Runtime") or not ClassDB.class_has_method(&"GammaR4Runtime",&"begin_geometry"):
         return _reject("runtime")
-    _runtime = ClassDB.instantiate(&"GammaR4Runtime")
-    if not _runtime.begin_geometry():
-        return _reject("device_or_busy")
+    if is_instance_valid(game_world):
+        if not game_world.runtime or game_world.get_viewport()!=get_viewport():
+            return _reject("world")
+        if not game_world.runtime.begin_level_geometry(game_world):
+            return _reject("device_or_busy")
+        _runtime=game_world.runtime
+        _owner_world=game_world
+        _shared=true
+    else:
+        _runtime = ClassDB.instantiate(&"GammaR4Runtime")
+        if not _runtime.begin_geometry():
+            return _reject("device_or_busy")
     var nodes := source.find_children("*","MeshInstance3D",true,false)
     if source is MeshInstance3D:
         nodes.push_front(source)
@@ -102,7 +142,7 @@ func rebuild() -> bool:
             continue
         if item.skin or item.get_blend_shape_count() or item.global_basis.determinant()==0:
             return _reject("static_mesh_required")
-        var moving:=_tracks(item)
+        var moving:=_shared or _tracks(item)
         for i in item.mesh.get_surface_count():
             if not _upload(item,i):
                 return _reject("surface")
@@ -111,6 +151,12 @@ func rebuild() -> bool:
         _originals.push_back(item)
     if _originals.is_empty():
         return _reject("empty")
+    if _shared:
+        _revision=_runtime.commit_level_geometry()
+        if not _revision:return _reject("submission")
+        _owner_world.geometry_presented.connect(_presented)
+        _owner_world.stopped.connect(stop)
+        return true
     return draw()
 
 func _upload(item: MeshInstance3D, index: int) -> bool:
@@ -180,7 +226,7 @@ func _multiply(pixels: PackedByteArray,tint: Color) -> PackedByteArray:
     return pixels
 
 func draw() -> bool:
-    if not _runtime:return false
+    if not _runtime or _shared:return false
     var cam := camera if is_instance_valid(camera) else get_viewport().get_camera_3d()
     if not cam or not cam.is_current() or cam.get_viewport()!=get_viewport() or cam.projection!=Camera3D.PROJECTION_PERSPECTIVE or cam.frustum_offset!=Vector2.ZERO:
         return _reject("perspective_camera")
@@ -212,6 +258,6 @@ func draw() -> bool:
     return true
 
 func _process(delta: float):
-    if _runtime:
+    if _runtime and not _shared:
         _elapsed += delta
         draw()

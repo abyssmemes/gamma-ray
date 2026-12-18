@@ -238,10 +238,12 @@ bool running(Session* s) noexcept{return s&&s->onHost()&&!s->finished&&!s->quit;
 bool service_ready(Session* s) noexcept{
     return running(s)&&s->host.owner==s->owner&&s->host.script!=nullptr;
 }
-bool step(Session* s,double seconds,Tick& tick) noexcept{
+bool step(Session* s,double seconds,Tick& tick,const GammaFrame12::Scene* scene) noexcept{
     if(!running(s)||!std::isfinite(seconds)||seconds<=0)return false;
     s->host.seconds=std::min(seconds,.1);
+    s->host.scene=scene;
     s->resume();
+    s->host.scene=nullptr;
     if(!running(s)||s->host.owner!=s->owner)return false;
     const auto& h=s->host;
     tick={h.gameFrame,h.gameTime,h.owner,service_ready(s),h.loadCycle,h.loadStage,h.loadTotal,h.loadDraws,h.loading!=0};

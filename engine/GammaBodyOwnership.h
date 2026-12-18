@@ -10,6 +10,7 @@
 // survive a step. The X-Ray side checks a generation for every state write.
 class GammaBodyOwnership {
     friend class GammaMotionOwnership;
+    friend class GammaR4Runtime;
     static RigidBody3D *make_part(int id,const GammaPlay::Dynamics& d,uint32_t layer,uint32_t mask){
         auto *node=memnew(RigidBody3D);
         node->set_name("Dynamics_"+String::num_int64(id));

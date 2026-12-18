@@ -4,6 +4,9 @@ class_name GammaR4World
 ## A single native X-Ray session inside the GRE game process.
 ## Use only trusted local projects. Lua runs in the live xrGame VM.
 signal world_ready
+## Revision of the editor meshes present in the most recent R4 output. Zero restores GRE rendering.
+signal geometry_presented(revision:int)
+var _geometry_revision:=0
 signal loading_started
 signal loading_progress(fraction:float)
 signal loading_finished
@@ -466,6 +469,11 @@ func _display_peak() -> int:
     return mini(peak,511) if peak>16 else 0
 
 func _present(frame: Dictionary):
+    var revision:int=frame.get("scene_revision",0)
+    if revision!=_geometry_revision:
+        _geometry_revision=revision
+        geometry_presented.emit(revision)
+        if not runtime:return
     _eye = frame.position
     _forward = frame.forward
     var composite: bool = is_instance_valid(scene_camera) and (frame.has("depth") or frame.has("gpu_depth")) and not current.is_empty() and frame.lens>0.01
@@ -924,6 +932,7 @@ func _update_local_bodies(eye: Vector3, delta: float):
             acquired+=1
 
 func shutdown():
+    _geometry_revision=0
     if _loading and is_instance_valid(loading_screen):loading_screen.hide()
     _loading=false
     _load_cycle=0

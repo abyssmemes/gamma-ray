@@ -41,6 +41,16 @@ struct Report {
 };
 // GRE-owned expanded triangle lists, one immutable VB per part.
 struct Rigid { unsigned mesh; Vec bounds,model[4]; };
+// Main-thread GRE submission. CPU streams live in GRE and are only read
+// when the revision or the underlying D3D12 device changes.
+struct ScenePart {const Vertex* vertices;unsigned count,texture,kind;};
+struct SceneImage {const unsigned char* data;unsigned bytes;};
+struct Scene {
+    unsigned revision,partCount,imageCount;
+    const ScenePart* parts;
+    const SceneImage* images;
+    const Rigid* poses;
+};
 struct View {
     Params camera;
     Vec haze,curve;
@@ -60,6 +70,7 @@ struct View {
     bool (*present)(const Params&,bool,void*,void*)=nullptr;
     const Rigid* rigid=nullptr;
     unsigned rigidCount=0;
+    const Scene* authored=nullptr;
 };
 void gatherSkins(const Controls&,void*,Visit);
 void readSkin(const char*);

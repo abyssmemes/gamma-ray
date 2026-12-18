@@ -10,6 +10,7 @@ $dest="$folder/release"
 Write-Host $folder
 $null=New-Item -ItemType Directory -Path "$src/addons",$dest -Force
 Copy-Item -LiteralPath "$root/sdk/addons/gamma_core" -Destination "$src/addons" -Recurse
+Copy-Item -LiteralPath "$root/tools/godot-mcp/shared-frame-test.gd" -Destination $src
 Copy-Item -LiteralPath "$root/sdk/branding" -Destination $src -Recurse
 Copy-Item "$Lab/attempt_*.torch","$Lab/author.tscn" -Destination $src
 # Exercise the exported visual nodes. Change only the isolated copy.
