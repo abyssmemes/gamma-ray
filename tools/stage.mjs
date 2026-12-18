@@ -639,7 +639,7 @@ patch('../Layers/xrRenderDX10/dx10ResourceManager_Scripting.cpp',[
 ]);
 patch(r4+'r4_loader.cpp',[
   [/void CRender::level_Load\(IReader\* fs\)/,s=>'#include "../xrRender/dxRainRender.h"\n'+s],
-  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    GammaFrame12::beginLevel();\n    if(GammaPlayActive)GammaPlayActive->drawLevel12=GammaFrame12::prepareLevel(fs)?GammaFrame12::drawLevel12:nullptr;\n    dxRainRender::startLevel();'],
+  [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    GammaFrame12::beginLevel();\n    if(GammaPlayActive){\n        GammaPlayActive->horizon=GammaPostR4::GammaHorizonOptionsV1;\n        GammaPlayActive->drawLevel12=GammaFrame12::prepareLevel(fs)?GammaFrame12::drawLevel12:nullptr;\n    }\n    dxRainRender::startLevel();'],
   [/Shaders\.clear_and_free\s*\(\);/,s=>s+'\n    extern void GammaCollectShaderTemps(); GammaCollectShaderTemps();'],
   [/void CRender::level_Unload\(\)/,s=>'#include "GammaR4Release.inl"\n'+s],
   [/Puddles->Load\(\);/,()=> 'if(Puddles){Puddles->Unload();xr_delete(Puddles);}\n    GammaR4Release::release(*this);'],
@@ -651,7 +651,7 @@ patch(r4+'r4_loader.cpp',[
   [/fs->r\s*\(&P,sizeof\(P\)\);/,s=>s+
     '\n            if(GammaAtlasR4::loading)for(auto& v:P.vertices)v.add(GammaAtlasR4::loading->offset);'],
   [/V->Load\(0,chunk,0\);/,s=>s+'\n        GammaAtlasR4::relocate(V,H.type);'],
-  [/Visuals.clear\s*\(\);/,s=>s+'\n    if(GammaPlayActive)GammaPlayActive->drawLevel12=nullptr;\n    GammaFrame12::endLevel();\n    GammaAtlasR4::release();'],
+  [/Visuals.clear\s*\(\);/,s=>s+'\n    if(GammaPlayActive){GammaPlayActive->drawLevel12=nullptr;GammaPlayActive->horizon=nullptr;}\n    GammaFrame12::endLevel();\n    GammaAtlasR4::release();'],
   [/xr_strcpy\s*\(n_tlist,delim\+1\);/,s=>s+
     '\n            if(!strncmp(n_tlist,"terrain\\\\terrain_zaton,",22) && (GammaLand::shading(g_pGameLevel->ObjectSpace.GetStaticModel(),0)||GammaPass::road(g_pGameLevel->ObjectSpace.GetStaticModel()))) GammaCutR4::shaders.push_back(i);'],
   [/\/\/ Components\s*Wallmarks/,s=>'GammaCutR4::scan(fs);\n    '+s],
@@ -919,16 +919,33 @@ patch('xr_ioc_cmd.cpp',[
   [/("rs_fps_limit",\s*&fps_limit,\s*10\.f,\s*)900\.f/,s=>s.replace('900.f','144.f')]
 ]);
 patch('device.cpp',[
+  // Precache advances exactly once per submitted view. Keep the original
+  // sound, light and resource cleanup, independent of the swap chain.
+  [/void CRenderDevice::End\s*\(void\)\s*\{[\s\S]*?(?=g_bRendering\s*=\s*FALSE;)/,s=>{
+    const split=s.indexOf('if (dwPrecacheFrame)');
+    if(split<0)throw Error('Missing precache end');
+    const advance=s.slice(split).replace(/\b(dwPrecacheFrame|b_is_Active|b_is_Ready|m_hWnd|Pause)\b/g,'device.$1')
+      .replace('m_pRender->updateGamma()', 'if(!native)m_pRender->updateGamma()');
+    return 'static bool GammaEndPrecache(CRenderDevice& device,IRenderDeviceRender* m_pRender,bool native){\n'+
+      '    bool load_finished=false;\n    '+advance+'return load_finished;\n}\n\n'+s.slice(0,split)+
+      '\n#ifdef INGAME_EDITOR\n    load_finished =\n#endif\n    GammaEndPrecache(*this,m_pRender,false);\n    ';
+  }],
   [/if\s*\(Begin\(\)\)\s*\{\s*\{\s*ZoneScopedN\("Render process"\);/,s=>
     'auto* host=GammaPlayActive;\n'+
+    // FrameMove can enqueue level work after the check at the top of on_idle.
+    // Let GRE keep the loading surface until the queued work is consumed.
+    '            const bool deferLevel=host&&!g_loading_events.empty();\n'+
     '            bool direct=false;\n'+
-    '            if(host&&host->drawLevel12&&g_pGameLevel&&!dwPrecacheFrame&&!gammaPaused&&Render->viewPortsThisFrame.size()==1&&Render->currentViewPort==MAIN_VIEWPORT){\n'+
+    '            if(!deferLevel&&host&&host->drawLevel12&&g_pGameLevel&&g_pGameLevel->bReady&&!bMainMenuActive()&&Render->viewPortsThisFrame.size()==1&&Render->currentViewPort==MAIN_VIEWPORT){\n'+
     '                g_bRendering=TRUE;\n'+
     '                direct=host->drawLevel12();\n'+
     '                g_bRendering=FALSE;\n'+
     '            }\n'+
-    '            if(direct)++host->directPasses;\n'+
-    '            else '+s+'\n                    if(host)++host->legacyPasses;'],
+    '            if(direct){\n'+
+    '                ++host->directPasses;\n'+
+    '                if(dwPrecacheFrame){++host->directPrecache;GammaEndPrecache(*this,m_pRender,true);}\n'+
+    '            }\n'+
+    '            else if(!deferLevel) '+s+'\n                    if(host){++host->legacyPasses;if(dwPrecacheFrame)++host->legacyPrecache;}'],
   [/void CRenderDevice::message_loop\(\)\s*\{/,s=>s+'\n    #include "GammaPlayStep.inl"'],
   [/const u64 frameEndTime = TimerGlobal.GetElapsed_ms\(\);[\s\S]*?(?=#ifdef MOVE_CURRENT_FRAME_COUNTR)/,()=> ''],
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaFramePacer.h"\n#include "GammaPlay.h"'],

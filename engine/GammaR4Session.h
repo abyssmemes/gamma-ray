@@ -12,8 +12,10 @@ struct Tick {
     bool ready;
     unsigned loadCycle,loadStage,loadTotal,loadDraws;
     bool loading;
-    unsigned directPasses,legacyPasses;
+    unsigned directPasses,legacyPasses,directPrecache,legacyPrecache;
+    bool renderReady;
 };
+bool horizon(Session*,const int*,unsigned,char (&)[1024]) noexcept;
 bool step(Session*,double,Tick&,const GammaFrame12::Scene* scene=nullptr) noexcept;
 bool service_ready(Session*) noexcept;
 unsigned residents(Session*,unsigned,GammaPlay::Resident*,unsigned) noexcept;

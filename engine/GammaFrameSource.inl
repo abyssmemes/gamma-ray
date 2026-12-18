@@ -3,6 +3,9 @@
 #include "GammaLevel12.h"
 #include "../../xrEngine/Environment.h"
 #include "../../xrEngine/GammaPlay.h"
+namespace GammaPostR4 {
+extern "C" int __cdecl GammaHorizonOptionsV1(const int*,unsigned,char*,unsigned);
+}
 namespace GammaFrame12 {
 bool drawLevel12();
 static GammaLevel12::Bytes contents(IReader* data){

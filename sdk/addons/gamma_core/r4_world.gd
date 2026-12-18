@@ -139,8 +139,7 @@ signal horizon_applied(revision: int, active_mask: int, size: Vector2i)
 signal horizon_state(requested: int, applied: int, active_mask: int, frames: int, size: Vector2i, status: int, accumulated: int)
 signal horizon_failed(reason: String)
 signal atmosphere_state(cloud_dome: bool, cloud_shadows: bool, multiple_scattering: bool)
-var _post_sent := ""
-var _post_token := 0
+var _post_sent := PackedInt32Array()
 var _post_waiting := 0
 var _post_check := false
 var _post_start := 0
@@ -262,7 +261,6 @@ func _ready():
         push_error("R4 startup failed (%d)" % error)
         return
     runtime.set_depth(is_instance_valid(scene_camera))
-    reply.connect(_post_reply)
     _apply_weather()
     var layer := CanvasLayer.new()
     layer.layer = -1
@@ -526,6 +524,7 @@ func _process(delta: float):
         if _subject:
             _follow_subject(delta)
         _update_post()
+        if not runtime:return
     _weather_tick += delta
     if _weather_tick>=0.25:
         _weather_tick = 0
@@ -546,7 +545,8 @@ func _process(delta: float):
     else:
         _release()
     var frame: Dictionary = runtime.capture()
-    if not frame.is_empty() and not _resuming:
+    # Drain warm-up surfaces without displaying the rotating precache camera.
+    if not frame.is_empty() and not _resuming and not _loading:
         _present(frame)
     for i in 32:
         var result: Dictionary = runtime.poll()
@@ -767,6 +767,14 @@ func _physics_process(delta: float):
             shutdown()
             return
         if not last_step.is_empty():
+            # R4 registers its controls while loading, before xrGame publishes
+            # a Lua service. Prime the renderer at the first safe fiber yield.
+            if not last_step.render_ready:
+                _post_sent.clear()
+                _post_waiting=0
+            elif _post_sent.is_empty():
+                _update_post(true)
+                if not runtime:return
             _update_loading()
             if not runtime:return
         if not last_step.is_empty() and last_step.ready and not _resuming:
@@ -1205,7 +1213,7 @@ func request_horizon_state() -> bool:
     _post_check = true
     return true
 
-func _post_key() -> String:
+func _post_key() -> PackedInt32Array:
     var mask := 0
     var quality := post_quality
     var cm := 0
@@ -1258,66 +1266,56 @@ func _post_key() -> String:
         mask |= aim_edge_blur<<16
     mask |= atmosphere
     if mask==0 or OS.get_cmdline_args().has("--gre-basic-r4") or OS.get_cmdline_user_args().has("--gre-basic-r4"):
-        return "0,0,0,0"
-    return "%d,%d,%d,%d"%[mask,quality | (focus_style<<2),cm,output]
+        return PackedInt32Array([0,0,0,0])
+    return PackedInt32Array([mask,quality | (focus_style<<2),cm,output])
 
-func _update_post():
-    if _post_token:
+func _update_post(prime:bool=false):
+    if not last_step.get("render_ready",false):return
+    var now:=Time.get_ticks_msec()
+    if not prime and now<_post_poll and not _post_check:return
+    _post_poll=now+(16 if _subject else 75)
+    var key:=_post_key()
+    if not runtime:return
+    var changed:=key!=_post_sent
+    if not changed and not _post_check and not _post_waiting:return
+    var fields:PackedInt32Array=runtime.horizon_options(key if changed else PackedInt32Array())
+    if fields.size()!=33:
+        _post_waiting=0
+        _post_check=false
+        horizon_failed.emit("R4 rejected the render profile")
         return
-    var now := Time.get_ticks_msec()
-    if now<_post_poll and not _post_check:
+    if changed:
+        _post_sent=key
+        _post_waiting=fields[0]
+        _post_start=0 if prime else now
+    if prime:return
+    _post_check=false
+    if _post_start==0:_post_start=now
+    if _post_waiting and fields[1]!=_post_waiting and now-_post_start>6000:
+        _post_waiting=0
+        horizon_failed.emit("Horizon render acknowledgement timed out")
         return
-    _post_poll = now+(16 if _subject else 75)
-    var key := _post_key()
-    if _post_sent=="" and key=="0,0,0,0":
-        _post_sent = key
-    if key!=_post_sent:
-        _post_token = execute_lua("return gre_horizon("+key+")")
-        if _post_token:
-            _post_sent = key
-            _post_waiting = -1
-            _post_start = now
-    elif _post_check or _post_waiting:
-        if _post_waiting and now-_post_start>6000:
-            _post_waiting = 0
-            horizon_failed.emit("Horizon render acknowledgement timed out")
-        else:
-            _post_token = execute_lua("return gre_horizon()")
-    if _post_token:
-        _post_check = false
-
-func _post_reply(token: int, data: Dictionary):
-    if token!=_post_token or not token:
-        return
-    _post_token = 0
-    var fields := str(data.text).split("|")
-    if data.status or fields.size()!=33:
-        _post_waiting = 0
-        horizon_failed.emit(str(data.text))
-        return
-    native_skins.emit(fields[29].to_int(),fields[30].to_int(),fields[31].to_int(),fields[32].to_int())
-    native_frame.emit(fields[22].to_int(),fields[23].to_int(),fields[24].to_int(),fields[25].to_int(),fields[26].to_int(),fields[27].to_int(),fields[28].to_int())
-    var requested := fields[0].to_int()
-    var applied := fields[1].to_int()
-    var mask := fields[2].to_int()
-    var size := Vector2i(fields[4].to_int(),fields[5].to_int())
-    var status := fields[6].to_int()
-    if _post_waiting==-1:
-        _post_waiting = requested
-    elif _post_waiting and status<0:
+    native_skins.emit(fields[29],fields[30],fields[31],fields[32])
+    native_frame.emit(fields[22],fields[23],fields[24],fields[25],fields[26],fields[27],fields[28])
+    var requested := fields[0]
+    var applied := fields[1]
+    var mask := fields[2]
+    var size := Vector2i(fields[4],fields[5])
+    var status := fields[6]
+    if not changed and _post_waiting and status<0:
         _post_waiting = 0
         horizon_failed.emit("R4 post pass failed (%d)"%status)
     if _post_waiting and applied==_post_waiting:
         _post_waiting = 0
         horizon_applied.emit(applied,mask,size)
-    var active := fields[12].to_int()
-    var transport := fields[20].to_int()
+    var active := fields[12]
+    var transport := fields[20]
     water_reflections_active.emit(bool(transport&4))
-    light_transport.emit(bool(transport&1),bool(transport&2),fields[19].to_int()!=0,fields[21].to_int()!=0)
-    light_passes.emit(fields[17].to_int(),fields[18].to_int())
-    lighting_report.emit(active,fields[13].to_int(),fields[14].to_int(),fields[15].to_int(),fields[16].to_int())
+    light_transport.emit(bool(transport&1),bool(transport&2),fields[19]!=0,fields[21]!=0)
+    light_passes.emit(fields[17],fields[18])
+    lighting_report.emit(active,fields[13],fields[14],fields[15],fields[16])
     lighting_path.emit(bool(active&128),bool(active&256),bool(active&512),bool(active&1024),bool(active&2048),bool(active&4096),bool(active&8192))
-    lens_state.emit(fields[9].to_int()!=0,fields[10].to_int()*.001,fields[11].to_int()*.001)
-    var sky := fields[8].to_int()
+    lens_state.emit(fields[9]!=0,fields[10]*.001,fields[11]*.001)
+    var sky := fields[8]
     atmosphere_state.emit(bool(sky&1),bool(sky&2),bool(sky&4))
-    horizon_state.emit(requested,applied,mask,fields[3].to_int(),size,status,fields[7].to_int())
+    horizon_state.emit(requested,applied,mask,fields[3],size,status,fields[7])

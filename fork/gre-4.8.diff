@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..5d504ed
+index 0000000..d84b156
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,962 @@
+@@ -0,0 +1,972 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -245,6 +245,7 @@ index 0000000..5d504ed
 +        ClassDB::bind_method(D_METHOD("start_shared","filesystem","level","triangles"), &GammaR4Runtime::start_shared);
 +        ClassDB::bind_method(D_METHOD("active"), &GammaR4Runtime::active);
 +        ClassDB::bind_method(D_METHOD("set_lighting","sun","fog"), &GammaR4Runtime::set_lighting);
++        ClassDB::bind_method(D_METHOD("horizon_options","options"), &GammaR4Runtime::horizon_options);
 +        ClassDB::bind_method(D_METHOD("set_depth","enabled"), &GammaR4Runtime::set_depth);
 +        ClassDB::bind_method(D_METHOD("set_weather","profile"), &GammaR4Runtime::set_weather);
 +        ClassDB::bind_method(D_METHOD("set_tint","sun","ambient","fog"), &GammaR4Runtime::set_tint);
@@ -464,6 +465,13 @@ index 0000000..5d504ed
 +    }
 +    bool active() const { return GammaR4::running(session); }
 +    void set_lighting(float sun,float fog) { GammaR4::lighting(session,sun,fog); }
++    PackedInt32Array horizon_options(const PackedInt32Array &options) {
++        if(!Thread::is_main_thread() || (options.size()!=4 && !options.is_empty()))return {};
++        char response[1024]{};
++        if(!GammaR4::horizon(session,options.ptr(),unsigned(options.size()),response))return {};
++        auto fields=String::utf8(response).split_ints("|");
++        return fields.size()==33 ? fields : PackedInt32Array();
++    }
 +    void set_depth(bool enabled){GammaR4::depth(session,enabled);}
 +    bool set_weather(const PackedByteArray &bytes) {
 +        if (bytes.size()>4096) return false;
@@ -554,6 +562,8 @@ index 0000000..5d504ed
 +        d["load_stage"]=result.loadStage;d["load_total"]=result.loadTotal;
 +        d["load_draws"]=result.loadDraws;
 +        d["direct_passes"]=result.directPasses;d["legacy_passes"]=result.legacyPasses;
++        d["direct_precache"]=result.directPrecache;d["legacy_precache"]=result.legacyPrecache;
++        d["render_ready"]=result.renderReady;
 +        return d;
 +    }
 +    Array alife_page(int first,int limit){

@@ -235,6 +235,10 @@ void close(Session* s) noexcept{
     delete s;
 }
 bool running(Session* s) noexcept{return s&&s->onHost()&&!s->finished&&!s->quit;}
+bool horizon(Session* s,const int* options,unsigned count,char (&out)[1024]) noexcept{
+    if(!running(s)||!s->host.horizon||(count!=0&&(count!=4||!options)))return false;
+    return s->host.horizon(options,count,out,sizeof(out))!=0;
+}
 bool service_ready(Session* s) noexcept{
     return running(s)&&s->host.owner==s->owner&&s->host.script!=nullptr;
 }
@@ -246,7 +250,7 @@ bool step(Session* s,double seconds,Tick& tick,const GammaFrame12::Scene* scene)
     s->host.scene=nullptr;
     if(!running(s)||s->host.owner!=s->owner)return false;
     const auto& h=s->host;
-    tick={h.gameFrame,h.gameTime,h.owner,service_ready(s),h.loadCycle,h.loadStage,h.loadTotal,h.loadDraws,h.loading!=0,h.directPasses,h.legacyPasses};
+    tick={h.gameFrame,h.gameTime,h.owner,service_ready(s),h.loadCycle,h.loadStage,h.loadTotal,h.loadDraws,h.loading!=0,h.directPasses,h.legacyPasses,h.directPrecache,h.legacyPrecache,h.horizon!=nullptr};
     return true;
 }
 unsigned residents(Session* s,unsigned first,GammaPlay::Resident* out,unsigned limit) noexcept{

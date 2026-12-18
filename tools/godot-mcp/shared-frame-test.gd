@@ -24,6 +24,13 @@ static func check_dispatch(world:GammaR4World, direct:bool) -> bool:
     # Sample both endpoints before _physics_process, including when called from a render timer.
     await world.get_tree().physics_frame
     var first:=world.last_step
+    if direct:
+        print("R4 PRECACHE native=",first.direct_precache," legacy=",first.legacy_precache," total legacy passes=",first.legacy_passes)
+        if not first.render_ready or first.direct_precache<60 or first.legacy_precache!=0 or first.legacy_passes!=0:return false
+        if not world.runtime.horizon_options(PackedInt32Array([1])).is_empty():return false
+        if not world.runtime.horizon_options(PackedInt32Array([1,1,1,1])).is_empty():return false
+        var report:PackedInt32Array=world.runtime.horizon_options(PackedInt32Array())
+        if report.size()!=33 or report[6]!=3 or report[22]<1:return false
     if not first.has("direct_passes") or not first.has("legacy_passes"):return false
     for i in 16:
         await world.get_tree().physics_frame
