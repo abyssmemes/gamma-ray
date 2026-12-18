@@ -11,6 +11,7 @@
 #include "GammaRegionPlan.h"
 #include "GammaViewCache.h"
 #include "GammaDistrict.h"
+#include "check-patrol.h"
 #include "GammaGroundPages.h"
 #include "GammaScattering.h"
 #include "GammaWaterTrail.h"
@@ -55,6 +56,7 @@ static void checkStreaming(){
  while(!cpu.retire())Sleep(1);
  float y;assert(!cpu.lookup(-8191.5,-8191,y));
  cpu.close();
+ checkPatrolRules();
  using Crowd=GammaDistrict::Population;
  Crowd a,b;
  assert(!a.begin(1,91000,80000,4000));

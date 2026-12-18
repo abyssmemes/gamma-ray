@@ -34,6 +34,8 @@ param(
     [switch]$TrailMovie,
     [switch]$Yanov,
     [switch]$Population,
+    [switch]$GodotRules,
+    [switch]$GodotCheck,
     [switch]$ZoneIndex,
     [switch]$NavCheck,
     [switch]$LowScratch,
@@ -132,6 +134,12 @@ if($ZoneTour){$Unified=$true;$Smoke=$true;$Capture=!$ZoneTiming}
 $profileDisplay=($GunslingerAssets -or $LocalPacks) -and $PSBoundParameters.ContainsKey('Height')
 if($PSBoundParameters.ContainsKey('Height') -and !$Smoke -and !$profileDisplay){throw 'Height requires a diagnostic session or a local visual profile'}
 if($Unified){$Yanov=$true}
+if($GodotCheck){
+    if($NavCheck -or $ZoneTour -or $Unified -or $WorldRuns -or $CourierCheck -or $Capture -or $LoadSlot -or $CreateShortcut){throw 'Run -GodotCheck separately'}
+    $GodotRules=$true
+    $Smoke=$true
+}
+if($GodotRules){$Population=$true}
 if($Population){$Yanov=$true}
 if($ZoneIndex){$Atlas=$true}
 if(!$ThreadProbe -and !$Yanov -and $PSBoundParameters.ContainsKey('LuaGcStep')){throw '-LuaGcStep requires -Yanov or -ThreadProbe'}
@@ -252,6 +260,11 @@ if($GunslingerAssets){
         $_
     } | Set-Content -LiteralPath "$work\gamma-visual.ltx" -Encoding ascii
 }
+if($GodotRules){
+    $sourceRules="$root/.build/godot-bridge/gamma-patrol.grbp"
+    if(!(Test-Path -LiteralPath $sourceRules)){throw 'Export a patrol graph with Gamma-Ray in Godot first'}
+    Copy-Item -LiteralPath $sourceRules -Destination "$work/gamma-patrol.grbp"
+}
 if($Yanov){Copy-Item -LiteralPath "$root/worlds/yanov.route" -Destination "$work/yanov.route"}
 if($Unified){
     node "$root/tools/zone-build.mjs" "$surveyRoot/gamma-regions.csv" "$work/gamma-zones.gru"
@@ -338,6 +351,8 @@ if($ZoneTour){$arguments+=' -gamma_zone_tour'}
 if($ZoneTiming){$arguments+=' -gamma_zone_timing'}
 if($Yanov){$arguments+=' -gamma_yanov'}
 if($Population){$arguments+=' -gamma_population'}
+if($GodotRules){$arguments+=' -gamma_godot_rules'}
+if($GodotCheck){$arguments+=' -gamma_godot_check'}
 if($ZoneIndex){$arguments+=' -gamma_zone_index'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
 if($LegacyRelease){$arguments+=' -gamma_legacy_release'}
@@ -446,6 +461,14 @@ if($Smoke){
         if([long]$frames[$i].tick -le [long]$frames[$i-1].tick){throw 'Non-monotonic frame number'}
     }
     Write-Host "Zaton smoke test passed. $($frames.Count) active R4 frames, $($frames[-1].objects) client objects on last frame."
+    if($GodotCheck){
+        $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if(!$log -or $log.LastWriteTimeUtc -lt $started){throw 'No new game log'}
+        $nodeBin=if($env:GAMMA_NODE_BIN){$env:GAMMA_NODE_BIN}else{(Get-Command node.exe).Source}
+        & $nodeBin "$PSScriptRoot/verify-godot-patrol.mjs" $log.FullName "$work/gamma-patrol.grbp" "$root/.build/godot-bridge/verification.json"
+        if($LASTEXITCODE){throw 'Godot patrol verification failed'}
+        return
+    }
     if($GroveSurvey){
         $out="$root/.build/zone-tours/groves-$($started.ToString('yyyyMMdd-HHmmss'))"
         $null=New-Item -ItemType Directory -Force $out

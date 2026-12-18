@@ -1,0 +1,59 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param([switch]$Open,[switch]$ReinstallDependencies)
+$root=Split-Path $PSScriptRoot
+$ErrorActionPreference='Stop'
+$version='4.8-stable'
+$zip='Godot_v4.8-stable_win64.exe.zip'
+$archive=Join-Path $root ".build/$zip"
+$sdkDir=Join-Path $root '.build/godot48-standard'
+$null=New-Item -ItemType Directory -Force $sdkDir
+$exe=Join-Path $sdkDir 'Godot_v4.8-stable_win64_console.exe'
+if(!(Test-Path $exe)){
+    if(!(Test-Path $archive)){
+        Invoke-WebRequest "https://github.com/godotengine/godot-builds/releases/download/$version/$zip" -OutFile "$archive.partial"
+        Move-Item -LiteralPath "$archive.partial" -Destination $archive
+    }
+    if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'a7e86c1dcbf8a1846f5f26c3d35a2bdd222459b5fc74c52f13f4422941e38001'){throw 'Unexpected Godot 4.8 archive digest'}
+    Expand-Archive -LiteralPath $archive -DestinationPath $sdkDir
+}
+if(!(Test-Path "$sdkDir/_sc_")){New-Item -Path "$sdkDir/_sc_" -ItemType File|Out-Null}
+
+$versionText=& $exe --version
+if($LASTEXITCODE -or $versionText -notmatch '^4\.8\.stable\.official\.6b1d9928d'){throw "Unexpected editor build $versionText"}
+$project=Join-Path $root 'godot'
+$bridge=Join-Path $root '.build/godot-bridge'
+$null=New-Item -ItemType Directory -Path $bridge -Force
+& node.exe "$root/tools/godot-mcp/prepare.mjs"
+if($LASTEXITCODE){throw 'Could not prepare editor artwork'}
+$service="$root\tools\godot-mcp"
+if($ReinstallDependencies -or !(Test-Path "$service/node_modules/@modelcontextprotocol/sdk/package.json")){
+    & npm.cmd --prefix $service ci --ignore-scripts --no-audit --no-fund --cache "$root/.build/npm-cache"
+    if($LASTEXITCODE){throw 'Could not prepare the local MCP dependencies'}
+}
+# Use only the isolated, self-contained editor. Never change global Godot preferences.
+$settings=Join-Path $sdkDir 'editor_data/editor_settings-4.8.tres'
+$installed="$sdkDir/editor_data/gamma-initialized"
+if(!(Test-Path $installed)){
+    & $exe --headless --audio-driver Dummy --path $project --editor --import *> "$bridge/setup.log"
+    if($LASTEXITCODE -or (Select-String -Path "$bridge/setup.log" -Pattern 'ERROR:')){throw 'Editor import failed. Inspect .build/godot-bridge/setup.log'}
+    if(!(Test-Path $settings)){throw 'Self-contained editor settings not found'}
+    $text=Get-Content -LiteralPath $settings -Raw
+    $text=$text.Replace('interface/theme/color_preset = "Default"','interface/theme/color_preset = "Custom"').Replace('interface/theme/base_color = Color(0.161, 0.161, 0.161, 1)','interface/theme/base_color = Color(0.137, 0.153, 0.165, 1)').Replace('interface/theme/accent_color = Color(0.337, 0.62, 1, 1)','interface/theme/accent_color = Color(1, 0.51, 0.18, 1)').Replace('interface/editor/localization/editor_language = "auto"','interface/editor/localization/editor_language = "ru"')
+    Set-Content -LiteralPath $settings -Value $text -Encoding utf8
+    Set-Content -LiteralPath $installed -Value $versionText -Encoding ascii
+}
+$null=New-Item -ItemType Directory -Path "$root/out" -Force
+$path=Join-Path $root 'out/Gamma-Ray Editor.lnk'
+$shell=New-Object -ComObject WScript.Shell
+$link=$shell.CreateShortcut($path)
+$link.TargetPath=Join-Path $sdkDir 'Godot_v4.8-stable_win64.exe'
+$link.WorkingDirectory=$project
+$link.Arguments='--editor --path "'+$project+'" res://worlds/yanov.tscn -- --gamma-home'
+$link.IconLocation="$root\branding\gamma-ray.ico,0"
+$link.Description='Gamma-Ray Editor / A-Life / Godot 4.8'
+$link.Save()
+$check=$shell.CreateShortcut($path)
+if($check.Arguments -ne $link.Arguments -or $check.TargetPath -ne $link.TargetPath){throw 'Invalid editor shortcut'}
+Write-Host "Gamma-Ray Editor $path"
+if($Open){Start-Process -FilePath $path}

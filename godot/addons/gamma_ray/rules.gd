@@ -1,0 +1,91 @@
+@tool
+extends RefCounted
+
+const Area = preload("res://addons/gamma_ray/area.gd")
+const SCENE = "res://worlds/yanov.tscn"
+const OUTPUT = "res://../.build/godot-bridge"
+const MAX_AREAS = 64
+
+static func invalid(reason: String) -> Dictionary:
+    return {"ok": false, "error": reason}
+
+static func valid_id(id: String) -> bool:
+    var re := RegEx.create_from_string("^[a-z][a-z0-9_]{0,31}$")
+    return re.search(id) != null and not id.contains("\n")
+
+static func inspect_scene(root: Node) -> Dictionary:
+    if not root is Node3D or root.scene_file_path != SCENE:
+        return invalid("Open " + SCENE)
+    var seen := {}
+    var list := []
+    var instructions := PackedStringArray()
+    for area in root.find_children("*", "Node3D", true, false):
+        if not area is Area:
+            continue
+        var id: String = area.area_id
+        if not valid_id(id) or seen.has(id):
+            return invalid("Invalid or duplicate area ID: " + id)
+        if area.owner != root:
+            return invalid("Only saved, local area nodes are supported: " + id)
+        if not area.global_transform.basis.is_equal_approx(Basis.IDENTITY):
+            return invalid("Use size_m, rotation and scaling are unsupported: " + id)
+        var p: Vector3 = area.global_position
+        var size: Vector3 = area.size_m
+        if not p.is_finite() or not size.is_finite() or size[size.min_axis_index()] < 0.002:
+            return invalid("Invalid dimensions: " + id)
+        if area.speed_percent < 10 or area.speed_percent > 250:
+            return invalid("Speed must be 10..250: " + id)
+        var engine := Vector3(p.x, p.y, -p.z)
+        var lo := engine - size * 0.5
+        var hi := engine + size * 0.5
+        var bounds := []
+        for coord in [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]:
+            if absf(coord) > 50000:
+                return invalid("Area outside supported bounds: " + id)
+            bounds.append(roundi(float(coord) * 1000.0))
+        for i in 3:
+            if bounds[i] >= bounds[i+3]:
+                return invalid("Degenerate box: " + id)
+        var box := {"id":id, "center":[p.x,p.y,p.z], "size":[size.x,size.y,size.z],
+            "bounds_mm":bounds, "speed":area.speed_percent, "connected":area.connected}
+        seen[id] = box
+        if seen.size() > MAX_AREAS:
+            return invalid("Too many areas")
+    var ids := seen.keys()
+    ids.sort()
+    for id in ids:
+        var a: Dictionary = seen[id]
+        list.append(a)
+        if a.connected:
+            var fields := PackedStringArray(["patrol_speed", id])
+            for x in a.bounds_mm:
+                fields.append(str(x))
+            fields.append(str(a.speed))
+            instructions.append(" ".join(fields))
+    var code := "GRBP1 %d\n" % instructions.size()
+    for line in instructions:
+        code += line + "\n"
+    code += "end\n"
+    return {"ok":true, "scene":SCENE, "areas":list, "code":code, "revision":JSON.stringify(list).sha256_text()}
+
+static func export_scene(root: Node) -> Dictionary:
+    var info := inspect_scene(root)
+    if not info.ok:
+        return info
+    var dir := ProjectSettings.globalize_path(OUTPUT).simplify_path()
+    if DirAccess.make_dir_recursive_absolute(dir) != OK:
+        return invalid("Cannot create export folder")
+    var path := dir.path_join("gamma-patrol.grbp")
+    var tmp := path + "." + str(OS.get_process_id()) + ".tmp"
+    var out := FileAccess.open(tmp, FileAccess.WRITE)
+    if not out:
+        return invalid("Cannot write " + tmp)
+    out.store_string(info.code)
+    out.flush()
+    var error := out.get_error()
+    out.close()
+    if error != OK or DirAccess.rename_absolute(tmp, path) != OK:
+        DirAccess.remove_absolute(tmp)
+        return invalid("Could not publish patrol rules")
+    info.output = path
+    return info

@@ -13,6 +13,8 @@ static unsigned serial=0;
 static bool restore(const GammaNavigation::Route&,GammaJourney::State&);
 }
 #include "GammaDistrict.h"
+#include "GammaPatrolRules.h"
+#include <fstream>
 namespace GammaSave { static bool restoreDistrict(GammaDistrict::Population&); }
 #include "GammaResidents.inl"
 namespace GammaPassWalk {
@@ -25,6 +27,32 @@ struct Walk {
     bool navCheck=false;
     GammaJourney::State courier;
     GammaDistrict::Population population;
+    GammaRules::Program rules;
+    bool rulesProbe=false,loggedRules=false;
+    unsigned hitsInside=0,hitsOutside=0;
+    void advancePatrol(unsigned dt,unsigned zone){
+        if(!rules.count&&!rulesProbe){population.advance(dt,zone,courier.closed);return;}
+        GammaDistrict::Population::Rates rates{};
+        const bool sample=rulesProbe&&!loggedRules&&dt;
+        std::array<Fvector,GammaDistrict::Population::people> positions;
+        decltype(population.phase) before;
+        if(sample)before=population.phase;
+        for(unsigned i=0;i<population.people;++i){
+            const auto p=navigation.point(.001f*population.position(i).at);
+            rates[i]=rules.speed(p.x,p.y,p.z);
+            if(sample)positions[i]=p;
+        }
+        population.advance(dt,zone,courier.closed,&rates);
+        if(!sample)return;
+        // Sample the same update as the live population, including the gate clamp.
+        for(unsigned i=0;i<population.people;++i){
+            const auto& p=positions[i];
+            const auto delta=(population.phase[i]+uint64_t(population.span)*2000-before[i])%(uint64_t(population.span)*2000);
+            if(rates[i]!=100)++hitsInside;else ++hitsOutside;
+            Msg("* Gamma rule step: %u %.6f %.6f %.6f %u %u %llu",i,p.x,p.y,p.z,rates[i],dt,delta);
+        }
+        loggedRules=true;
+    }
     unsigned lastPopulation=0;
     bool patrols=false;
     GammaJourney::Events events;
@@ -120,7 +148,15 @@ struct Walk {
                 patrols=strstr(Core.Params,"-gamma_population")!=nullptr;
                 if(ready&&patrols){
                     const auto gateMm=[&](int i){return unsigned(std::round(navigation.distance[navigation.gates[i]]*1000));};
-                    if(!population.begin(GammaJourney::revision(navigation),GammaJourney::length(navigation),gateMm(0),gateMm(1))||
+                    unsigned revision=GammaJourney::revision(navigation);
+                    if(strstr(Core.Params,"-gamma_godot_rules")){
+                        std::ifstream file("gamma-patrol.grbp");
+                        if(!rules.read(file)){rejected=true;stop("invalid Godot patrol rules");return;}
+                        rulesProbe=smoke&&strstr(Core.Params,"-gamma_godot_check");
+                        if(rules.count)revision^=rules.revision;
+                        Msg("* Gamma Godot: %u patrol rules, revision %u",rules.count,rules.revision);
+                    }
+                    if(!population.begin(revision,GammaJourney::length(navigation),gateMm(0),gateMm(1))||
                        (GammaSave::loading()&&!GammaSave::restoreDistrict(population))){
                         rejected=true;stop("district restore failed");return;
                     }
@@ -182,10 +218,17 @@ struct Walk {
             auto& residents=GammaResidents::scene();
             unsigned zone=0;
             for(unsigned index:navigation.gates)if(p.z<=navigation.nodes[index].pos.z)++zone;
-            population.advance(Device.dwTimeGlobal-lastPopulation,zone,courier.closed);
+            advancePatrol(Device.dwTimeGlobal-lastPopulation,zone);
             lastPopulation=Device.dwTimeGlobal;
             residents.patrol(population,navigation,p);
             residents.step(base,p);
+            if(rulesProbe){
+                if(ticks>=120){
+                    Msg("* Gamma Godot: %u modified, %u unchanged",hitsInside,hitsOutside);
+                    stop("Godot patrol probe finished");
+                }
+                return;
+            }
         }
         if(gate.enabled&&gate.update(*this,base,p))return;
         if(check.enabled){

@@ -153,6 +153,7 @@ put('GammaResourceProbe.inl',readFileSync('engine/GammaResourceProbe.inl'));
 put('GammaNavSession.inl',readFileSync('engine/GammaNavSession.inl'));
 put('GammaJourney.inl',readFileSync('engine/GammaJourney.inl'));
 put('GammaCourier.inl',readFileSync('engine/GammaCourier.inl'));
+put('GammaPatrolRules.h',readFileSync('engine/GammaPatrolRules.h'));
 put('GammaDistrict.h',readFileSync('engine/GammaDistrict.h'));
 put('GammaResidents.h',readFileSync('engine/GammaResidents.h'));
 put('GammaResidents.inl',readFileSync('engine/GammaResidents.inl'));

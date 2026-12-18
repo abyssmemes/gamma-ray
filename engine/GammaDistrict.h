@@ -26,13 +26,16 @@ struct Population {
         const auto at=uint32_t(step>=span?cycle-step:step);
         return {at,at<firstGate?0u:at<lastGate?1u:2u,step>=span};
     }
-    void advance(unsigned ms,unsigned observer,unsigned closed=0){
+    using Rates=std::array<unsigned,people>;
+    void advance(unsigned ms,unsigned observer,unsigned closed=0,const Rates* rates=nullptr){
         // Limit by the first closed crossing in either direction, even
         // when a long absence spans several entire trips. Never replay ticks.
         const uint64_t cycle=uint64_t(span)*2000;
         for(unsigned id=0;id<people;++id){
             auto& at=phase[id];
-            uint64_t step=uint64_t(ms)*(950+((id*137)%500));
+            const unsigned normal=950+((id*137)%500);
+            const unsigned speed=rates?(normal*(*rates)[id]+50)/100:normal;
+            uint64_t step=uint64_t(ms)*speed;
             for(unsigned n=0;n<2;++n)if(closed&(1u<<n)){
                 const uint64_t gate=uint64_t(n?lastGate:firstGate)*1000;
                 for(auto stop:{gate,cycle-gate})

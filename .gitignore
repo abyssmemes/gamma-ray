@@ -1,2 +1,5 @@
 /.build/
 /out/
+/godot/.godot/
+/godot/branding/
+/tools/godot-mcp/node_modules/
