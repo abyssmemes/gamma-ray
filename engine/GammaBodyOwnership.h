@@ -9,6 +9,38 @@
 // The native GRE physics space owns adopted bodies. No external pointers
 // survive a step. The X-Ray side checks a generation for every state write.
 class GammaBodyOwnership {
+    friend class GammaMotionOwnership;
+    static RigidBody3D *make_part(int id,const GammaPlay::Dynamics& d,uint32_t layer,uint32_t mask){
+        auto *node=memnew(RigidBody3D);
+        node->set_name("Dynamics_"+String::num_int64(id));
+        node->set_meta("alife_id",id);
+        node->set_transform(pose(d));
+        node->set_mass(d.mass);
+        node->set_collision_layer(layer);
+        node->set_collision_mask(mask);
+        node->set_center_of_mass_mode(RigidBody3D::CENTER_OF_MASS_MODE_CUSTOM);
+        node->set_center_of_mass(read(d.massCenter));
+        for(unsigned i=0;i<d.shapeCount;++i){
+            const auto &part=d.shapes[i];
+            auto *collider=memnew(CollisionShape3D);
+            if(part.kind==GammaPlay::Ball){
+                Ref<SphereShape3D> ball;
+                ball.instantiate();ball->set_radius(part.size[0]*.5f);
+                collider->set_shape(ball);
+            }else if(part.kind==GammaPlay::Cylinder){
+                Ref<CylinderShape3D> cylinder;
+                cylinder.instantiate();cylinder->set_height(part.size[1]);cylinder->set_radius(part.size[0]*.5f);
+                collider->set_shape(cylinder);
+            }else{
+                Ref<BoxShape3D> box;
+                box.instantiate();box->set_size(read(part.size));
+                collider->set_shape(box);
+            }
+            collider->set_transform(pose(part));
+            node->add_child(collider);
+        }
+        return node;
+    }
     struct Binding {
         ObjectID rigid,level;
         unsigned token;
@@ -83,34 +115,7 @@ public:
             dynamic.has(id)||dynamic.size()>=256)return nullptr;
         GammaPlay::Dynamics d{};
         if(!GammaR4::transfer(session,id,GammaPlay::Acquire,d))return nullptr;
-        auto *node=memnew(RigidBody3D);
-        node->set_name("Dynamics_"+String::num_int64(id));
-        node->set_meta("alife_id",id);
-        node->set_transform(pose(d));
-        node->set_mass(d.mass);
-        node->set_collision_layer(layer);
-        node->set_collision_mask(mask);
-        node->set_center_of_mass_mode(RigidBody3D::CENTER_OF_MASS_MODE_CUSTOM);
-        node->set_center_of_mass(read(d.massCenter));
-        for(unsigned i=0;i<d.shapeCount;++i){
-            const auto &part=d.shapes[i];
-            auto *collider=memnew(CollisionShape3D);
-            if(part.kind==GammaPlay::Ball){
-                Ref<SphereShape3D> ball;
-                ball.instantiate();ball->set_radius(part.size[0]*.5f);
-                collider->set_shape(ball);
-            }else if(part.kind==GammaPlay::Cylinder){
-                Ref<CylinderShape3D> cylinder;
-                cylinder.instantiate();cylinder->set_height(part.size[1]);cylinder->set_radius(part.size[0]*.5f);
-                collider->set_shape(cylinder);
-            }else{
-                Ref<BoxShape3D> box;
-                box.instantiate();box->set_size(read(part.size));
-                collider->set_shape(box);
-            }
-            collider->set_transform(pose(part));
-            node->add_child(collider);
-        }
+        auto *node=make_part(id,d,layer,mask);
         const auto instance=node->get_instance_id();
         root->add_child(node,false,Node::INTERNAL_MODE_BACK);
         node=Object::cast_to<RigidBody3D>(ObjectDB::get_instance(instance));

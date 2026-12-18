@@ -1,7 +1,9 @@
 #pragma once
 #include "GammaPlay.h"
+#include "GammaPlayAction.h"
 namespace GammaR4 {
 struct Session;
+unsigned submit_action(Session*,const GammaPlay::Intent&) noexcept;
 Session* open(const wchar_t* dll,const char* fs,unsigned* error,
     const char* level=nullptr,const GammaPlay::CollisionFace* faces=nullptr,unsigned count=0) noexcept;
 void close(Session*) noexcept;
@@ -10,6 +12,8 @@ bool step(Session*,double,Tick&) noexcept;
 bool service_ready(Session*) noexcept;
 unsigned residents(Session*,unsigned,GammaPlay::Resident*,unsigned) noexcept;
 bool body(Session*,unsigned,GammaPlay::Body&,float,float,float) noexcept;
+bool controller(Session*,unsigned,GammaPlay::Ownership,GammaPlay::Controller&) noexcept;
+bool rig(Session*,unsigned,GammaPlay::Ownership,GammaPlay::Rig&) noexcept;
 bool entity(Session*,unsigned,unsigned,GammaPlay::Entity&) noexcept;
 bool transfer(Session*,unsigned,GammaPlay::Ownership,GammaPlay::Dynamics&) noexcept;
 bool direct(Session*,const char*,GammaPlay::Reply&) noexcept;

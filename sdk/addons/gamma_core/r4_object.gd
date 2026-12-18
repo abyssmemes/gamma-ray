@@ -104,6 +104,7 @@ func _process(delta: float):
         section = data.section
         if follow_position:
             global_position = world.to_global(data.position)
+    # Keep the passive overlap proxy on its dedicated layer for existing Area3D graphs.
     if present and trigger_layer!=0 and not world.get_body(id):
         _move_sensor(world.to_global(data.position))
     else:
@@ -164,6 +165,24 @@ func get_body() -> RigidBody3D:
 func release_body() -> bool:
     return get_body()!=null and world.release_body(_id)
 
+func adopt_character(layer: int=4, mask: int=7) -> CharacterBody3D:
+    if not read_entity():return null
+    var body:=world.adopt_character(_id,layer,mask)
+    if body:_disable_sensor()
+    return body
+
+func adopt_rig(layer: int=4, mask: int=7) -> Node3D:
+    if not read_entity():return null
+    var holder:=world.adopt_rig(_id,layer,mask)
+    if holder:_disable_sensor()
+    return holder
+
+func drive_character(velocity: Vector3, jump: bool=false, jump_speed: float=5.0) -> bool:
+    return is_instance_valid(world) and _id==tracked_id() and world.drive_character(_id,velocity,jump,jump_speed)
+
+func release_motion() -> bool:
+    return is_instance_valid(world) and _id==tracked_id() and world.release_motion(_id)
+
 func apply_impulse(impulse: Vector3) -> bool:
     if not online or not is_instance_valid(world) or _id!=tracked_id() or not impulse.is_finite():
         return false
@@ -172,7 +191,7 @@ func apply_impulse(impulse: Vector3) -> bool:
 func _physics_process(_delta: float):
     if not contact_mask or not online or not is_instance_valid(world) or _id!=tracked_id() or world._resuming:
         return
-    if world.get_body(_id):return
+    if world.get_body(_id) or world.get_motion(_id):return
     # Use the current server record instead of the throttled display snapshot.
     var record:=world.alife_record(_id)
     if not record.get("online",false) or record.section!=section:

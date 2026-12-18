@@ -70,6 +70,7 @@ static struct GammaOpticsBinder : public R_constant_setup {
     }]
   ]);
   patch(r4+'r4_rendertarget_phase_combine.cpp',[
+    [/hr = HW\.m_pSwapChain->GetBuffer\([^;]+;\s*HW\.pContext->CopyResource\( t_ss_async, pBuffer \);/,()=> 'extern HRESULT GammaBackBuffer(ID3D11Texture2D**);\n        hr=GammaBackBuffer(&pBuffer);\n        if(SUCCEEDED(hr)){HW.pContext->CopyResource(t_ss_async,pBuffer);pBuffer->Release();}'],
     [/#include "..\/..\/xrEngine\/environment.h"/,s=>s+'\n#include "GammaAirBindR4.inl"\n#include "GammaPostHostR4.inl"\nvoid GammaReleasePost(){GammaPostR4::release();GammaLightR4::release();}'],
     [/if \(ps_r2_ls_flags\.test\(R2FLAG_DOF\)\)\s*phase_dof\(\);/,()=> 'if (!gammaLens && ps_r2_ls_flags.test(R2FLAG_DOF)) phase_dof();'],
     [/vDofKernel\.mul\(kernel_size\);/,s=>'if(gammaLens)kernel_size=0;\n        '+s],

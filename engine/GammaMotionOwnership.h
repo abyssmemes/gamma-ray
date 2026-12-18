@@ -1,0 +1,271 @@
+#pragma once
+#include "GammaBodyOwnership.h"
+#include "scene/3d/physics/character_body_3d.h"
+#include "scene/resources/3d/capsule_shape_3d.h"
+#include "scene/3d/physics/joints/pin_joint_3d.h"
+#include "scene/3d/physics/joints/hinge_joint_3d.h"
+#include "scene/3d/physics/joints/generic_6dof_joint_3d.h"
+#include <memory>
+
+class GammaMotionOwnership {
+    using B=GammaBodyOwnership;
+    struct Link {
+        ObjectID root,node,shape;
+        GammaPlay::Controller control{};
+        Vector3 input;
+        bool commanded=false;
+        float jump_speed=5.f;
+        std::shared_ptr<GammaPlay::Rig> rig;
+        ObjectID parts[32],joints[32];
+    };
+    HashMap<int,Link> active;
+    template<class T> static T *lookup(ObjectID id){
+        return Object::cast_to<T>(ObjectDB::get_instance(id));
+    }
+    static bool usable(Node3D* n,Node3D* root){
+        return n&&n->is_inside_world()&&!n->is_queued_for_deletion()&&n->get_world_3d()==root->get_world_3d()&&
+            B::valid_pose(n->get_global_transform());
+    }
+    static bool prepare(CharacterBody3D* body,const Link& l){
+        auto *collider=lookup<CollisionShape3D>(l.shape);
+        if(!collider||collider->get_parent()!=body||collider->is_queued_for_deletion())return false;
+        Ref<CapsuleShape3D> capsule=collider->get_shape();
+        if(capsule.is_null())return false;
+        Vector3 size=B::read(l.control.size);
+        const real_t radius=MIN(size.y,MAX(size.x,size.z))*.5f;
+        if(!Math::is_equal_approx(capsule->get_height(),size.y)||!Math::is_equal_approx(capsule->get_radius(),radius)){
+            capsule->set_radius(radius);
+            capsule->set_height(size.y);
+        }
+        collider->set_position(B::read(l.control.center));
+        return true;
+    }
+    static bool move(GammaR4::Session* session,int id,Link& l,Node3D* root,double dt,bool closing){
+        auto *body=lookup<CharacterBody3D>(l.node);
+        if(!usable(body,root)||body->get_parent()!=root||!prepare(body,l))return false;
+        auto& c=l.control;
+        const auto inverse=root->get_global_transform().inverse();
+        if(!closing){
+            Vector3 v=inverse.basis.xform(body->get_velocity());
+            Vector3 target=l.commanded?inverse.basis.xform(l.input):B::read(c.desired);
+            const float accel=(body->is_on_floor()||c.grounded)?38.f:9.f;
+            Vector3 flat=Vector3(v.x,0,v.z).move_toward(Vector3(target.x,0,target.z),accel*dt);
+            v.x=flat.x;v.z=flat.z;
+            bool hit_ground=body->is_on_floor()||c.grounded;
+            if(hit_ground&&v.y<0)v.y=0;
+            if(hit_ground&&(l.commanded?l.input.y>0:c.jump!=0))v.y=l.jump_speed;
+            else v+=inverse.basis.xform(body->get_gravity())*dt;
+            l.commanded=false;
+            body->set_velocity(root->get_global_basis().xform(v));
+            body->move_and_slide();
+            c.grounded=body->is_on_floor();
+        }
+        if(!body->get_velocity().is_finite())return false;
+        B::write(c.position,inverse.xform(body->get_global_position()));
+        B::write(c.velocity,inverse.basis.xform(body->get_velocity()));
+        return GammaR4::controller(session,id,closing?GammaPlay::Return:GammaPlay::Commit,c);
+    }
+    static bool project(GammaR4::Session* session,int id,Link& l,Node3D* root,bool closing){
+        auto *holder=lookup<Node3D>(l.node);
+        if(!usable(holder,root)||holder->get_parent()!=root)return false;
+        auto& r=*l.rig;
+        const auto inv=root->get_global_transform().inverse();
+        for(unsigned j=0;j<r.joints;++j){
+            auto *joint=lookup<Joint3D>(l.joints[j]);
+            if(!joint||joint->is_queued_for_deletion()||joint->get_parent()!=holder)return false;
+        }
+        for(unsigned i=0;i<r.count;++i){
+            auto *body=lookup<RigidBody3D>(l.parts[i]);
+            if(!usable(body,root)||body->get_parent()!=holder||
+               !body->get_linear_velocity().is_finite()||!body->get_angular_velocity().is_finite())return false;
+            auto& d=r.parts[i];
+            Transform3D t=inv*body->get_global_transform();
+            B::write(d.origin,t.origin);
+            for(int j=0;j<3;++j)B::write(d.axis+3*j,t.basis.get_column(j));
+            B::write(d.linear,inv.basis.xform(body->get_linear_velocity()));
+            B::write(d.angular,inv.basis.xform(body->get_angular_velocity()));
+        }
+        return GammaR4::rig(session,id,closing?GammaPlay::Return:GammaPlay::Commit,r);
+    }
+    static void discard(GammaR4::Session *session,int id,Link& l,bool cancel){
+        if(cancel){
+            if(l.rig)GammaR4::rig(session,id,GammaPlay::Cancel,*l.rig);
+            else GammaR4::controller(session,id,GammaPlay::Cancel,l.control);
+        }
+        if(l.rig){
+            for(unsigned j=0;j<l.rig->joints;++j){
+                if(auto *joint=lookup<Joint3D>(l.joints[j]))joint->queue_free();
+            }
+            for(unsigned i=0;i<l.rig->count;++i){
+                if(auto *b=lookup<RigidBody3D>(l.parts[i])){
+                    b->set_collision_layer(0);b->set_collision_mask(0);b->set_freeze_enabled(true);
+                    b->queue_free();
+                }
+            }
+        }else if(auto *b=lookup<CharacterBody3D>(l.node)){
+            b->set_collision_layer(0);b->set_collision_mask(0);
+        }
+        if(auto *node=lookup<Node3D>(l.node))node->queue_free();
+    }
+    static Joint3D *make_joint(const GammaPlay::Articulation& a){
+        Basis axes;
+        Joint3D *node=nullptr;
+        if(a.type==0)node=memnew(PinJoint3D);
+        else if(a.type==1){
+            const Vector3 z=B::read(a.axis).normalized();
+            if(z.is_zero_approx())return nullptr;
+            const auto x=(Math::abs(z.y)<.9?Vector3(0,1,0):Vector3(1,0,0)).cross(z).normalized();
+            axes.set_column(0,x);axes.set_column(1,z.cross(x));axes.set_column(2,z);
+            auto* hinge=memnew(HingeJoint3D);
+            hinge->set_param(HingeJoint3D::PARAM_LIMIT_LOWER,a.low[0]);
+            hinge->set_param(HingeJoint3D::PARAM_LIMIT_UPPER,a.high[0]);
+            hinge->set_flag(HingeJoint3D::FLAG_USE_LIMIT,true);
+            node=hinge;
+        }else if(a.type==3){
+            Vector3 x=B::read(a.axis).normalized(),z=B::read(a.axis+6).normalized();
+            Vector3 y=z.cross(x).normalized();
+            if(y.is_zero_approx())return nullptr;
+            axes.set_column(0,x);axes.set_column(1,y);axes.set_column(2,x.cross(y));
+            using Joint=Generic6DOFJoint3D;
+            auto *joint=memnew(Joint);
+            joint->set_flag_x(Joint::FLAG_ENABLE_LINEAR_LIMIT,true);
+            joint->set_flag_x(Joint::FLAG_ENABLE_ANGULAR_LIMIT,true);
+            joint->set_param_x(Joint::PARAM_ANGULAR_LOWER_LIMIT,a.low[0]);
+            joint->set_param_x(Joint::PARAM_ANGULAR_UPPER_LIMIT,a.high[0]);
+            joint->set_flag_y(Joint::FLAG_ENABLE_LINEAR_LIMIT,true);
+            joint->set_flag_y(Joint::FLAG_ENABLE_ANGULAR_LIMIT,true);
+            joint->set_param_y(Joint::PARAM_ANGULAR_LOWER_LIMIT,a.low[1]);
+            joint->set_param_y(Joint::PARAM_ANGULAR_UPPER_LIMIT,a.high[1]);
+            joint->set_flag_z(Joint::FLAG_ENABLE_LINEAR_LIMIT,true);
+            joint->set_flag_z(Joint::FLAG_ENABLE_ANGULAR_LIMIT,true);
+            joint->set_param_z(Joint::PARAM_ANGULAR_LOWER_LIMIT,a.low[2]);
+            joint->set_param_z(Joint::PARAM_ANGULAR_UPPER_LIMIT,a.high[2]);
+            node=joint;
+        }else return nullptr;
+        node->set_exclude_nodes_from_collision(true);
+        node->set_transform(Transform3D(axes,B::read(a.anchor)));
+        return node;
+    }
+public:
+    Node3D* get(int id) const{
+        const Link* l=active.getptr(id);
+        return l?lookup<Node3D>(l->node):nullptr;
+    }
+    Dictionary inspect(GammaR4::Session *session,int id,bool rig) const{
+        Dictionary out;
+        if(id<0||id>=65535||!Thread::is_main_thread())return out;
+        if(!rig){
+            GammaPlay::Controller c{};
+            if(!GammaR4::controller(session,id,GammaPlay::Inspect,c))return out;
+            out["size"]=B::read(c.size);out["center"]=B::read(c.center);
+            out["position"]=B::read(c.position);out["velocity"]=B::read(c.velocity);
+            out["grounded"]=bool(c.grounded);
+        }else{
+            auto r=std::make_unique<GammaPlay::Rig>();
+            if(!GammaR4::rig(session,id,GammaPlay::Inspect,*r))return out;
+            PackedInt32Array bones,types;
+            for(unsigned i=0;i<r->count;++i)bones.push_back(r->bones[i]);
+            for(unsigned i=0;i<r->joints;++i)types.push_back(r->links[i].type);
+            out["bones"]=bones;out["joints"]=types;out["position"]=B::read(r->parts[0].origin);
+        }
+        return out;
+    }
+    Node3D *take(GammaR4::Session* session,int id,Node3D* root,bool rig,uint32_t layer,uint32_t mask){
+        if(!Thread::is_main_thread()||id<0||id>=65535||!root||!root->is_inside_world()||
+           !usable(root,root)||active.has(id)||active.size()>=64)return nullptr;
+        Link l;
+        l.root=root->get_instance_id();
+        if(rig){
+            l.rig=std::make_shared<GammaPlay::Rig>();
+            auto& r=*l.rig;
+            if(!GammaR4::rig(session,id,GammaPlay::Acquire,r))return nullptr;
+            auto* holder=memnew(Node3D);
+            l.node=holder->get_instance_id();
+            holder->set_name("Rig_"+String::num_int64(id));
+            holder->set_meta("alife_id",id);
+            for(unsigned i=0;i<r.count;++i){
+                auto* body=B::make_part(id,r.parts[i],layer,mask);
+                l.parts[i]=body->get_instance_id();
+                body->set_name("Bone_"+String::num_int64(r.bones[i]));
+                body->set_meta("bone_id",int(r.bones[i]));
+                body->set_freeze_enabled(r.fixed[i]!=0);
+                holder->add_child(body);
+            }
+            for(unsigned j=0;j<r.joints;++j){
+                auto& a=r.links[j];
+                auto* joint=make_joint(a);
+                if(!joint){
+                    GammaR4::rig(session,id,GammaPlay::Cancel,r);
+                    memdelete(holder);return nullptr;
+                }
+                joint->set_name("Joint_"+String::num_int64(j));
+                l.joints[j]=joint->get_instance_id();
+                holder->add_child(joint);
+                joint->set_node_a(joint->get_path_to(lookup<RigidBody3D>(l.parts[a.a])));
+                joint->set_node_b(joint->get_path_to(lookup<RigidBody3D>(l.parts[a.b])));
+            }
+            root->add_child(holder,false,Node::INTERNAL_MODE_BACK);
+            for(unsigned i=0;i<r.count;++i){
+                auto *body=lookup<RigidBody3D>(l.parts[i]);
+                if(!body){discard(session,id,l,true);return nullptr;}
+                body->set_linear_velocity(root->get_global_basis().xform(B::read(r.parts[i].linear)));
+                body->set_angular_velocity(root->get_global_basis().xform(B::read(r.parts[i].angular)));
+            }
+        }else{
+            auto& c=l.control;
+            if(!GammaR4::controller(session,id,GammaPlay::Acquire,c))return nullptr;
+            auto *body=memnew(CharacterBody3D);
+            l.node=body->get_instance_id();
+            body->set_name("Character_"+String::num_int64(id));
+            body->set_meta("alife_id",id);
+            body->set_position(B::read(c.position));
+            body->set("up_direction",root->get_global_basis().get_column(1));
+            body->set_floor_snap_length(.15f);
+            body->set_collision_layer(layer);body->set_collision_mask(mask);
+            auto *shape=memnew(CollisionShape3D);
+            Ref<CapsuleShape3D> capsule;
+            capsule.instantiate();
+            shape->set_shape(capsule);
+            l.shape=shape->get_instance_id();
+            body->add_child(shape);
+            prepare(body,l);
+            body->set_velocity(root->get_global_basis().xform(B::read(c.velocity)));
+            root->add_child(body,false,Node::INTERNAL_MODE_BACK);
+        }
+        auto *node=lookup<Node3D>(l.node);
+        if(!node||node->get_parent()!=root){discard(session,id,l,true);return nullptr;}
+        active.insert(id,l);
+        return node;
+    }
+    bool command(int id,Vector3 velocity,bool jump,float speed){
+        auto* l=active.getptr(id);
+        if(!l||l->rig||!velocity.is_finite()||velocity.length_squared()>10000||!(speed>0&&speed<=25))return false;
+        l->commanded=true;l->input=velocity;l->input.y=jump?1:0;l->jump_speed=speed;return true;
+    }
+    bool release(GammaR4::Session* session,int id){
+        Link* l=active.getptr(id);
+        if(!l||!GammaR4::service_ready(session))return false;
+        auto* root=lookup<Node3D>(l->root);
+        bool ok=root&&root->is_inside_world()&&B::valid_pose(root->get_global_transform())&&
+            (l->rig?project(session,id,*l,root,true):move(session,id,*l,root,0,true));
+        discard(session,id,*l,!ok);
+        active.erase(id);
+        return ok;
+    }
+    void sync(GammaR4::Session *session,double delta,bool closing){
+        if(active.is_empty()||(!closing&&!GammaR4::service_ready(session)))return;
+        LocalVector<int> ids;
+        for(auto& pair:active)ids.push_back(pair.key);
+        for(int id:ids){
+            auto* l=active.getptr(id);
+            if(!l)continue;
+            auto* root=lookup<Node3D>(l->root);
+            bool ok=root&&root->is_inside_world()&&B::valid_pose(root->get_global_transform())&&
+                (l->rig?project(session,id,*l,root,closing):move(session,id,*l,root,delta,closing));
+            if(!ok||closing){
+                discard(session,id,*l,!ok);
+                active.erase(id);
+            }
+        }
+    }
+};

@@ -74,8 +74,28 @@ func _request(action: String, code: String, key := "") -> int:
     _requests[token] = {"action":action,"key":key}
     return token
 
+func _native(action:String, id:int=0, amount:int=0, scalar:float=0.0) -> int:
+    if not is_instance_valid(world) or not world.runtime or world._resuming or world.current.is_empty():
+        return _fail(action,"World is not ready")
+    var token:=0
+    var api: Object=world.runtime
+    match action:
+        "player": token=api.request_player_status()
+        "money": token=api.change_money(amount)
+        "page": token=api.request_inventory(id,amount)
+        "health": token=api.change_health(id,scalar)
+        "item": token=api.item_details(id,scalar)
+        "weapon": token=api.weapon_details(id,amount)
+        "active": token=api.inspect_active_weapon()
+        "fire": token=api.fire_once()
+        "reload": token=api.reload_weapon()
+        "fire_mode": token=api.next_fire_mode()
+    if not token:return _fail(action,"Queue unavailable")
+    _requests[token]={"action":action,"key":str(id)}
+    return token
+
 func request_player_status() -> int:
-    return _request("player",ACTOR+"return table.concat({actor.health,actor.power,actor.satiety,actor.radiation,actor:money(),tostring(actor:alive())},'|')")
+    return _native("player")
 
 func check_item(section: String) -> int:
     if not section.is_valid_ascii_identifier() or section.length()>63:
@@ -97,13 +117,7 @@ return created.id
 func change_money(amount: int) -> int:
     if amount < -2147483647 or amount > 2147483647:
         return _fail("money","Amount outside range")
-    return _request("money",ACTOR+"""
-local delta = %d
-local total = actor:money()+delta
-if total<0 or total>2147483647 then error('Insufficient funds or wallet limit') end
-actor:give_money(delta)
-return actor:money()
-"""%amount)
+    return _native("money",0,amount)
 
 func request_time() -> int:
     return _request("clock",CLOCK)
@@ -268,19 +282,7 @@ local owner=item:parent()
 func request_inventory(owner_id: int, first: int) -> int:
     if owner_id<0 or owner_id>=65535 or first<0 or first>65535:
         return _fail("page","Invalid owner or index")
-    return _request("page","""
-local owner=level.object_by_id(%d)
-if not owner or not owner:is_inventory_owner() then error('Expected an inventory owner') end
-local count,first=owner:object_count(),%d
-local result={count,first}
-for i=first,math.min(first+15,count-1) do
-    local obj=owner:object(i)
-    if not obj or #obj:section()>100 then error('Invalid inventory row') end
-    result[#result+1]=obj:id()
-    result[#result+1]=obj:section()
-end
-return table.concat(result,'|')
-"""%[owner_id,first],str(owner_id))
+    return _native("page",owner_id,first)
 
 func inspect_item(item_id: int) -> int:
     return _item(item_id,-1.0)
@@ -293,12 +295,7 @@ func set_item_condition(item_id: int, condition: float) -> int:
 func _item(id: int, condition: float) -> int:
     if id<=0 or id>=65535:
         return _fail("item","Invalid item")
-    var code := ITEM%id
-    if condition>=0:
-        code += "item:set_condition(%.6f) "%condition
-    return _request("item",code+"""
-return table.concat({owner and owner:id() or -1,item:section(),item:condition(),item:cost(),item:weight(),tostring(item:is_quest_item())},'|')
-""",str(id))
+    return _native("item",id,0,condition)
 
 func request_weapon(weapon_id: int) -> int:
     return _weapon(weapon_id,-1)
@@ -311,15 +308,7 @@ func set_magazine(weapon_id: int, rounds: int) -> int:
 func _weapon(id: int, rounds: int) -> int:
     if id<=0 or id>=65535:
         return _fail("weapon","Invalid weapon")
-    return _request("weapon",ITEM%id+"""
-if not item:is_weapon_magazined() or item:weapon_in_grenade_mode() then error('Expected a firearm in normal mode') end
-local capacity=gre_capacity(item:id())
-if capacity<=0 then error('No magazine') end
-local rounds=%d
-if rounds>capacity then error('Magazine overflow') end
-if rounds>=0 then item:set_ammo_elapsed(rounds) end
-return table.concat({item:get_ammo_in_magazine(),capacity,item:get_ammo_type(),item:condition()},'|')
-"""%rounds,str(id))
+    return _native("weapon",id,rounds)
 
 func equip_player_slot(slot: int) -> int:
     if slot<1 or slot>5:
@@ -410,12 +399,7 @@ return table.concat({tostring(obj.online),tostring(on),tostring(off)},'|')
 func change_health(id: int, amount: float) -> int:
     if id<0 or id>=65535 or not is_finite(amount) or amount< -1 or amount>1:
         return _fail("health","Invalid entity or health delta")
-    return _request("health","""
-local target=level.object_by_id(%d)
-if not target or not target:is_entity_alive() or not target:alive() then error('Expected a living entity') end
-target:set_health_ex(target.health+%.6f)
-return target.health
-"""%[id,amount],str(id))
+    return _native("health",id,0,amount)
 
 ## Bits 0..3 reflect live point lights, bit 4 the local volumetric spotlight.
 func request_local_lights() -> int:
@@ -430,17 +414,10 @@ func reload_weapon() -> int:
 func next_fire_mode() -> int:
     return _weapon_action(2,"fire_mode")
 
-func _weapon_action(action: int, label: String) -> int:
+func _weapon_action(_action: int, label: String) -> int:
     if is_inside_tree() and get_viewport().has_meta(&"gre_dialogue"):
         return _fail(label,"Dialogue open")
-    return _request(label,ACTOR+"""
-local item=actor:active_item()
-if not item or not item:is_weapon_magazined() then error('No active firearm') end
-if item:get_state()~=0 then error('Weapon is busy') end
-local id=item:id()
-gre_weapon_action(%d)
-return id
-"""%action)
+    return _native(label)
 
 ## Cast an arbitrary GRE segment against the live X-Ray collision database.
 func trace_segment(origin: Vector3, end: Vector3, static_only: bool, ignore_player: bool) -> int:
@@ -488,12 +465,7 @@ return target:id()
 """%[source_id,receiver_id,kind,power,impulse,d.x,d.y,-d.z])
 
 func inspect_active_weapon() -> int:
-    return _request("active",ACTOR+"""
-local item=actor:active_item()
-if not item or not item:is_weapon_magazined() then return '-1|-1|false' end
-local state=item:get_state()
-return table.concat({item:id(),state,tostring(state==0 and item:get_ammo_in_magazine()>0)},'|')
-""")
+    return _native("active")
 
 ## Server-side calls work even without a live level object for this stalker.
 func inspect_server_stalker(id: int) -> int:

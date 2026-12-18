@@ -1,10 +1,11 @@
 #include "../../xrEngine/GammaPlay.h"
 // Capture R4 after the final pass. Never wait on the GPU for an editor frame.
-static void GammaPlayPresent(IDXGISwapChain* chain){
+HRESULT GammaBackBuffer(ID3D11Texture2D**);
+static void GammaPlayPresent(){
     auto* host=GammaPlayActive;
     if(!host->wantsFrame(host->self))return;
     ID3D11Texture2D* src=nullptr;
-    if(FAILED(chain->GetBuffer(0,__uuidof(ID3D11Texture2D),(void**)&src)))return;
+    if(FAILED(GammaBackBuffer(&src)))return;
     D3D11_TEXTURE2D_DESC d{};
     src->GetDesc(&d);
     const bool bgra=d.Format==DXGI_FORMAT_B8G8R8A8_UNORM;

@@ -81,16 +81,15 @@ static int GammaPlayCapacity(lua_State* vm){
     lua_pushinteger(vm,item->GetAmmoMagSize());
     return 1;
 }
-static int GammaPlayWeapon(lua_State* vm){
-    const int action=luaL_checkint(vm,1);
-    if(action<0||action>2)return luaL_error(vm,"Invalid weapon action");
+static const char* GammaTrigger(int action){
+    if(action<0||action>2)return "Invalid weapon action";
     CActor* actor=smart_cast<CActor*>(Level().CurrentControlEntity());
-    if(!actor||!actor->g_Alive()||actor->IsTalking())return luaL_error(vm,"No player control");
+    if(!actor||!actor->g_Alive()||actor->IsTalking())return "No player control";
     const int commands[]={kWPN_FIRE,kWPN_RELOAD,kWPN_FIREMODE_NEXT};
-    if(gammaTrigger.pressed)return luaL_error(vm,"Fire in progress");
+    if(gammaTrigger.pressed)return "Fire in progress";
     if(action==0){
         auto* item=smart_cast<CWeapon*>(actor->inventory().ActiveItem());
-        if(!item||item->GetAmmoElapsed()<=0)return luaL_error(vm,"No loaded firearm");
+        if(!item||item->GetAmmoElapsed()<=0)return "No loaded firearm";
         gammaTrigger.weapon=item->ID();
         gammaTrigger.rounds=item->GetAmmoElapsed();
         gammaTrigger.tick=Device.dwTimeGlobal;
@@ -98,6 +97,10 @@ static int GammaPlayWeapon(lua_State* vm){
     }
     actor->IR_OnKeyboardPress(commands[action]);
     if(action!=0)actor->IR_OnKeyboardRelease(commands[action]);
+    return nullptr;
+}
+static int GammaPlayWeapon(lua_State* vm){
+    if(const char* error=GammaTrigger(luaL_checkint(vm,1)))return luaL_error(vm,"%s",error);
     return 0;
 }
 // World-space ray segment in X-Ray metres, resolved by the actual game collision database.
@@ -145,6 +148,8 @@ static int GammaPlayVertex(lua_State* vm){
 #include "../xrPhysics/PhysicsShell.h"
 #include "GammaPlayDynamics.inl"
 #include "GammaPlayEntity.inl"
+#include "GammaPlayCharacter.inl"
+#include "GammaPlayAction.inl"
 static int GammaPlayEvent(lua_State* vm){
     size_t n=0,m=0;
     const char* name=luaL_checklstring(vm,1,&n);
@@ -194,7 +199,11 @@ static bool GammaPlayBody(unsigned id,GammaPlay::Body* out,float x,float y,float
 static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimulator* sim,lua_State* vm,GammaPlay::Reply* immediate=nullptr){
     GammaPlay::Reply out{};
     out.token=request.token;
-    if(request.lookup>=0){
+    if(request.lookup==GammaPlay::nativeRequest){
+        GammaPlay::Intent intent{};
+        memcpy(&intent,request.code,sizeof(intent));
+        if(const char* reason=GammaAction(intent,out)){out.status=-1;strcpy_s(out.text,reason);}
+    }else if(request.lookup>=0){
         auto* o=sim?sim->objects().object((u16)request.lookup,true):nullptr;
         if(o){
             out.id=o->ID;out.parent=o->ID_Parent;out.graph=o->m_tGraphID;out.node=o->m_tNodeID;
@@ -267,6 +276,8 @@ static void GammaPlayPublish(CLevel& level){
     GammaPlayActive->body=GammaPlayBody;
     GammaPlayActive->dynamics=GammaDynamics::transfer;
     GammaPlayActive->entity=GammaPlayEntity;
+    GammaPlayActive->rig=GammaDynamics::rig;
+    GammaPlayActive->controller=GammaMotion::transfer;
     GammaPlayActive->script=[](const GammaPlay::Command* c,GammaPlay::Reply* r){
         if(!g_pGameLevel){r->status=-2;return;}
         GammaPlayCommand(*c,ai().get_alife(),ai().script_engine().lua(),r);

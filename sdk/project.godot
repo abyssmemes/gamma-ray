@@ -17,6 +17,7 @@ PhantomCameraManager="*res://addons/phantom_camera/scripts/managers/phantom_came
 enabled=PackedStringArray("res://addons/gamma_core/plugin.cfg", "res://addons/phantom_camera/plugin.cfg", "res://addons/terrain_3d/plugin.cfg")
 
 [physics]
+3d/physics_engine="Jolt Physics"
 
 jolt_physics_3d/queries/enable_ray_cast_face_index=true
 

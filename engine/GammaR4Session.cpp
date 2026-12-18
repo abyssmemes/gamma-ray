@@ -253,6 +253,12 @@ unsigned residents(Session* s,unsigned first,GammaPlay::Resident* out,unsigned l
 bool body(Session* s,unsigned id,GammaPlay::Body& info,float x,float y,float z) noexcept{
     return service_ready(s)&&s->host.body&&s->host.body(id,&info,x,y,z);
 }
+bool controller(Session* s,unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller& c) noexcept{
+    return service_ready(s)&&s->host.controller&&s->host.controller(id,mode,&c);
+}
+bool rig(Session* s,unsigned id,GammaPlay::Ownership mode,GammaPlay::Rig& r) noexcept{
+    return service_ready(s)&&s->host.rig&&s->host.rig(id,mode,&r);
+}
 bool entity(Session* s,unsigned id,unsigned first,GammaPlay::Entity& out) noexcept{
     return service_ready(s)&&s->host.entity&&s->host.entity(id,first,&out);
 }
@@ -291,13 +297,21 @@ void input(Session* s,const GammaPlay::Input& v) noexcept{
     s->keys.dy=std::clamp(prior.dy+v.dy,-8192,8192);
     s->keys.wheel=std::clamp(prior.wheel+v.wheel,-1200,1200);
 }
-unsigned submit(Session* s,int id,const char* code) noexcept{
-    if(!s||id< -1||id>=65535||!code||strlen(code)>=8192||(id<0&&!*code))return 0;
+static unsigned enqueue(Session* s,int id,const void* data,size_t length) noexcept{
+    if(!s||length>sizeof(GammaPlay::Command::code))return 0;
     std::lock_guard<std::mutex> guard(s->control);
     if(s->submitted-s->collected>=Session::slots||s->submitted==0xffffffffu)return 0;
     auto& cmd=s->commands[s->submitted%Session::slots];
-    cmd.token=++s->submitted;cmd.lookup=id;strcpy_s(cmd.code,code);
+    cmd.token=++s->submitted;cmd.lookup=id;memcpy(cmd.code,data,length);
     return cmd.token;
+}
+unsigned submit(Session* s,int id,const char* code) noexcept{
+    if(id< -1||id>=65535||!code||(id<0&&!*code))return 0;
+    return enqueue(s,id,code,strlen(code)+1);
+}
+unsigned submit_action(Session* s,const GammaPlay::Intent& intent) noexcept{
+    if(intent.id>=65535||!std::isfinite(intent.scalar))return 0;
+    return enqueue(s,GammaPlay::nativeRequest,&intent,sizeof(intent));
 }
 bool poll(Session* s,GammaPlay::Reply& reply) noexcept{
     if(!s)return false;

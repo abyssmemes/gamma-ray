@@ -92,10 +92,10 @@ function patch(name,edits) {
   }
   put(name,Buffer.from(src,'latin1'));
 }
-for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayStep.inl','GammaPlayDynamics.inl','GammaPlayEntity.inl','GammaPlayGeometry.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
+for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayStep.inl','GammaPlayDynamics.inl','GammaPlayCharacter.inl','GammaPlayAction.h','GammaPlayAction.inl','GammaPlayEntity.inl','GammaPlayGeometry.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl','GammaDeviceR4.inl'])put(file,readFileSync('engine/'+file));
 patch('../Layers/xrRender/dxRenderDeviceRender.cpp',[
   [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\nnamespace GammaFrame12 {bool submitted(unsigned);}\n#endif'],
-  [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(!GammaPlayActive||!GammaFrame12::submitted(Device.dwFrame)){\n        if(GammaPlayActive)GammaPlayPresent(HW.m_pSwapChain);\n        '+s+'\n        }']
+  [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(!GammaPlayActive||!GammaFrame12::submitted(Device.dwFrame)){\n        if(GammaPlayActive){GammaPlayPresent();HW.pContext->Flush();}\n        else '+s+'\n        }']
 ]);
 patch('EngineAPI.cpp',[
   [/#include "EngineAPI.h"/,s=>s+'\n#include "GammaPlay.h"\nstatic HMODULE GammaPlayLoad(const char* file){\n    if(!GammaPlayActive)return LoadLibraryA(file);\n    wchar_t path[MAX_PATH];\n    DWORD n=GetModuleFileNameW(GetModuleHandleW(L"GammaXR.dll"),path,MAX_PATH);\n    if(!n||n>=MAX_PATH)return nullptr;\n    auto* leaf=wcsrchr(path,L\'\\\\\');\n    if(!leaf)return nullptr;\n    leaf[1]=0;\n    for(;*file&&n<MAX_PATH-1;++file,++n){*++leaf=wchar_t(*file);leaf[1]=0;}\n    return *file?nullptr:LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);\n}\n#undef LoadLibrary\n#define LoadLibrary GammaPlayLoad']
@@ -378,8 +378,20 @@ patch('xr_object_list.cpp',[
     '\n            '+partScope('Release')],
   [/ZoneScopedN\("net_Destroy\/Destroy"\);/,s=>s+'\n            '+partScope('Dispose')]
 ]);
+const gammaDrive=(movement,jump)=>[
+  '    extern bool GammaMotionRequest(CPHMovementControl*,const Fvector&,float);',
+  '    if(GammaMotionRequest(this,'+movement+','+jump+')){',
+  '        fActualVelocity=vVelocity.magnitude();',
+  '        gcontact_HealthLost=0;gcontact_Was=false;',
+  '        return;',
+  '    }',''
+].join('\n');
+const motionHooks=[
+  [/Fvector previous_position \{ vPosition \};/,s=>gammaDrive('Fvector().mul(vAccel,0.1f)','jump')+s],
+  [/m_character->SetAcceleration\(dir\);/,s=>gammaDrive('Fvector().mul(dir,speed)','0.f')+s]
+];
 patch('../xrGame/PhysicsShellHolder.cpp',[
-  [/void CPhysicsShellHolder::net_Destroy\(\)\s*\{/,s=>s+'\n    extern void GammaDetachBody(CPhysicsShellHolder*);\n    GammaDetachBody(this);']
+  [/void CPhysicsShellHolder::net_Destroy\(\)\s*\{/,s=>s+'\n    extern void GammaDetachBody(CPhysicsShellHolder*);\n    GammaDetachBody(this);\n    extern void GammaDetachMotion(CPhysicsShellHolder*);\n    GammaDetachMotion(this);']
 ]);
 patch('IGame_Level.cpp',[...airWorld,
   [/BOOL IGame_Level::Load\s*\(/,s=>'#include "GammaPlayGeometry.inl"\n'+s],
@@ -675,6 +687,7 @@ patch(r4+'r4_rendertarget_accum_spot.cpp',[
     '\n        }']
 ]);
 patch(r4+'r4_R_render.cpp',[
+  [/HW\.m_pSwapChain->GetBuffer\(0, __uuidof\(ID3D11Texture2D\), \(LPVOID\*\)&pBuffer\);/,()=> 'extern HRESULT GammaBackBuffer(ID3D11Texture2D**);\n    if(FAILED(GammaBackBuffer(&pBuffer)))return;'],
   [/\/\/ Configure\s*\n\s*RImplementation\.o\.distortion/,s=>'if(GammaFrame12::renderWorld()){g_r=0;return;}\n    '+s],
   [/#include "stdafx.h"/,s=>s+'\nnamespace GammaFrame12 {bool renderWorld();}'],
   [/#include "..\/..\/xrEngine\/customhud.h"/,s=>s+'\n#include "GammaPostR4.h"'],
@@ -707,7 +720,7 @@ patch('../xrCDB/xrCDB.cpp',[
   [/status = S_READY;\s*\}/,()=> 'status = S_READY;\n    GammaPages::adopt(this,tree,verts,tris);\n    GammaSpatial::attach(this);\n}'],
   [/tree->Load\(rstream\);\s*status = S_READY;/,s=>s+'\n    GammaSpatial::attach(this);']
 ]);
-patchPhysics(patch);
+patchPhysics((name,edits)=>patch(name,name.endsWith('/PHMovementControl.cpp')?[...edits,...motionHooks]:edits));
 for(const name of jobNames.keys())if(!namedFiles.has(name))patch(name,[]);
 for(const [query,args] of [['ray','r_start,r_dir,r_range'],['box','b_center,b_dim'],['frustum','F']]){
   patch('../xrCDB/xrCDB_'+query+'.cpp',[spatialHeader,
@@ -797,7 +810,17 @@ patch('x_ray.cpp',[
     '    if (strcmp(lpCmdLine, "-gamma_splash_embedded") == 0) return GammaSplashProbe(hInstance, true);\n'+
     '    if (strcmp(lpCmdLine, "-gamma_probe") == 0) return GammaProbe();']
 ]);
+patch('../Layers/xrRender/xr_effgamma.cpp',[
+  [/CHK_DX \(HW\.m_pSwapChain->GetContainingOutput/,s=>'if(!HW.m_pSwapChain)return;\n        '+s]
+]);
 patch('../Layers/xrRenderDX10/dx10HW.cpp',[
+  [/#include "..\/xrRender\/HW.h"/,s=>s+'\n#include "../../xrEngine/GammaDeviceR4.inl"'],
+  [/R =  D3D11CreateDeviceAndSwapChain\([^;]+;/,()=> 'R=GammaRasterDevice(m_DriverType,createDeviceFlags,pFeatureLevels,3,&sd,&m_pSwapChain,&pDevice,&FeatureLevel,&pContext);'],
+  [/if \(!m_ChainDesc.Windowed\) m_pSwapChain/,()=> 'if (m_pSwapChain && !m_ChainDesc.Windowed) m_pSwapChain'],
+  [/m_pSwapChain->SetFullscreenState\(!bWindowed, NULL\);/,s=>'if(m_pSwapChain){'+s+'}else cd.Windowed=TRUE;'],
+  [/CHK_DX\(m_pSwapChain->ResizeTarget\(&desc\)\);/,s=>'if(m_pSwapChain){'+s+'}'],
+  [/CHK_DX\(m_pSwapChain->ResizeBuffers\([^;]+;/,s=>'if(m_pSwapChain){'+s+'}'],
+  [/R = m_pSwapChain->GetBuffer\(0, __uuidof\(ID3DTexture2D\), reinterpret_cast<void\*\*>\(&temp1\)\);/,s=>'if(!m_pSwapChain)R=GammaOffscreen(pDevice,sd,&temp1);else '+s],
   [/void CHW::updateWindowProps\(HWND m_hWnd\)\s*\{/,s=>s+'\n    if (strstr(Core.Params, "-gamma_gre")||strstr(Core.Params, "-gamma_smoke")) return;']
 ]);
 patch('Xr_input.cpp',[

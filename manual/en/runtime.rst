@@ -93,3 +93,8 @@ Use Windows x64 Forward+ with the D3D12 driver on the main render thread. Add **
 Change fog, wetness, focus, aperture, distance or ray tracing on the node. **HDR Peak** above 1 selects FP16 output to GRE. This does not configure an HDR monitor. Query ``frame_data()`` for draw counts and ray geometry. Use the **started**, **failed** and **stopped** signals to drive a graph. Stop restores source visibility. Call ``rebuild()`` after changing static meshes or materials. It performs a synchronous upload.
 
 One active submission per process supports triangle surfaces with normals and base color, an optional RGBA texture, alpha cutout and alpha blending. Custom shaders, skinning and blend shapes are excluded. The DXR scene uses opaque triangles up to the backend budget. The existing **GammaR4World** game loader and legacy Horizon preview still require D3D11. The shared D3D12 path is independent of both.
+
+Presentation in the Windows editor
+----------------------------------
+
+When GRE supplies a direct D3D12 queue, embedded R4 draws its legacy loading and UI passes through D3D11On12 on that queue. Frame12 submits the native world directly. GRE alone presents the viewport. With no shared queue the embedded compatibility renderer uses an offscreen D3D11 target. Standalone X-Ray retains its swap chain. The editor, player and R4 module have no direct D3D11 import, but starting xrGame still loads the D3D11 runtime dynamically. The log records whether the native queue was accepted.

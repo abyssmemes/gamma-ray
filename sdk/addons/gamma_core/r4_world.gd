@@ -19,6 +19,17 @@ signal collision_unavailable
 @export_range(1.0,12.0,0.5,"suffix:m") var scene_body_radius := 8.0
 @export_flags_3d_physics var scene_body_layer := 2
 @export_flags_3d_physics var scene_body_mask := 2
+## Transfer only while the local collision window covers the actor or skeleton.
+@export_enum("Manual", "Player", "Characters", "Characters and rigs") var motion_policy := 3
+@export_range(1,64,1) var motion_limit := 12
+@export_range(1.0,12.0,0.5,"suffix:m") var motion_radius := 10.0
+@export_flags_3d_physics var motion_layer := 4
+@export_flags_3d_physics var motion_mask := 6
+signal motion_entered(id:int, body:Node3D)
+signal motion_left(id:int)
+var _managed_motion: Dictionary={}
+var _motion_ids: Array=[]
+var _motion_index:=0
 var _local_bodies: Dictionary={}
 var _candidates: Array=[]
 var _cursor:=0
@@ -578,6 +589,48 @@ func read_entity(id: int, first: int=0) -> GammaGameEntity:
         return null
     return runtime.read_entity(id,first)
 
+## Move a character or an articulated shell into the physics space of this world.
+func inspect_motion(id: int, rig: bool=false) -> Dictionary:
+    if not runtime or _resuming:return {}
+    var state: Dictionary=runtime.inspect_motion(id,rig)
+    if not state.is_empty():
+        state.position=to_global(state.position)
+        if state.has("velocity"):state.velocity=global_basis*state.velocity
+    return state
+
+func get_motion(id: int) -> Node3D:
+    return runtime.get_motion(id) if runtime else null
+
+func adopt_character(id: int, layer: int=4, mask: int=7) -> CharacterBody3D:
+    return _adopt_motion(id,false,layer,mask) as CharacterBody3D
+
+func adopt_rig(id: int, layer: int=4, mask: int=7) -> Node3D:
+    return _adopt_motion(id,true,layer,mask)
+
+func _adopt_motion(id: int, rig: bool, layer: int, mask: int) -> Node3D:
+    if not runtime or _resuming or layer<0 or layer>0xffffffff or mask<0 or mask>0xffffffff:
+        return null
+    var body: Node3D=runtime.adopt_motion(id,self,rig,layer,mask)
+    if body and is_instance_valid(_world_root):
+        var key:=StringName("%s/motion/%d"%[_world_root.get_path_to(self),id])
+        if not _world_root.track_entity(key,body):
+            runtime.release_motion(id)
+            return null
+    return body
+
+func rig_bone(id: int, bone_id: int) -> RigidBody3D:
+    var holder:=get_motion(id)
+    return holder.get_node_or_null("Bone_%d"%bone_id) as RigidBody3D if holder and bone_id>=0 else null
+
+## Override horizontal intent for one tick. Without an override the GRE body follows xrGame input.
+func drive_character(id: int, velocity: Vector3, jump: bool=false, jump_speed: float=5.0) -> bool:
+    if not runtime or _resuming or not velocity.is_finite():return false
+    velocity.y=0
+    return runtime.drive_character(id,velocity,jump,jump_speed)
+
+func release_motion(id: int) -> bool:
+    return runtime!=null and not _resuming and runtime.release_motion(id)
+
 func inspect_body(id: int) -> Dictionary:
     if not runtime or _resuming:return {}
     var info: Dictionary=runtime.inspect_body(id)
@@ -640,7 +693,9 @@ func _physics_process(delta: float):
                 script_event.emit(message.name,message.data)
     var enabled := static_collision==1 or (static_collision==0 and is_instance_valid(_world_root))
     if not enabled or not runtime or current.is_empty() or _resuming:
-        if not _resuming:release_local_bodies()
+        if not _resuming:
+            release_local_motion()
+            release_local_bodies()
         _drop_collision()
         return
     if not is_instance_valid(_collision):
@@ -660,8 +715,76 @@ func _physics_process(delta: float):
     var focus := _world_root.get_observer() if is_instance_valid(_world_root) else null
     var eye:=focus.global_position if focus else to_global(_eye)
     _collision.sync_runtime(eye)
+    if motion_policy or not _managed_motion.is_empty():
+        _update_motion(eye)
     if scene_body_limit or not _local_bodies.is_empty():
         _update_local_bodies(eye,delta)
+
+func configure_motion(policy:int, limit:int, radius:float, layer:int, mask:int) -> bool:
+    if policy<0 or policy>3 or limit<1 or limit>64 or not is_finite(radius) or radius<1 or radius>12:
+        return false
+    if layer<=0 or layer>0xffffffff or mask<0 or mask>0xffffffff:return false
+    motion_policy=policy
+    motion_limit=limit
+    motion_radius=radius
+    motion_layer=layer
+    motion_mask=mask
+    if not policy:release_local_motion()
+    return true
+
+func _return_motion(id:int):
+    var body:Node3D=get_motion(id)
+    var previous:Dictionary=_managed_motion[id]
+    _managed_motion.erase(id)
+    if body and previous.instance==body.get_instance_id():
+        release_motion(id)
+    motion_left.emit(id)
+
+func release_local_motion():
+    for id in _managed_motion.keys():
+        if _managed_motion.has(id):_return_motion(id)
+    _motion_ids.clear()
+    _motion_index=0
+
+func _near_motion(id:int,eye:Vector3) -> bool:
+    if not objects.has(id) or get_motion(id) or get_body(id):return false
+    var point:=to_global(objects[id].position)
+    if point.distance_to(eye)>motion_radius or not _covers_body(point,3.0):return false
+    var data:=read_entity(id)
+    if not data or data.parent_id()!=-1:return false
+    var rig:=not (data.is_living() and data.alive())
+    if rig and (motion_policy!=3 or not data.has_shell()):return false
+    var mask:=motion_mask|static_layer
+    var body:=_adopt_motion(id,rig,motion_layer,mask)
+    if not body:return false
+    _managed_motion[id]={"instance":body.get_instance_id(),"rig":rig,"layer":motion_layer,"mask":mask}
+    motion_entered.emit(id,body)
+    return true
+
+func _update_motion(eye:Vector3):
+    var enabled:=motion_policy>0 and motion_layer!=0 and static_layer!=0
+    for id in _managed_motion.keys():
+        if not _managed_motion.has(id):continue
+        var body:=get_motion(id)
+        var old:Dictionary=_managed_motion[id]
+        var keep:bool=enabled and body!=null and body.get_instance_id()==old.instance and objects.has(id)
+        keep=keep and (id==0 or motion_policy>=2) and (not old.rig or motion_policy==3)
+        keep=keep and old.layer==motion_layer and old.mask==(motion_mask|static_layer)
+        if keep:
+            var point:=to_global(objects[id].position) if old.rig else body.global_position
+            keep=point.distance_to(eye)<motion_radius+2.0 and _covers_body(point,3.0)
+        if not keep or (id!=0 and _managed_motion.size()>motion_limit):_return_motion(id)
+    if not enabled or not is_instance_valid(_collision) or not _collision.gamma_collision_ready(eye):return
+    if _managed_motion.size()<motion_limit:_near_motion(0,eye)
+    if motion_policy<2 or _managed_motion.size()>=motion_limit:return
+    if _motion_index>=_motion_ids.size():
+        _motion_ids=objects.keys()
+        _motion_index=0
+    for i in 32:
+        if _motion_index>=_motion_ids.size():break
+        var id:int=_motion_ids[_motion_index]
+        _motion_index+=1
+        if id!=0 and _near_motion(id,eye):break
 
 func configure_scene_bodies(limit: int, radius: float, layer: int, mask: int) -> bool:
     if limit<0 or limit>256 or not is_finite(radius) or radius<1.0 or radius>12.0:
@@ -725,6 +848,7 @@ func _update_local_bodies(eye: Vector3, delta: float):
             acquired+=1
 
 func shutdown():
+    release_local_motion()
     release_local_bodies()
     _watched.clear()
     last_step={}

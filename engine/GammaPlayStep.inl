@@ -5,6 +5,7 @@ if(auto *host=GammaPlayActive){
     bool closing=false;
     while(!host->exiting){
         host->residents=nullptr;host->script=nullptr;host->body=nullptr;host->dynamics=nullptr;host->entity=nullptr;
+        host->controller=nullptr;host->rig=nullptr;
         if(!closing && host->stopping(host->self) && g_loading_events.empty()){
             closing=true;
             Engine.Event.Defer("KERNEL:disconnect");

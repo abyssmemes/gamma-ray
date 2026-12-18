@@ -2,7 +2,7 @@
 // The host and gameplay share a thread. Exchange values at the completed-frame
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaPlay {
-constexpr unsigned version=10, limit=4096;
+constexpr unsigned version=11, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -49,6 +49,20 @@ struct Dynamics {
     float mass;
     float axis[9],origin[3],linear[3],angular[3],size[3],center[3];
 };
+struct Controller {
+    unsigned token,grounded,jump;
+    float position[3],velocity[3],desired[3],center[3],size[3],kick[3];
+};
+struct Articulation {
+    unsigned type,a,b;
+    float anchor[3],axis[9],low[3],high[3];
+};
+struct Rig {
+    unsigned token,count,joints;
+    unsigned bones[32],fixed[32];
+    Dynamics parts[32];
+    Articulation links[32];
+};
 enum Ownership : unsigned { Inspect, Acquire, Commit, Return, Cancel };
 struct Host {
     unsigned abi;
@@ -81,6 +95,8 @@ struct Host {
     void (*event)(void*,const char*,const char*);
     bool (*surface)(void*,void*,void*,void*,unsigned long long,const Camera*);
     bool (*dynamics)(unsigned,Ownership,Dynamics*);
+    bool (*controller)(unsigned,Ownership,Controller*);
+    bool (*rig)(unsigned,Ownership,Rig*);
     bool (*entity)(unsigned,unsigned,Entity*);
 };
 }

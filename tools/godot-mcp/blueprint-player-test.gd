@@ -88,6 +88,9 @@ func _ready():
         await RenderingServer.frame_post_draw
         print("EXPORTED OUTPUT ",driver," HDR REQUEST ",world.display_hdr," LINEAR ",get_window().get_output_max_linear_value())
         ok = ok and driver=="d3d12" and world.native_level and world.display_hdr and not native_frames.is_empty() and world.texture is Texture2DRD
+    var actor_physics:=world.get_motion(0) as CharacterBody3D
+    print("EXPORTED PHYSICS ",ProjectSettings.get_setting("physics/3d/physics_engine")," actor ",actor_physics!=null)
+    ok=ok and actor_physics!=null and ProjectSettings.get_setting("physics/3d/physics_engine")=="Jolt Physics"
     print("EXPORTED SIMULATION ",notices," ",live_ids)
     ok = ok and notices.has("simulation.ready") and live_ids.has(0)
     var ids:=stream.resident_ids()

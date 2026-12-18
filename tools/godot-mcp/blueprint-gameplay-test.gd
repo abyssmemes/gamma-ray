@@ -111,6 +111,7 @@ func go():
     var extra := await exercise_gameplay(marker.spawned_id,item[1],money[0])
     var effects := await exercise_renderer_and_weapon()
     var offline := await exercise_offline(marker.spawned_id)
+    print("GAMEPLAY GROUPS actor ",passed," inventory ",extra," weapon ",effects," alife ",offline)
     passed = passed and extra and effects and offline
     world.shutdown()
     if passed:
@@ -150,7 +151,7 @@ func exercise_gameplay(id: int, item_id: int, balance: int) -> bool:
         var overflow: int = game.set_magazine(weapon[1],500)
         if await check(overflow):
             return false
-    print("INVENTORY TEST ",errors)
+    print("INVENTORY TEST ",errors," owner ",details[1] if details else -1," balance ",balance," sale ",sell," purchase ",buy," repair ",repaired)
     return bag and bag[1]>0 and details and details[1]==0 and policy and behavior and sell and receipt and receipt[1]==id and buy and buy[2]==balance-7 and returned and returned[1]==0 and f and f2 and f2[1]==f[1]+5 and hp and hp[1]<0.99 and mag and mag[1]==3 and repaired and is_equal_approx(repaired[3],0.8)
 
 func exercise_renderer_and_weapon() -> bool:

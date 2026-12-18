@@ -12,6 +12,10 @@ func _initialize():
     run.call_deferred()
 
 func run():
+    print("PHYSICS ",ProjectSettings.get_setting("physics/3d/physics_engine")," ",PhysicsServer3D.get_class())
+    if ProjectSettings.get_setting("physics/3d/physics_engine")!="Jolt Physics":
+        quit(4)
+        return
     world=GammaWorld3D.new()
     world.name="Shared"
     world.position=Vector3(50,5,-20)
@@ -28,6 +32,7 @@ func run():
         if not game.runtime.step(0.016).is_empty():errors+=1)
     game.script_event.connect(func(topic,data):received.append([topic,data]))
     game.static_layer=8
+    game.motion_policy=0
     var wall:=StaticBody3D.new()
     wall.name="Block"
     wall.position=Vector3(256.24,27,-550.82)
@@ -143,6 +148,7 @@ func exercise() -> bool:
     print("GRE STATIC BOX ",gre_distance," X-RAY CDB ",r4_distance)
     if absf(gre_distance-2.5)>.002 or absf(r4_distance-gre_distance)>.002:return false
     if not await projection_test():return false
+    if not await motion_test():return false
     var count_before:=windows.size()
     camera.position=Vector3(270,-5.9,-274)
     for i in 180:
@@ -355,3 +361,127 @@ func verify_shapes(body:RigidBody3D,info:Dictionary) -> bool:
                 if not shape is CylinderShape3D or not is_equal_approx(shape.radius*2,expected.size.x) or not is_equal_approx(shape.height,expected.size.y):return false
             _:return false
     return true
+
+func motion_test() -> bool:
+    var state:=game.inspect_motion(0)
+    print("CONTROLLER ",state)
+    if state.is_empty() or game.inspect_motion(0,true).size()>0:return false
+    var body:=actor.adopt_character(4,8|32)
+    if not body or game.adopt_character(0) or game.get_motion(0)!=body:return false
+    var start:=body.global_position
+    var wall:=StaticBody3D.new()
+    var bounds:=CollisionShape3D.new()
+    var box:=BoxShape3D.new()
+    box.size=Vector3(.2,5,5)
+    bounds.shape=box
+    wall.add_child(bounds)
+    wall.collision_layer=32
+    root.add_child(wall)
+    wall.global_position=start+Vector3(1.2,1,0)
+    for i in 42:
+        if not actor.drive_character(Vector3(4,0,0)):return false
+        await physics_frame
+    var travelled:=body.global_position-start
+    var pos:Vector3=game.alife_record(0).position
+    print("ACTOR WALL ",travelled," XR ",pos.distance_to(body.global_position)," floor ",body.is_on_floor())
+    if travelled.x<.15 or travelled.x>1.05 or absf(travelled.y)>.7 or pos.distance_to(body.global_position)>.1:return false
+    var y:=body.global_position.y
+    var high:=y
+    for i in 80:
+        if not actor.drive_character(Vector3.ZERO,i==0,4.0):return false
+        await physics_frame
+        high=maxf(high,body.global_position.y)
+    print("JUMP ",high-y," land ",body.global_position.y-y)
+    if high-y<.3 or absf(body.global_position.y-y)>.1:return false
+    wall.queue_free()
+    var input_start:=body.global_position
+    var key:=InputEventKey.new()
+    key.physical_keycode=KEY_W
+    key.pressed=true
+    game.take_input=true
+    game._focused=true
+    game.capture_mouse=false
+    game._input(key)
+    for i in 30:await physics_frame
+    game.set_player_input(false,false)
+    print("XR INPUT ",body.global_position.distance_to(input_start))
+    if body.global_position.distance_to(input_start)<.15:return false
+    if not actor.release_motion() or game.get_motion(0) or game.release_motion(0):return false
+    await physics_frame
+    await physics_frame
+    if world.get_entity("Legacy/motion/0"):return false
+    var marker:=GammaR4Spawn.new()
+    marker.auto_spawn=false
+    marker.section="sim_default_stalker_1"
+    marker.position=Vector3(258.04,20.01,-550.824)
+    game.add_child(marker)
+    marker.spawn()
+    for i in 180:
+        await physics_frame
+        if marker.spawned_id>0 and game.objects.has(marker.spawned_id) and not game.inspect_motion(marker.spawned_id).is_empty():break
+    print("SPAWN ",marker.spawned_id," ",game.inspect_motion(marker.spawned_id))
+    var choices:=0
+    var seen:Dictionary={}
+    var npc:=false
+    for id in game.objects:
+        if not npc and id==marker.spawned_id and not game.inspect_motion(id).is_empty():
+            var entity:=game.read_entity(id)
+            if entity and entity.alive() and (entity.is_stalker() or entity.is_monster()):
+                var walker:=game.adopt_character(id,4,8)
+                if walker:
+                    var origin:=walker.global_position
+                    for j in 5:
+                        if not game.drive_character(id,Vector3.RIGHT):return false
+                        await physics_frame
+                    print("NPC ",id," ",entity.section()," delta ",walker.global_position-origin)
+                    if walker.global_position.x-origin.x<.01 or not game.release_motion(id):return false
+                    npc=true
+        var rig:=game.inspect_motion(id,true)
+        if rig.is_empty():continue
+        choices+=1
+        if seen.has(str(rig.joints)):continue
+        if not await check_rig(id,rig):return false
+        seen[str(rig.joints)]=true
+    print("AVAILABLE RIGS ",choices," NPC ",npc)
+    if not game.configure_motion(3,3,8.0,4,6):return false
+    for i in 90:
+        await physics_frame
+        if game.get_motion(0) and game.get_motion(marker.spawned_id):break
+    print("MANAGED PLAYER ",game.get_motion(0)," NPC ",game.get_motion(marker.spawned_id))
+    if not game.get_motion(0) or not game.get_motion(marker.spawned_id):return false
+    if not game.configure_motion(0,3,8.0,4,6):return false
+    return choices>0 and npc and not game.get_motion(0) and not game.get_motion(marker.spawned_id)
+
+func check_rig(id:int,info:Dictionary) -> bool:
+    print("TAKE RIG ",id," ",game.objects[id].section," ",info)
+    var rig:=game.adopt_rig(id,4,0)
+    if not rig or game.adopt_rig(id) or game.get_motion(id)!=rig:return false
+    var bones:Array[RigidBody3D]=[]
+    for index in info.bones:
+        var part:=game.rig_bone(id,index)
+        if not part:return false
+        part.gravity_scale=0
+        bones.append(part)
+    var anchors:Array=[]
+    for i in info.joints.size():
+        var joint:=rig.get_node("Joint_%d"%i) as Joint3D
+        if not joint:return false
+        var a:=joint.get_node(joint.node_a) as RigidBody3D
+        var b:=joint.get_node(joint.node_b) as RigidBody3D
+        anchors.append([a,b,a.to_local(joint.global_position),b.to_local(joint.global_position)])
+    await physics_frame
+    var part:=bones.back() as RigidBody3D
+    var before:=part.global_position
+    part.apply_central_impulse(Vector3.RIGHT*part.mass*.5)
+    for j in 15:
+        await physics_frame
+        if not game.get_motion(id):
+            print("RIG RETIRED ",id," tick ",j)
+            return false
+    var worst:=0.0
+    for pair in anchors:
+        worst=maxf(worst,pair[0].to_global(pair[2]).distance_to(pair[1].to_global(pair[3])))
+    print("RIG SOLVED ",id," ",game.objects[id].section," bones ",bones.size()," joint types ",info.joints," error ",worst," motion ",part.global_position.distance_to(before))
+    if worst>.05 or not game.release_motion(id):return false
+    await physics_frame
+    return not game.get_motion(id)
