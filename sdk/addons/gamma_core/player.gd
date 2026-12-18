@@ -96,7 +96,7 @@ func load_profile() -> bool:
         "walk_accel":19.0,"jump_speed":6.0,"walk_back_coef":.5,"run_back_coef":1.8,"walk_strafe_coef":1.0,
         "run_strafe_coef":1.0,"run_coef":2.0,"sprint_koef":2.5,"crouch_coef":.3,"air_control_param":.1,"camera_height_factor":.92}
     if fields.has("ph_mass") and str(fields.ph_mass).is_valid_float():push_mass=float(fields.ph_mass)
-    _rates={"health_hit_part":1.0,"power_hit_part":.1,"walk_power":.00002,"walk_weight_power":.0002,"jump_power":.01,"jump_weight_power":.05,
+    _rates={"bleeding_v":.002,"wound_incarnation_v":.0003,"health_hit_part":1.0,"power_hit_part":.1,"walk_power":.00002,"walk_weight_power":.0002,"jump_power":.01,"jump_weight_power":.05,
         "overweight_walk_k":5.0,"overweight_jump_k":5.0,"accel_k":3.0,"sprint_k":100.0,"stand_power":-.001,
         "cant_walk_power_begin":.01,"cant_walk_power_end":.10,"cant_sprint_power_begin":.10,"cant_sprint_power_end":.30,
         "limping_health_begin":.10,"limping_health_end":.20,"limping_power_begin":.10,"limping_power_end":.20,
@@ -257,6 +257,8 @@ func _physics_process(delta:float):
     if waiting:
         _sprinting=false
         return
+    if actor_condition and actor_condition.automatic:
+        actor_condition.advance_wounds(delta,_rates.bleeding_v,_rates.wound_incarnation_v)
     var alive:=not actor_condition or actor_condition.health>0
     if alive:_posture()
     _limits()
@@ -306,3 +308,7 @@ func apply_impact(speed:float) -> float:
                 if factor.is_valid_float():immunity=float(factor)
         hit=inventory.absorb_strike(hit)
     return actor_condition.take_strike(hit,immunity,_rates.health_hit_part,_rates.power_hit_part)
+
+func gamma_projectile_hit(event:Dictionary) -> float:
+    if not actor_condition:return 0
+    return actor_condition.take_round(event,inventory,section,immunity_section)

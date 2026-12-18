@@ -32,6 +32,8 @@ signal navigation_failed(region:String)
 signal rerouted(id:int)
 signal actor_online(id:int,body:CharacterBody3D)
 signal actor_offline(id:int)
+signal actor_wounded(id:int,health:float,bleeding:float,bone:String)
+signal actor_died(id:int)
 signal obstruction_changed(id:int,blocked:bool)
 signal graph_loaded(vertices:int,objects:int)
 signal load_failed
@@ -148,10 +150,15 @@ func spawn_state(id:int) -> Dictionary:
     if not graph:return {}
     var state:Dictionary=graph.get_spawn(id)
     if state.is_empty():return {}
+    state.health=1.0
+    state.bleeding=0.0
     state.traveling=false
     state.in_transit=false
     if _active.has(id):
         var travel:Dictionary=_active[id]
+        if travel.has("injury"):
+            state.health=travel.injury.health
+            state.bleeding=travel.injury.bleeding
         var path:PackedInt32Array=travel.path
         var at:int=travel.index
         state.vertex=path[at]
@@ -182,6 +189,7 @@ func spawn_state(id:int) -> Dictionary:
         if follow_floor and _grids.has(state.region) and actor_body(id):
             state.world_position=actor_body(id).global_position
             state.position=node.to_local(state.world_position)
+    if state.health<=0:state.traveling=false
     return state
 
 ## Begin at the associated game vertex. Rerouting is allowed at vertices only.
@@ -189,12 +197,13 @@ func send_to(id:int,destination:int,speed_mps:float) -> bool:
     if not graph or _advancing or not is_finite(speed_mps) or speed_mps<=0:return false
     if _active.has(id) and _active[id].distance>0:return false
     var current:=spawn_state(id)
-    if current.is_empty():return false
+    if current.is_empty() or current.health<=0:return false
     var path:=find_route(current.vertex,destination)
     if path.is_empty():return false
     _dirty=true
     var travel:={"path":path,"index":0,"distance":0.0,"speed":speed_mps,"blocked":false,"obstructed":false,"at_time":_clock}
     if not _prepare_edge(travel):return false
+    if _active.has(id) and _active[id].has("injury"):travel.injury=_active[id].injury
     _active[id]=travel
     if path.size()==1:arrived.emit(id,destination)
     return true
@@ -236,6 +245,16 @@ func _step(all_agents:bool,manual_seconds:=0.0):
         if manual_seconds==0.0:
             seconds=_clock-travel.at_time
             travel.at_time=_clock
+        if travel.has("injury"):
+            var wound:Dictionary=travel.injury
+            if wound.health<=0:continue
+            if wound.bleeding>0:
+                wound.health=maxf(0,wound.health-GammaActorCondition.blood_loss(wound.bleeding,seconds,wound.loss,wound.healing))
+                wound.bleeding=maxf(0,wound.bleeding-seconds*wound.healing)
+                if wound.health<=0:
+                    if _bodies.has(id):_retire(id)
+                    events.append([actor_died,id])
+                    continue
         if _pending.has(id):continue
         var path:PackedInt32Array=travel.path
         var remaining:float=seconds*travel.speed
@@ -281,7 +300,8 @@ func _step(all_agents:bool,manual_seconds:=0.0):
         if graph==source:rerouted.emit(actor)
     for event in events:
         if graph!=source:break
-        if event.size()==3:event[0].emit(event[1],event[2])
+        if event.size()==2:event[0].emit(event[1])
+        elif event.size()==3:event[0].emit(event[1],event[2])
         else:event[0].emit(event[1],event[2],event[3])
 
 func capture_state() -> Dictionary:
@@ -306,6 +326,12 @@ func restore_state(data:Dictionary) -> bool:
         if not id is int or id<0 or id>=graph.get_spawn_count():return false
         var t:Variant=agents[id]
         if not t is Dictionary or not t.get("index") is int or not t.get("path") is PackedInt32Array or not t.get("blocked") is bool:return false
+        if t.has("injury"):
+            if not t.injury is Dictionary:return false
+            for field in ["health","bleeding","loss","healing"]:
+                var value:Variant=t.injury.get(field)
+                if not value is float or not is_finite(value) or value<0:return false
+                if field in ["health","bleeding"] and value>1:return false
         var stamp:Variant=t.get("at_time",0.0)
         if not stamp is float or not is_finite(stamp) or stamp<0 or stamp>clock:return false
         if not t.get("obstructed",false) is bool or not t.get("distance") is float or not t.get("speed") is float:return false
@@ -403,6 +429,7 @@ func _sync_bodies():
     var pending:Array=[]
     for id in actor_scenes:
         if _bodies.has(id) or not _active.has(id) or not actor_scenes[id]:continue
+        if _active[id].has("injury") and _active[id].injury.health<=0:continue
         if not _prepare_edge(_active[id]):continue
         var state:=spawn_state(id)
         if not state.has("world_position") or not _online_allowed(state.region):continue
@@ -685,3 +712,34 @@ func _online_allowed(region:String) -> bool:
     if not stream_navigation:return true
     var anchor:=_anchor(region)
     return not anchor is GammaRegion3D or (anchor.get_content()!=null and _grids.has(region))
+
+## A streamed character can leave the physics scene between hits. Keep
+## injuries on its route so demotion, rerouting and saving preserve them.
+func gamma_projectile_hit(event:Dictionary) -> float:
+    var node:=event.get("collider") as Node
+    while node and node.get_parent()!=self:node=node.get_parent()
+    if not node:return 0
+    var id:=int(node.get_meta(&"gamma_spawn_id",-1))
+    if actor_body(id)!=node:return 0
+    var bone:=GammaActorCondition.hit_bone(event)
+    event.bone=bone
+    return wound_actor(id,float(event.get("power",0)),bone)
+
+func wound_actor(id:int,power:float,bone:String="default") -> float:
+    if _advancing or not _active.has(id) or not is_finite(power) or power<=0:return 0
+    var travel:Dictionary=_active[id]
+    var stats:=GammaActorCondition.wound_profile(game_settings(),graph.get_spawn(id).section,bone)
+    var wound:Dictionary=travel.get("injury",{"health":1.0,"bleeding":0.0,"loss":stats.loss,"healing":stats.healing})
+    if wound.health<=0:return 0
+    var before:float=wound.health
+    var hit:float=power*maxf(0,stats.immunity)
+    wound.health=clampf(before-hit*stats.health,0,1)
+    wound.bleeding=clampf(wound.bleeding+hit*stats.wound,0,1)
+    travel.injury=wound
+    if wound.health<=0 and _bodies.has(id):
+        _advancing=true
+        _retire(id)
+        _advancing=false
+    actor_wounded.emit(id,wound.health,wound.bleeding,bone)
+    if wound.health<=0:actor_died.emit(id)
+    return before-wound.health

@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..7055e7d
+index 0000000..29da6c4
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,1002 @@
+@@ -0,0 +1,951 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -122,7 +122,7 @@ index 0000000..7055e7d
 +#include "GammaEnvironmentSchema.h"
 +#ifdef WINDOWS_ENABLED
 +#include "GammaEditorCore.h"
-+#include "GammaXRayLevel.h"
++#include "GammaLevelResource.h"
 +#include "core/io/file_access.h"
 +#include <mutex>
 +
@@ -720,57 +720,6 @@ index 0000000..7055e7d
 +};
 +
 +#include <GammaALife3D.h>
-+
-+class GammaXRayLevel : public RefCounted {
-+    GDCLASS(GammaXRayLevel, RefCounted);
-+    GammaCore::Level *level = nullptr;
-+    PackedByteArray source;
-+    std::mutex guard;
-+
-+protected:
-+    static void _bind_methods() {
-+        ClassDB::bind_method(D_METHOD("open", "path"), &GammaXRayLevel::open);
-+        ClassDB::bind_method(D_METHOD("open_memory", "bytes"), &GammaXRayLevel::open_memory);
-+        ClassDB::bind_method(D_METHOD("window", "cell"), &GammaXRayLevel::window);
-+    }
-+
-+public:
-+    int open(const String &path) {
-+        std::lock_guard<std::mutex> lock(guard);
-+        if (level || path.is_empty()) return 0;
-+        level = GammaCore::open_level(reinterpret_cast<const wchar_t *>(path.utf16().get_data()));
-+        return GammaCore::level_faces(level);
-+    }
-+    int open_memory(const PackedByteArray &bytes) {
-+        std::lock_guard<std::mutex> lock(guard);
-+        if (level || bytes.is_empty()) return 0;
-+        source = bytes;
-+        level = GammaCore::open_memory(source.ptr(),source.size());
-+        if (!level) source.clear();
-+        return GammaCore::level_faces(level);
-+    }
-+    Dictionary window(const Vector2i &cell) {
-+        std::lock_guard<std::mutex> lock(guard);
-+        Dictionary value;
-+        GammaCore::FaceWindow data;
-+        if (!GammaCore::query_level(level, cell.x, cell.y, data)) return value;
-+        PackedVector3Array vertices;
-+        PackedInt32Array attributes;
-+        if (data.count) {
-+            vertices.resize(data.count * 3);
-+            attributes.resize(data.count);
-+            Vector3 *out = vertices.ptrw();
-+            for (uint32_t i = 0; i < data.count * 3; ++i) {
-+                out[i] = Vector3(data.xyz[i*3], data.xyz[i*3+1], data.xyz[i*3+2]);
-+            }
-+            memcpy(attributes.ptrw(), data.tags, data.count*sizeof(uint32_t));
-+        }
-+        value["vertices"] = vertices;
-+        value["flags"] = attributes;
-+        return value;
-+    }
-+    ~GammaXRayLevel() { GammaCore::close_level(level); }
-+};
 +
 +// No child process or shared-memory handle. The renderer owns a worker and
 +// only the main thread converts a completed frame to a Godot byte array.

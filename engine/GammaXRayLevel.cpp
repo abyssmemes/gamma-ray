@@ -120,6 +120,68 @@ Level* open_memory(const uint8_t* data,uint64_t length) noexcept{
     }catch(...){}
     return nullptr;
 }
+namespace {
+Vertex subtract(Vertex a,Vertex b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
+Vertex cross(Vertex a,Vertex b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
+float dot(Vertex a,Vertex b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+}
+
+// Two-sided segment query in GRE coordinates. Only the near 3x3 area has
+// a live Jolt mesh. Distant shots use the same validated CFORM index and
+// never change the player's physics window or its face numbering.
+bool trace_level(const Level* level,const float from[3],const float to[3],LevelContact& hit) noexcept{
+    hit={};
+    if(!level)return false;
+    for(int i=0;i<3;++i)if(!(std::abs(from[i])<=200000 && std::abs(to[i])<=200000))return false;
+    const Vertex start{from[0],from[1],-from[2]},finish{to[0],to[1],-to[2]};
+    const Vertex delta=subtract(finish,start);
+    if(dot(delta,delta)<1e-12f)return false;
+    auto check=[&](uint32_t id){
+        const Triangle& face=level->faces[id];
+        const Vertex a=level->points[face.indices[0]], b=level->points[face.indices[1]], c=level->points[face.indices[2]];
+        if(std::min(start.y,finish.y)>std::max({a.y,b.y,c.y})||std::max(start.y,finish.y)<std::min({a.y,b.y,c.y}))return;
+        const Vertex ab=subtract(b,a),ac=subtract(c,a),p=cross(delta,ac);
+        const float det=dot(ab,p);
+        if(std::abs(det)<1e-9f)return;
+        const Vertex offset=subtract(start,a);
+        const float u=dot(offset,p)/det;
+        if(u< -1e-6f||u>1.000001f)return;
+        const Vertex q=cross(offset,ab);
+        const float v=dot(delta,q)/det;
+        if(v< -1e-6f||u+v>1.000001f)return;
+        const float t=dot(ac,q)/det;
+        if(t<0||t>hit.fraction||(t==hit.fraction&&hit.face<=id))return;
+        const Vertex normal=cross(ab,ac);
+        const float length=std::sqrt(dot(normal,normal));
+        if(length<1e-12f)return;
+        const float scale=(dot(normal,delta)>0?-1.f:1.f)/length;
+        hit.normal[0]=normal.x*scale;hit.normal[1]=normal.y*scale;hit.normal[2]=-normal.z*scale;
+        hit.face=id;hit.flags=face.flags;hit.fraction=t;
+    };
+    int x=cell(from[0]),z=cell(from[2]);
+    const int end_x=cell(to[0]),end_z=cell(to[2]);
+    const int sx=to[0]>from[0]?1:-1,sz=to[2]>from[2]?1:-1;
+    const double dx=double(to[0])-from[0],dz=double(to[2])-from[2];
+    const int count=std::abs(x-end_x)+std::abs(z-end_z)+1;
+    for(int n=0;n<count;++n){
+        auto bucket=level->cells.find(key(x,z));
+        if(bucket!=level->cells.end())for(auto id:bucket->second)check(id);
+        if(x==end_x&&z==end_z)break;
+        const double next_x=x==end_x?2.:(32.*(x+(sx>0))-from[0])/dx;
+        const double next_z=z==end_z?2.:(32.*(z+(sz>0))-from[2])/dz;
+        if(std::min(next_x,next_z)>hit.fraction)break;
+        if(next_x<=next_z)x+=sx;
+        else z+=sz;
+    }
+    const int x0=cell(std::min(from[0],to[0])),x1=cell(std::max(from[0],to[0]));
+    const int z0=cell(std::min(from[2],to[2])),z1=cell(std::max(from[2],to[2]));
+    for(const auto& item:level->wide){
+        const auto& b=item.first;
+        if(b.x1>=x0&&b.x0<=x1&&b.z1>=z0&&b.z0<=z1)check(item.second);
+    }
+    return hit.face!=UINT32_MAX;
+}
+
 void close_level(Level* level) noexcept{delete level;}
 uint32_t level_faces(const Level* level) noexcept{return level?level->header->faces:0;}
 bool query_level(Level* level,int x,int z,FaceWindow& output) noexcept{

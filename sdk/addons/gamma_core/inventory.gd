@@ -104,6 +104,7 @@ func _valid(item:Dictionary) -> bool:
     if not item.get("ammo_type") is int or item.ammo_type<0 or item.ammo_type>=maxi(1,_ammo(f).size()):return false
     if not item.get("rounds") is int or item.rounds<0 or item.rounds>maxi(_box(f),_capacity(f)):return false
     if _box(f)>0 and item.rounds==0:return false
+    if not item.get("jammed",false) is bool:return false
     if not item.get("addons") is int or item.addons<0 or item.addons>255 or not item.get("upgrades") is PackedStringArray:return false
     if not item.get("portions") is int or item.portions<1 or item.portions>maxi(1,int(f.get("eat_portions_num",1))):return false
     return item.get("place") in ["ruck","slot","belt"]
@@ -324,12 +325,51 @@ func spend_round(id:int) -> bool:
     if _busy or not _items.has(id):return false
     var gun:Dictionary=_items[id]
     var f:=_fields(gun.section)
-    if gun.place!="slot" or not gun.rounds or _capacity(f)<=0:return false
+    if gun.place!="slot" or not gun.rounds or gun.get("jammed",false) or _capacity(f)<=0:return false
+    _consume_round(id,gun,f)
+    return true
+
+func _consume_round(id:int,gun:Dictionary,f:Dictionary,queue_shot:bool=false):
+    var section:=_ammo(f)[gun.ammo_type]
+    var impair:=maxf(0,float(_fields(section).get("impair",1)))
     gun.rounds-=1
-    gun.condition=clampf(gun.condition-float(f.get("condition_shot_dec",0.0)),0.0,1.0)
-    fired.emit(id,_ammo(f)[gun.ammo_type],gun.rounds)
+    var wear:=float(f.get("condition_shot_dec",0.0))
+    if queue_shot:wear=float(f.get("condition_queue_shot_dec",wear))
+    gun.condition=clampf(gun.condition-wear*impair,0.0,1.0)
+    fired.emit(id,section,gun.rounds)
+    _notify()
+
+func has_supply(section:String) -> bool:
+    for item in _items.values():
+        if item.section==section and item.rounds>0 and _box(_fields(section))>0:return true
+    return false
+
+func mark_misfire(id:int) -> bool:
+    if _busy or not _items.has(id):return false
+    var gun:Dictionary=_items[id]
+    if gun.place!="slot" or _capacity(_fields(gun.section))<=0 or not gun.rounds:return false
+    gun.jammed=true
     _notify()
     return true
+
+func clear_misfire(id:int) -> bool:
+    if _busy or not _items.has(id) or not _items[id].get("jammed",false):return false
+    _items[id].erase("jammed")
+    _notify()
+    return true
+
+## Admit a whole shot before removing a round. A full pool consumes nothing.
+func fire_round(id:int,world:GammaWorld3D,shooter:CollisionObject3D,origin:Vector3,velocities:PackedVector3Array,profile:Dictionary) -> int:
+    if _busy or not _items.has(id) or not is_instance_valid(world) or not is_instance_valid(shooter):return 0
+    var gun:Dictionary=_items[id]
+    var fields:=_fields(gun.section)
+    if gun.place!="slot" or not gun.rounds or gun.get("jammed",false) or _capacity(fields)<=0:return 0
+    if profile.get("weapon")!=id or profile.get("ammo")!=_ammo(fields)[gun.ammo_type]:return 0
+    _busy=true
+    var salvo:=world.launch_round(origin,velocities,profile,shooter)
+    if salvo>0:_consume_round(id,gun,fields,profile.get("queue_shot",false))
+    _busy=false
+    return salvo
 
 func use_item(id:int) -> Dictionary:
     if _busy or not _items.has(id):return {}
@@ -432,3 +472,35 @@ func absorb_strike(strength:float) -> float:
     _busy=false
     if worn:_notify()
     return strength
+
+## Per-bone armour for single-player projectile hits. A stopped projectile
+## transmits the configured fraction without inflicting an open wound.
+func absorb_round(power:float,pierce:float,bone:String) -> Dictionary:
+    if not is_finite(power) or not is_finite(pierce) or power<0 or pierce<0:return {}
+    var result:={"power":power,"wound":true}
+    if _busy:return result
+    _busy=true
+    var worn:=false
+    for slot in [6,11]:
+        var id:=slot_item(slot)
+        if id<0:continue
+        var item:Dictionary=_items[id]
+        var outfit:=_fields(item.section)
+        var table:=str(outfit.get("bones_koeff_protection",""))
+        if table.is_empty():continue
+        var bones:=_fields(table)
+        var record:=str(bones.get(bone,bones.get("default",""))).split_floats(",")
+        if record.size()<2 or record[1]<0:continue
+        var before:float=result.power
+        if pierce<=record[1]*item.condition:
+            result.power=before*clampf(float(outfit.get("hit_fraction_actor",1)),0,1)
+            result.wound=false
+        var key:=str(outfit.get("immunities_sect",""))
+        if key.is_empty():continue
+        var wear:=float(_fields(key).get("fire_wound_immunity",0))
+        if wear>0 and before>0 and item.condition>0:
+            item.condition=maxf(0,item.condition-before*wear)
+            worn=true
+    _busy=false
+    if worn:_notify()
+    return result

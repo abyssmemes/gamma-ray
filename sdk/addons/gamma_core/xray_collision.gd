@@ -157,6 +157,8 @@ func _physics_process(_delta: float):
         if cell==data.cell:
             _install_window(data)
             _previous = cell
+            if is_instance_valid(_registry) and _registry.has_method("set_level_window"):
+                _registry.call("set_level_window",self,_reader,cell)
             window_changed.emit(cell)
     if _previous!=cell:
         var path := level_file if not source_faces and archive_id.is_empty() else ""
@@ -181,6 +183,8 @@ func can_retire() -> bool:
     return not _worker.is_alive()
 
 func _exit_tree():
+    if _reader and is_instance_valid(_registry) and _registry.has_method("set_level_window"):
+        _registry.call("set_level_window",self,null,Vector2i.ZERO)
     if _live:
         _live.collision_window(Vector3i.ZERO,false)
         _live=null

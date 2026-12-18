@@ -11,7 +11,7 @@ func run():
     assert(ClassDB.class_exists("GammaDistrictSimulation") and ClassDB.class_exists("GammaXRayLevel"))
     assert(ClassDB.class_has_method("GammaWorldRuntime","exchange_layers"))
     for native in [["GammaSettings","spawn_item"],["GammaSettings","load_directory"],["GammaLevelNavigation","find_path"],["GammaLifeGraph","find_route"],["GammaXRayDatabase","read_file"],["GammaALife3D","get_resident"],["GammaWorld3D","ray_query"],["GammaRegion3D","restore_region"],["GammaR4Runtime","collision_window"],["GammaR4Runtime","start_shared"],["GammaR4Runtime","step"],["GammaR4Runtime","alife_page"],["GammaR4Runtime","physics_body"],["GammaR4Runtime","invoke_lua"],
-            ["GammaCharacterBody3D","advance_motion"],["GammaR4Runtime","read_entity"],["GammaGameEntity","inventory_ids"],["GammaGameEntity","is_weapon"],
+            ["GammaWorld3D","launch_round"],["GammaCharacterBody3D","advance_motion"],["GammaR4Runtime","read_entity"],["GammaGameEntity","inventory_ids"],["GammaGameEntity","is_weapon"],
             ["GammaR4Runtime","inspect_body"],["GammaR4Runtime","get_body"],["GammaR4Runtime","adopt_body"],
             ["GammaR4Runtime","release_body"],["GammaR4Runtime","begin_geometry"],["GammaR4Runtime","add_geometry"],
             ["GammaR4Runtime","draw_geometry"],["GammaR4Runtime","inspect_motion"],
@@ -30,7 +30,7 @@ func run():
             quit(2)
             return
     assert(not ClassDB.class_exists("GammaRuntime"))
-    var missing := ["Gamma R4","Gamma Stalker","Gamma Outpost","Gamma Atmosphere","Gamma Dialogue","Gamma Rangers","Gamma Air","Gamma Optics","Gamma Simulation","Gamma Dynamics","Gamma Routes","Gamma Inventory","Gamma Player"]
+    var missing := ["Gamma R4","Gamma Stalker","Gamma Outpost","Gamma Atmosphere","Gamma Dialogue","Gamma Rangers","Gamma Air","Gamma Optics","Gamma Simulation","Gamma Dynamics","Gamma Routes","Gamma Inventory","Gamma Player","Gamma Weapon"]
     for i in Engine.get_script_language_count():
         var language = Engine.get_script_language(i)
         if language.has_method("get_blueprint_templates"):

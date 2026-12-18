@@ -166,6 +166,17 @@ With an actor condition assigned, a strike above the configured threshold reduce
 
 Swimming, ladders and weapon animations require additional gameplay logic. Use one player per controlled collision window.
 
+Weapons and projectile contacts
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+#. Add **GammaWeapon** under **GammaPlayer3D** inside **GammaWorld3D**. It can use the player's inventory, body and camera automatically. For another character assign **Inventory**, **Shooter** and **Aim**. Orient the aim node along local negative Z. Optionally supply a **Muzzle**. Include the layers for terrain, props and targets in **Collision Mask**.
+#. Place a magazine weapon in an inventory slot and supply compatible ammunition. Select **Gamma Weapon** in the Inspector to set the slot and firing mode. Mode 0 uses the last mode in the weapon section, 1 selects single fire, -1 selects automatic fire when supported. Set **Reload Seconds** or call **finish_reload** at the magazine insertion event. **cancel_reload** keeps both counts intact.
+#. Enable **Local Input** for the current camera. Left mouse fires, R reloads, 2 and 3 select slots 1 and 2, V changes mode. For a graph, send both press and release through **trigger** and use **request_reload**. **discharged** emits the item, salvo ID, projectile count and origin. Handle **misfired** or **empty** separately. A reload clears a jam.
+#. The world owns the projectile queue. **projectile_hit** reports the salvo, pellet, shooter ID and key, position, velocity, distance, collider, face and material when known. A body or its ancestor can handle **gamma_projectile_hit** and return health lost. **projectile_expired** reports range, loss of speed or missing region coverage. Graphs can also call **launch_round** with world-space velocities and a profile containing a positive range. The queue accepts up to 4096 active projectiles and up to 64 per salvo. A rejected salvo returns zero.
+#. To identify a hit bone, add **gamma_bone** metadata to its collision shape. With only a capsule the player estimates a body zone from height. Slots 6 and 11 use local armour and condition. **GammaLifeRoutes3D** keeps wound state for routed actors and emits **actor_wounded** and **actor_died**. Its save contains injuries. In-flight projectiles are transient.
+
+On Windows the standalone X-Ray terrain reader can query static faces outside its current Jolt window using the existing level index. A distant face has **source_face** set and **face** equal to -1. Enable **Jolt Physics 3D / Queries / Enable Ray Cast Face Index** for material data from near meshes. Unloaded dynamic objects cannot be hit. The current model stops on first contact. It does not simulate wall penetration, ricochets, animated weapon models or explosive rounds.
+
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

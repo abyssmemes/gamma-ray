@@ -9,6 +9,10 @@
 #include "scene/resources/3d/world_3d.h"
 #include "servers/physics_3d/direct_states/physics_direct_space_state_3d.h"
 #include "scene/resources/packed_scene.h"
+#include "GammaBallistics.h"
+#ifdef WINDOWS_ENABLED
+#include "GammaLevelResource.h"
+#endif
 
 // The registry never owns a second transform, collision body or render proxy.
 // Keys survive an unload, instance IDs are valid only for live scene nodes.
@@ -24,9 +28,24 @@ class GammaWorld3D : public Node3D {
     int remaining = 0;
     int budget = 2;
     double ahead = 1.0;
+    GammaBallistics ballistics;
+#ifdef WINDOWS_ENABLED
+    struct Window {
+        Ref<GammaXRayLevel> data;
+        Vector2i cell;
+    };
+    HashMap<ObjectID,Window> windows;
+#endif
 
 protected:
     static void _bind_methods() {
+#ifdef WINDOWS_ENABLED
+        ClassDB::bind_method(D_METHOD("set_level_window","body","reader","cell"),&GammaWorld3D::set_level_window);
+#endif
+        ClassDB::bind_method(D_METHOD("launch_round","origin","velocities","profile","source"),&GammaWorld3D::launch_round,DEFVAL(Variant()));
+        ClassDB::bind_method(D_METHOD("projectile_count"),&GammaWorld3D::projectile_count);
+        ADD_SIGNAL(MethodInfo("projectile_hit", PropertyInfo(Variant::DICTIONARY,"event")));
+        ADD_SIGNAL(MethodInfo("projectile_expired", PropertyInfo(Variant::DICTIONARY,"event")));
         ClassDB::bind_static_method("GammaWorld3D",D_METHOD("find_world","node"),&GammaWorld3D::find_world);
         ClassDB::bind_method(D_METHOD("ray_query","from","to","mask"),&GammaWorld3D::ray_query,DEFVAL(UINT32_MAX));
         ClassDB::bind_method(D_METHOD("is_space_ready","point"),&GammaWorld3D::is_space_ready);
@@ -48,7 +67,15 @@ protected:
         ADD_SIGNAL(MethodInfo("entity_left",PropertyInfo(Variant::STRING_NAME,"key")));
     }
     void _notification(int what) {
+        if (what==NOTIFICATION_INTERNAL_PHYSICS_PROCESS) {
+            ballistics.step(*this,get_physics_process_delta_time());
+            if (!ballistics.count()) set_physics_process_internal(false);
+        }
         if (what==NOTIFICATION_EXIT_TREE) {
+            ballistics.clear();
+#ifdef WINDOWS_ENABLED
+            windows.clear();
+#endif
             objects.clear();reverse.clear();previous=ObjectID();tick=UINT64_MAX;
         }
     }
@@ -61,6 +88,66 @@ public:
         for(Node *p=node;p;p=p->get_parent())if(auto *world=Object::cast_to<GammaWorld3D>(p))return world;
         return nullptr;
     }
+#ifdef WINDOWS_ENABLED
+    void set_level_window(CollisionObject3D *body, const Ref<GammaXRayLevel> &reader, Vector2i cell) {
+        if (!body) return;
+        if (reader.is_null()) windows.erase(body->get_instance_id());
+        else if (find_world(body)==this) windows.insert(body->get_instance_id(), Window{reader,cell});
+    }
+#endif
+    // Merge contacts by actual segment distance. The local mesh remains
+    // authoritative inside the 3x3 window and all dynamic bodies use Jolt.
+    bool intersect(PhysicsDirectSpaceState3D *space, const PS3DT::RayParameters &query,
+            PS3DT::RayResult &result, int64_t &flags, int64_t &source_face) const {
+        bool hit = space->intersect_ray(query,result);
+#ifdef WINDOWS_ENABLED
+        for (const auto &pair : windows) {
+            auto *body = Object::cast_to<CollisionObject3D>(ObjectDB::get_instance(pair.key));
+            if (!body || !body->is_inside_world() || body->is_queued_for_deletion() ||
+                    !(body->get_collision_layer() & query.collision_mask) ||
+                    query.exclude.has(body->get_rid()) || body->get_world_3d()!=get_world_3d()) continue;
+            const Transform3D pose = body->get_global_transform();
+            if (Math::is_zero_approx(pose.basis.determinant())) continue;
+            const auto inverse = pose.affine_inverse();
+            const auto a = inverse.xform(query.from);
+            const auto b = inverse.xform(hit ? result.position : query.to);
+            auto inside = [&](const Vector3 &p) {
+                const auto &cell = pair.value.cell;
+                return p.x >= (cell.x-1)*32.0 && p.x < (cell.x+2)*32.0 &&
+                       p.z >= (cell.y-1)*32.0 && p.z < (cell.y+2)*32.0;
+            };
+            if (inside(a) && inside(b)) continue;
+            GammaCore::LevelContact contact;
+            if (!pair.value.data->trace(a,b,contact) || (hit && contact.fraction>=.999999f)) continue;
+            result.position=pose.xform(a.lerp(b,contact.fraction));
+            result.normal=inverse.basis.transposed().xform(Vector3(contact.normal[0],contact.normal[1],contact.normal[2])).normalized();
+            result.collider_id=pair.key;
+            result.rid=body->get_rid();
+            result.shape=0;
+            result.face_index=-1;
+            flags=contact.flags;
+            source_face=contact.face;
+            hit=true;
+        }
+#endif
+        return hit;
+    }
+
+    static void describe_static(Dictionary &result,int64_t flags,int64_t source_face) {
+        result["source_face"]=source_face;
+        if (flags>=0) {
+            result["material"]=flags&0x3fff;
+            result["sector"]=(flags>>16)&0xffff;
+        }
+    }
+    int projectile_count() const { return ballistics.count(); }
+    int64_t launch_round(Vector3 origin, const PackedVector3Array &velocities, const Dictionary &profile, CollisionObject3D *source) {
+        if (!is_inside_world() || Engine::get_singleton()->is_editor_hint() || !is_space_ready(origin) ||
+                (source && (!source->is_inside_world() || source->get_world_3d()!=get_world_3d()))) return 0;
+        int64_t id=ballistics.launch(origin,velocities,profile,source,identify(source));
+        if (id) set_physics_process_internal(true);
+        return id;
+    }
     Dictionary ray_query(Vector3 from,Vector3 to,uint32_t mask) const {
         Dictionary result;
         if (!is_inside_world()||!from.is_finite()||!to.is_finite()||from==to||!Engine::get_singleton()->is_in_physics_frame())return result;
@@ -68,21 +155,26 @@ public:
         PS3DT::RayParameters query;
         query.from=from;query.to=to;query.collision_mask=mask;
         PS3DT::RayResult hit;
-        if(!space||!space->intersect_ray(query,hit))return result;
+        int64_t flags=-1,source_face=-1;
+        if(!space||!intersect(space,query,hit,flags,source_face))return result;
         Node *collider=Object::cast_to<Node>(ObjectDB::get_instance(hit.collider_id));
-        result["key"]=identify(collider);
-        result["collider"]=collider;
         result["position"]=hit.position;result["normal"]=hit.normal;
         result["face"]=hit.face_index;
+        describe_contact(result,collider,hit.face_index);
+        describe_static(result,flags,source_face);
+        return result;
+    }
+    void describe_contact(Dictionary &result, Node *collider, int face) const {
+        result["key"]=identify(collider);
+        result["collider"]=collider;
         result["material"]=-1;result["sector"]=-1;
-        if(collider && hit.face_index>=0 && collider->has_method("gamma_face_flags")){
-            int64_t flags=collider->call("gamma_face_flags",hit.face_index);
+        if(collider && face>=0 && collider->has_method("gamma_face_flags")){
+            int64_t flags=collider->call("gamma_face_flags",face);
             if(flags>=0){
                 result["material"]=flags&0x3fff;
                 result["sector"]=(flags>>16)&0xffff;
             }
         }
-        return result;
     }
     NodePath get_observer_path() const { return observer_path; }
     void set_observer_path(const NodePath &path) { observer_path=path;previous=ObjectID(); }

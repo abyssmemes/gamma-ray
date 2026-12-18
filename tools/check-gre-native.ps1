@@ -50,6 +50,7 @@ config/name="GRE Native Geometry"
 run/main_scene="res://main.tscn"
 [physics]
 3d/physics_engine="Jolt Physics"
+jolt_physics_3d/queries/enable_ray_cast_face_index=true
 [rendering]
 rendering_device/driver.windows="d3d12"
 "@ | Add-Content -LiteralPath "$lab/project.godot" -Encoding ascii

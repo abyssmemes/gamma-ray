@@ -149,3 +149,72 @@ func take_strike(strength:float,immunity:float=1.0,health_part:float=1.0,power_p
     _add("power",-hit*power_part)
     _publish(boost_value("boost_max_weight"),true)
     return before-health
+
+## A shape can declare an exact gamma_bone. A single capsule can only
+## identify broad height bands and the side of the body.
+static func hit_bone(event:Dictionary) -> String:
+    var collider:=event.get("collider") as CollisionObject3D
+    if not is_instance_valid(collider) or int(event.get("shape",-1))<0:return "default"
+    var owner_id:=collider.shape_find_owner(event.shape)
+    var part:=collider.shape_owner_get_owner(owner_id) as Node
+    if not part:return "default"
+    if part.has_meta(&"gamma_bone"):return str(part.get_meta(&"gamma_bone"))
+    if part is CollisionShape3D and part.shape is CapsuleShape3D:
+        var p:Vector3=part.to_local(event.position)
+        var height:float=p.y/(part.shape as CapsuleShape3D).height+.5
+        if height>=.86:return "bip01_head"
+        if height>=.56:return "bip01_spine2"
+        if height>=.44:return "bip01_pelvis"
+        return ("bip01_l_" if p.x<0 else "bip01_r_")+("thigh" if height>.24 else "calf")
+    return "default"
+
+static func wound_profile(settings:GammaSettings,section:String,bone:String,immunity:String="") -> Dictionary:
+    var stats:={"immunity":1.0,"health":1.0,"power":.1,"wound":1.0,"loss":.002,"healing":.0003}
+    if not settings:return stats
+    var cfg:=settings.get_fields(section)
+    if immunity.is_empty():immunity=str(cfg.get("immunities_sect",""))
+    if not immunity.is_empty():
+        stats.immunity=float(settings.get_fields(immunity).get("fire_wound_immunity",1.0))
+    if cfg.has("condition_sect"):
+        var rates:=settings.get_fields(cfg.condition_sect)
+        stats.health=float(rates.get("health_hit_part",1))
+        stats.power=float(rates.get("power_hit_part",.1))
+        stats.loss=maxf(0,float(rates.get("bleeding_v",0)))
+        stats.healing=maxf(0,float(rates.get("wound_incarnation_v",0)))
+    if cfg.has("damage"):
+        var bones:=settings.get_fields(cfg.damage)
+        var scale:=str(bones.get(bone,bones.get("default",""))).split_floats(",")
+        if not scale.is_empty():stats.health*=maxf(0,scale[0])
+        if scale.size()>2:stats.wound=maxf(0,scale[2])
+    return stats
+
+func take_round(event:Dictionary,bag:GammaInventory,section:String,immunity:String="") -> float:
+    if health<=0 or _updating:return 0
+    var force:=float(event.get("power",0))
+    var pierce:=float(event.get("pierce",0))
+    if not is_finite(force) or not is_finite(pierce) or force<=0 or pierce<0:return 0
+    var bone:=hit_bone(event)
+    event.bone=bone
+    var stats:=wound_profile(bag.settings() if bag else null,section,bone,immunity)
+    _updating=true
+    var hit:=bag.absorb_round(force,pierce,bone) if bag else {"power":force,"wound":true}
+    var damage:float=hit.power*maxf(0,stats.immunity-boost_value("boost_fire_wound_immunity"))
+    var before:=health
+    _add("health",-damage*stats.health)
+    _add("power",-damage*stats.power)
+    if hit.wound:_add("bleeding",damage*stats.wound)
+    _publish(boost_value("boost_max_weight"),true)
+    return before-health
+
+## Integrate a linearly closing wound, including partial ticks to closure.
+static func blood_loss(amount:float,seconds:float,rate:float,healing:float) -> float:
+    var dt:=minf(seconds,amount/healing) if healing>0 else seconds
+    return maxf(0,rate*dt*(amount-.5*healing*dt))
+
+func advance_wounds(seconds:float,rate:float,healing:float):
+    if _updating or health<=0 or bleeding<=0 or seconds<=0 or rate<0 or healing<0:return
+    if not is_finite(seconds) or not is_finite(rate) or not is_finite(healing):return
+    _updating=true
+    _add("health",-blood_loss(bleeding,seconds,rate,healing))
+    _add("bleeding",-healing*seconds)
+    _publish(boost_value("boost_max_weight"),true)

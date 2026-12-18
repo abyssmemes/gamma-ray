@@ -84,6 +84,7 @@ func exercise() -> bool:
     if state.region!="labx8" or state.vertex!=finish or events[-1]!=[id,finish] or events[-2]!=[id,"pripyat","labx8"]:return false
     if not await test_player(world,routes):return false
     if not await test_impact(world,routes):return false
+    if not await test_rounds(world,routes):return false
     if not await test_layer(world,routes,anchor):return false
     return await test_actor(world,routes,anchor,save,id,path[1])
 
@@ -210,6 +211,9 @@ func test_actor(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D,save:D
     var resumed:=routes.actor_body(id)
     if not resumed or resumed.global_position.distance_to(last)>.1:return false
     print("ACTOR blocked/reload/resumed ",events," moved ",start.distance_to(finish)," smooth steps ",steps)
+    routes.time_scale=0
+    if not await test_wounded_actor(world,routes,id,focus,resumed):return false
+    if not routes.restore_state(checkpoint):return false
     if events!=[[id,true],[id,false]] or not routes.set_actor_scene(id,null):return false
     return await test_navigation(world,routes,anchor,id,scene)
 
@@ -303,6 +307,10 @@ func test_ground(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D,id:in
         if terrain.covers_point(start):break
         OS.delay_msec(3)
     if not terrain.covers_point(start):return false
+    var high_point:=start+Vector3.UP*.55
+    var low_point:=start-Vector3.UP*.55
+    var near:=world.ray_query(high_point,low_point,8)
+    if near.is_empty() or near.collider!=terrain or near.face<0 or near.source_face!=-1:return false
     var peak:=0.0
     var moves:=0
     var previous:=start
@@ -330,7 +338,22 @@ func test_ground(world:GammaWorld3D,routes:GammaLifeRoutes3D,anchor:Node3D,id:in
         low=minf(low,p.y)
         if routes.spawn_state(id).vertex==6:break
     print("CFORM TRAVEL ",moves," height delta ",high-low," max foot error ",peak," windows ",windows)
-    return routes.spawn_state(id).vertex==6 and moves>150 and peak<.14 and windows.size()>=3
+    if routes.spawn_state(id).vertex!=6 or moves<=150 or peak>=.14 or windows.size()<3:return false
+    if terrain.covers_point(start):return false
+    var far:=world.ray_query(high_point,low_point,8)
+    if far.is_empty() or far.collider!=terrain or far.source_face<0 or far.face!=-1:return false
+    if far.material!=near.material or far.sector!=near.sector or far.position.distance_to(near.position)>.002:return false
+    if far.normal.dot(near.normal)<.99:return false
+    var hits:=[]
+    var on_hit:=func(e):hits.append(e)
+    world.projectile_hit.connect(on_hit)
+    var profile:={"power":.5,"range":2.0,"mask":8,"gravity":0}
+    if not world.launch_round(high_point,PackedVector3Array([Vector3.DOWN*90]),profile):return false
+    for i in 3:await get_tree().physics_frame
+    world.projectile_hit.disconnect(on_hit)
+    if hits.size()!=1 or hits[0].source_face!=far.source_face or hits[0].material!=near.material:return false
+    print("FAR CFORM face ",far.source_face," error ",far.position.distance_to(near.position)," material ",far.material," sector ",far.sector)
+    return true
 
 func test_stream(world:GammaWorld3D,routes:GammaLifeRoutes3D) -> bool:
     var received:=[]
@@ -643,3 +666,139 @@ func test_impact(world:GammaWorld3D,routes:GammaLifeRoutes3D) -> bool:
     if deaths.size()!=1 or condition.health!=0:return false
     room.free()
     return true
+
+func test_rounds(world:GammaWorld3D,routes:GammaLifeRoutes3D) -> bool:
+    var room:=Node3D.new()
+    room.position=Vector3(170,150,100)
+    world.add_child(room)
+    _box(room,Vector3(0,-.5,-15),Vector3(20,1,55))
+    var shooter:=GammaPlayer3D.new()
+    var target:=GammaPlayer3D.new()
+    for actor in [shooter,target]:
+        actor.local_input=false
+        actor.metabolism=false
+        actor.inventory=GammaInventory.new()
+        actor.inventory.actor_condition=GammaActorCondition.new()
+        actor.inventory.actor_condition.automatic=false
+        actor.add_child(actor.inventory)
+        actor.add_child(actor.inventory.actor_condition)
+        if not actor.inventory.configure(routes.game_settings()):return false
+    target.position.z=-30
+    room.add_child(target)
+    room.add_child(shooter)
+    var gun:=shooter.inventory.grant("wpn_ak74",1.0,5)
+    var supply:=shooter.inventory.grant("ammo_5.45x39_fmj")
+    if gun<0 or supply<0 or shooter.inventory.slot_item(2)!=gun:return false
+    var weapon:=GammaWeapon.new()
+    weapon.inventory=shooter.inventory
+    weapon.active_slot=1
+    # This player uses the camera created by its controller.
+    weapon.random_seed=42
+    weapon.spread_scale=0
+    var script:=Node.new()
+    script.set_script(load("res://weapon.torch"))
+    weapon.add_child(script)
+    shooter.add_child(weapon)
+    var shots:=[]
+    var hits:=[]
+    var spent:=[]
+    weapon.discharged.connect(func(_id,key,pellets,_pos):shots.append([key,pellets,Engine.get_physics_frames()]))
+    var observe:=func(e):hits.append(e)
+    var expired:=func(e):spent.append(e)
+    world.projectile_hit.connect(observe)
+    world.projectile_expired.connect(expired)
+    for i in 3:await get_tree().physics_frame
+    if weapon.aim!=shooter.camera or weapon.equipped_id()!=gun or weapon.fire_mode!=1 or weapon.configure_weapon(2,3):return false
+    if not weapon.trigger(true):return false
+    for i in 2:await get_tree().physics_frame
+    if world.projectile_count()!=1 or hits or shooter.inventory.get_item(gun).rounds!=4:return false
+    for i in 12:await get_tree().physics_frame
+    if not weapon.trigger(false) or hits.size()!=1 or shots.size()!=1:return false
+    var first:Dictionary=hits[0]
+    if first.collider!=target or first.bone!="bip01_head" or first.salvo!=shots[0][0]:return false
+    if first.position.y>=shooter.camera.global_position.y or absf(first.distance-30)>.5:return false
+    var condition:=target.actor_condition
+    if first.damage<=0 or first.damage>=.31 or condition.bleeding<=0 or condition.health>=1:return false
+    var hp:=condition.health
+    condition.advance_wounds(15,.002,.0003)
+    if condition.health>=hp:return false
+    var cover:=_box(room,Vector3(0,1,-2),Vector3(4,2,.01))
+    if not weapon.cycle_mode() or weapon.fire_mode!=-1:return false
+    if not weapon.trigger(true):return false
+    for i in 30:await get_tree().physics_frame
+    weapon.trigger(false)
+    if hits.size()!=5 or shots.size()!=5 or shooter.inventory.get_item(gun).rounds!=0:return false
+    for i in range(1,5):
+        if hits[i].collider!=cover:return false
+        if i>1 and shots[i][2]-shots[i-1][2] not in [6,7]:return false
+    if absf(shooter.inventory.get_item(gun).condition-.9944)>.0001:return false
+    if not weapon.request_reload():return false
+    weapon.cancel_reload()
+    if weapon.finish_reload() or shooter.inventory.get_item(gun).rounds!=0:return false
+    weapon.reload_seconds=.03
+    if not weapon.request_reload() or weapon.trigger(true):return false
+    for i in 4:await get_tree().physics_frame
+    if shooter.inventory.get_item(gun).rounds!=30 or shooter.inventory.get_item(supply).rounds!=30:return false
+    if not shooter.inventory.mark_misfire(gun) or weapon.trigger(true):return false
+    if not weapon.request_reload() or not weapon.finish_reload() or weapon.finish_reload():return false
+    weapon.collision_mask=0
+    if not weapon.trigger(true):return false
+    for i in 2:await get_tree().physics_frame
+    weapon.trigger(false)
+    if shooter.inventory.get_item(gun).rounds!=30:return false
+    weapon.collision_mask=1
+    if not shooter.inventory.move_item(gun,"ruck"):return false
+    var shotgun:=shooter.inventory.grant("wpn_bm16",1.0,2)
+    if shotgun<0 or not weapon.configure_weapon(2,1) or not weapon.trigger(true):return false
+    for i in 4:await get_tree().physics_frame
+    weapon.trigger(false)
+    if shots.back()[1]!=15 or hits.size()!=20 or shooter.inventory.get_item(shotgun).rounds!=1:return false
+    var suit:=target.inventory.grant("novice_outfit")
+    if suit<0 or not target.inventory.move_item(suit,"slot"):return false
+    var before:=condition.bleeding
+    var point:=target.global_position+Vector3.UP*1.2
+    var start:=point+Vector3.BACK*1.5
+    var profile:={"range":2.0,"power":.4,"pierce":0,"gravity":0}
+    var bullet:=PackedVector3Array([Vector3.FORWARD*120])
+    if not world.launch_round(start,bullet,profile,shooter):return false
+    for i in 3:await get_tree().physics_frame
+    if hits.back().bone!="bip01_spine2" or absf(hits.back().damage-.045)>.0001:return false
+    if target.inventory.get_item(suit).condition>=1 or condition.bleeding!=before:return false
+    profile.range=.35
+    if not world.launch_round(start,bullet,profile,shooter):return false
+    for i in 3:await get_tree().physics_frame
+    if spent.size()!=1 or spent[0].reason!="range" or absf(spent[0].distance-.35)>.001:return false
+    world.projectile_hit.disconnect(observe)
+    world.projectile_expired.disconnect(expired)
+    print("WEAPON graph ",shots," distance ",first.distance," damage ",first.damage," cover ",hits.size()," expired ",spent.size())
+    room.free()
+    return world.projectile_count()==0
+
+func test_wounded_actor(world:GammaWorld3D,routes:GammaLifeRoutes3D,id:int,focus:Node3D,body:CharacterBody3D) -> bool:
+    var deaths:=[]
+    routes.actor_died.connect(func(who):deaths.append(who))
+    var start:=body.global_position
+    var origin:=start+Vector3.BACK*3
+    var speed:=PackedVector3Array([Vector3.FORWARD*150])
+    if not world.launch_round(origin,speed,{"gravity":0,"range":5,"power":.5}):return false
+    for i in 4:await get_tree().physics_frame
+    var wounded:=routes.spawn_state(id)
+    if wounded.health>=1 or wounded.health<=0 or wounded.bleeding<=0:return false
+    focus.global_position=start+Vector3.UP*250
+    if not routes.advance(1.0) or routes.actor_body(id):return false
+    var saved:Dictionary=bytes_to_var(var_to_bytes(routes.capture_state()))
+    var bad:=saved.duplicate(true)
+    bad.agents[id].injury.health=NAN
+    if routes.restore_state(bad) or not routes.restore_state(saved):return false
+    if not routes.advance(1.0) or routes.actor_body(id):return false
+    var away:=routes.spawn_state(id)
+    if away.health>=wounded.health or away.bleeding>=wounded.bleeding:return false
+    focus.global_position=away.world_position
+    if not routes.advance(.01) or not routes.actor_body(id):return false
+    if routes.spawn_state(id).health>=wounded.health:return false
+    if routes.wound_actor(id,50)<=0 or routes.actor_body(id) or routes.send_to(id,6,1):return false
+    var dead:=routes.capture_state()
+    if not routes.restore_state(dead) or not routes.advance(10) or routes.actor_body(id):return false
+    var end:=routes.spawn_state(id)
+    print("WOUND ",wounded.health," offline ",away.health," death ",deaths," restored ",end.health)
+    return deaths==[id] and end.health==0 and not end.traveling
