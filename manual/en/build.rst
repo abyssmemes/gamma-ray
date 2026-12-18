@@ -25,9 +25,14 @@ Check a change
    ./tools/check-godot-sdk.ps1 -Portable -Terrain
    ./tools/check-xray-levels.ps1 -Levels "F:/data/levels"
 
-The last command expects local zaton, jupiter and pripyat directories containing level.cform. The modification viewport test uses additional local packages. The separate R4 build and export templates are outside this editor bundle.
+The last command expects local zaton, jupiter and pripyat directories containing level.cform. The modification viewport test uses additional local packages. GRE includes local R4 playback. Standalone game export templates are outside this bundle.
 
 Modification tools
 ------------------
 
 Run ``./tools/godot.ps1 -World -Open`` in the prepared checkout. The modification workspace includes the Yanov route, patrol graph and local environment bridge. The stdio MCP service in tools/godot-mcp provides gamma_inspect, gamma_set_patrol_area, gamma_environment, gamma_set_environment and gamma_publish_environment. Read the current revision before writing changes. Offline edits may save immediately. The standalone GRE template does not ship these modification-specific tools.
+
+Building Orchestrator
+---------------------
+
+Install Visual Studio CMake tools and Ninja. The build-gre.ps1 script compiles Orchestrator against the editor API. Use ``./tools/build-gre-orchestrator.ps1`` to rebuild the extension alone. The first build requires Git and network access. After preparing a local R4 mount with classic game data, run ``./tools/check-gre-blueprints.ps1 -Capture``. See :doc:`alife` for graph editing instructions.

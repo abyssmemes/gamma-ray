@@ -7,7 +7,10 @@ signal world_ready
 signal object_entered(id: int, section: String)
 signal object_left(id: int)
 signal reply(token: int, result: Dictionary)
+signal alife_resolved(token: int, id: int, section: String, position: Vector3, online: bool, graph: int, cell: int, parent: int)
+signal alife_failed(token: int, id: int, status: int)
 signal stopped
+var _lookups := {}
 
 const Horizon = preload("res://addons/gamma_core/horizon_world.gd")
 const Model = preload("res://addons/gamma_core/environment.gd")
@@ -155,7 +158,33 @@ func execute_lua(code: String) -> int:
     return runtime.execute_lua(code) if runtime else 0
 
 func query_alife(id: int) -> int:
-    return runtime.query_alife(id) if runtime else 0
+    var token: int = runtime.query_alife(id) if runtime else 0
+    if token:
+        _lookups[token] = id
+    return token
+
+## These methods expose named pins to Orchestrator and other scene scripting languages.
+func set_sun_and_fog(sun_factor: float, fog_factor: float) -> void:
+    if is_finite(sun_factor) and is_finite(fog_factor):
+        sunlight = clampf(sun_factor,0,4)
+        fog_density = clampf(fog_factor,0,4)
+
+func set_weather_value(parameter: String, value: int) -> bool:
+    if not Model.initialize() or not Model.fields.has(parameter):
+        return false
+    var settings := Model.profile_values(weather).duplicate() if weather else Model.defaults()
+    settings[parameter] = value
+    if not Model.validate(settings).is_empty():
+        return false
+    weather = Model.make_profile(settings)
+    return true
+
+func change_weather(profile: Profile) -> void:
+    weather = profile
+
+func inspect_alife(id: int) -> void:
+    if not query_alife(id):
+        alife_failed.emit(0,id,-1)
 
 func _refresh():
     var snapshot: Dictionary = runtime.snapshot(true)
@@ -269,6 +298,15 @@ func _process(delta: float):
             startup_finished.emit(result)
             if not runtime:
                 return
+        if _lookups.has(result.token):
+            var requested: int = _lookups[result.token]
+            _lookups.erase(result.token)
+            if result.status==0:
+                alife_resolved.emit(result.token,result.id,result.text,result.position,result.online,result.graph,result.node,result.parent)
+            else:
+                alife_failed.emit(result.token,requested,result.status)
+            if not runtime:
+                return
         reply.emit(result.token,result)
         if not runtime:
             return
@@ -292,6 +330,7 @@ func shutdown():
         texture = null
         current = {}
         objects = {}
+        _lookups.clear()
         _placement_replies.clear()
         _placements.clear()
         _placement_cursor = 0

@@ -8,3 +8,5 @@ This independent manual documents Gamma Ray Engine and Gamma Ray Editor. It adap
 * `Russian translation <https://github.com/godotengine/godot-docs-l10n/tree/a6c8724535f1502558606dc29923f2d645177b50>`__ by the Godot translation community. Untranslated passages use the English original. Documentation clips are presented without audio.
 
 The Godot project does not endorse this fork. The editor carries third-party notices in Licenses and per-addon license files. No game packages or private project data are published here.
+
+`Orchestrator 2.6 <https://github.com/CraterCrash/godot-orchestrator/tree/33c6ed51d88e4cc5bdf309f216beac30093ab1f6>`__ — Crater Crash Studios LLC and Orchestrator contributors, Apache 2.0. GRE adapts the API bindings, library lifetime, editor workspace, templates, updates and diagnostic output. See addons/orchestrator for the patch and licenses.

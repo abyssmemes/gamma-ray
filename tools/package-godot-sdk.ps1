@@ -18,6 +18,7 @@ try{
         Write-Host $dest
     }
     & "$PWD/tools/install-godot-addons.ps1" -Target $dir
+    & "$PWD/tools/install-gre-orchestrator.ps1" -Target $dir
     # Build a relocatable distribution. Never copy a developer's editor_data or resource cache.
     $stage="$dir-gre"
     $engine="$stage/Engine"
@@ -63,7 +64,7 @@ network/connection/network_mode = 0
     $dir="$test/Projects/Workspace"
     $extensions=Get-Content -LiteralPath "$dir/.godot/extension_list.cfg" -Raw
     if($extensions.Contains("native/gamma.gdextension") -or (Test-Path "$dir/native/GammaStudio.exe")){throw 'Unexpected legacy renderer or extension'}
-    foreach($item in 'limboai.gdextension','terrain.gdextension'){
+    foreach($item in 'limboai.gdextension','terrain.gdextension','orchestrator.gdextension'){
         if(!$extensions.Contains($item)){throw "Missing extension $item"}
     }
     Write-Host "GRE imported $dir"

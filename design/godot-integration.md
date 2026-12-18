@@ -182,9 +182,9 @@ Windows x64, Gamma-Ray Editor 0.4. Штатный редактор скрипт�
 | `tools/zone-build.mjs`, `tools/zone-stairs.mjs`, `tools/pack-horizon.mjs` | Сохраняем компиляторы карт и рельефа. Сцены Godot станут входом для авторского слоя. Уровневые файлы ЗП остаются локальными. |
 | `editor/ProjectManager.cs`, профиль света и погоды, редактор IX-Ray | Сначала переносим по одной операции и сверяем полученные пакеты. Сохраняем библиотеку STO и возможность редактировать исходные объекты в IX-Ray. |
 | `GammaPassWalk.inl`, `GammaDistrict.h`, `GammaResidents.inl` | Первый получатель логики — фоновый расчёт 24 авторских патрульных у Янова. Не распространять результаты этой проверки на всех NPC ЗП. |
-| Графы, скрипты, визуальные шейдеры и ресурсы Godot | Начинаем с типизированного графа на GraphEdit. В игре исполняются только поддерживаемые операции. Для GDScript, C# и произвольных графов нужно отдельное решение по исполнению. |
+| Графы, скрипты, визуальные шейдеры и ресурсы Godot | Общая визуальная логика выполняется в OScript через Orchestrator. Для патрульных областей сохранён GRBP1. |
 
-Выбрана [Godot 4.8 stable](https://godotengine.org/download/archive/), стартуем со штатных [EditorPlugin](https://docs.godotengine.org/en/stable/classes/class_editorplugin.html) и [GraphEdit](https://docs.godotengine.org/en/stable/classes/class_graphedit.html). На стенде .NET-сборка 4.8 требует runtime 10, установлен runtime 9. Первая связка использует стандартную сборку 4.8 и GDScript. В Godot 4 [убран VisualScript](https://godotengine.org/article/godot-4-will-discontinue-visual-scripting/). [Orchestrator 2.6.x](https://github.com/CraterCrash/godot-orchestrator) остаётся кандидатом на G8 после проверки ABI и способа экспорта операций. Развилка с форком Godot открывается только при измеримом ограничении редакторского API.
+Выбрана [Godot 4.8 stable](https://godotengine.org/download/archive/), стартуем со штатных [EditorPlugin](https://docs.godotengine.org/en/stable/classes/class_editorplugin.html) и [GraphEdit](https://docs.godotengine.org/en/stable/classes/class_graphedit.html). На стенде .NET-сборка 4.8 требует runtime 10, установлен runtime 9. Первая связка использует стандартную сборку 4.8 и GDScript. В Godot 4 [убран VisualScript](https://godotengine.org/article/godot-4-will-discontinue-visual-scripting/). [Orchestrator 2.6](https://github.com/CraterCrash/godot-orchestrator/tree/33c6ed51d88e4cc5bdf309f216beac30093ab1f6) интегрирован в форк GRE для локального запуска на Windows x64. Экспортные шаблоны требуют отдельной сборки.
 
 ## Критерии первого опыта
 
@@ -262,3 +262,11 @@ G0 использует до 64 прямоугольных областей бе
 | G9–G10 | Включить целевую ОС в выпуск после сборки, запуска и замеров на этой ОС. Проверить автономную игру без SDK. |
 
 Для пробного запуска вне Windows установите стандартную Godot 4.8 и Node, выполните `node tools/godot-mcp/prepare.mjs`, затем `npm ci --prefix tools/godot-mcp --ignore-scripts`. Откройте `godot/project.godot`. При необходимости укажите путь к Godot через `GAMMA_GODOT`. Компиляция теста ядра доступна командой `c++ -std=c++17 -Iengine tools/check-patrol.cpp -o check-patrol`. Игровой R4 пока требует Windows.
+
+### G8. Блюпринты на базе Orchestrator
+
+- [x] Редактор графов в основной вкладке GRE. Сборка из закреплённых исходников с API нашего форка 4.8. Патч в fork/orchestrator-gre.diff. На Windows модуль остаётся в памяти до завершения процесса, поскольку освобождение привязок объектов продолжается после закрытия расширения.
+- [x] Шаблон Gamma R4 в OScript. Проверены создание из шаблона, сохранение, повторное открытие графа из девяти узлов, ожидание мира, управление светом и туманом, размещение предмета и запрос по выданному ID у A-Life.
+- [x] В интерфейсе GammaR4World доступны сигналы alife_resolved, alife_failed и управление профилем погоды. Диагностическая печать графов идёт только в журнал.
+- [ ] Расширить доступные действия NPC, фракций и инвентаря, сохранить поведение при переходах онлайн и офлайн. Подключать новые API через типизированные методы и сигналы, проверять графы в игре.
+- [ ] Проверить перенос пользовательских графов и сделать экспортные шаблоны игровых сборок. Сейчас готова связка GRE для Windows x64.

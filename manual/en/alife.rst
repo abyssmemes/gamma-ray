@@ -38,3 +38,17 @@ Add GammaDistrictPatrol and draw its Path3D curve. Set Gates M to increasing dis
 GammaDistrictSimulation uses the GammaDistrict code from xrGame. It moves 24 residents with stable IDs. Assign an Actor Scene with a Node3D root for nearby proxies. Radius and Retention control their lifetime. An optional Atlas also requires an active collision window. Movement continues without a proxy. Store simulation.snapshot() and pass those bytes to simulation.restore() after initializing the same route and rules. Restoration validates the version, route, rules and checksum.
 
 This simulation covers patrol movement. Inventories, quests and the full xrGame NPC handover are separate systems.
+
+Blueprints in GRE
+-----------------
+
+The **Блюпринты** workspace opens Orchestrator. Visual OScript graphs use ``.torch`` files and can coexist with GDScript and game Lua. General graphs need no game data. For the Gamma R4 template, prepare a local session as described in :doc:`runtime`.
+
+#. Add a **GammaR4World** with a **GammaR4Spawn** child named ``Supply``. Disable Auto Spawn. To test on Zaton, set Level Name to ``zaton``, Section to ``bandage`` and local position to (256.24, 20.01, -550.824).
+#. Add a plain **Node** as a sibling of Supply. Attach a script, select **OScript** and the **Gamma R4** template, then save it. GammaR4World already has its own controller script.
+#. Double-click the graph file. Edit Sun Factor and Fog Factor on Set Sun And Fog. Save and press F6.
+#. After world_ready the graph changes lighting and fog, calls spawn, waits for spawned and passes the returned item ID to inspect_alife. The alife_resolved signal delivers the token, ID, section, position, online state, graph vertex, level cell and parent. Handle alife_failed and failed in your own error branches. The example stops advancing if the marker fails.
+
+Drag a scene node into the graph and pull a connection from its output to access exposed properties, methods and signals. change_weather accepts a GammaEnvironmentPreset. set_weather_value changes an integer field on a private copy. Try Mist with a value of 60. A true result indicates a valid profile change. The active renderer determines which fields affect the image. Match query_alife responses by token. Trusted graphs can also use execute_lua and reply.
+
+The Win64 GRE build pins a development revision of Orchestrator 2.6 with local changes. Automatic updates are disabled and diagnostic printing goes to the log. Internal C++ functions require engine bindings. Standalone game exports with OScript remain unverified.

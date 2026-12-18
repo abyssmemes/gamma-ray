@@ -1,0 +1,255 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f7d59d2..e168c95 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,3 +1,4 @@
++# Gamma Ray Engine uses its local 4.8 extension API.
+ ## This file is part of the Godot Orchestrator project.
+ ##
+ ## Copyright (c) 2023-present Crater Crash Studios LLC and its contributors.
+@@ -31,7 +32,7 @@ SET(CMAKE_COLOR_DIAGNOSTICS ON)
+ SET(CMAKE_MESSAGE_LOG_LEVEL STATUS)
+ 
+ # Each branch must specify it's Godot API version binding
+-SET(GODOTCPP_API_VERSION "4.7")
++SET(GODOTCPP_API_VERSION "4.8")
+ 
+ # Get the current repository Git commit hash
+ # This is used when creating the data from VERSION to show the commit hash in the about box
+@@ -285,3 +286,5 @@ PRINT_PROJECT_VARIABLES()
+ IF (EXISTS "${CMAKE_SOURCE_DIR}/CMakeUserLists.txt")
+     INCLUDE("${CMAKE_SOURCE_DIR}/CMakeUserLists.txt")
+ ENDIF ()
++
++set_target_properties(godot-cpp PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 16)
+diff --git a/cmake/godot-dev-configuration.cmake b/cmake/godot-dev-configuration.cmake
+index aaf775d..529ddbc 100644
+--- a/cmake/godot-dev-configuration.cmake
++++ b/cmake/godot-dev-configuration.cmake
+@@ -19,22 +19,8 @@
+ # Godot Engine submodule update/init
+ # =======================================================================
+ 
+-# Confirms that the Godot Engine source files exist.
+-# Assumes that if they don't, the submodule has not yet been initialized.
+-
+-IF ( NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/extern/godot-engine/core" )
+-    MESSAGE( NOTICE "Godot engine sources not found" )
+-    MESSAGE( NOTICE "initializing/updating the engine submodule..." )
++# GRE provides the editor. No upstream engine checkout.
+ 
+-    # update the engine submodule to populate it with the
+-    # code necessary to build a debug version of the editor that
+-    # can be easily debugged along with the library
+-    EXECUTE_PROCESS(
+-            COMMAND git submodule update --init extern/godot-engine
+-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+-            COMMAND_ERROR_IS_FATAL ANY
+-    )
+-ENDIF ()
+ 
+ # =======================================================================
+ # Godot-cpp bindings submodule update/init
+diff --git a/src/api/extension_interface.cpp b/src/api/extension_interface.cpp
+index 3c22a9a..818382b 100644
+--- a/src/api/extension_interface.cpp
++++ b/src/api/extension_interface.cpp
+@@ -14,6 +14,11 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ //
++// GRE Win64: this extension cannot be hot-reloaded. Godot may still free
++// instance bindings after GDExtensionLibraryLoader closes the module.
++#define WIN32_LEAN_AND_MEAN
++// NOMINMAX is supplied by the target.
++#include <windows.h>
+ #include "extension_interface.h"
+ 
+ #include "api/extension_db.h"
+@@ -89,7 +94,10 @@ namespace orchestrator {
+             init_obj.register_initializer(initialize_extension_module);
+             init_obj.register_terminator(uninitialize_extension_module);
+             init_obj.set_minimum_library_initialization_level(MODULE_INITIALIZATION_LEVEL_CORE);
+-            return init_obj.init();
++            if (!init_obj.init()) return false;
++            HMODULE module = nullptr;
++            return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
++                    reinterpret_cast<LPCWSTR>(&extension_library_init), &module) != 0;
+         }
+     }
+ }
+diff --git a/src/core/godot/object/class_db.cpp b/src/core/godot/object/class_db.cpp
+index a879300..ed613b7 100644
+--- a/src/core/godot/object/class_db.cpp
++++ b/src/core/godot/object/class_db.cpp
+@@ -80,7 +80,7 @@ StringName GDE::ClassDB::get_integer_constant_enum(const StringName& p_class_nam
+ }
+ 
+ bool GDE::ClassDB::has_integer_constant(const StringName& p_class_name, const String& p_constant_name, bool p_no_inheritance) {
+-    return GClassDB::class_get_integer_constant_list(p_class_name, p_no_inheritance).has(p_constant_name);
++    return GClassDB::class_exists(p_class_name) && GClassDB::class_get_integer_constant_list(p_class_name, p_no_inheritance).has(p_constant_name); // GRE autoloads
+ }
+ 
+ bool GDE::ClassDB::get_method_info(const StringName& p_class_name, const StringName& p_method_name, MethodInfo& r_info, bool p_no_inheritance, bool p_exclude_from_properties) {
+diff --git a/src/editor/actions/introspector.cpp b/src/editor/actions/introspector.cpp
+index 5b53feb..e3ab9ec 100644
+--- a/src/editor/actions/introspector.cpp
++++ b/src/editor/actions/introspector.cpp
+@@ -154,6 +154,8 @@ void OrchestratorEditorIntrospector::_register_constant(const String& p_node_typ
+ void OrchestratorEditorIntrospector::_register_class_constants(const String& p_class_name, ActionSet& r_actions) {
+     // Only constants the class declares itself; inherited ones are listed under their declaring class.
+     // Enum members are registered as integer constants, so this covers both.
++    // GRE autoloads and global scripts are not necessarily native classes.
++    if (!ClassDB::class_exists(p_class_name)) return;
+     const PackedStringArray constant_names = ClassDB::class_get_integer_constant_list(p_class_name, true);
+     if (constant_names.is_empty()) {
+         return;
+diff --git a/src/editor/main_screen.cpp b/src/editor/main_screen.cpp
+index 1f395a5..e8d732a 100644
+--- a/src/editor/main_screen.cpp
++++ b/src/editor/main_screen.cpp
+@@ -197,7 +197,7 @@ OrchestratorEditorMainScreenLegacy::OrchestratorEditorMainScreenLegacy() {
+ #else
+ 
+ void OrchestratorEditorMainScreenDock::attach(EditorPlugin* p_plugin) {
+-    set_title(p_plugin->_get_plugin_name());
++    set_title(String::utf8("Блюпринты")); // GRE main workspace
+     set_icon_name(p_plugin->_get_plugin_name());
+     set_dock_icon(p_plugin->_get_plugin_icon());
+ 
+diff --git a/src/editor/plugins/orchestrator_editor_plugin.cpp b/src/editor/plugins/orchestrator_editor_plugin.cpp
+index 85e9b3b..acec20a 100644
+--- a/src/editor/plugins/orchestrator_editor_plugin.cpp
++++ b/src/editor/plugins/orchestrator_editor_plugin.cpp
+@@ -15,6 +15,7 @@
+ // limitations under the License.
+ //
+ #include "editor/plugins/orchestrator_editor_plugin.h"
++#include <godot_cpp/classes/display_server.hpp>
+ 
+ #include "common/file_utils.h"
+ #include "common/macros.h"
+@@ -490,12 +491,12 @@ void OrchestratorPlugin::_notification(int p_what) {
+                 // We currently force and init in the extension_interface.cpp in the EDITOR level,
+                 // however, this only initializes the language but does not update the create script
+                 // dialog due to the order of operations.
+-                callable_mp_this(request_editor_restart).call_deferred();
++                if (DisplayServer::get_singleton()->get_name() != "headless") callable_mp_this(request_editor_restart).call_deferred(); // GRE import is already restarted.
+             } else {
+                 // Runs after migration so an upgraded project is stamped, and refreshes the version
+                 // once the user moves to a newer release.
+                 _update_metadata_stamp();
+-                _add_plugin_icon_to_editor_theme();
++                callable_mp_this(_add_plugin_icon_to_editor_theme).call_deferred(); // GRE builds its dock menus first.
+             }
+             break;
+         }
+diff --git a/src/editor/updater/updater.cpp b/src/editor/updater/updater.cpp
+index fd80b96..4e55bce 100644
+--- a/src/editor/updater/updater.cpp
++++ b/src/editor/updater/updater.cpp
+@@ -690,6 +690,7 @@ void OrchestratorUpdaterButton::_show_update_dialog() {
+ }
+ 
+ void OrchestratorUpdaterButton::_check_for_updates() {
++    return; // GRE pins the plug-in to its own editor ABI.
+     const String cache_dir = EI->get_editor_paths()->get_cache_dir();
+ 
+     const String releases_path = cache_dir.path_join("tmp_orchestrator_releases.json");
+diff --git a/src/orchestration/nodes/constants.cpp b/src/orchestration/nodes/constants.cpp
+index 5f225ac..ad8ff54 100644
+--- a/src/orchestration/nodes/constants.cpp
++++ b/src/orchestration/nodes/constants.cpp
+@@ -486,6 +486,7 @@ String OScriptNodeClassConstantBase::get_node_title() const {
+ String OScriptNodeClassConstantBase::get_help_topic() const {
+     String class_name = _class_name;
+     while (!class_name.is_empty()) {
++        if (!ClassDB::class_exists(class_name)) break;
+         PackedStringArray values = ClassDB::class_get_integer_constant_list(class_name, true);
+         if (values.has(_constant_name)) {
+             return vformat("class_constant:%s:%s", class_name, _constant_name);
+@@ -518,6 +519,7 @@ PackedStringArray OScriptNodeClassConstant::_get_class_constant_choices(const St
+     if (ScriptServer::is_global_class(p_class_name)) {
+         return ScriptServer::get_global_class(p_class_name).get_integer_constant_list();
+     }
++    if (!ClassDB::class_exists(p_class_name)) return {};
+     return ClassDB::class_get_integer_constant_list(p_class_name, false);
+ }
+ 
+@@ -534,7 +536,7 @@ PackedStringArray OScriptNodeSingletonConstant::_get_singletons_with_constants()
+         PackedStringArray array;
+         for (const String& singleton : Engine::get_singleton()->get_singleton_list()) {
+             // Enum members are also registered as integer constants, so this covers both.
+-            if (ClassDB::class_get_integer_constant_list(singleton, true).is_empty()) {
++            if (!ClassDB::class_exists(singleton) || ClassDB::class_get_integer_constant_list(singleton, true).is_empty()) { // GRE autoloads
+                 continue;
+             }
+             array.push_back(singleton);
+@@ -547,6 +549,7 @@ PackedStringArray OScriptNodeSingletonConstant::_get_singletons_with_constants()
+ }
+ 
+ PackedStringArray OScriptNodeSingletonConstant::_get_class_constant_choices(const String& p_class_name) const {
++    if (!ClassDB::class_exists(p_class_name)) return {};
+     return ClassDB::class_get_integer_constant_list(p_class_name, true);
+ }
+ 
+diff --git a/src/orchestration/nodes/print_string.cpp b/src/orchestration/nodes/print_string.cpp
+index 1702bd2..b0b7d20 100644
+--- a/src/orchestration/nodes/print_string.cpp
++++ b/src/orchestration/nodes/print_string.cpp
+@@ -31,7 +31,7 @@
+ void OScriptNodePrintString::allocate_default_pins() {
+     create_pin(PD_Input, PT_Execution, PropertyUtils::make_exec("ExecIn"));
+     create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("Text", Variant::STRING), "Hello");
+-    create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("PrintToScreen", Variant::BOOL), true);
++    create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("PrintToScreen", Variant::BOOL), false /* GRE logs only */);
+     create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("PrintToLog", Variant::BOOL), true);
+     create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("TextColor", Variant::COLOR), Color(1, 1, 1));
+     create_pin(PD_Input, PT_Data, PropertyUtils::make_typed("Duration", Variant::FLOAT), 2);
+diff --git a/src/script/language.cpp b/src/script/language.cpp
+index 08cf422..2e7270d 100644
+--- a/src/script/language.cpp
++++ b/src/script/language.cpp
+@@ -1385,6 +1385,9 @@ OScriptNodePrintStringOverlay* OScriptLanguage::get_or_create_overlay() {
+ }
+ 
+ void OScriptLanguage::_bind_methods() {
++    // GRE uses the same templates for the script dialog and editor automation.
++    ClassDB::bind_method(D_METHOD("get_blueprint_templates", "base_type"), &OScriptLanguage::_get_built_in_templates);
++    ClassDB::bind_method(D_METHOD("make_blueprint", "source", "class_name", "base_type"), &OScriptLanguage::_make_template);
+ }
+ 
+ OScriptLanguage::OScriptLanguage() {
+diff --git a/src/script/script_template_registry.cpp b/src/script/script_template_registry.cpp
+index dea2399..5a32007 100644
+--- a/src/script/script_template_registry.cpp
++++ b/src/script/script_template_registry.cpp
+@@ -43,6 +43,7 @@ void OScriptTemplateRegistry::_load_template_data() {
+ 
+         Template tmpl;
+         tmpl.name = String(data.get("name", "")).get_basename().capitalize();
++        if (tmpl.name == "Gamma R 4") tmpl.name = "Gamma R4"; // GRE template label
+         tmpl.inherits = String(data.get("inherits", ""));
+         tmpl.description = data.get("description", "");
+         tmpl.script_template = tmpl_decompress.get_string_from_utf8();
+diff --git a/src/script/utility_functions.cpp b/src/script/utility_functions.cpp
+index c9cb521..07d820b 100644
+--- a/src/script/utility_functions.cpp
++++ b/src/script/utility_functions.cpp
+@@ -415,15 +415,7 @@ struct OScriptUtilityFunctionsDefinitions
+         DEBUG_VALIDATE_ARG_TYPE(4, Variant::COLOR);
+         DEBUG_VALIDATE_ARG_TYPE(5, Variant::FLOAT);
+ 
+-        if (!*p_args[0] && *p_args[2]) {
+-            // Overlays are only applicable when print screen is enabled and not in tool scripts.
+-            OScriptNodePrintStringOverlay* overlay = OScriptLanguage::get_singleton()->get_or_create_overlay();
+-            if (overlay) {
+-                overlay->add_text(*p_args[1], "None", *p_args[5], *p_args[4]);
+-            }
+-        }
+-
+-        if (*p_args[3]) {
++        if (*p_args[3] || *p_args[2]) { // GRE diagnostics go to the log only.
+             // Write to the log
+             UtilityFunctions::print(*p_args[1]);
+         }

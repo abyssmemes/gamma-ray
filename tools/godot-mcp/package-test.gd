@@ -11,6 +11,23 @@ func run():
     assert(ClassDB.class_exists("GammaDistrictSimulation") and ClassDB.class_exists("GammaXRayLevel"))
     assert(ClassDB.class_has_method("GammaWorldRuntime","exchange_layers"))
     assert(not ClassDB.class_exists("GammaRuntime"))
+    var found := false
+    for i in Engine.get_script_language_count():
+        var language = Engine.get_script_language(i)
+        if language.has_method("get_blueprint_templates"):
+            for t in language.get_blueprint_templates("Node"):
+                if t.name=="Gamma R4":
+                    var graph: Script = language.make_blueprint(t.content,"Rules","Node")
+                    var path := "res://gre_test_%d_%d.torch" % [OS.get_process_id(),Time.get_ticks_usec()]
+                    if graph and ResourceSaver.save(graph,path)==OK:
+                        var loaded := ResourceLoader.load(path,"",ResourceLoader.CACHE_MODE_IGNORE) as Script
+                        found = loaded!=null and loaded.can_instantiate()
+                        DirAccess.remove_absolute(path)
+    if not found:
+        push_error("Missing Gamma R4 blueprint template")
+        quit(2)
+        return
+    print("OSCRIPT TEMPLATE OK")
     assert(Model.initialize())
     print("BUILTIN ENGINE OK")
     var names := ["dawn","drizzle","downpour","autumn","marsh"]

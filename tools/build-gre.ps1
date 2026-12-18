@@ -40,4 +40,5 @@ try{
         if($LASTEXITCODE){throw 'GRE build failed'}
     }finally{$env:PATH=$oldPath}
     if(!(Test-Path bin/_sc_)){$null=New-Item -ItemType File bin/_sc_}
+    & "$root/tools/build-gre-orchestrator.ps1" -Jobs $Jobs
 }finally{Pop-Location}
