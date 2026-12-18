@@ -83,6 +83,7 @@ func exercise() -> bool:
     print("ARRIVAL ",state.region," ",state.vertex," events ",events)
     if state.region!="labx8" or state.vertex!=finish or events[-1]!=[id,finish] or events[-2]!=[id,"pripyat","labx8"]:return false
     if not await test_player(world,routes):return false
+    if not await test_impact(world,routes):return false
     if not await test_layer(world,routes,anchor):return false
     return await test_actor(world,routes,anchor,save,id,path[1])
 
@@ -587,3 +588,58 @@ func test_player_window(world:GammaWorld3D,terrain:GammaXRayCollision,start:Vect
     terrain.target=observer
     player.free()
     return ok
+
+func test_impact(world:GammaWorld3D,routes:GammaLifeRoutes3D) -> bool:
+    var room:=Node3D.new()
+    world.add_child(room)
+    room.position=Vector3(120,150,100)
+    _box(room,Vector3(0,-.5,0),Vector3(20,1,20))
+    var body:=GammaPlayer3D.new()
+    body.local_input=false
+    body.metabolism=false
+    var bag:=GammaInventory.new()
+    var condition:=GammaActorCondition.new()
+    bag.actor_condition=condition
+    if not bag.configure(routes.game_settings()):return false
+    body.inventory=bag
+    body.add_child(bag)
+    body.add_child(condition)
+    var hits:=[]
+    var deaths:=[]
+    condition.died.connect(func():deaths.append(true))
+    body.impact.connect(func(speed,lost,_point,normal):hits.append([speed,lost,normal]))
+    body.position.y=.6
+    body.velocity=Vector3.DOWN*20
+    room.add_child(body)
+    for i in 10:await get_tree().physics_frame
+    if hits.size()!=1 or hits[0][2].y<.99 or hits[0][0]<20 or not body.is_on_floor():return false
+    var loss:float=(hits[0][0]-17)/13*.3
+    if absf(hits[0][1]-loss)>.0001 or absf(condition.power-1+loss*.1)>.0001:return false
+    if body.apply_impact(17)!=0 or body.apply_impact(NAN)!=0 or condition.bleeding!=0:return false
+    body.damage_scale=0
+    if body.apply_impact(30)!=0:return false
+    body.damage_scale=1
+    var outfit:=bag.grant("novice_outfit",.5)
+    if outfit<0 or not bag.move_item(outfit,"slot"):return false
+    var armoured:=body.apply_impact(23.5)
+    if absf(armoured-.135)>.0001:return false
+    if not condition.apply_effects({"boost_time":1,"boost_strike_immunity":.4}) or body.apply_impact(30)!=0:return false
+    condition.advance(1)
+    var prop:=RigidBody3D.new()
+    var part:=CollisionShape3D.new()
+    part.shape=BoxShape3D.new()
+    prop.add_child(part)
+    prop.position=Vector3(1.2,.5,0)
+    prop.mass=4
+    room.add_child(prop)
+    body.drive(Vector2.RIGHT,false,false,GammaPlayer3D.Stance.STANDING,false)
+    for i in 24:await get_tree().physics_frame
+    print("PLAYER IMPACT ",loss," armour ",armoured," prop ",prop.position.x," hits ",hits.size())
+    if prop.position.x<1.32 or hits.size()<2:return false
+    if not bag.move_item(outfit,"ruck"):return false
+    body.immunity_section="actor_immunities_gd_master"
+    body.apply_impact(30)
+    body.apply_impact(30)
+    if deaths.size()!=1 or condition.health!=0:return false
+    room.free()
+    return true

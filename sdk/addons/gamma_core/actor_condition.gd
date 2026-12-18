@@ -136,3 +136,16 @@ func exert(seconds:float,cost:float,hunger_rate:float,restore_rate:float,health_
     _add("power",restore_rate*satiety*seconds-cost)
     _publish(boost_value("boost_max_weight"),true)
     return true
+
+## Blunt impacts reduce health and stamina without opening a bleeding wound.
+func take_strike(strength:float,immunity:float=1.0,health_part:float=1.0,power_part:float=.1) -> float:
+    if _updating or health<=0 or strength<=0 or not is_finite(strength) or not is_finite(immunity):return 0
+    if not is_finite(health_part) or not is_finite(power_part) or health_part<0 or power_part<0:return 0
+    var hit:=strength*maxf(0,immunity-boost_value("boost_strike_immunity"))
+    if hit<=0:return 0
+    _updating=true
+    var before:=health
+    _add("health",-hit*health_part)
+    _add("power",-hit*power_part)
+    _publish(boost_value("boost_max_weight"),true)
+    return before-health

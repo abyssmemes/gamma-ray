@@ -160,7 +160,11 @@ First-person movement on Jolt
 #. Enable **Capture Mouse** for mouse look on startup. Use WASD, Shift to walk, X to sprint forward, Ctrl to crouch, Ctrl with Shift to crouch lower and Space to jump. F traces from the camera using **Interaction Mask**. Include both objects and walls. A reachable item from the same spawn layer goes into the inventory. Other hits emit **used_object**.
 #. Choose the **Gamma Player** graph in the Inspector to set walk speed and step height. A value of -1 preserves the property. For custom controls disable **Local Input** and call **drive**, **look** and **request_use**. Positive Y moves forward. Send zero axes to stop. **jumped**, **landed**, **stance_changed** and **waiting_for_collision** can drive other graphs.
 
-The controller simulates walking and jumping. Swimming, ladders, weapon animations and damage from a fall require additional gameplay logic. Use one player per controlled collision window.
+**Push Mass** controls impulses on rigid objects. The actor's **ph_mass** overrides it on profile load. The collision speed is measured along the surface normal relative to the other body. **Damage Scale** at zero disables impact damage while retaining contact signals. Use **immunity_section** to override the actor's difficulty profile. Graphs can listen to **impact** or call **apply_impact** with speed in metres per second. Do not feed the signal back to that method or the hit will be counted twice.
+
+With an actor condition assigned, a strike above the configured threshold reduces health and stamina. The outfit and helmet in slots 6 and 11 absorb damage according to their current condition and receive wear according to their own strike immunity. Timed protection applies after armour. An impact does not cause bleeding.
+
+Swimming, ladders and weapon animations require additional gameplay logic. Use one player per controlled collision window.
 
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

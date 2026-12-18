@@ -410,3 +410,25 @@ func transfer_to(id:int,receiver:GammaInventory) -> int:
     _notify()
     receiver._notify()
     return item.id
+
+## X-Ray applies the current protection before wearing the outfit and helmet.
+func absorb_strike(strength:float) -> float:
+    if not is_finite(strength) or strength<=0:return 0
+    if _busy:return strength
+    _busy=true
+    var worn:=false
+    for slot in [6,11]:
+        var id:=slot_item(slot)
+        if id<0:continue
+        var item:Dictionary=_items[id]
+        var fields:=_fields(item.section)
+        var protection:float=maxf(0,float(fields.get("strike_protection",0)))*item.condition
+        var immunity:=str(fields.get("immunities_sect",""))
+        var wear:=0.0 if immunity.is_empty() else maxf(0,float(_fields(immunity).get("strike_immunity",0)))
+        if wear>0 and strength>0 and item.condition>0:
+            item.condition=maxf(0,item.condition-strength*wear)
+            worn=true
+        strength=maxf(0,strength-protection)
+    _busy=false
+    if worn:_notify()
+    return strength

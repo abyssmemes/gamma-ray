@@ -14,6 +14,10 @@ enum Stance { STANDING, CROUCHED, LOW }
 @export_range(.1,10,.05,"suffix:m/s") var walk_speed:=1.7
 @export_range(0,1,.01,"suffix:m") var step_height:=.34
 @export var metabolism:=true
+@export_group("Impacts")
+@export_range(0,1,.01) var damage_scale:=1.0
+## Leave empty to use the actor section's immunities.
+@export var immunity_section:=""
 @export_group("Controls")
 @export var local_input:=true
 @export var capture_mouse:=false
@@ -23,6 +27,7 @@ signal player_ready
 signal stance_changed(stance:Stance)
 signal jumped
 signal landed(speed:float)
+signal impact(speed:float,health_lost:float,point:Vector3,normal:Vector3)
 signal used_object(object:Node,point:Vector3)
 signal waiting_for_collision(waiting:bool)
 
@@ -55,6 +60,7 @@ var _bonus:=0.0
 
 func _ready():
     _world=GammaWorld3D.find_world(self)
+    contact_started.connect(_contact)
     if not camera:
         camera=Camera3D.new()
         add_child(camera)
@@ -86,9 +92,11 @@ func load_profile() -> bool:
     var cfg:=inventory.settings() if is_instance_valid(inventory) else null
     var fields:=cfg.get_fields(section) if cfg else {}
     var rates:=cfg.get_fields(str(fields.get("condition_sect","actor_condition"))) if cfg else {}
-    _motion={"walk_accel":19.0,"jump_speed":6.0,"walk_back_coef":.5,"run_back_coef":1.8,"walk_strafe_coef":1.0,
+    _motion={"ph_crash_speed_min":10.0,"ph_crash_speed_max":30.0,"ph_collision_damage_factor":1.0,
+        "walk_accel":19.0,"jump_speed":6.0,"walk_back_coef":.5,"run_back_coef":1.8,"walk_strafe_coef":1.0,
         "run_strafe_coef":1.0,"run_coef":2.0,"sprint_koef":2.5,"crouch_coef":.3,"air_control_param":.1,"camera_height_factor":.92}
-    _rates={"walk_power":.00002,"walk_weight_power":.0002,"jump_power":.01,"jump_weight_power":.05,
+    if fields.has("ph_mass") and str(fields.ph_mass).is_valid_float():push_mass=float(fields.ph_mass)
+    _rates={"health_hit_part":1.0,"power_hit_part":.1,"walk_power":.00002,"walk_weight_power":.0002,"jump_power":.01,"jump_weight_power":.05,
         "overweight_walk_k":5.0,"overweight_jump_k":5.0,"accel_k":3.0,"sprint_k":100.0,"stand_power":-.001,
         "cant_walk_power_begin":.01,"cant_walk_power_end":.10,"cant_sprint_power_begin":.10,"cant_sprint_power_end":.30,
         "limping_health_begin":.10,"limping_health_end":.20,"limping_power_begin":.10,"limping_power_end":.20,
@@ -277,3 +285,24 @@ func _physics_process(delta:float):
         _cost(delta,walking,running,jump)
     camera.position.y=move_toward(camera.position.y,_capsule.height*_motion.camera_height_factor,delta*4)
     if use and alive:_interact()
+
+func _contact(speed:float,point:Vector3,normal:Vector3):
+    impact.emit(speed,apply_impact(speed),point,normal)
+
+## Closing speed along the contact normal, in metres per second.
+func apply_impact(speed:float) -> float:
+    if not is_finite(speed) or not actor_condition or actor_condition.health<=0 or _motion.is_empty():return 0
+    var low:float=_motion.ph_crash_speed_min
+    var high:float=_motion.ph_crash_speed_max
+    if speed<=low or high<=low or damage_scale<=0:return 0
+    var hit:=clampf((speed-low)/(high-low)*damage_scale*_motion.ph_collision_damage_factor,0,1)
+    var immunity:=1.0
+    if inventory:
+        var config:=inventory.settings()
+        if config:
+            var key:=immunity_section if not immunity_section.is_empty() else config.get_text(section,"immunities_sect")
+            if not key.is_empty():
+                var factor:=config.get_text(key,"strike_immunity")
+                if factor.is_valid_float():immunity=float(factor)
+        hit=inventory.absorb_strike(hit)
+    return actor_condition.take_strike(hit,immunity,_rates.health_hit_part,_rates.power_hit_part)

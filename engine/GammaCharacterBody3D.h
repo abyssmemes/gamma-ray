@@ -1,5 +1,6 @@
 #pragma once
 #include "core/config/engine.h"
+#include "scene/3d/physics/rigid_body_3d.h"
 #include "scene/3d/physics/character_body_3d.h"
 #include "servers/physics_3d/direct_states/physics_direct_space_state_3d.h"
 
@@ -30,7 +31,50 @@ public:
             return space && space->intersect_ray(ray, hit) && hit.rid == collider;
         }
     };
+    struct ContactState {
+        ObjectID collider;
+        Vector3 normal, point;
+        bool touching=false;
+    };
+
+    static real_t resolve_contacts(CharacterBody3D *body, ContactState &state, const Vector3 &incoming, real_t mass) {
+        real_t peak=0;
+        ObjectID touched;
+        Vector3 point,normal;
+        for(int i=0;i<body->get_slide_collision_count();++i){
+            const auto hit=body->get_slide_collision(i);
+            for(int j=0;j<hit.collision_count;++j){
+                const auto& contact=hit.collisions[j];
+                const real_t closing=(contact.collider_velocity-incoming).dot(contact.normal);
+                if(closing>peak){
+                    peak=closing;point=contact.position;normal=contact.normal;
+                    touched=contact.collider_id;
+                }
+            }
+        }
+        if(peak<.5f){state.touching=false;return 0;}
+        const bool fresh=!state.touching||state.collider!=touched||normal.dot(state.normal)<.8f;
+        state.touching=true;
+        state.collider=touched;
+        state.normal=normal;
+        state.point=point;
+        auto* prop=Object::cast_to<RigidBody3D>(ObjectDB::get_instance(touched));
+        if(prop&&!prop->is_freeze_enabled()&&!prop->is_queued_for_deletion()&&mass>0){
+            // Include angular response at the contact. Using just the two masses
+            // accelerates a light prop twice when it pivots into the capsule.
+            const Vector3 arm=point-prop->to_global(prop->get_center_of_mass());
+            const Vector3 axis=arm.cross(normal);
+            const real_t spin=axis.dot(prop->get_inverse_inertia_tensor().xform(axis));
+            const real_t inverse_mass=1.f/mass+1.f/prop->get_mass()+MAX(real_t(0),spin);
+            const real_t impulse=MIN(peak/inverse_mass,real_t(500));
+            prop->apply_impulse(-normal*impulse,point-prop->get_global_position());
+        }
+        return fresh?peak:0;
+    }
+
 private:
+    ContactState contact;
+    real_t push_mass = 80;
     StepSupport support;
     uint64_t last_tick = UINT64_MAX;
     Vector3 incoming_velocity;
@@ -79,6 +123,11 @@ protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("advance_motion", "target_velocity", "acceleration", "jump_speed", "step_height"),
                 &GammaCharacterBody3D::advance_motion);
+        ClassDB::bind_method(D_METHOD("set_push_mass", "kg"), &GammaCharacterBody3D::set_push_mass);
+        ClassDB::bind_method(D_METHOD("get_push_mass"), &GammaCharacterBody3D::get_push_mass);
+        ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "push_mass", PROPERTY_HINT_RANGE, "0,1000,0.1,suffix:kg"),"set_push_mass","get_push_mass");
+        ADD_SIGNAL(MethodInfo("contact_started", PropertyInfo(Variant::FLOAT, "speed"),
+                PropertyInfo(Variant::VECTOR3, "point"), PropertyInfo(Variant::VECTOR3, "normal")));
         ClassDB::bind_method(D_METHOD("is_supported"), &GammaCharacterBody3D::is_supported);
         ClassDB::bind_method(D_METHOD("get_incoming_velocity"), &GammaCharacterBody3D::get_incoming_velocity);
     }
@@ -104,6 +153,8 @@ public:
         return v;
     }
 
+    real_t get_push_mass() const { return push_mass; }
+    void set_push_mass(real_t kg) { if (Math::is_finite(kg) && kg >= 0) push_mass = kg; }
     bool is_supported() const { return is_on_floor() || support.active(); }
     Vector3 get_incoming_velocity() const { return incoming_velocity; }
     bool advance_motion(const Vector3 &target, real_t acceleration, real_t jump, real_t step) {
@@ -114,6 +165,8 @@ public:
         last_tick = engine->get_physics_frames();
         incoming_velocity = move_body(this, get_global_position(), target, get(SNAME("up_direction")),
                 get_physics_process_delta_time(), acceleration, jump, step, is_supported(), support);
+        const real_t speed = resolve_contacts(this, contact, incoming_velocity, push_mass);
+        if (speed > 0) emit_signal(SNAME("contact_started"), speed, contact.point, contact.normal);
         return true;
     }
 };

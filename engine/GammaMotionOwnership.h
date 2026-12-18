@@ -19,8 +19,7 @@ class GammaMotionOwnership {
         GammaPlay::Controller control{};
         Vector3 input;
         bool commanded=false;
-        bool touching=false;
-        Vector3 point,normal;
+        GammaCharacterBody3D::ContactState contact;
         Vector2 load;
         GammaCharacterBody3D::StepSupport support;
         float jump_speed=5.f,step_height=.32f;
@@ -29,42 +28,6 @@ class GammaMotionOwnership {
     };
     HashMap<int,Link> active;
     Array events;
-    static void contacts(CharacterBody3D* body,Link& l,const Transform3D& inverse,const Vector3& incoming){
-        auto& c=l.control;
-        c.impact=0;c.hitPower=0;
-        real_t peak=0;
-        ObjectID touched;
-        Vector3 point,normal;
-        for(int i=0;i<body->get_slide_collision_count();++i){
-            const auto hit=body->get_slide_collision(i);
-            for(int j=0;j<hit.collision_count;++j){
-                const auto& contact=hit.collisions[j];
-                const real_t closing=(contact.collider_velocity-incoming).dot(contact.normal);
-                if(closing>peak){
-                    peak=closing;point=contact.position;normal=contact.normal;
-                    touched=contact.collider_id;
-                }
-            }
-        }
-        if(peak<.5f){l.touching=false;return;}
-        if(!l.touching||normal.dot(l.normal)<.8f){
-            c.impact=peak;
-            B::write(c.normal,inverse.basis.xform(normal));
-            l.normal=normal;l.point=point;
-        }
-        l.touching=true;
-        auto* prop=lookup<RigidBody3D>(touched);
-        if(prop&&!prop->is_freeze_enabled()&&c.mass>0){
-            // Include angular response at the contact. Using just the two masses
-            // accelerates a light prop twice when it pivots into the capsule.
-            const Vector3 arm=point-prop->to_global(prop->get_center_of_mass());
-            const Vector3 axis=arm.cross(normal);
-            const real_t spin=axis.dot(prop->get_inverse_inertia_tensor().xform(axis));
-            const real_t inverse_mass=1.f/c.mass+1.f/prop->get_mass()+MAX(real_t(0),spin);
-            const real_t impulse=MIN(peak/inverse_mass,real_t(500));
-            prop->apply_impulse(-normal*impulse,point-prop->get_global_position());
-        }
-    }
     template<class T> static T *lookup(ObjectID id){
         return Object::cast_to<T>(ObjectDB::get_instance(id));
     }
@@ -101,7 +64,9 @@ class GammaMotionOwnership {
             const Vector3 feet=body->get_global_transform().xform(B::read(c.center))-up*(c.size[1]*.5f);
             const Vector3 incoming=GammaCharacterBody3D::move_body(body,feet,target,up,dt,
                     grounded?38.f:9.f,jump?l.jump_speed:0,l.step_height,grounded,l.support);
-            contacts(body,l,inverse,incoming);
+            c.hitPower=0;
+            c.impact=GammaCharacterBody3D::resolve_contacts(body,l.contact,incoming,c.mass);
+            if(c.impact>0)B::write(c.normal,inverse.basis.xform(l.contact.normal));
             c.grounded=body->is_on_floor()||l.support.active();
         }
         if(!body->get_velocity().is_finite())return false;
@@ -445,7 +410,7 @@ public:
                     event["force"]=l->load.x;event["torque"]=l->load.y;
                 }else{
                     event["speed"]=l->control.impact;event["power"]=l->control.hitPower;
-                    event["normal"]=l->normal;event["point"]=l->point;
+                    event["normal"]=l->contact.normal;event["point"]=l->contact.point;
                 }
                 events.push_back(event);
             }
