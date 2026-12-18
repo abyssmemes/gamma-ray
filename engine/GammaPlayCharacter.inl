@@ -123,6 +123,17 @@ bool GammaMotionRequest(CPHMovementControl* m,const Fvector& desired,float jump,
 void GammaDetachMotion(CPhysicsShellHolder* o){GammaMotion::forget(o);}
 
 namespace GammaDynamics {
+static bool readDrive(CPhysicsJoint* joint,GammaPlay::Articulation& link,bool fixedFirst){
+    const unsigned count=link.type==4?1:link.type;
+    for(unsigned j=0;j<count;++j){
+        float force,speed;
+        joint->GetMaxForceAndVelocity(force,speed,j);
+        if(!_valid(force)||!_valid(speed))return false;
+        link.effort[j]=_max(0.f,force);
+        link.speed[j]=fixedFirst&&link.type!=4?-speed:speed;
+    }
+    return true;
+}
 static bool rig(unsigned id,GammaPlay::Ownership mode,GammaPlay::Rig* state){
     if(!g_pGameLevel||!state||id>=65535)return false;
     auto* o=smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(u16(id)));
@@ -186,9 +197,30 @@ static bool rig(unsigned id,GammaPlay::Ownership mode,GammaPlay::Rig* state){
                 case CPhysicsJoint::ball:link.type=0;break;
                 case CPhysicsJoint::hinge:link.type=1;break;
                 case CPhysicsJoint::full_control:link.type=3;break;
+                case CPhysicsJoint::slider:link.type=4;break;
                 default:return false;
             }
+            const bool fixedFirst=state->fixed[link.a]!=0;
+            if(!readDrive(joint,link,fixedFirst))return false;
             Fvector v;
+            if(link.type==4){
+                // ODE has no slider anchor. The two GRE frames coincide in
+                // the current pose. ODE measures A-B unless A is fixed.
+                joint->GetAxisDirDynamic(0,v);
+                if(!_valid(v)||v.square_magnitude()<.5f)return false;
+                pack(link.axis,v,fixedFirst?1.f:-1.f);
+                for(unsigned d=0;d<3;++d)link.anchor[d]=state->parts[link.b].origin[d];
+                const float travel=joint->GetAxisAngle(0);
+                float low,high;
+                joint->GetLimits(low,high,0);
+                if(fixedFirst){const float prev=low;low=-high;high=-prev;}
+                if(!_valid(travel)||low!=low||high!=high)return false;
+                // Reversed bounds mean free travel. Clamp ODE's infinity
+                // before handing finite distances to the scene solver.
+                link.low[0]=low>high?1.f:_max(-1.e6f,_min(0.f,low-travel));
+                link.high[0]=low>high?0.f:_min(1.e6f,_max(0.f,high-travel));
+                continue;
+            }
             joint->GetAnchorDynamic(v);
             if(!_valid(v))return false;
             pack(link.anchor,v);
@@ -199,9 +231,9 @@ static bool rig(unsigned id,GammaPlay::Ownership mode,GammaPlay::Rig* state){
                 float lo,hi;
                 joint->GetLimits(lo,hi,j);
                 const float angle=joint->GetAxisAngle(j);
-                if(!_valid(angle))return false;
-                link.low[j]=_max(-PI,_min(0.f,angle-hi));
-                link.high[j]=_min(PI,_max(0.f,angle-lo));
+                if(!_valid(angle)||lo!=lo||hi!=hi)return false;
+                link.low[j]=lo>hi?-PI:_max(-PI,_min(0.f,lo-angle));
+                link.high[j]=lo>hi?PI:_min(PI,_max(0.f,hi-angle));
             }
         }
         if(mode==GammaPlay::Inspect)return true;
@@ -212,6 +244,11 @@ static bool rig(unsigned id,GammaPlay::Ownership mode,GammaPlay::Rig* state){
         return true;
     }
     if(n!=state->count||k!=state->joints||shell->isEnabled())return false;
+    for(unsigned i=0;i<k;++i){
+        auto& link=state->links[i];
+        auto* joint=shell->get_JointByStoreOrder(u16(i));
+        if(!joint||!joint->bActive||!readDrive(joint,link,state->fixed[link.a]!=0))return false;
+    }
     Fmatrix poses[32];
     Fvector velocities[32],spins[32];
     for(unsigned i=0;i<n;++i){

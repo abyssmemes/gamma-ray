@@ -52,9 +52,30 @@ func run():
     actor.object_id=0
     actor.trigger_layer=16
     game.add_child(actor)
+    var panel:=Control.new()
+    var bar:=ProgressBar.new()
+    bar.show_percentage=false
+    bar.min_value=10
+    bar.max_value=210
+    panel.add_child(bar)
+    panel.hide()
+    world.add_child(panel)
+    game.loading_screen=panel
+    game.loading_bar=bar
+    var fractions:Array[float]=[]
+    var events:Array=[]
+    game.loading_started.connect(func():events.append(panel.visible))
+    game.loading_finished.connect(func():events.append(panel.visible))
+    game.loading_progress.connect(func(value):fractions.append(value))
     world.add_child(game)
     root.add_child(world)
-    var ok:=await joint_test() and await exercise()
+    var ok:=await drive_test() and await joint_test() and await exercise()
+    print("LOAD CYCLE ",events," progress ",fractions," bar ",bar.value," draws ",game.last_step.get("load_draws",0))
+    ok=ok and events==[true,false] and not game.is_loading() and game.load_fraction()==1.0
+    ok=ok and fractions.size()>=3 and fractions[0]==0.0 and fractions.back()==1.0
+    ok=ok and bar.value==210 and game.last_step.get("load_draws",0)>0
+    for i in range(1,fractions.size()):
+        if fractions[i]<=fractions[i-1]:ok=false
     game.shutdown()
     await physics_frame
     if world.get_entity("Legacy/cform") or world.get_entity("Legacy/xr/0") or world.get_entity("Legacy/alife/0"):
@@ -471,8 +492,17 @@ func check_rig(id:int,info:Dictionary) -> bool:
         bones.append(part)
     var anchors:Array=[]
     for i in info.joints.size():
-        var joint:=rig.get_node("Joint_%d"%i) as Joint3D
-        if not joint:return false
+        var joint:=game.rig_joint(id,i)
+        if not joint or joint!=rig.get_node("Joint_%d"%i):return false
+        if game.drive_joint(id,i,3,1,10) or game.drive_joint(id,i,0,NAN,1):return false
+        if info.joints[i]==1:
+            if not game.drive_joint(id,i,0,0.3,2):return false
+            if not joint.get_flag(HingeJoint3D.FLAG_ENABLE_MOTOR):return false
+            if not game.drive_joint(id,i,0,info.motor_speeds[i].x,info.motor_limits[i].x):return false
+        if info.joints[i]==3:
+            if not game.drive_joint(id,i,2,0.1,1):return false
+            if not joint.get_flag_z(Generic6DOFJoint3D.FLAG_ENABLE_ANGULAR_MOTOR):return false
+            if not game.drive_joint(id,i,2,info.motor_speeds[i].z,info.motor_limits[i].z):return false
         var a:=joint.get_node(joint.node_a) as RigidBody3D
         var b:=joint.get_node(joint.node_b) as RigidBody3D
         anchors.append([a,b,a.to_local(joint.global_position),b.to_local(joint.global_position)])
@@ -600,3 +630,61 @@ func check_push(body:CharacterBody3D) -> bool:
     var moved:=displacement>.05 and crate.linear_velocity.x<0 and peak_speed<3.2
     crate.queue_free()
     return moved
+
+func drive_test() -> bool:
+    var anchor:=StaticBody3D.new()
+    var weight:=RigidBody3D.new()
+    var shape:=CollisionShape3D.new()
+    shape.shape=BoxShape3D.new()
+    weight.add_child(shape)
+    weight.mass=2
+    weight.gravity_scale=0
+    weight.can_sleep=false
+    root.add_child(anchor)
+    root.add_child(weight)
+    var guide:=Generic6DOFJoint3D.new()
+    guide.rotation.y=PI/2
+    if not GammaR4Runtime.configure_guide(guide,-.15,.3):return false
+    if GammaR4Runtime.configure_guide(guide,NAN,.4):return false
+    root.add_child(guide)
+    guide.node_a=guide.get_path_to(anchor)
+    guide.node_b=guide.get_path_to(weight)
+    var drive:=GammaJointDrive3D.new()
+    drive.mode=GammaJointDrive3D.Drive.GUIDE
+    drive.lower=-.15
+    drive.upper=.3
+    drive.target_speed=1.5
+    drive.max_effort=90
+    guide.add_child(drive)
+    if not drive.is_driving():return false
+    if GammaR4Runtime.set_joint_drive(guide,0,-1.5,-90,true):return false
+    weight.apply_central_impulse(Vector3(5,5,0))
+    for step in 25:await physics_frame
+    var upper:=weight.global_position
+    if not drive.set_target(-1.5,90):return false
+    for step in 35:await physics_frame
+    var lower:=weight.global_position
+    print("GUIDE TRAVEL ",upper," ",lower)
+    if upper.distance_to(Vector3.FORWARD*.3)>.025 or lower.distance_to(Vector3.BACK*.15)>.025:return false
+    if not drive.release_drive() or drive.is_driving():return false
+    for step in 6:await physics_frame
+    if weight.global_position.distance_to(lower)>.02:return false
+    if not drive.resume_drive() or not drive.is_driving():return false
+    guide.queue_free()
+    await physics_frame
+    weight.position=Vector3.ZERO
+    weight.linear_velocity=Vector3.ZERO
+    weight.angular_velocity=Vector3.ZERO
+    var hinge:=HingeJoint3D.new()
+    root.add_child(hinge)
+    hinge.node_a=hinge.get_path_to(anchor)
+    hinge.node_b=hinge.get_path_to(weight)
+    if GammaR4Runtime.set_joint_drive(hinge,0,1,10,true):return false
+    if not GammaR4Runtime.set_joint_drive(hinge,0,1.25,12):return false
+    for step in 8:await physics_frame
+    print("HINGE DRIVE ",weight.angular_velocity)
+    if absf(weight.angular_velocity.z+1.25)>.06:return false
+    hinge.queue_free()
+    weight.queue_free()
+    anchor.queue_free()
+    return true

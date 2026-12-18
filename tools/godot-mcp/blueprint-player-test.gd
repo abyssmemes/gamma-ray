@@ -53,6 +53,7 @@ func _ready():
     stream.activation_budget=2
     stream.scan_budget=256
     world.add_child(stream)
+    var carriage:=install_guide(world)
     shared.add_child(stage)
     add_child(shared)
     var start := Time.get_ticks_msec()
@@ -101,6 +102,8 @@ func _ready():
         ok=ok and resident!=null and resident.get_meta("alife_id")==id and shared.identify(resident)!=&""
     if ok:
         ok=await check_impact_graph(world,actor_physics)
+    print("EXPORTED GUIDE ",carriage.position," progress ",world.load_fraction())
+    ok=ok and absf(carriage.position.x-.3)<.02 and world.load_fraction()==1.0
     world.shutdown()
     ok=ok and stream.resident_ids().is_empty()
     if ok:
@@ -131,3 +134,31 @@ func check_impact_graph(world:GammaR4World,actor:CharacterBody3D) -> bool:
         if trial==1 and (impacts[0][1]!=0 or after<before-.001):return false
     graph.queue_free()
     return true
+
+# No GDScript command starts the motor. An exported graph awaits loading_finished.
+func install_guide(world:GammaR4World) -> RigidBody3D:
+    var anchor:=StaticBody3D.new()
+    var carriage:=RigidBody3D.new()
+    carriage.gravity_scale=0
+    carriage.collision_layer=0
+    carriage.collision_mask=0
+    var box:=CollisionShape3D.new()
+    box.shape=BoxShape3D.new()
+    carriage.add_child(box)
+    var guide:=Generic6DOFJoint3D.new()
+    guide.name="TestGuide"
+    var drive:=GammaJointDrive3D.new()
+    drive.name="Drive"
+    drive.mode=GammaJointDrive3D.Drive.GUIDE
+    drive.start_enabled=false
+    drive.upper=.3
+    guide.add_child(drive)
+    world.add_child(anchor)
+    world.add_child(carriage)
+    world.add_child(guide)
+    guide.node_a=guide.get_path_to(anchor)
+    guide.node_b=guide.get_path_to(carriage)
+    var graph:=Node.new()
+    graph.set_script(load("res://guide-test.torch"))
+    world.add_child(graph)
+    return carriage

@@ -141,7 +141,20 @@ class GammaMotionOwnership {
             B::write(d.linear,inv.basis.xform(body->get_linear_velocity()));
             B::write(d.angular,inv.basis.xform(body->get_angular_velocity()));
         }
-        return GammaR4::rig(session,id,closing?GammaPlay::Return:GammaPlay::Commit,r);
+        // Keep graph overrides until xrGame actually changes the source drive.
+        GammaPlay::Articulation previous[32];
+        if(!closing)for(unsigned i=0;i<r.joints;++i)previous[i]=r.links[i];
+        if(!GammaR4::rig(session,id,closing?GammaPlay::Return:GammaPlay::Commit,r))return false;
+        if(!closing&&!r.fracture){
+            for(unsigned i=0;i<r.joints;++i){
+                auto& link=r.links[i];
+                for(unsigned axis=0;axis<(link.type==4?1:link.type);++axis){
+                    if(previous[i].speed[axis]==link.speed[axis]&&previous[i].effort[axis]==link.effort[axis])continue;
+                    if(!set_drive(lookup<Joint3D>(l.joints[i]),axis,link.speed[axis],link.effort[axis],link.type==4))return false;
+                }
+            }
+        }
+        return true;
     }
     static void discard(GammaR4::Session *session,int id,Link& l,bool cancel){
         if(cancel){
@@ -177,6 +190,14 @@ class GammaMotionOwnership {
             hinge->set_param(HingeJoint3D::PARAM_LIMIT_UPPER,a.high[0]);
             hinge->set_flag(HingeJoint3D::FLAG_USE_LIMIT,true);
             node=hinge;
+        }else if(a.type==4){
+            const Vector3 x=B::read(a.axis).normalized();
+            if(x.is_zero_approx())return nullptr;
+            const Vector3 y=(Math::abs(x.y)<.9?Vector3(0,1,0):Vector3(0,0,1)).cross(x).normalized();
+            axes.set_column(0,x);axes.set_column(1,y);axes.set_column(2,x.cross(y));
+            auto* guide=memnew(Generic6DOFJoint3D);
+            if(!set_guide(guide,a.low[0],a.high[0])){memdelete(guide);return nullptr;}
+            node=guide;
         }else if(a.type==3){
             Vector3 x=B::read(a.axis).normalized(),z=B::read(a.axis+6).normalized();
             Vector3 y=z.cross(x).normalized();
@@ -200,9 +221,61 @@ class GammaMotionOwnership {
         }else return nullptr;
         node->set_exclude_nodes_from_collision(true);
         node->set_transform(Transform3D(axes,B::read(a.anchor)));
+        for(unsigned i=0;i<(a.type==4?1:a.type);++i){
+            if(a.effort[i]>0&&!set_drive(node,i,a.speed[i],a.effort[i],a.type==4)){
+                memdelete(node);return nullptr;
+            }
+        }
         return node;
     }
 public:
+    // A prismatic guide only translates along local X. Use a 6DOF so
+    // the same solver provides hard stops, linear drive and reaction loads.
+    static bool set_guide(Generic6DOFJoint3D* g,float low,float high){
+        if(!Thread::is_main_thread()||!g||g->is_queued_for_deletion()||
+           !Math::is_finite(low)||!Math::is_finite(high))return false;
+        using J=Generic6DOFJoint3D;
+        g->set_meta("gamma_guide",true);
+        g->set_param_x(J::PARAM_LINEAR_LOWER_LIMIT,low);
+        g->set_param_x(J::PARAM_LINEAR_UPPER_LIMIT,high);
+        g->set_flag_x(J::FLAG_ENABLE_LINEAR_LIMIT,low<=high);
+        for(auto param:{J::PARAM_LINEAR_LOWER_LIMIT,J::PARAM_LINEAR_UPPER_LIMIT}){
+            g->set_param_y(param,0);g->set_param_z(param,0);
+        }
+        g->set_flag_y(J::FLAG_ENABLE_LINEAR_LIMIT,true);
+        g->set_flag_z(J::FLAG_ENABLE_LINEAR_LIMIT,true);
+        for(auto param:{J::PARAM_ANGULAR_LOWER_LIMIT,J::PARAM_ANGULAR_UPPER_LIMIT}){
+            g->set_param_x(param,0);g->set_param_y(param,0);g->set_param_z(param,0);
+        }
+        g->set_flag_x(J::FLAG_ENABLE_ANGULAR_LIMIT,true);
+        g->set_flag_y(J::FLAG_ENABLE_ANGULAR_LIMIT,true);
+        g->set_flag_z(J::FLAG_ENABLE_ANGULAR_LIMIT,true);
+        return true;
+    }
+    static bool set_drive(Joint3D* joint,int axis,float speed,float effort,bool linear){
+        if(!Thread::is_main_thread()||!joint||joint->is_queued_for_deletion()||axis<0||axis>2||
+           !Math::is_finite(speed)||!Math::is_finite(effort)||effort<0)return false;
+        if(auto* hinge=Object::cast_to<HingeJoint3D>(joint)){
+            if(linear||axis!=0)return false;
+            auto* engine=Engine::get_singleton();
+            const double dt=engine->get_effective_time_scale()/engine->get_user_physics_ticks_per_second();
+            if(!(dt>0)||!Math::is_finite(float(dt*effort)))return false;
+            hinge->set_param(HingeJoint3D::PARAM_MOTOR_TARGET_VELOCITY,speed);
+            hinge->set_param(HingeJoint3D::PARAM_MOTOR_MAX_IMPULSE,effort*dt);
+            hinge->set_flag(HingeJoint3D::FLAG_ENABLE_MOTOR,effort>0);
+            return true;
+        }
+        using J=Generic6DOFJoint3D;
+        auto* g=Object::cast_to<J>(joint);
+        if(!g)return false;
+        const auto velocity=linear?J::PARAM_LINEAR_MOTOR_TARGET_VELOCITY:J::PARAM_ANGULAR_MOTOR_TARGET_VELOCITY;
+        const auto limit=linear?J::PARAM_LINEAR_DRIVE_FORCE_LIMIT:J::PARAM_ANGULAR_DRIVE_TORQUE_LIMIT;
+        const auto enabled=linear?J::FLAG_ENABLE_LINEAR_MOTOR:J::FLAG_ENABLE_ANGULAR_MOTOR;
+        if(axis==0){g->set_param_x(velocity,speed);g->set_param_x(limit,effort);g->set_flag_x(enabled,effort>0);}
+        if(axis==1){g->set_param_y(velocity,speed);g->set_param_y(limit,effort);g->set_flag_y(enabled,effort>0);}
+        if(axis==2){g->set_param_z(velocity,speed);g->set_param_z(limit,effort);g->set_flag_z(enabled,effort>0);}
+        return true;
+    }
     // Only query solver data on the synchronized physics tick.
     static Vector2 joint_load(Joint3D* joint){
 #ifdef MODULE_JOLT_PHYSICS_ENABLED
@@ -255,6 +328,14 @@ public:
             for(unsigned i=0;i<r->joints;++i)types.push_back(r->links[i].type);
             PackedVector2Array limits;
             for(unsigned i=0;i<r->joints;++i)limits.push_back(Vector2(r->links[i].maxForce,r->links[i].maxTorque));
+            PackedVector3Array speeds,efforts,low,high;
+            for(unsigned i=0;i<r->joints;++i){
+                const auto& a=r->links[i];
+                speeds.push_back(B::read(a.speed));efforts.push_back(B::read(a.effort));
+                low.push_back(B::read(a.low));high.push_back(B::read(a.high));
+            }
+            out["motor_speeds"]=speeds;out["motor_limits"]=efforts;
+            out["joint_lower"]=low;out["joint_upper"]=high;
             out["break_limits"]=limits;
             out["bones"]=bones;out["joints"]=types;out["position"]=B::read(r->parts[0].origin);
         }

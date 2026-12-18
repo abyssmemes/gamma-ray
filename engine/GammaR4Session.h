@@ -7,7 +7,12 @@ unsigned submit_action(Session*,const GammaPlay::Intent&) noexcept;
 Session* open(const wchar_t* dll,const char* fs,unsigned* error,
     const char* level=nullptr,const GammaPlay::CollisionFace* faces=nullptr,unsigned count=0) noexcept;
 void close(Session*) noexcept;
-struct Tick {unsigned frame,time,thread;bool ready;};
+struct Tick {
+    unsigned frame,time,thread;
+    bool ready;
+    unsigned loadCycle,loadStage,loadTotal,loadDraws;
+    bool loading;
+};
 bool step(Session*,double,Tick&) noexcept;
 bool service_ready(Session*) noexcept;
 unsigned residents(Session*,unsigned,GammaPlay::Resident*,unsigned) noexcept;

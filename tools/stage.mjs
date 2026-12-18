@@ -790,6 +790,15 @@ patch('resource.rc',[
   [/"OriginalFilename", "xrEngine.exe"/,()=>'"OriginalFilename", "AdvancedXRay.exe"']
 ]);
 patch('x_ray.cpp',[
+  // GRE already owns the presentation queue and Canvas UI. Publish the
+  // loader stages at the fiber boundary, without entering the legacy GPU pass.
+  [/void CApplication::LoadBegin\s*\(\)\s*\{[\s\S]*?load_stage\s*=\s*0;/,s=>s+
+    '\n        if(auto* host=GammaPlayActive){++host->loadCycle;host->loading=1;host->loadStage=host->loadTotal=host->loadDraws=0;}'],
+  [/void CApplication::LoadEnd\s*\(\)\s*\{[\s\S]*?g_appLoaded\s*=\s*TRUE;/,s=>s+
+    '\n        if(auto* host=GammaPlayActive)host->loading=0;'],
+  [/void CApplication::LoadDraw\s*\(\)\s*\{[\s\S]*?Device\.dwFrame\s*\+=\s*1;/,s=>s+
+    '\n    if(auto* host=GammaPlayActive){host->loadStage=load_stage;host->loadTotal=max_load_stage;++host->loadDraws;return;}'],
+  [/void CApplication::load_draw_internal\s*\(\)\s*\{/,s=>s+'\n    if(GammaPlayActive)return;'],
   [/#include "stdafx.h"/,s=>s+'\n#include "GammaPlay.h"'],
   [/int APIENTRY WinMain\(/,s=>'#include "GammaPlayEngine.inl"\n'+s],
   [/g_pGameLevel->net_Stop\s*\(\);/,s=>'extern void GammaCloseNavigation(IGame_Level*);\n'+

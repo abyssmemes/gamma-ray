@@ -2,7 +2,7 @@
 // The host and gameplay share a thread. Exchange values at the completed-frame
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaPlay {
-constexpr unsigned version=12, limit=4096;
+constexpr unsigned version=13, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -57,7 +57,8 @@ struct Controller {
 struct Articulation {
     unsigned type,a,b;
     float maxForce,maxTorque;
-    float anchor[3],axis[9],low[3],high[3];
+    // 0 pin, 1 hinge, 3 angular, 4 linear guide. Effort is N or Nm.
+    float anchor[3],axis[9],low[3],high[3],speed[3],effort[3];
 };
 struct Rig {
     unsigned token,count,joints,fracture;
@@ -100,6 +101,8 @@ struct Host {
     bool (*controller)(unsigned,Ownership,Controller*);
     bool (*rig)(unsigned,Ownership,Rig*);
     bool (*entity)(unsigned,unsigned,Entity*);
+    // Snapshot sampled by GRE only at a yielded game step.
+    unsigned loadCycle,loadStage,loadTotal,loadDraws,loading;
 };
 }
 #ifdef ENGINE_API

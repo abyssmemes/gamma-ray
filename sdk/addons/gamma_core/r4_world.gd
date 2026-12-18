@@ -4,6 +4,15 @@ class_name GammaR4World
 ## A single native X-Ray session inside the GRE game process.
 ## Use only trusted local projects. Lua runs in the live xrGame VM.
 signal world_ready
+signal loading_started
+signal loading_progress(fraction:float)
+signal loading_finished
+## Optional GRE canvas controls. Leave empty for a world without a loading overlay.
+@export var loading_screen:Control
+@export var loading_bar:Range
+var _loading:=false
+var _load_cycle:=0
+var _load_fraction:=-1.0
 signal simulation_advanced(tick: int, frame: int, time_ms: int)
 signal script_event(topic: String, payload: String)
 var last_step: Dictionary = {}
@@ -259,6 +268,43 @@ func _ready():
     _screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
     _prior_mouse = Input.mouse_mode
     set_process(true)
+    _begin_loading()
+
+func _begin_loading():
+    _loading=true
+    _load_fraction=-1.0
+    if is_instance_valid(loading_screen):loading_screen.show()
+    loading_started.emit()
+    if runtime:_set_progress(0.0)
+
+func _set_progress(value:float):
+    if value<=_load_fraction:return
+    _load_fraction=value
+    if is_instance_valid(loading_bar):
+        loading_bar.set_value_no_signal(lerpf(loading_bar.min_value,loading_bar.max_value,value))
+    loading_progress.emit(value)
+
+func _update_loading():
+    var cycle:int=last_step.load_cycle
+    if cycle!=_load_cycle:
+        _load_cycle=cycle
+        if not _loading:_begin_loading()
+    if not _loading or not runtime:return
+    if last_step.loading or not last_step.ready:
+        if last_step.load_total>0:
+            _set_progress(clampf(float(last_step.load_stage)/last_step.load_total,0.0,.99))
+        return
+    _set_progress(1.0)
+    if not runtime:return
+    _loading=false
+    if is_instance_valid(loading_screen):loading_screen.hide()
+    loading_finished.emit()
+
+func is_loading() -> bool:
+    return _loading
+
+func load_fraction() -> float:
+    return maxf(0.0,_load_fraction)
 
 func _release():
     _keys.fill(0)
@@ -620,6 +666,22 @@ func _adopt_motion(id: int, rig: bool, layer: int, mask: int) -> Node3D:
             return null
     return body
 
+## Joint indices follow inspect_motion(id, true).joints, not bone IDs.
+func rig_joint(id:int, index:int) -> Joint3D:
+    if index<0 or index>=32:return null
+    var holder:=get_motion(id)
+    if not holder or holder.is_queued_for_deletion():return null
+    return holder.get_node_or_null("Joint_%d"%index) as Joint3D
+
+## Speed in m/s for a guide or rad/s for a rotary actuator. Zero effort releases the motor.
+func drive_joint(id:int, index:int, axis:int, speed:float, effort:float) -> bool:
+    if not runtime or _resuming:return false
+    var joint:=rig_joint(id,index)
+    if not joint:return false
+    var guide:bool=joint is Generic6DOFJoint3D and joint.get_meta(&"gamma_guide",false)==true
+    if guide and axis!=0:return false
+    return GammaR4Runtime.set_joint_drive(joint,axis,speed,effort,guide)
+
 func rig_bone(id: int, bone_id: int) -> RigidBody3D:
     var holder:=get_motion(id)
     return holder.get_node_or_null("Bone_%d"%bone_id) as RigidBody3D if holder and bone_id>=0 else null
@@ -686,6 +748,9 @@ func _physics_process(delta: float):
         if not runtime.active():
             shutdown()
             return
+        if not last_step.is_empty():
+            _update_loading()
+            if not runtime:return
         if not last_step.is_empty() and last_step.ready and not _resuming:
             for event in runtime.take_motion_events():
                 if event.has("joint"):
@@ -859,6 +924,10 @@ func _update_local_bodies(eye: Vector3, delta: float):
             acquired+=1
 
 func shutdown():
+    if _loading and is_instance_valid(loading_screen):loading_screen.hide()
+    _loading=false
+    _load_cycle=0
+    _load_fraction=-1.0
     release_local_motion()
     release_local_bodies()
     _watched.clear()
