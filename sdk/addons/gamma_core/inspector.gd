@@ -13,7 +13,7 @@ const Form = preload("res://addons/gamma_core/profile_panel.gd")
 var history: EditorUndoRedoManager
 
 func _can_handle(object: Object) -> bool:
-    return object.get_script()==Blueprints.Weapon or object.get_script()==Blueprints.Player or object.get_script()==Blueprints.Bag or object.get_script()==Blueprints.Routes or object.get_script()==Blueprints.R4 or object is Stream or object is Component or object is Profile or object is World or object is Area
+    return object.get_script()==Blueprints.Skeletal or object.get_script()==Blueprints.Weapon or object.get_script()==Blueprints.Player or object.get_script()==Blueprints.Bag or object.get_script()==Blueprints.Routes or object.get_script()==Blueprints.R4 or object is Stream or object is Component or object is Profile or object is World or object is Area
 
 func _graph_button(host: Node, label: String, title: String):
     var button := Button.new()
@@ -23,6 +23,14 @@ func _graph_button(host: Node, label: String, title: String):
     add_custom_control(button)
 
 func _parse_begin(object: Object):
+    if object.get_script()==Blueprints.Skeletal:
+        var save:=Button.new()
+        save.text="Сохранить модель как сцену…"
+        save.pressed.connect(_save_model.bind(object))
+        add_custom_control(save)
+        if Blueprints.language():
+            _graph_button(object,"Блюпринт анимации…","Gamma Animation")
+        return
     if object.get_script()==Blueprints.Weapon:
         if Blueprints.language():
             _graph_button(object,"Блюпринт оружия…","Gamma Weapon")
@@ -114,3 +122,25 @@ func fit_region(area: Node3D):
     history.add_undo_property(area,"global_position",area.global_position)
     history.add_undo_property(area,"size_m",area.size_m)
     history.commit_action()
+
+func _save_model(model:Node):
+    var packed:PackedScene=model.pack_model()
+    if not packed:
+        push_warning("Load a model before saving its scene.")
+        return
+    var dialog:=EditorFileDialog.new()
+    dialog.access=EditorFileDialog.ACCESS_RESOURCES
+    dialog.file_mode=EditorFileDialog.FILE_MODE_SAVE_FILE
+    dialog.title="Сохранить модель как сцену"
+    dialog.add_filter("*.scn","PackedScene")
+    dialog.current_dir="res://"
+    dialog.current_file=model.name.to_snake_case()+".scn"
+    EditorInterface.get_base_control().add_child(dialog)
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.file_selected.connect(func(path:String):
+        dialog.queue_free()
+        if not path.ends_with(".scn") or ResourceSaver.save(packed,path,ResourceSaver.FLAG_COMPRESS)!=OK:
+            push_error("Cannot save the model scene.")
+            return
+        EditorInterface.get_resource_filesystem().update_file(path))
+    dialog.popup_file_dialog()

@@ -177,6 +177,18 @@ Weapons and projectile contacts
 
 On Windows the standalone X-Ray terrain reader can query static faces outside its current Jolt window using the existing level index. A distant face has **source_face** set and **face** equal to -1. Enable **Jolt Physics 3D / Queries / Enable Ray Cast Face Index** for material data from near meshes. Unloaded dynamic objects cannot be hit. The current model stops on first contact. It does not simulate wall penetration, ricochets, animated weapon models or explosive rounds.
 
+Skeletal models and motion banks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+#. Add **GammaSkeletalModel3D** to a scene. On Windows set **Archive Root** to the local installation and **Visual** to a mesh path. For loose sources select **Model File** in the project. Keep the original meshes and textures directories. **Load model** creates a preview. The original files stay external.
+#. Select **Motion Bank**, starting at zero, and enter a clip name in **Initial Clip**. Use **Load animation** to add a clip. The preview uses ordinary **Skeleton3D**, **MeshInstance3D**, **Skin** and **AnimationPlayer** nodes. The first request indexes the selected OMF file. Only selected clips are decoded. **release_bank** discards the packed source for that bank while retaining decoded animations.
+#. Use the Inspector's save-model action to create an editable binary scene in your project. The packed root contains the model and the clips loaded so far. **Clear preview** removes the generated instance. Packaging game content is a separate author decision.
+#. The **Gamma Animation** graph plays a named clip and bank on **model_ready**. Call **available_clips**, **select_clip** or **play_motion** to switch motion from other graphs. **load_section** resolves an inventory visual or the first-person variant with a shared database and settings.
+#. On **GammaWeapon** assign **Model**, **Motion Bank**, **Idle Clip**, **Shot Clip** and **Reload Clip**. Set **Reload Fraction** between 0 and 1 to commit ammunition at that position in the clip. Pausing or changing the playback speed affects the transfer. The default -1 retains the timer.
+#. For the standalone D3D12 path, load the model before rebuilding **GammaR4Geometry3D** and include it under **Source**. Meshes are uploaded once. The renderer reads the animated pose each frame. Rebuild after changing topology, materials or bindings.
+
+The importer supports OGF v4 skeletons, up to four bone influences, local rest transforms, joint metadata, DDS albedo and OMF motion tables v3/v4. Generated joint metadata does not create a physical rig. The highest detail sliding window is selected. Full material reconstruction, layered animation and automatic distance LOD remain incomplete. The shared embedded xrGame submission currently accepts rigid GRE meshes only. Its own animated characters use the existing game renderer.
+
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

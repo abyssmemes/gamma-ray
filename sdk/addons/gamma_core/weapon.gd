@@ -16,6 +16,15 @@ class_name GammaWeapon
 @export var local_input:=false
 @export_range(0,4,.01) var spread_scale:=1.0
 @export var random_seed:=0
+@export_group("Animation")
+@export var model:GammaSkeletalModel3D
+@export_range(0,63) var motion_bank:=0
+@export var idle_clip:String
+@export var shot_clip:String
+@export var reload_clip:String
+## Commit the transfer on a normalized frame of the reload animation.
+## A value below zero uses the ordinary reload timer.
+@export_range(-1,1,.01) var reload_fraction:=-1.0
 signal weapon_ready
 signal discharged(id:int,salvo:int,pellets:int,origin:Vector3)
 signal misfired(id:int)
@@ -32,6 +41,7 @@ var _burst:=0
 var _cooldown:=0.0
 var _reload_id:=-1
 var _reload_time:=0.0
+var _reload_motion:=&""
 var _ammo:=""
 var _locked:=-1
 var _processing_shot:=false
@@ -46,6 +56,9 @@ func _ready():
             else:shooter.player_ready.connect(_use_camera,CONNECT_ONE_SHOT)
     if random_seed!=0:_rng.seed=random_seed
     else:_rng.randomize()
+    if model:
+        model.model_ready.connect(_model_ready)
+        if model.get_player():_model_ready()
     weapon_ready.emit()
 
 func _use_camera():
@@ -142,6 +155,9 @@ func request_reload(ammo_section:String="") -> bool:
     _reload_id=id
     _ammo=ammo_section
     _reload_time=reload_seconds
+    _reload_motion=&""
+    if _motion(reload_clip,false) and reload_fraction>=0:
+        _reload_motion=model.get_player().assigned_animation
     reload_started.emit(id)
     return true
 
@@ -149,6 +165,8 @@ func cancel_reload():
     if _reload_id<0:return
     var id:=_reload_id
     _reload_id=-1
+    _reload_motion=&""
+    _motion(idle_clip,true)
     reload_cancelled.emit(id)
 
 ## Animation events and the fallback clock use the same guarded commit.
@@ -159,6 +177,7 @@ func finish_reload() -> bool:
         return false
     var id:=_reload_id
     _reload_id=-1
+    _reload_motion=&""
     inventory.clear_misfire(id)
     var moved:=inventory.reload_weapon(id,_ammo)
     reload_finished.emit(id,moved)
@@ -171,9 +190,14 @@ func _physics_process(delta:float):
             _held=false
             _burst=0
     if _reload_id>=0:
-        _reload_time-=delta
         if not _usable() or _reload_id!=equipped_id():cancel_reload()
-        elif _reload_time<=0:finish_reload()
+        elif not _reload_motion.is_empty():
+            var player:=model.get_player() if is_instance_valid(model) else null
+            if not player or player.assigned_animation!=_reload_motion:cancel_reload()
+            elif player.current_animation_position>=player.current_animation_length*reload_fraction:finish_reload()
+        else:
+            _reload_time-=delta
+            if _reload_time<=0:finish_reload()
     if _cooldown>0:_cooldown-=delta
     if not _burst:
         _cooldown=maxf(0,_cooldown)
@@ -248,5 +272,22 @@ func _shoot() -> bool:
     if salvo<=0:return false
     _first=false
     _cooldown+=60.0/rpm
+    _motion(shot_clip,false)
     discharged.emit(id,salvo,pellets,origin)
     return true
+
+func _model_ready():
+    var player:=model.get_player()
+    if not player.animation_finished.is_connected(_finished):player.animation_finished.connect(_finished)
+    _motion(idle_clip,true)
+
+func _motion(clip:String,repeat:bool) -> bool:
+    if clip.is_empty() or not is_instance_valid(model) or not model.get_player():return false
+    return model.select_clip(clip,motion_bank,repeat,true)
+
+func _finished(key:StringName):
+    if not is_instance_valid(model) or not model.get_player():return
+    if _reload_id>=0 and key==_reload_motion:finish_reload()
+    var animation:=model.get_player().get_animation(key)
+    if animation and animation.get_meta("gamma_clip","") in [shot_clip.to_lower(),reload_clip.to_lower()]:
+        _motion(idle_clip,true)

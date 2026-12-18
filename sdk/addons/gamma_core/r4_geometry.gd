@@ -202,13 +202,14 @@ func rebuild() -> bool:
         var item := node as MeshInstance3D
         if not item.is_visible_in_tree() or not item.mesh or item.mesh.get_surface_count()==0:
             continue
-        if item.skin or item.get_blend_shape_count() or item.global_basis.determinant()==0:
+        if item.skin and _shared:return _reject("shared_skin")
+        if item.get_blend_shape_count() or item.global_basis.determinant()==0:
             return _reject("static_mesh_required")
         var moving:=_shared or _tracks(item)
         for i in item.mesh.get_surface_count():
             if not _upload(item,i):
                 return _reject("surface")
-            if moving and not _runtime.track_geometry(item):
+            if moving and not item.skin and not _runtime.track_geometry(item):
                 return _reject("rigid_transform")
         _originals.push_back(item)
     if _originals.is_empty() and not has_level:
@@ -265,6 +266,9 @@ func _upload(item: MeshInstance3D, index: int) -> bool:
     var arrays := mesh.surface_get_arrays(index)
     if arrays.size()!=Mesh.ARRAY_MAX or arrays[Mesh.ARRAY_VERTEX]==null or arrays[Mesh.ARRAY_NORMAL]==null:
         return false
+    if item.skin:
+        if kind==2 or arrays[Mesh.ARRAY_BONES]==null or arrays[Mesh.ARRAY_WEIGHTS]==null or arrays[Mesh.ARRAY_INDEX]==null or arrays[Mesh.ARRAY_TEX_UV]==null:return false
+        return _runtime.add_skinned_geometry(item,arrays,image.get_data(),image.get_size())
     var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
     var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
     var uv := PackedVector2Array()
@@ -325,7 +329,7 @@ func draw() -> bool:
         for item in _originals:
             if not is_instance_valid(item):continue
             # Hiding an ancestor would also hide its camera, child meshes and tracked bodies.
-            if _tracks(item) or item.get_child_count()>0:
+            if item.skin or _tracks(item) or item.get_child_count()>0:
                 _layer_masks[item.get_instance_id()]=item.layers
                 item.layers=0
             else:item.hide()

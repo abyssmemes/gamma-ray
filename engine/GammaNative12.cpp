@@ -27,8 +27,19 @@ struct StaticLevel {
     void* host=nullptr;
     TextureReader reader=nullptr;
 };
+struct CharacterPart {
+    std::vector<F::SkinVertex> vertices;
+    std::vector<unsigned short> indices;
+    std::vector<unsigned char> pixels;
+    std::vector<Vec> palette;
+    std::string texture;
+    Vec model[4]{};
+    bool visible=false;
+};
 struct World {
+
     void* queue;
+    std::vector<CharacterPart> skins;
     std::vector<Part> parts;
     struct Range {unsigned first,end;};
     std::vector<Range> moving;
@@ -151,6 +162,55 @@ bool add(World* w,const float* stream,unsigned floats,const unsigned char* rgba,
         return true;
     }catch(...){w->parts.resize(start);return false;}
 }
+int add_skin(World* w,const F::SkinVertex* vertices,unsigned count,const unsigned short* indices,unsigned length,
+             const unsigned char* rgba,unsigned bytes,unsigned width,unsigned height,unsigned bones){
+    if(!w||current!=w||w->sealed||!vertices||!count||count>65536||!indices||!length||length%3||length>2000000||
+       !bones||bones>256||!rgba||!width||!height||width>4096||height>4096||bytes!=width*height*4||
+       w->skins.size()>=2048||bytes>256u*1024*1024-w->bytes||count>6000000-w->points)return -1;
+    try{
+        CharacterPart part;
+        part.vertices.assign(vertices,vertices+count);
+        part.indices.assign(indices,indices+length);
+        part.palette.resize(4*bones);
+        unsigned header[32]={};
+        header[0]=0x20534444;header[1]=124;header[3]=height;header[4]=width;
+        header[7]=1;header[22]=32;header[23]=255;
+        part.pixels.resize(bytes+128);
+        memcpy(part.pixels.data(),header,128);
+        memcpy(part.pixels.data()+128,rgba,bytes);
+        part.texture="@gre_skin_"+std::to_string(w->skins.size());
+        w->skins.push_back(std::move(part));
+        w->bytes+=bytes;w->points+=count;
+        return int(w->skins.size()-1);
+    }catch(...){return -1;}
+}
+bool pose_skin(World* w,unsigned handle,const float* model,const float* palette,unsigned bones){
+    if(!w||current!=w||handle>=w->skins.size())return false;
+    auto& part=w->skins[handle];
+    part.visible=false;
+    if(!model)return true;
+    if(!palette||part.palette.size()!=4*bones)return false;
+    memcpy(part.model,model,sizeof(part.model));
+    memcpy(part.palette.data(),palette,part.palette.size()*sizeof(Vec));
+    part.visible=true;
+    return true;
+}
+static void gather(const F::Controls&,void* context,F::Visit visit){
+    for(unsigned i=0;i<current->skins.size();++i){
+        const auto& part=current->skins[i];
+        if(!part.visible)continue;
+        F::SkinDraw draw={0x8000000000000000ull+i,part.vertices.data(),part.indices.data(),
+            unsigned(part.vertices.size()),unsigned(part.indices.size()),part.model,part.palette.data(),
+            unsigned(part.palette.size()/4),part.texture.c_str(),false};
+        visit(context,draw);
+    }
+}
+static void readSkin(const char* name){
+    for(const auto& part:current->skins)if(part.texture==name){
+        F::skinTexture(name,part.pixels.data(),unsigned(part.pixels.size()));
+        return;
+    }
+}
 int track(World* w){
     if(!w||(w->queue&&w!=current)||w->sealed||w->parts.empty()||w->parts.back().moving)return -1;
     const unsigned material=w->parts.back().material;
@@ -248,7 +308,7 @@ static bool present(const F::Params&,bool,void* color,void* depth){
     return true;
 }
 bool frame(World* w,const Camera& c,Image& result){
-    if(!w||w!=current||(!w->level&&w->parts.empty())||!c.width||!c.height||c.width>7680||c.height>4320||
+    if(!w||w!=current||(!w->level&&w->parts.empty()&&w->skins.empty())||!c.width||!c.height||c.width>7680||c.height>4320||
        c.width*c.height>16777216||c.distance<1||c.distance>20000||!(c.tangent>0&&c.tangent<50))return false;
     if(!w->sealed){
         try{
@@ -288,11 +348,13 @@ bool frame(World* w,const Camera& c,Image& result){
     view.mode={c.distance,true,3,c.focus,c.aperture,c.peak};
     view.haze=vec(c.haze);view.curve={1,1,1,.12f};view.frame=++w->index;
     view.rigid=w->poses.data();view.rigidCount=unsigned(w->poses.size());
+    if(!w->skins.empty()){view.gather=gather;view.readSkin=readSkin;}
     view.hostQueue=w->queue;view.wantsDepth=true;view.load=upload;view.present=present;
     w->output=&result;
     bool ok=F::render(nullptr,view,{w,read});
     w->output=nullptr;
     const auto stats=F::report();
+    result.skinDraws=stats.bodies;result.skinBones=stats.bones;
     result.draws=stats.opaque+stats.transparent;result.triangles=stats.triangles;
     if(w->level){
         result.levelMeshes=unsigned(w->level->data.meshes.size());

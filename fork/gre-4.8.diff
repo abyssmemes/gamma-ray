@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..29da6c4
+index 0000000..950ded4
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,951 @@
+@@ -0,0 +1,961 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -119,6 +119,7 @@ index 0000000..29da6c4
 +#include <GammaCharacterBody3D.h>
 +#include <GammaLifeGraph.h>
 +#include <GammaSettings.h>
++#include <GammaSkeletonAsset.h>
 +#include "GammaEnvironmentSchema.h"
 +#ifdef WINDOWS_ENABLED
 +#include "GammaEditorCore.h"
@@ -129,6 +130,7 @@ index 0000000..29da6c4
 +#include "GammaR4Session.h"
 +#include <GammaMotionOwnership.h>
 +#include <GammaNative12.h>
++#include <GammaGreSkins.h>
 +#include <GammaGameEntity.h>
 +#include "scene/resources/texture_rd.h"
 +#include "servers/rendering/rendering_device.h"
@@ -178,6 +180,7 @@ index 0000000..29da6c4
 +    GammaNative12::World* geometry=nullptr;
 +    struct MovingSurface {ObjectID node;Transform3D inverse;unsigned handle;};
 +    LocalVector<MovingSurface> moving;
++    GammaGreSkins skins;
 +    ObjectID levelRoot;
 +    String levelDirectory,textureDirectory,archiveDirectory;
 +    Ref<GammaXRayDatabase> database;
@@ -278,6 +281,7 @@ index 0000000..29da6c4
 +        ClassDB::bind_method(D_METHOD("invoke_lua","source"), &GammaR4Runtime::invoke_lua);
 +        ClassDB::bind_method(D_METHOD("load_geometry_level","directory","textures","placement","database","level"),&GammaR4Runtime::load_geometry_level,DEFVAL(Ref<GammaXRayDatabase>()),DEFVAL(String()));
 +        ClassDB::bind_method(D_METHOD("begin_geometry"),&GammaR4Runtime::begin_geometry);
++        ClassDB::bind_method(D_METHOD("add_skinned_geometry","node","arrays","rgba","size"),&GammaR4Runtime::add_skinned_geometry);
 +        ClassDB::bind_method(D_METHOD("track_geometry","node"),&GammaR4Runtime::track_geometry);
 +        ClassDB::bind_method(D_METHOD("begin_level_geometry","level"),&GammaR4Runtime::begin_level_geometry);
 +        ClassDB::bind_method(D_METHOD("commit_level_geometry"),&GammaR4Runtime::commit_level_geometry);
@@ -346,12 +350,15 @@ index 0000000..29da6c4
 +    }
 +    void end_level_geometry(){
 +        if(!Thread::is_main_thread()||levelRoot.is_null())return;
-+        levelRoot=ObjectID();moving.clear();
++        levelRoot=ObjectID();moving.clear();skins.clear();
 +        GammaNative12::close(geometry);geometry=nullptr;
 +    }
 +    bool add_geometry(const PackedFloat32Array& vertices,const PackedByteArray& rgba,Vector2i size,int kind){
 +        if(!geometry||!direct_thread()||vertices.size()>48000000||rgba.size()>67108864)return false;
 +        return GammaNative12::add(geometry,vertices.ptr(),vertices.size(),rgba.ptr(),rgba.size(),size.x,size.y,kind);
++    }
++    bool add_skinned_geometry(MeshInstance3D *node,const Array &arrays,const PackedByteArray &rgba,Vector2i size){
++        return geometry&&!session&&direct_thread()&&skins.add(geometry,node,arrays,rgba,size);
 +    }
 +    bool track_geometry(Node3D* node){
 +        if(!geometry||!direct_thread()||!node||!node->is_inside_world()||node->is_queued_for_deletion())return false;
@@ -407,6 +414,7 @@ index 0000000..29da6c4
 +        }
 +        c.width=size.x;c.height=size.y;c.distance=distance;c.tangent=Math::tan(Math::deg_to_rad(.5f*fov));
 +        c.time=seconds;c.fog=fog;c.peak=peak;c.wetness=wetness;c.focus=focus;c.aperture=aperture;c.rayTracing=rays;
++        if(!skins.update(geometry,camera,c.tangent,float(size.x)/size.y,MIN(distance,120)))return result;
 +        GammaNative12::Image image;
 +        if(!GammaNative12::frame(geometry,c,image))return result;
 +        if(!image.color){result["pending"]=true;return result;}
@@ -418,6 +426,7 @@ index 0000000..29da6c4
 +        result["ray_builds"]=image.builds;
 +        result["level_meshes"]=image.levelMeshes;
 +        result["level_textures"]=image.levelTextures;
++        result["skin_draws"]=image.skinDraws;result["skin_bones"]=image.skinBones;
 +        return result;
 +    }
 +    int start(const String &fs) { return start_shared(fs,String(),PackedVector3Array()); }
@@ -710,7 +719,7 @@ index 0000000..29da6c4
 +        locomotion.sync(session,0,true);
 +        bodies.sync(session,true);
 +        gpu_color.reset();gpu_depth.reset();
-+        levelRoot=ObjectID();moving.clear();
++        levelRoot=ObjectID();moving.clear();skins.clear();
 +        GammaNative12::close(geometry);geometry=nullptr;
 +        GammaR4::close(session);
 +        database.unref();
@@ -1045,6 +1054,7 @@ index 0000000..29da6c4
 +        GDREGISTER_CLASS(GammaCharacterBody3D);
 +        GDREGISTER_CLASS(GammaLifeGraph);
 +        GDREGISTER_CLASS(GammaSettings);
++        GDREGISTER_CLASS(GammaSkeletonAsset);
 +        GDREGISTER_CLASS(GammaLevelNavigation);
 +        GDREGISTER_CLASS(GammaRegion3D);
 +        GDREGISTER_CLASS(GammaPatrolGraph);

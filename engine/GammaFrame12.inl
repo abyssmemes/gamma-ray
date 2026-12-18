@@ -871,7 +871,8 @@ bool render(IDXGIAdapter* adapter,const View& input,GammaLightR4::Geometry geo){
         if(native||failed){native.reset();failed=false;publish({});}
         return false;
     }
-    if(failed||meshes.empty())return false;
+    const bool skeletonOnly=view.hostQueue&&view.gather&&meshes.empty();
+    if(failed||(meshes.empty()&&!skeletonOnly))return false;
     try{
         attach(view.authored);
         if(view.authored){
@@ -891,7 +892,9 @@ bool render(IDXGIAdapter* adapter,const View& input,GammaLightR4::Geometry geo){
             GammaLightR4::release();
             native=std::make_unique<FrameDriver>(adapter,view);
             for(auto& m:library)m.slot=0;
-            if(!view.load()||native->vbs.empty()||native->ibs.empty()||native->surfaces.empty())throw E_FAIL;
+            // Skinned surfaces upload their vertex buffers and materials on
+            // first visibility in prepareSkins, after static level loading.
+            if(!view.load()||native->ibs.empty()||(!skeletonOnly&&(native->vbs.empty()||native->surfaces.empty())))throw E_FAIL;
             native->flushUpload(true);native->setSkyNames(view);
         }else native->updateSky(view);
         native->drawFrame(view,geo);
