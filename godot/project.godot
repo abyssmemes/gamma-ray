@@ -19,7 +19,11 @@ config/icon="res://branding/gamma-ray.png"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/gamma_ray/plugin.cfg")
+enabled=PackedStringArray("res://addons/gamma_core/plugin.cfg", "res://addons/gamma_ray/plugin.cfg")
+
+[gamma_ray]
+
+editor/custom_viewport=true
 
 [rendering]
 

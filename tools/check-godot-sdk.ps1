@@ -1,0 +1,45 @@
+#requires -Version 7.0
+param([switch]$Horizon)
+$ErrorActionPreference='Stop'
+Push-Location (Split-Path $PSScriptRoot)
+try{
+    $dir=Join-Path $PWD.Path ('.build/sdk-test-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+    $null=New-Item -ItemType Directory -Path $dir
+    Copy-Item -LiteralPath sdk/project.godot,sdk/addons,sdk/branding,sdk/native -Destination $dir -Recurse
+    $plugin=Join-Path $dir 'addons/gamma_core/plugin.gd'
+    $source=(Get-Content -LiteralPath $plugin -Raw).Replace('    set_process(true)',"    set_process(true)`n    exercise.call_deferred()")
+    Set-Content -LiteralPath $plugin -Value ($source+"`n"+(Get-Content -LiteralPath tools/godot-mcp/sdk-test.gd -Raw))
+    @'
+[gd_scene format=3]
+
+[sub_resource type="PlaneMesh" id="Ground"]
+size = Vector2(24, 24)
+
+[sub_resource type="SphereMesh" id="Ball"]
+radius = 0.8
+height = 1.6
+
+[node name="Studio" type="Node3D"]
+
+[node name="Ground" type="MeshInstance3D" parent="."]
+mesh = SubResource("Ground")
+
+[node name="Sphere" type="MeshInstance3D" parent="."]
+position = Vector3(0, 0.8, 0)
+mesh = SubResource("Ball")
+'@ | Set-Content -LiteralPath "$dir/studio.tscn"
+    Write-Host $dir
+    $exe=Join-Path $PWD.Path '.build/godot48-standard/Godot_v4.8-stable_win64.exe'
+    $limit=if($Horizon -and !(Test-Path "$dir/native/shader-cache")){'11000'}else{'1200'}
+    $arguments=@('--editor','--path',"`"$dir`"",'--audio-driver','Dummy','--windowed','--resolution','1560x955','--max-fps','40','--quit-after',$limit,'--log-file',"`"$dir.log`"",'res://studio.tscn')
+    if($Horizon){
+        $arguments+=@('--','--test-package',"`"$PWD/out/Gamma-Ray-Marsh/scenes/marsh.grm`"","`"$PWD/out/Gamma-Ray-Marsh/terrain/basin.grh`"")
+    }
+    $proc=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -ArgumentList $arguments
+    $null=$proc.WaitForExit(270000)
+    Get-Content "$dir.log" -First 20
+    $text=Get-Content -LiteralPath "$dir.log" -Raw
+    if(!$proc.HasExited -or $proc.ExitCode -or $text -match 'ERROR:' -or $text -notmatch 'SDK OK'){throw 'SDK check failed'}
+    if($Horizon){Copy-Item -LiteralPath "$dir/../horizon.png" -Destination 'out/Gamma-Ray-SDK-Horizon.png'}
+    Copy-Item -LiteralPath "$dir/../inspector.png" -Destination 'out/Gamma-Ray-SDK.png'
+}finally{Pop-Location}

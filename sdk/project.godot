@@ -1,0 +1,18 @@
+config_version=5
+
+[application]
+
+config/name="Gamma-Ray SDK"
+config/features=PackedStringArray("4.8", "GL Compatibility")
+boot_splash/bg_color=Color(0.055, 0.07, 0.075, 1)
+boot_splash/image="res://branding/splash.png"
+config/icon="res://branding/gamma-ray.png"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/gamma_core/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

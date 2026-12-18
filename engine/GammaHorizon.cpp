@@ -2808,7 +2808,8 @@ static int run(bool probe,bool airTest,bool film){
     std::unique_ptr<void,decltype(&LocalFree)> argvOwner(args,LocalFree);
     bool benchmark=false;
 #ifdef GAMMA_MARSH_DEMO
-    const bool viewport=argc==5&&!wcscmp(args[1],L"--studio-view");
+    const bool viewport=(argc==5||argc==7)&&!wcscmp(args[1],L"--studio-view");
+    const bool package=viewport&&argc==7;
     GammaView::Channel channel;
     if(viewport&&!channel.open(wcstoul(args[3],nullptr,10),wcstoul(args[4],nullptr,10),false))return 1;
     const bool shot=viewport||(argc==3&&!wcscmp(args[1],L"--studio-shot"));
@@ -2988,7 +2989,10 @@ static int run(bool probe,bool airTest,bool film){
         if(studio){
             r.weather.path=studioDir+L"environment.grw";
             const auto transforms=studioDir+L"placements.grx";
-            if(GetFileAttributesW(transforms.c_str())!=INVALID_FILE_ATTRIBUTES)r.scene.studioOverlay=transforms;
+            if(package){
+                objects=args[5];
+                terrain=args[6];
+            }else if(GetFileAttributesW(transforms.c_str())!=INVALID_FILE_ATTRIBUTES)r.scene.studioOverlay=transforms;
         }
 #endif
         for(int i=2;i<argc;++i){

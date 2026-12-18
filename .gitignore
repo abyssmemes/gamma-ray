@@ -1,6 +1,10 @@
 /.build/
 /out/
 /godot/.godot/
+/godot/addons/gamma_core/
+/sdk/.godot/
+/sdk/native/
+/sdk/branding/
 /godot/branding/
 /godot/native/
 /godot/worlds/marsh.scn

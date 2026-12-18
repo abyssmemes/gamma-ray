@@ -1,9 +1,22 @@
 #requires -Version 7.0
+param([switch]$Sdk)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $build="$root/.build/godot-native"
 $exe="$root/.build/godot48-standard/Godot_v4.8-stable_win64_console.exe"
-$out="$root/godot/native"
+$out="$root/sdk/native"
+if(!$Sdk){
+    $out="$root/godot/native"
+    # Keep the mod project self-contained. The SDK owns this generated addon.
+    $addon="$root/godot/addons/gamma_core"
+    $null=New-Item -ItemType Directory -Force -Path $addon
+    foreach($file in (Get-ChildItem -LiteralPath "$root/sdk/addons/gamma_core" -File)){
+        $path=Join-Path $addon $file.Name
+        if(!(Test-Path -LiteralPath $path) -or (Get-FileHash $path).Hash -ne (Get-FileHash $file.FullName).Hash){
+            Copy-Item -LiteralPath $file.FullName -Destination $path -Force
+        }
+    }
+}
 $null=New-Item -ItemType Directory -Path $build,$out -Force
 $hashes=foreach($file in 'GammaGodot.cpp','GammaViewBridge.h','GammaVideo.h','GammaWeather.inc'){(Get-FileHash "$root/engine/$file").Hash}
 $key=($hashes|ForEach-Object {$_.Substring(0,8)}) -join ''

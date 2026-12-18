@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Studio,[switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck,[switch]$CanopyCheck,[switch]$SoundCheck)
+param([switch]$SdkRenderer,[switch]$Studio,[switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck,[switch]$CanopyCheck,[switch]$SoundCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -20,6 +20,11 @@ try {
     $sr=Get-GammaTemporalBuild (Get-Location).Path
     & $env:ComSpec /d /c "call `"$envScript`" >nul && rc /nologo /fo $build/marsh.res $build/marsh.rc && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /MT /DNDEBUG /DGAMMA_MARSH_DEMO $($sr.Cxx) /I$build engine/GammaHorizon.cpp $build/marsh.res /Fo$build/marsh.obj /Fe$build/Marsh.exe /link /SUBSYSTEM:WINDOWS user32.lib $($sr.Link)"
     if($LASTEXITCODE){throw 'Marsh compilation failed'}
+    if($SdkRenderer){
+        $null=New-Item -ItemType Directory -Force 'sdk/native'
+        Copy-Item -LiteralPath "$build/Marsh.exe" -Destination 'sdk/native/GammaStudio.exe' -Force
+        return
+    }
     if($Studio){
         if(!(Test-Path -LiteralPath "$out/scenes/marsh.grm.gri")){throw 'Prepare the Marsh scene before launching the SDK preview'}
         Copy-Item -LiteralPath "$build/Marsh.exe" -Destination "$out/GammaStudio.exe" -Force
