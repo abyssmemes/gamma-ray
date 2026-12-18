@@ -5,7 +5,12 @@ class_name GammaR4Object
 ## The server graph is authoritative when the local object goes offline.
 const World = preload("res://addons/gamma_core/r4_world.gd")
 @export var world: World
+@export_enum("Network ID", "Spawn marker", "Squad commander") var source := 0
 @export_range(0,65534) var object_id := 0
+@export var marker: GammaR4Spawn
+@export var squad: GammaR4Squad
+signal target_changed(id: int)
+var _expected := ""
 @export var follow_position := true
 ## Optional passive GRE body for Area3D triggers. Reserve a separate layer.
 @export_flags_3d_physics var trigger_layer := 0
@@ -44,15 +49,46 @@ func _reset():
         online = false
         online_changed.emit(false)
 
+func tracked_id() -> int:
+    match source:
+        0: return object_id if object_id>=0 and object_id<65535 else -1
+        1:
+            if is_instance_valid(marker) and marker.is_inside_tree() and marker.world==world and marker.spawned_id>0:
+                return marker.spawned_id
+        2:
+            if is_instance_valid(squad) and squad.is_inside_tree() and squad.world==world and squad.squad_id>0 and squad.commander_id>0 and squad.commander_id<65535:
+                return squad.commander_id
+    return -1
+
+func follow_spawn(value: GammaR4Spawn) -> bool:
+    if not is_instance_valid(value) or (world and value.world and world!=value.world):
+        return false
+    marker = value
+    source = 1
+    return true
+
+func follow_commander(value: GammaR4Squad) -> bool:
+    if not is_instance_valid(value) or (world and value.world and world!=value.world):
+        return false
+    squad = value
+    source = 2
+    return true
+
 func _process(delta: float):
     if not is_instance_valid(world) or world.current.is_empty() or world._resuming:
         _disable_sensor()
         return
-    if _id!=object_id:
+    var id := tracked_id()
+    var expected := marker.section if source==1 and id>0 else ""
+    if _id!=id or _expected!=expected:
         _reset()
-        _id = object_id
-    var data: Dictionary = world.objects.get(object_id,{})
-    var present := not data.is_empty()
+        _id = id
+        _expected = expected
+        target_changed.emit(id)
+    if id<0 or id!=tracked_id():
+        return
+    var data: Dictionary = world.objects.get(id,{})
+    var present: bool = not data.is_empty() and (expected.is_empty() or data.section==expected)
     if present:
         section = data.section
         if follow_position:
@@ -67,16 +103,16 @@ func _process(delta: float):
         online_changed.emit(online)
     _elapsed -= delta
     if not _token and _elapsed<=0:
-        _token = world.query_alife(object_id)
+        _token = world.query_alife(id)
         _elapsed = server_interval
 
 func _reply(token: int, result: Dictionary):
     if not _token or _token!=token:
         return
     _token = 0
-    if _id!=object_id:
+    if _id!=tracked_id() or world._resuming:
         return
-    server = result if result.status==0 else {}
+    server = result if result.status==0 and (_expected.is_empty() or result.text==_expected) else {}
     if not online:
         section = server.get("text","")
         if follow_position and not server.is_empty():
@@ -86,6 +122,7 @@ func _reply(token: int, result: Dictionary):
 func track(id: int) -> bool:
     if id<0 or id>=65535:
         return false
+    source = 0
     object_id = id
     return true
 

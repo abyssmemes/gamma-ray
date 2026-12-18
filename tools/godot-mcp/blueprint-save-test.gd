@@ -33,6 +33,9 @@ func go():
     marker.spawned.connect(func(_id): spawned+=1)
     marker.restored.connect(func(id): bound=id)
     world.add_child(marker)
+    var link := GammaR4Object.new()
+    link.follow_spawn(marker)
+    world.add_child(link)
     world.world_ready.connect(func(): started+=1)
     world.world_restored.connect(func(slot): restored=slot)
     if cold:
@@ -54,7 +57,12 @@ func go():
         if restored==58:
             game.change_money(0)
             await game.wallet_changed
-        var ok := restored==58 and result=="loaded" and started==0 and spawned==0 and bound>0 and bound==marker.spawned_id and bound==progress.counter("npc") and amount==progress.counter("wallet") and signals_seen==0 and progress.objective_state("trader")==2 and world.active_object_section(bound)==marker.section
+        for i in 120:
+            if link.online:
+                break
+            await process_frame
+        print("SPAWN LINK ",link.tracked_id()," ",link.online," ",link.section)
+        var ok := link.tracked_id()==bound and link.online and link.section==marker.section and restored==58 and result=="loaded" and started==0 and spawned==0 and bound>0 and bound==marker.spawned_id and bound==progress.counter("npc") and amount==progress.counter("wallet") and signals_seen==0 and progress.objective_state("trader")==2 and world.active_object_section(bound)==marker.section
         print("BOOT ",result," ",restored," starter ",started," spawned ",spawned," bound ",bound," stored ",progress.counter("npc")," balance ",amount," section ",world.active_object_section(bound))
         world.shutdown()
         if ok:

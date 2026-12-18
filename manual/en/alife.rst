@@ -133,3 +133,24 @@ Encounter memory
 Set Progress, a persistent Character Key and Topic on GammaDialogue. The dialogue template wires these fields. Follow Up contains the next line for each previous answer index. Trust Changes specifies per-choice adjustments. Cancelling records no meeting. Use show_for on the next interaction to select the remembered line.
 
 For custom events call remember_encounter on GammaProgress. Read the number of meetings, last answer and trust score through encounter_count, last_choice and trust_score. Trust ranges from −1000 to 1000. forget_encounter clears a single topic. Up to 1024 character/topic pairs fit within the slot size limit. Use persistent character keys because network IDs can be reused. The designer decides how trust affects behaviour. To change A-Life goodwill, call GammaR4Gameplay explicitly.
+
+Character bindings
+------------------
+
+Use Source on GammaR4Object to select an identity source. Network ID uses
+Object ID, with 0 reserved for the player. In Spawn marker mode, assign
+GammaR4Spawn to Marker. In Squad commander mode, assign GammaR4Squad to
+Squad. Both nodes must refer to the same GammaR4World. The encounter and
+dialogue templates create StalkerLink. The squad template creates
+CommanderLink. Attach a 3D node to a link or read its position in a graph.
+
+Use follow_spawn or follow_commander to switch targets and track to return
+to a numeric ID. tracked_id returns the current ID or −1 while waiting.
+Listen to target_changed for ID changes, online_changed for local presence
+and server_updated for a server response. When the target becomes
+unavailable its trigger is disabled. The last position can be stale.
+
+During load, GRE waits for A-Life squad bindings before sending world_loaded.
+Up to four squads are restored at a time. Commander changes are reflected
+on the next roster update. A spawn marker checks the section. That check
+cannot distinguish a replacement of the same section reusing the same ID.

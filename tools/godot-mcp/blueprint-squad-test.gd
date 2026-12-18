@@ -7,6 +7,9 @@ var rebound := 0
 var loaded := false
 var saved := false
 var unit: Squad
+var leader: GammaR4Object
+var leader_ready := false
+var ordered := false
 func _initialize():
     go.call_deferred()
 
@@ -22,10 +25,15 @@ func exercise(p: GammaProgress, saves: GammaR4Save, cold: bool) -> bool:
         var start := Time.get_ticks_msec()
         while not rebound and not bad and Time.get_ticks_msec()-start<50000:
             await process_frame
+        for i in 180:
+            if loaded and leader_ready:
+                break
+            await process_frame
+        print("LEADER ",leader.tracked_id()," ",leader.section," ",leader_ready," ",ordered)
         print("RESTORED SQUAD ",rebound," ",loaded," ",unit.members()," ",unit.route_target," ",bad)
         print("MEMORY ",p.encounter_count("rangers","rescue")," ",p.last_choice("rangers","rescue")," ",p.trust_score("rangers","rescue"))
-        return p.encounter_count("rangers","rescue")==2 and p.last_choice("rangers","rescue")==0 and p.trust_score("rangers","rescue")==21 and loaded and created==0 and rebound==p.counter("group") and unit.route_target==p.counter("goal") and unit.members().has(p.counter("leader"))
-    if not unit.deploy() or not await settle():
+        return ordered and leader_ready and leader.tracked_id()==unit.commander_id and p.encounter_count("rangers","rescue")==2 and p.last_choice("rangers","rescue")==0 and p.trust_score("rangers","rescue")==21 and loaded and created==0 and rebound==p.counter("group") and unit.route_target==p.counter("goal") and unit.members().has(p.counter("leader"))
+    if leader.tracked_id()!=-1 or not unit.deploy() or not await settle():
         return false
     if unit.members().size()<2 or not unit.members().has(unit.commander_id):
         return false
@@ -79,10 +87,16 @@ func go():
     if cold:
         saves.resume_slot=42
     saves.operation_failed.connect(func(_s,reason): bad=reason)
-    saves.world_loaded.connect(func(_s): loaded=true)
+    saves.world_loaded.connect(func(_s):
+        loaded=true
+        ordered=rebound>0 and unit.route_target>0 and not unit.is_busy())
+    leader = GammaR4Object.new()
+    leader.follow_commander(unit)
+    leader.server_updated.connect(func(data): leader_ready=not data.is_empty() and leader.tracked_id()==unit.commander_id)
     saves.world_saved.connect(func(_s): saved=true)
     world.add_child(p)
     world.add_child(unit)
+    world.add_child(leader)
     world.add_child(saves)
     root.add_child(world)
     if not cold:

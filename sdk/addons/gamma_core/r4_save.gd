@@ -16,6 +16,8 @@ var _deadline := 0
 var _token := 0
 var _phase := ""
 var _snapshot := {}
+var _waiting: Array[Node] = []
+var _remaining := {}
 var _tag := ""
 var _name := ""
 var _native_path := ""
@@ -50,7 +52,9 @@ func _exit_tree():
 
 func _finish(reason: String):
     var slot := _slot
-    var loading := _phase=="restored"
+    var loading := _phase in ["restored","binding"]
+    _waiting.clear()
+    _remaining.clear()
     _slot = -1
     _phase = ""
     _token = 0
@@ -141,6 +145,9 @@ func _process(_delta: float):
     if Time.get_ticks_msec()>_deadline or not is_instance_valid(progress) or not is_instance_valid(world):
         _finish("Session unavailable or timed out")
         return
+    if _phase=="binding":
+        _bind_squads()
+        return
     if _token or Time.get_ticks_msec()<_next:
         return
     if _phase=="saved":
@@ -194,11 +201,45 @@ return 'queued'
                 var ok := progress._restore(_slot,_snapshot)
                 if ok and _snapshot.get("markers") is Dictionary:
                     world._restore_markers(_snapshot.markers)
-                if ok and _snapshot.get("squads") is Dictionary:
-                    var nodes := world._squad_nodes()
-                    for path in nodes:
-                        var entry = _snapshot.squads.get(path,{})
-                        nodes[path]._rebind(entry if entry is Dictionary else {})
-                _finish("" if ok else "Failed to restore checkpoint")
+                if not ok:
+                    _finish("Failed to restore checkpoint")
+                    return
+                _phase = "binding"
+                _remaining = world._squad_nodes()
+                _bind_squads()
             elif response.text!="pending":
                 _finish("World and progress revisions differ")
+
+# Keep the input/save gate closed until the simulation replies. Do not flood
+# the 32-command queue when loading a level populated by many authored squads.
+func _bind_squads():
+    for i in range(_waiting.size()-1,-1,-1):
+        var pending = _waiting[i]
+        if not is_instance_valid(pending) or not pending.is_inside_tree():
+            _finish("Squad node removed during load")
+            return
+        if not pending.is_busy():
+            if pending._restore_error!="":
+                _finish(pending._restore_error)
+                return
+            _waiting.remove_at(i)
+    if _remaining.is_empty() and _waiting.is_empty():
+        _finish("")
+        return
+    if _waiting.size()>=4:
+        return
+    var saved = _snapshot.get("squads",{})
+    if not saved is Dictionary:
+        _finish("Invalid squad data")
+        return
+    for path in _remaining.keys():
+        if _waiting.size()>=4:
+            break
+        var node = _remaining[path]
+        _remaining.erase(path)
+        var entry = saved.get(path,{})
+        if not is_instance_valid(node) or not node.is_inside_tree() or not entry is Dictionary:
+            _finish("Invalid squad binding")
+            return
+        node._rebind(entry)
+        _waiting.append(node)

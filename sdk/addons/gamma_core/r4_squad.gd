@@ -32,6 +32,7 @@ var _elapsed := 0.0
 var _token := 0
 var _pending := {}
 var _stance := ""
+var _restore_error := ""
 
 const SNAPSHOT := """
 local ids={}
@@ -198,6 +199,7 @@ func _reply(token: int, response: Dictionary):
     if response.status:
         if request.op=="restore":
             _clear()
+            _restore_error = "Squad restore failed: "+str(response.text)
         _reject(str(response.text))
         return
     if response.text=="gone":
@@ -207,6 +209,9 @@ func _reply(token: int, response: Dictionary):
         return
     var parts := str(response.text).split("|")
     if parts.size()!=9:
+        if request.op=="restore":
+            _clear()
+            _restore_error = "Malformed squad state"
         _reject("Malformed squad state")
         return
     var ids := PackedInt32Array()
@@ -253,13 +258,16 @@ func _snapshot() -> Dictionary:
 
 func _rebind(saved: Dictionary):
     _clear()
+    _restore_error = ""
     if saved.is_empty():
         return
     if not saved.get("section") is String or saved.section!=section or not _identifier(section) or not saved.get("id") is int or saved.id<=0 or saved.id>=65535 or not saved.get("members") is PackedInt32Array or saved.members.is_empty() or saved.members.size()>128 or not saved.get("points") is PackedStringArray or not saved.get("loop") is bool or not saved.get("step") is int or saved.get("stance") not in ["","friend","neutral","enemy"]:
-        _reject("Incompatible saved squad")
+        _restore_error = "Incompatible saved squad"
+        _reject(_restore_error)
         return
     _section = section
     _members = saved.members
     squad_id = saved.id
     if not _submit("restore",saved.points,saved.loop,clampi(saved.step,1,maxi(1,saved.points.size())),saved.stance):
         _clear()
+        _restore_error = "Could not queue squad restore"

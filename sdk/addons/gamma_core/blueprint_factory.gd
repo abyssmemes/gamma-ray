@@ -37,6 +37,14 @@ static func _add(history: EditorUndoRedoManager, parent: Node, node: Node, root:
     history.add_do_reference(node)
     history.add_undo_method(parent,"remove_child",node)
 
+static func _add_link(history: EditorUndoRedoManager, host: Node, root: Node, anchor: Node, commander: bool):
+    var link := Node3D.new()
+    link.name = _unique(host,"CommanderLink" if commander else "StalkerLink")
+    link.set_script(Binding)
+    link.set("source",2 if commander else 1)
+    _add(history,host,link,root)
+    history.add_do_property(link,"squad" if commander else "marker",anchor)
+
 static func _marker(stalker: bool) -> Node:
     var marker := Marker3D.new()
     marker.set_script(Spawn)
@@ -191,6 +199,7 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
         squad.set("waypoints",PackedStringArray(["zat_sim_12","zat_sim_13"]))
         squad.set("loop_route",true)
         _add(history,host,squad,root)
+        _add_link(history,host,root,squad,true)
     elif title in ["Gamma R4","Gamma Stalker","Gamma Dialogue"]:
         var stalker := title!="Gamma R4"
         if title=="Gamma Dialogue":
@@ -220,6 +229,7 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
         marker.name = names.Stalker if stalker else names.Supply
         _add(history,host,marker,root)
         if stalker:
+            _add_link(history,host,root,marker,false)
             var game := Node.new()
             game.name = names.Gameplay
             game.set_script(Gameplay)

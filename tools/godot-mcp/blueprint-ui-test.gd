@@ -93,6 +93,10 @@ func check_creation() -> bool:
         ok = restored.get_node("World/Dialogue").get("progress")==restored.get_node("World/WorldSave").get("progress")
     if ok:
         ok = restored.get_node("Weather/Progress").get("patrol")==restored.get_node("Weather/Patrol") and restored.get_node("World/Stalker").get("section")=="sim_default_stalker_1"
+    if ok:
+        for key in ["Stalker","Stalker2","Rangers"]:
+            var link := restored.get_node("World/"+("CommanderLink" if key=="Rangers" else str(key).replace("Stalker","StalkerLink")))
+            ok = ok and link.get("squad" if key=="Rangers" else "marker")==restored.get_node("World/"+key)
     restored.free()
     print("BLUEPRINT AUTHOR ",ok)
     return ok

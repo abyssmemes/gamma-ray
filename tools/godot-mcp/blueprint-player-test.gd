@@ -25,6 +25,10 @@ func _ready():
     print("AIR GRAPH ",bursts)
     ok = ok and bursts.size()==1 and squad.members().size()>=2 and squad.route_target>0 and panel.progress.last_choice(panel.character_key,panel.topic)==0
     print("PLAYER RANGERS ",squad.squad_id," ",squad.members()," ",squad.route_target)
+    var leader := world.get_node("CommanderLink") as GammaR4Object
+    var follower := world.get_node("StalkerLink2") as GammaR4Object
+    print("LINK TARGETS ",leader.tracked_id()," ",follower.tracked_id())
+    ok = ok and leader.tracked_id()==squad.commander_id and leader.tracked_id()>0 and follower.tracked_id()>0 and follower.tracked_id()==world.get_node("Stalker2").spawned_id
     world.shutdown()
     if ok:
         print("GRE PLAYER OK ",items)
