@@ -167,13 +167,7 @@ struct MarshHud {
             lastFocus=focusMode;
             wchar_t text[48];
             status.begin();
-            status.label(L"FPS  ",muted);
-            if(fps>0)swprintf_s(text,L"%.1f",fps);
-            status.label(fps>0?text:L"—",mint,46);
-            status.divider();status.label(L"CPU  ",muted);
-            if(cpu>=0)swprintf_s(text,L"%.1f %%",cpu);
-            status.label(cpu>=0?text:L"—",paper,58);
-            status.divider();swprintf_s(text,L"%02d:%02d",minute/60,minute%60);
+            swprintf_s(text,L"%02d:%02d",minute/60,minute%60);
             status.label(text,paper,54);
             status.label(underground?L"Насосная":tour.fastFront?L"Фронт":MarshTour::names[tour.choice],mint);
             status.divider();

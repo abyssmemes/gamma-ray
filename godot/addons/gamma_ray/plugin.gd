@@ -6,6 +6,9 @@ const Gizmo = preload("res://addons/gamma_ray/gizmo.gd")
 const Area = preload("res://addons/gamma_ray/area.gd")
 var gizmo := Gizmo.new()
 var dock := VBoxContainer.new()
+var page := VBoxContainer.new()
+var sky := preload("res://addons/gamma_ray/sky_panel.gd").new()
+var mode := OptionButton.new()
 var graph := GraphEdit.new()
 var preview := preload("res://addons/gamma_ray/route_map.gd").new()
 var road_controls := preload("res://addons/gamma_ray/road_controls.gd").new()
@@ -14,11 +17,10 @@ var probe := Button.new()
 var play := Button.new()
 var photo := Button.new()
 var picture := TextureRect.new()
-var details := Label.new()
+const Log = preload("res://addons/gamma_ray/editor_log.gd")
 var report_window := AcceptDialog.new()
 var playing := false
 var job := -1
-var notice := Label.new()
 var speed := SpinBox.new()
 var title := Label.new()
 var zone: Node3D
@@ -74,11 +76,13 @@ func brand_header():
     wordmark.add_theme_color_override("font_color",Color("ff812b"))
     wordmark.add_theme_font_override("font",EditorInterface.get_editor_theme().get_font("bold","EditorFonts"))
     header.add_child(wordmark)
-    var section := Label.new()
-    section.text = "   /   A-Life"
-    section.add_theme_font_size_override("font_size",18)
-    section.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-    header.add_child(section)
+    mode.add_item("A-Life")
+    mode.add_item("Окружение")
+    mode.item_selected.connect(select_page)
+    header.add_child(mode)
+    var gap := Control.new()
+    gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    header.add_child(gap)
     play.text = "Играть в R4"
     play.tooltip_text = "Экспортировать маршрут с областями и запустить новую игру"
     play.icon = EditorInterface.get_editor_theme().get_icon("Play","EditorIcons")
@@ -93,13 +97,27 @@ func brand_header():
             EditorInterface.get_selection().add_node(zone)
         EditorInterface.set_main_screen_editor("3D"))
     header.add_child(view)
-    dock.add_child(header)
+    page.add_child(header)
+
+func select_page(index: int):
+    mode.select(index)
+    dock.visible = index==0
+    sky.visible = index==1
+    play.visible = index==0 and OS.get_name()=="Windows"
+    if sky.visible:
+        sky.refresh()
 
 func start_workspace():
     for side in ["margin_left","margin_right","margin_top","margin_bottom"]:
         workspace.add_theme_constant_override(side,12)
     dock.add_theme_constant_override("separation",10)
-    workspace.add_child(dock)
+    dock.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    page.add_theme_constant_override("separation",12)
+    page.add_child(dock)
+    sky.undo = get_undo_redo()
+    page.add_child(sky)
+    sky.hide()
+    workspace.add_child(page)
     screen.title = "Gamma-Ray"
     screen.default_slot = EditorDock.DOCK_SLOT_MAIN_SCREEN
     screen.available_layouts = EditorDock.DOCK_LAYOUT_MAIN_SCREEN
@@ -141,13 +159,16 @@ func on_workspace_frame():
             EditorInterface.get_selection().add_node(zone)
             EditorInterface.inspect_object(zone)
         screen.make_visible()
+        if OS.get_cmdline_user_args().has("--gamma-environment"):
+            select_page(1)
+            if OS.get_cmdline_user_args().has("--gamma-snapshot") and sky.ready_ui:
+                sky.launch(false)
         window_caption = ""
         identity()
     if launch_frames==25:
         center_graph()
     if capture_ui and launch_frames>72 and workspace.visible and DisplayServer.get_name()!="headless":
         capture_ui = false
-        print("Gamma UI ",graph.size," ",graph.scroll_offset," ",graph.get_node("Inside").position_offset," ",graph.get_node("Speed").position_offset)
         var frame := EditorInterface.get_base_control().get_viewport().get_texture().get_image()
         if frame:
             frame.save_png(folder.path_join("editor-preview.png"))
@@ -203,10 +224,6 @@ func _enter_tree():
     graph.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     graph.size_flags_vertical = Control.SIZE_EXPAND_FILL
     graph.show_grid = true
-    notice.text = "Перетаскивайте точки дороги. Правой кнопкой можно удалить связь графа."
-    notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-    notice.custom_minimum_size.y = 25
-    notice.add_theme_color_override("font_color",Color("acbbc5"))
     graph.minimap_enabled = false
     graph.right_disconnects = true
     graph.connection_request.connect(connect_rule)
@@ -221,10 +238,9 @@ func _enter_tree():
     speed.value_changed.connect(change_speed)
     add_block("Speed","Скорость патруля",335,speed,false)
     var footer := HBoxContainer.new()
-    notice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-    footer.add_child(notice)
+    footer.alignment = BoxContainer.ALIGNMENT_END
     photo.text = "Кадр R4"
-    photo.tooltip_text = "Последний кадр и время работы движка для текущей дороги и правил"
+    photo.tooltip_text = "Последний снимок из игры"
     photo.pressed.connect(show_report)
     footer.add_child(photo)
     report_window.title = "Gamma-Ray   /   R4"
@@ -234,7 +250,6 @@ func _enter_tree():
     picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
     picture.size_flags_vertical = Control.SIZE_EXPAND_FILL
     panel.add_child(picture)
-    panel.add_child(details)
     report_window.add_child(panel)
     report_window.visibility_changed.connect(func():
         if not report_window.visible:
@@ -291,7 +306,7 @@ func refresh():
         road_controls.update_view(info)
         reload_road.disabled = not info.ok
         preview.update_preview(info,folder,current.get_node("Road").result.curve if info.ok else PackedVector3Array())
-        photo.disabled = not (info.ok and preview.report.get("packet","")==info.code and preview.report.get("route_hash","")==info.route_hash and preview.report.has("frame_sha256") and preview.report.has("timing"))
+        photo.disabled = not (info.ok and preview.report.get("packet","")==info.code and preview.report.get("route_hash","")==info.route_hash and preview.report.get("weather_hash","")==info.weather_hash and preview.report.has("frame_sha256") and preview.report.has("timing"))
 
 func move_waypoint(id: String, axis: String, value: float, revision: String):
     var cmd := {"op":"waypoint","station":id,"revision":revision}
@@ -302,12 +317,9 @@ func apply_road(cmd: Dictionary):
     var root := EditorInterface.get_edited_scene_root()
     var answer := Ops.perform(root,cmd,get_undo_redo())
     if not answer.ok:
-        notice.text = answer.error
+        Log.write(answer.error)
         road_controls.update_view(Rules.inspect_scene(root),true)
         return
-    notice.text = "Изменение можно отменить через Ctrl+Z. Ctrl+S сохранит сцену."
-    if not answer.changed:
-        notice.text = "Маршрут уже актуален."
     refresh()
 
 func new_area(knot: Dictionary):
@@ -317,7 +329,7 @@ func new_area(knot: Dictionary):
     var index := 1
     var data := Rules.inspect_scene(root)
     if not data.ok:
-        notice.text = data.error
+        Log.write(data.error)
         return
     while data.areas.any(func(a): return a.id==id) or root.has_node("Zone_"+id):
         index += 1
@@ -326,13 +338,12 @@ func new_area(knot: Dictionary):
         "speed":80,"connected":true,"revision":road_controls.revision}
     var answer := Ops.perform(root,cmd,get_undo_redo())
     if not answer.ok:
-        notice.text = answer.error
+        Log.write(answer.error)
         return
     var item := root.get_node("Zone_"+id)
     EditorInterface.get_selection().clear()
     EditorInterface.get_selection().add_node(item)
     EditorInterface.inspect_object(item)
-    notice.text = "Добавлена область "+id+". Ctrl+Z отменяет создание."
     refresh()
 
 func edit(key: String, value: Variant):
@@ -343,7 +354,6 @@ func edit(key: String, value: Variant):
     undo.add_do_property(zone,key,value)
     undo.add_undo_property(zone,key,zone.get(key))
     undo.commit_action()
-    notice.text = "Сохраните сцену и экспортируйте правила для игры."
     refresh()
 
 func change_speed(value: float):
@@ -358,34 +368,27 @@ func disconnect_rule(_a: StringName,_b: int,_c: StringName,_d: int):
 
 func publish():
     var result := Rules.export_scene(EditorInterface.get_edited_scene_root())
-    notice.text = "Маршрут и правила сохранены в .build/godot-bridge" if result.ok else result.error
+    Log.write("Маршрут и правила сохранены в .build/godot-bridge" if result.ok else result.error)
 
 func show_report():
     refresh()
     var file := folder.path_join("r4-preview.jpg")
     if photo.disabled or not FileAccess.file_exists(file) or FileAccess.get_sha256(file)!=preview.report.frame_sha256:
-        notice.text = "Кадр устарел. Запустите проверку в R4."
+        Log.write("Кадр устарел. Запустите проверку в R4.")
         return
     var image := Image.new()
     if image.load_jpg_from_buffer(FileAccess.get_file_as_bytes(file))!=OK:
-        notice.text = "Не удалось открыть снимок R4"
+        Log.write("Не удалось открыть снимок R4")
         return
     picture.texture = ImageTexture.create_from_image(image)
-    var t: Dictionary = preview.report.timing
-    details.text = "Затон   /   %d × %d   /   %d кадров   /   время на основном потоке\n" % [image.get_width(),image.get_height(),t.samples]
-    details.text += "Кадр   ·   медиана %.2f мс     P95 %.2f мс     максимум %.2f мс\n" % [t.frame.median_ms,t.frame.p95_ms,t.frame.max_ms]
-    details.text += "P95   ·   патрули %.3f мс     ближние NPC %.3f мс" % [t.patrol.p95_ms,t.residents.p95_ms]
-    for sample in t.get("saves",[]):
-        if sample.tick==t.max_tick:
-            details.text += "\nКадр %d   ·   сохранение %.2f мс   /   остальные затраты %.2f мс" % [sample.tick,sample.total_ms,maxf(0.0,sample.frame_ms-sample.total_ms)]
-    report_window.popup_centered_clamped(Vector2i(1080,760),0.87)
+    report_window.popup_centered_clamped(Vector2i(1080,680),0.87)
 
 func launch_probe(interactive := false):
     if job>0:
         return
     var packet := Rules.export_scene(EditorInterface.get_edited_scene_root())
     if not packet.ok:
-        notice.text = packet.error
+        Log.write(packet.error)
         return
     var script := ProjectSettings.globalize_path("res://../tools/play.ps1").simplify_path()
     playing = interactive
@@ -402,9 +405,9 @@ func launch_probe(interactive := false):
     job = OS.create_process(shell,args)
     probe.disabled = job>0
     play.disabled = job>0
-    notice.text = "R4 · запуск игры…" if playing else "R4 · проверка патрулей…"
+    Log.write("R4 · запуск игры…" if playing else "R4 · проверка патрулей…")
     if job<=0:
-        notice.text = "Не удалось запустить PowerShell 7"
+        Log.write("Не удалось запустить PowerShell 7")
 
 func _process(delta: float):
     on_workspace_frame()
@@ -413,11 +416,14 @@ func _process(delta: float):
         return
     interval = 0
     identity()
+    if sky.visible or sky.walk>0:
+        sky.refresh()
+    sky.poll()
     if job>0 and not OS.is_process_running(job):
         var complete := OS.get_process_exit_code(job)==0
-        notice.text = "R4 · игра запущена" if playing else "R4 · проверка завершена"
+        Log.write("R4 · игра запущена" if playing else "R4 · проверка завершена")
         if not complete:
-            notice.text = "Ошибка R4 · проверьте, закрыта ли игра, и журнал .build/yanov/mfs_userdata/logs"
+            Log.write("Ошибка R4 · проверьте, закрыта ли игра, и журнал .build/yanov/mfs_userdata/logs")
         play.disabled = false
         job = -1
         probe.disabled = false
@@ -462,9 +468,8 @@ func handle(filename: String):
                 result.saved = result.ok
     else:
         result = Ops.perform(scene,query,get_undo_redo())
-        if result.ok and query.get("op") in ["set","waypoint","reimport"]:
+        if result.ok and query.get("op") in ["set","waypoint","reimport","set_environment"]:
             result.saved = false
-            notice.text = "MCP · изменение можно отменить через Ctrl+Z"
     result.mode = "editor"
     var target := folder.path_join("out-" + filename.trim_prefix("in-"))
     var writer := FileAccess.open(target+".tmp", FileAccess.WRITE)

@@ -18,7 +18,7 @@ func run():
     var scene := packed.instantiate()
     root.add_child(scene)
     var result := Ops.perform(scene,cmd)
-    if result.ok and cmd.op in ["set","waypoint","reimport"] and result.get("changed",true):
+    if result.ok and cmd.op in ["set","waypoint","reimport","set_environment"] and result.get("changed",true):
         var next := PackedScene.new()
         var tmp := Rules.SCENE.get_basename() + ".tmp.tscn"
         if next.pack(scene)!=OK or ResourceSaver.save(next,tmp)!=OK or DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp),ProjectSettings.globalize_path(Rules.SCENE))!=OK:

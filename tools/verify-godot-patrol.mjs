@@ -61,7 +61,16 @@ for(const row of log.matchAll(/Gamma save timing: (\d+) (\d+) (\d+) (\d+)/g)){
   timing.saves.push({tick,sampled:ids.has(tick),frame_ms:times.get(tick)??null,
     serialize_ms:ms(pack),compress_ms:ms(compress),write_ms:ms(write),total_ms:ms(pack+compress+write)});
 }
-const report={route_hash,packet:readFileSync(packet,'utf8'),modified,unchanged:seen.size-modified,timing};
+const profile=log.match(/Gamma weather: GRW3 mist (\d+) haze (\d+) rain (\d+) shafts (\d+)/);
+let weather_hash='';
+if(profile){
+  const grw=readFileSync(join(dirname(packet),'gamma-weather.grw'));
+  assert.equal(grw.length,388);
+  assert.equal(grw.toString('ascii',0,4),'GRW3');
+  assert.deepEqual(profile.slice(1).map(Number),[13,12,24,19].map(i=>grw.readInt32LE(4+i*4)));
+  weather_hash=createHash('sha256').update(grw).digest('hex');
+}
+const report={route_hash,weather_hash,packet:readFileSync(packet,'utf8'),modified,unchanged:seen.size-modified,timing};
 if(process.argv[5]){
   const jpg=readFileSync(process.argv[5]);
   assert(jpg.length>1000&&jpg.length<12*1024*1024&&jpg.readUInt16BE(0)===0xffd8&&jpg.readUInt16BE(jpg.length-2)===0xffd9,'Invalid R4 JPEG');

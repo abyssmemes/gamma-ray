@@ -53,7 +53,7 @@ func verify_undo():
     press.pressed = false
     press.position.y -= 4
     preview._gui_input(press)
-    assert(road.result.curve[614-348].x < -94,str([preview.size,preview.station,notice.text]))
+    assert(road.result.curve[614-348].x < -94,str([preview.size,preview.station]))
     assert(history.undo() and road.result.hash==old_hash)
     refresh()
     var dump := FileAccess.open(folder.path_join("curve.json"),FileAccess.WRITE)

@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Open,[switch]$ReinstallDependencies)
+param([switch]$Open,[switch]$ReinstallDependencies,[switch]$Environment)
 $root=Split-Path $PSScriptRoot
 $ErrorActionPreference='Stop'
 $version='4.8-stable'
@@ -27,6 +27,7 @@ $null=New-Item -ItemType Directory -Path $bridge -Force
 # Explorer and stdio clients can have a different PATH from the setup shell.
 @{pwsh=(Join-Path $PSHOME 'pwsh.exe');node=(Get-Command node.exe).Source} |
     ConvertTo-Json | Set-Content -LiteralPath "$bridge/host.json" -Encoding utf8
+& "$root/tools/godot-native.ps1"
 & node.exe "$root/tools/godot-mcp/prepare.mjs"
 if($LASTEXITCODE){throw 'Could not prepare editor artwork'}
 $service="$root\tools\godot-mcp"
@@ -58,5 +59,14 @@ $link.Description='Gamma-Ray Editor / A-Life / Godot 4.8'
 $link.Save()
 $check=$shell.CreateShortcut($path)
 if($check.Arguments -ne $link.Arguments -or $check.TargetPath -ne $link.TargetPath){throw 'Invalid editor shortcut'}
+$skyPath=Join-Path $root 'out/Gamma-Ray Environment.lnk'
+$sky=$shell.CreateShortcut($skyPath)
+$sky.TargetPath=$link.TargetPath
+$sky.WorkingDirectory=$project
+$sky.Arguments=$link.Arguments+' --gamma-environment --gamma-snapshot'
+$sky.IconLocation=$link.IconLocation
+$sky.Description='Gamma-Ray Editor / Horizon'
+$sky.Save()
+if($Environment){$path=$skyPath}
 Write-Host "Gamma-Ray Editor $path"
 if($Open){Start-Process -FilePath $path}

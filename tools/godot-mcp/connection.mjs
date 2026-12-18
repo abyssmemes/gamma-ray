@@ -64,7 +64,7 @@ export async function lastReport(revision,frame){
   if(!scene.ok)return scene;
   if(revision!==scene.revision)throw Error('Scene changed. Inspect and retry.');
   const report=JSON.parse(await readFile(join(dir,'verification.json'),'utf8'));
-  if(report.packet!==scene.code||report.route_hash!==scene.route_hash||!report.timing)
+  if(report.packet!==scene.code||report.route_hash!==scene.route_hash||(report.weather_hash||'')!==scene.weather_hash||!report.timing)
     throw Error('No measurement matches this route and graph. Run gamma_check_patrol.');
   const {modified,unchanged,timing,frame_sha256}=report;
   return withFrame({ok:true,revision,modified,unchanged,timing,frame_sha256},frame);
@@ -96,7 +96,7 @@ export async function checkRuntime(revision,frame=false){
   const receipt=result.split(/\r?\n/).find(line=>line.startsWith('GAMMA_VERIFIED '));
   if(!receipt)throw Error('Missing simulation receipt: '+result.slice(-800));
   const run=JSON.parse(receipt.slice('GAMMA_VERIFIED '.length));
-  if(run.run!==id||run.packet!==exported.code||run.route_hash!==exported.route_hash)throw Error('Different simulation receipt: '+JSON.stringify([run.run,id,run.packet,exported.code]));
+  if(run.run!==id||run.packet!==exported.code||run.route_hash!==exported.route_hash||run.weather_hash!==exported.weather_hash)throw Error('Different simulation receipt: '+JSON.stringify([run.run,id,run.packet,exported.code]));
   return withFrame({ok:true,revision,modified:run.modified,unchanged:run.unchanged,timing:run.timing,frame_sha256:run.frame_sha256},frame);
 }
 
@@ -104,7 +104,7 @@ export async function request(command){
   await mkdir(dir,{recursive:true});
   const pid=await editor();
   if(pid)return live(pid,command);
-  if(!['set','waypoint','reimport'].includes(command.op))return offline(command);
+  if(!['set','waypoint','reimport','set_environment'].includes(command.op))return offline(command);
   const lock=join(dir,'writing.lock');
   await writeFile(lock,String(process.pid),{flag:'wx'});
   try{

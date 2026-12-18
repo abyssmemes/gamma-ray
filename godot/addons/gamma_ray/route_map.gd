@@ -47,12 +47,12 @@ func update_preview(data: Dictionary, directory: String, curve: PackedVector3Arr
     queue_redraw()
 
 func project_point(p: Vector2) -> Vector2:
-    return Vector2(16+(size.x-32)*(p.x-320)/770, 32+(size.y-90)*(p.y+165)/165)
+    return Vector2(16+(size.x-32)*(p.x-320)/770, 32+(size.y-50)*(p.y+165)/165)
 
 func project_knot(s: float, x: float, y: float) -> Vector2:
     var point := project_point(Vector2(s,x))
     if profile:
-        point.y = 32+(size.y-90)*(1-y/80)
+        point.y = 32+(size.y-50)*(1-y/80)
     return point
 
 func _gui_input(event: InputEvent):
@@ -82,7 +82,7 @@ func _gui_input(event: InputEvent):
             var dy: float = event.position.y-old.start.y
             if absf(dy)>2:
                 var v: float = old.knot.y if profile else old.knot.x
-                var value := v+dy*(-80.0 if profile else 165.0)/(size.y-90)
+                var value := v+dy*(-80.0 if profile else 165.0)/(size.y-50)
                 moved.emit(old.knot.id,"y" if profile else "x",snappedf(value,0.1),old.revision)
         queue_redraw()
         accept_event()
@@ -101,7 +101,7 @@ func _draw():
     draw_rect(Rect2(Vector2.ZERO,size), Color("151e25"))
     label(14,22,"ЗАТОН",dim,12)
     label(size.x-83,22,"ЮПИТЕР",dim,12)
-    var plot := Rect2(12,30,size.x-24,size.y-83)
+    var plot := Rect2(12,30,size.x-24,size.y-43)
     for i in range(0,8):
         var x := project_point(Vector2(350+100*i,0)).x
         draw_line(Vector2(x,plot.position.y),Vector2(x,plot.end.y),Color("26353f"))
@@ -133,7 +133,7 @@ func _draw():
         draw_circle(pos,2.6,cyan if knot.edited else Color("81929a"),true,-1,true)
         if knot.id==station:
             selected = knot
-    var matching: bool = scene.get("ok",false) and report.get("packet","")==scene.get("code","") and report.get("route_hash","")==scene.get("route_hash","")
+    var matching: bool = scene.get("ok",false) and report.get("packet","")==scene.get("code","") and report.get("route_hash","")==scene.get("route_hash","") and report.get("weather_hash","")==scene.get("weather_hash","")
     if matching:
         # The two directions start at matching positions. Offset the marks
         # perpendicular to the track so both members of each pair are visible.
@@ -144,12 +144,6 @@ func _draw():
             if plot.has_point(point):
                 draw_circle(point,4.6,Color("151e25"),true,-1,true)
                 draw_circle(point,3.1,tint,true,-1,true)
-        label(14,size.y-27,"Изменили скорость    "+str(int(report.modified)),gold)
-        label(14,size.y-9,"Обычный шаг    "+str(int(report.unchanged)),dim)
-    else:
-        label(14,size.y-23,"Для этого графа ещё нет замера R4",dim)
-    if not scene.get("ok",false):
-        label(18,60,scene.get("error","Откройте маршрут Янов"),gold)
     if not selected.is_empty():
         var p := project_knot(float(station),selected.x,selected.y)
         draw_line(Vector2(p.x,30),Vector2(p.x,plot.end.y),Color("ff812b90"),1.0)
@@ -157,5 +151,3 @@ func _draw():
         if not drag.is_empty():
             draw_circle(Vector2(p.x,p.y+pointer.y-drag.start.y),5,gold,true,-1,true)
         label(clampf(p.x-23,85,size.x-150),22,station+" м",gold)
-        var edits: int = scene.knots.filter(func(a):return a.edited).size()
-        label(size.x-207,size.y-10,"Точек   %d     Правок   %d" % [scene.knots.size(),edits],dim)

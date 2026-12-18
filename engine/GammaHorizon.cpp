@@ -904,7 +904,7 @@ struct Renderer {
         context->Unmap(dest.Get(),0);
         return values;
     }
-    void snapshot(const char* path,bool requireContrast=true){
+    void snapshot(const char* path,bool requireContrast=true,const wchar_t* wide=nullptr){
         D3D11_TEXTURE2D_DESC desc;
         color->GetDesc(&desc);
         desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -914,20 +914,21 @@ struct Renderer {
         D3D11_MAPPED_SUBRESOURCE m{};
         dx(context->Map(dest.Get(),0,D3D11_MAP_READ,0,&m));
         FILE* f=nullptr;
-        fopen_s(&f,path,"wb");
+        if(wide)_wfopen_s(&f,wide,L"wb");else fopen_s(&f,path,"wb");
         check(f!=nullptr,"image output");
         BITMAPFILEHEADER head{};
         head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);
         const UINT width=desc.Width,height=desc.Height;
         head.bfSize=head.bfOffBits+width*height*4;
         BITMAPINFOHEADER info{};
-        info.biSize=sizeof(info);info.biWidth=width;info.biHeight=-int(height);
+        info.biSize=sizeof(info);info.biWidth=width;info.biHeight=wide?int(height):-int(height);
         info.biPlanes=1;info.biBitCount=32;
         fwrite(&head,sizeof head,1,f);fwrite(&info,sizeof info,1,f);
         unsigned lo=255,hi=0;
         std::vector<unsigned char> out(width*4);
         for(unsigned j=0;j<height;++j){
-            auto* row=static_cast<unsigned char*>(m.pData)+j*m.RowPitch;
+            // The Godot BMP loader requires a bottom-up scan order.
+            auto* row=static_cast<unsigned char*>(m.pData)+(wide?height-1-j:j)*m.RowPitch;
             for(unsigned i=0;i<width*4;i+=4){
                 out[i]=row[i+2];out[i+1]=row[i+1];out[i+2]=row[i];out[i+3]=255;
                 lo=std::min(lo,unsigned(out[i+1]));hi=std::max(hi,unsigned(out[i+1]));
@@ -1248,36 +1249,9 @@ static LRESULT CALLBACK proc(HWND wnd,UINT msg,WPARAM key,LPARAM lp){
     }
     return DefWindowProcW(wnd,msg,key,lp);
 }
-static void updateCaption(HWND wnd,Renderer& r,double fps){
-    wchar_t text[512];
-    static const wchar_t* modes[]={L"Lit",L"Albedo",L"Normals",L"Roughness",L"Metallic",L"AO",L"Emission",L"Mips",L"Sun visibility",L"Sun shafts",L"Sky fill",L"Clay",L"Probe GI x8",L"Sky access",L"Wet / Film / Roughness"};
-    static const wchar_t* conditions[]={L"Project",L"Dawn",L"Drizzle",L"Rain",L"Autumn",L"Marsh"};
-    const int minutes=int(r.weather.hour*60);
-    _snwprintf_s(text,_countof(text),_TRUNCATE,L"Gamma-Ray  /  Horizon   %s   %u/%u tiles   Groups %u (%u far)   %s [0-5]   %02d:%02d %s   B Wind   H %s   M %s   %.1f MiB   WASD F Q/E V Tab Esc",
-        cam.fly?L"Fly":L"Walk",r.visible,unsigned(r.stream.draw.size()),r.scene.visible,r.scene.proxies,
-        conditions[weatherChoice],minutes/60,minutes%60,r.weather.data.skyScale.w?L"Moon":L"Sun",
-        autoExposure?L"Auto EV":L"Manual EV",modes[cam.materialMode],r.scene.textures.resident()/1048576.);
-    static const wchar_t* contacts[]={L"GTAO",L"базовый",L"видимость",L"переотражение"};
-    if(tour.enabled)_snwprintf_s(text,_countof(text),_TRUNCATE,L"Gamma-Ray   /   Топь    %02d:%02d    %s    |    WASD   Shift/X бег   Ctrl присесть   Tab мышь   0–5 погода   Y фронт   T время   G туман   C облака %s   L тени %s   J TAA %s   K движение   O %s   F фокус %s   I пробы %s   M %s   B ветер   R сброс   Esc пауза",
-        minutes/60,minutes%60,tour.fastFront?L"Фронт 36 с":MarshTour::names[tour.choice],r.weather.data.optics.w>0?L"3D":L"2D",LampShadows::enabled?L"вкл":L"выкл",r.weather.temporalActive?L"вкл":L"выкл",contacts[r.weather.surfaceTarget?contactView:1],tour.lampFocus?L"фонарь":walkAutoFocus?L"авто (F2)":L"выкл (F2)",!r.probes.file?L"—":r.probes.stride==Probes::brickBytes&&Probes::visibility?L"GRI2":L"GRI1",modes[cam.materialMode]);
-    if(underground)wcscpy_s(text,L"Gamma-Ray  /  Грибные подземелья    WASD   Shift/X бег   Ctrl присесть   ЛКМ выстрел   B импульс   U дым   Z пыль   N песок   L тени   R сброс   Esc пауза");
-    wchar_t caption[640];
-    _snwprintf_s(caption,_countof(caption),_TRUNCATE,L"%u×%u  |  %.1f FPS  |  max %u  |  F6 %s%u  |  F11  |  %s",r.outputWidth,r.outputHeight,
-        fps,r.frameCap,adaptiveEffects?L"Auto ":L"Fixed ",r.effects.policy.level,text);
-#ifdef GAMMA_MARSH_DEMO
-    wchar_t soundLabel[52];
-    swprintf_s(soundLabel,L"   F10 звук %d%%  [ ]",soundMuted?0:soundLevel*10);
-    wcscat_s(caption,soundReady?soundLabel:L"   Нет аудио");
-    if(r.provider&&!r.weather.upscaleFrame){
-        wcscat_s(caption,L"   ");wcscat_s(caption,GammaVideo::scaleName(r.provider));wcscat_s(caption,L" → Native");
-    }
-    if(r.dynamic||r.weather.upscaleFrame){
-        wchar_t scaleLabel[48];
-        swprintf_s(scaleLabel,L"   %s %u×%u",r.weather.upscaleFrame?GammaVideo::scaleName(r.provider):L"DRS",r.weather.drawW,r.weather.drawH);
-        wcscat_s(caption,scaleLabel);
-    }
-#endif
-    SetWindowTextW(wnd,caption);
+static void updateCaption(HWND wnd,Renderer&,double){
+    SetWindowTextW(wnd,underground?L"Gamma-Ray  /  Грибные подземелья":
+        tour.enabled?L"Gamma-Ray  /  Топь":L"Gamma-Ray  /  Horizon");
 }
 static void inspect(Renderer& renderer){
     auto& s=renderer.stream;
@@ -2832,6 +2806,13 @@ static int run(bool probe,bool airTest,bool film){
     std::unique_ptr<void,decltype(&LocalFree)> argvOwner(args,LocalFree);
     bool benchmark=false;
 #ifdef GAMMA_MARSH_DEMO
+    const bool shot=argc==3&&!wcscmp(args[1],L"--studio-shot");
+    const bool studio=shot||(argc==3&&!wcscmp(args[1],L"--studio-play"));
+    std::wstring studioDir;
+    if(studio){
+        studioDir=std::wstring(args[2])+L"/";
+        argc=1;
+    }
     if(argc==2&&!wcscmp(args[1],L"--sound-check")){verifyMarshSound();return 0;}
     benchmark=argc>=2&&!wcscmp(args[1],L"--benchmark");
 #endif
@@ -2848,7 +2829,24 @@ static int run(bool probe,bool airTest,bool film){
     if(GetEnvironmentVariableW(L"GAMMA_VIDEO_MATRIX",nullptr,0))reserve=std::max(reserve,810u);
 #ifdef GAMMA_MARSH_DEMO
     const bool interactive=!probe&&!film&&!GetEnvironmentVariableW(L"GAMMA_MARSH_SMOKE",nullptr,0);
-    if(interactive){
+    if(studio){
+        using namespace GammaVideo;
+        FILE* file=nullptr;
+        _wfopen_s(&file,(studioDir+L"video.grv").c_str(),L"rb");
+        check(file!=nullptr,"Missing studio video profile");
+        unsigned magic=0;
+        Settings s;
+        bool valid=fread(&magic,4,1,file)==1&&magic==0x31565247&&
+            fread(s.v,4,Count,file)==Count&&fgetc(file)==EOF&&!ferror(file);
+        fclose(file);
+        for(int i=0;i<Count;++i)valid=valid&&s.v[i]>=0&&s.v[i]<=maxima[i];
+        check(valid,"Invalid GRV1 profile");
+        s.normalizeScale();
+        if(shot)s.v[Fullscreen]=0;
+        menu.current=s;menu.path=studioDir+L"preview.ini";
+        rows=reserve=s.height();
+        if(!shot)reserve=1440;
+    }else if(interactive){
         menu.current.rows(rows);
         menu.current.v[GammaVideo::Fullscreen]=int(rows)==GetSystemMetrics(SM_CYSCREEN)&&int(rows*16/9)==GetSystemMetrics(SM_CXSCREEN);
         menu.vault=underground;menu.connected=Passage::enabled;
@@ -2868,6 +2866,11 @@ static int run(bool probe,bool airTest,bool film){
 #endif
     Renderer r(rows,reserve);
 #ifdef GAMMA_MARSH_DEMO
+    if(studio){
+        r.weather.editorProfile=true;
+        r.rayRequested=menu.current.v[GammaVideo::Shadows]==2;
+        r.prefer12=r.rayRequested||menu.current.provider()!=0;
+    }
     if(interactive&&menu.current.v[GammaVideo::Shadows]==2)r.rayRequested=true;
     if(interactive&&(r.rayRequested||(menu.current.provider()&&Gamma12::Upscale::installed(menu.current.provider())))&&
         !GetEnvironmentVariableW(L"GAMMA_BACKEND",nullptr,0))r.prefer12=true;
@@ -2975,6 +2978,9 @@ static int run(bool probe,bool airTest,bool film){
         if(tour.enabled&&(!film||argc==2)){
             terrain=L"terrain/basin.grh";objects=L"scenes/marsh.grm";r.weather.path=L"environment.grw";
         }
+#ifdef GAMMA_MARSH_DEMO
+        if(studio)r.weather.path=studioDir+L"environment.grw";
+#endif
         for(int i=2;i<argc;++i){
             const wchar_t* ext=wcsrchr(args[i],L'.');
             if(ext&&!_wcsicmp(ext,L".grh")&&!terrain)terrain=args[i];
@@ -2984,6 +2990,9 @@ static int run(bool probe,bool airTest,bool film){
         }
         r.weather.temporalRequested=(underground&&r.weather.waterDemo)||benchmark||(!probe&&!film)||tour.showcase||tour.fastFront||r.weather.airDemo||r.weather.reedsDemo||r.weather.deckDemo;
         r.weather.measure=airTest||(tour.enabled&&probe&&!film);
+#ifdef GAMMA_MARSH_DEMO
+        if(studio){r.weather.measure=false;r.weather.temporalRequested=true;}
+#endif
         if(objects){
             r.probes.open(objects);
             r.weather.readLights(objects);
@@ -3000,6 +3009,25 @@ static int run(bool probe,bool airTest,bool film){
     r.stream.support(cam);
 #ifdef GAMMA_MARSH_DEMO
     if(underground&&!film)cam.y=1.88f;
+    if(shot){
+        applyVideo(r,nullptr,menu.current);
+        // Fixed pose, clock and history length for comparable captures. No HUD or audio.
+        for(int i=0;i<28;++i)r.render(cam,6.f+i/60.f);
+        r.snapshot(nullptr,false,(studioDir+L"frame.bmp").c_str());
+        FILE* report=nullptr;
+        _wfopen_s(&report,(studioDir+L"render.json").c_str(),L"wb");
+        check(report!=nullptr,"Cannot write studio results");
+        auto* ray=r.rays.get();
+        fprintf(report,R"({"backend":%u,"width":%u,"height":%u,"traced":%u,"reflections":%u,"gi":%u,"fog":%u,"weather":[)",
+            r.native?12u:11u,r.outputWidth,r.outputHeight,ray?ray->traced:0u,ray?ray->reflections:0u,
+            ray?ray->bounces:0u,ray?ray->fogBuilds:0u);
+        for(int k=0;k<WeatherProfile::Count;++k)fprintf(report,"%s%d",k?",":"",r.weather.values[k]);
+        fprintf(report,"],\"video\":[");
+        for(int k=0;k<GammaVideo::Count;++k)fprintf(report,"%s%d",k?",":"",menu.current.v[k]);
+        fprintf(report,"]}");
+        check(fclose(report)==0,"Cannot close studio results");
+        return 0;
+    }
     if(benchmark){inspectMarshPerformance(r);return 0;}
     if(probe&&!film&&underground){
         check(!r.scene.regions.empty()&&r.weather.localAir.count==4&&r.weather.localAir.doorCount==2,"vault profile");
@@ -3206,7 +3234,7 @@ static int run(bool probe,bool airTest,bool film){
             check(cam.y>=1.78f,"reset camera below eye level");
             cam.materialMode=Camera::wetMode;contactView=3;tour.fastFront=true;
             updateCaption(wnd,r,144.);
-            check(GetWindowTextLengthW(wnd)>120,"interactive title missing");
+            check(GetWindowTextLengthW(wnd)>0&&GetWindowTextLengthW(wnd)<48,"unexpected demo title");
             cam.materialMode=0;contactView=0;tour.fastFront=false;
             for(int j=1;j<=24;j++)r.render(cam,j/60.f);
             check(r.effects.samples>0,"no asynchronous GPU samples");
@@ -3324,7 +3352,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     *wcsrchr(path,L'\\')=0;
     if(!SetCurrentDirectoryW(path))return 2;
     GammaHorizon::lightLab=wcscmp(args,L"--verify-light")==0;
-    const bool verify=GammaHorizon::lightLab||wcscmp(args,L"--sound-check")==0||wcscmp(args,L"--verify")==0||
+    const bool verify=!wcsncmp(args,L"--studio-shot ",14)||GammaHorizon::lightLab||wcscmp(args,L"--sound-check")==0||wcscmp(args,L"--verify")==0||
         wcscmp(args,L"--benchmark")==0||wcsncmp(args,L"--benchmark ",12)==0;
     GammaHorizon::tour.enabled=true;
     GammaHorizon::Passage::enabled=!verify&&wcsncmp(args,L"--record ",9)&&GetFileAttributesW(L"descent.flag")!=INVALID_FILE_ATTRIBUTES;

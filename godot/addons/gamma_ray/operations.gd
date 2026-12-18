@@ -13,6 +13,8 @@ static func vec(value: Variant) -> Variant:
     return Vector3(value[0],value[1],value[2])
 
 static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = null) -> Dictionary:
+    if cmd.get("op") in ["environment","set_environment","publish_environment"]:
+        return preload("res://addons/gamma_ray/environment.gd").perform(root,cmd,undo)
     var before := Rules.inspect_scene(root)
     if not before.ok:
         return before

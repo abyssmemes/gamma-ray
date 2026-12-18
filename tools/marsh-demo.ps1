@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck,[switch]$CanopyCheck,[switch]$SoundCheck)
+param([switch]$Studio,[switch]$Verify,[switch]$Recompile,[switch]$Lighting,[switch]$Benchmark,[switch]$MistCheck,[switch]$MaterialCheck,[switch]$StabilityCheck,[switch]$WindCheck,[switch]$BacklightCheck,[switch]$TreeCheck,[switch]$SunsetCheck,[switch]$MotionCheck,[switch]$FocusCheck,[switch]$CanopyCheck,[switch]$SoundCheck)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -20,6 +20,12 @@ try {
     $sr=Get-GammaTemporalBuild (Get-Location).Path
     & $env:ComSpec /d /c "call `"$envScript`" >nul && rc /nologo /fo $build/marsh.res $build/marsh.rc && cl /nologo /utf-8 /EHsc /std:c++17 /O2 /MT /DNDEBUG /DGAMMA_MARSH_DEMO $($sr.Cxx) /I$build engine/GammaHorizon.cpp $build/marsh.res /Fo$build/marsh.obj /Fe$build/Marsh.exe /link /SUBSYSTEM:WINDOWS user32.lib $($sr.Link)"
     if($LASTEXITCODE){throw 'Marsh compilation failed'}
+    if($Studio){
+        if(!(Test-Path -LiteralPath "$out/scenes/marsh.grm.gri")){throw 'Prepare the Marsh scene before launching the SDK preview'}
+        Copy-Item -LiteralPath "$build/Marsh.exe" -Destination "$out/GammaStudio.exe" -Force
+        foreach($dll in $sr.Files){if(!(Test-Path "$out/$(Split-Path $dll -Leaf)")){Copy-Item -LiteralPath $dll -Destination $out}}
+        return
+    }
     if(!$Recompile){
         if(!(Test-Path -LiteralPath 'tools/marsh-geometry/node_modules/meshoptimizer/index.js')){
             npm ci --prefix tools/marsh-geometry --no-audit --no-fund --ignore-scripts

@@ -2,11 +2,11 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {z} from 'zod';
 import {request,checkRuntime,lastReport} from './connection.mjs';
-const server=new McpServer({name:'gamma-ray-godot',version:'0.3.0'});
+const server=new McpServer({name:'gamma-ray-godot',version:'0.4.0'});
 const revision=z.string().regex(/^[a-f0-9]{64}$/).describe('Revision from the latest inspect operation');
 const vector=z.array(z.number().finite().min(-50000).max(50000)).length(3);
 function operation(name,op,description,inputSchema={}){
-  server.registerTool(name,{description,inputSchema,annotations:{readOnlyHint:op==='inspect',destructiveHint:false,openWorldHint:false}},
+  server.registerTool(name,{description,inputSchema,annotations:{readOnlyHint:op==='inspect'||op==='environment',destructiveHint:false,openWorldHint:false}},
     async args=>{
       let result;
       try{result=await request({...args,op});}
@@ -15,6 +15,12 @@ function operation(name,op,description,inputSchema={}){
     });
 }
 operation('gamma_inspect','inspect','Read the open Yanov patrol scene, or its saved version when Godot is closed. Includes coordinates, connections, export preview and revision.');
+operation('gamma_environment','environment','Get the 96 Horizon environment parameters, 17 video settings, raw integer limits and revision of the current environment.');
+operation('gamma_set_environment','set_environment','Apply environment overrides, optionally starting with a weather preset (0 dawn, 1 mist, 2 rain, 3 autumn, 4 marsh). Requires gamma_environment revision. Offline edits save immediately. Live edits are undoable.',{
+  revision,r4:z.boolean().optional().describe('Apply the supported subset of this profile on the next R4 export'),preset:z.number().int().min(0).max(4).optional(),
+  changes:z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/),z.number().int().min(-100000).max(100000))
+});
+operation('gamma_publish_environment','publish_environment','Write GRW3 and GRV1 into the local Horizon preview folder. Requires gamma_environment revision. Does not touch the ordinary demo.',{revision});
 operation('gamma_open_yanov','open','Open the Yanov scene in the running Gamma-Ray Godot editor.');
 operation('gamma_set_patrol_area','set','Create or update one axis-aligned patrol zone in Godot metres. Reversible in the running editor. Offline edits are saved to the Yanov scene.',{
   revision,id:z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),

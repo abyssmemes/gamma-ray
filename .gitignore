@@ -2,4 +2,5 @@
 /out/
 /godot/.godot/
 /godot/branding/
+/godot/native/
 /tools/godot-mcp/node_modules/

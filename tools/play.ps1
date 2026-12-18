@@ -266,6 +266,11 @@ if($GodotRules){
     $bridge="$root/.build/godot-bridge"
     if(!(Test-Path -LiteralPath "$bridge/yanov.json")){throw 'Export the route and patrol graph with Gamma-Ray Editor first'}
     $manifest=Get-Content -Raw -LiteralPath "$bridge/yanov.json" | ConvertFrom-Json
+    $godotWeather=$manifest.PSObject.Properties.Name -contains 'weather' -and !!$manifest.weather
+    if($godotWeather){
+        Copy-Item -LiteralPath "$bridge/gamma-weather.grw" -Destination $work
+        if((Get-FileHash "$work/gamma-weather.grw").Hash -ne $manifest.weather){throw 'Weather profile does not match the exported scene'}
+    }
     Copy-Item -LiteralPath "$bridge/gamma-patrol.grbp","$bridge/yanov.route" -Destination $work
     if($manifest.version -ne 1 -or (Get-FileHash "$work/gamma-patrol.grbp").Hash -ne $manifest.rules -or (Get-FileHash "$work/yanov.route").Hash -ne $manifest.route){
         throw 'Route and patrol rules do not match the export manifest. Export again.'
@@ -357,7 +362,10 @@ if($ZoneTour){$arguments+=' -gamma_zone_tour'}
 if($ZoneTiming){$arguments+=' -gamma_zone_timing'}
 if($Yanov){$arguments+=' -gamma_yanov'}
 if($Population){$arguments+=' -gamma_population'}
-if($GodotRules){$arguments+=' -gamma_godot_rules'}
+if($GodotRules){
+    $arguments+=' -gamma_godot_rules'
+    if($godotWeather){$arguments+=' -gamma_godot_weather'}
+}
 if($GodotCheck){$arguments+=' -gamma_godot_check'}
 if($ZoneIndex){$arguments+=' -gamma_zone_index'}
 if($ThreadProbe){$arguments+=' -gamma_threads'}
@@ -471,6 +479,7 @@ if($Smoke){
         $log=Get-ChildItem "$work/mfs_userdata/logs" -Filter '*.log' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if(!$log -or $log.LastWriteTimeUtc -lt $started){throw 'No new game log'}
         $nodeBin=if($env:GAMMA_NODE_BIN){$env:GAMMA_NODE_BIN}else{(Get-Command node.exe).Source}
+        if($godotWeather -and !(Select-String -LiteralPath $log.FullName -SimpleMatch 'Gamma weather: GRW3')){throw 'R4 did not acknowledge the exported weather'}
         $photoArgs=@()
         if($GodotFrame){
             $shots=@(Get-ChildItem "$work/mfs_userdata/screenshots" -File -Filter '*_(zaton).jpg' |

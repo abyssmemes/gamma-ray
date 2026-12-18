@@ -19,7 +19,12 @@ async function call(name,args={},expected=true){
 }
 try{
   const {tools}=await client.listTools();
-  assert.equal(tools.length,9);
+  assert.equal(tools.length,12);
+  if(process.argv.includes('--environment')){
+    const env=await call('gamma_environment');
+    assert.equal(Object.keys(env.values).length,113);
+    console.log('GammaRuntime',env.mode,'113 fields',env.revision);
+  }
   const start=await call('gamma_inspect');
   console.log('MCP',tools.map(t=>t.name),start.mode,start.areas);
   if(process.argv.includes('--live'))assert.equal(start.mode,'editor');

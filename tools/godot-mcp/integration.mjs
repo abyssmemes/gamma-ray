@@ -29,6 +29,15 @@ let proc;
 try{
   let read=await call('gamma_inspect');
   assert.equal(read.mode,'headless');
+  const sky=await call('gamma_environment');
+  assert.equal(Object.keys(sky.bounds).length,113);
+  assert.deepEqual(sky.bounds.Mist,[0,300]);
+  const custom=await call('gamma_set_environment',{revision:sky.revision,preset:4,changes:{Mist:123,LampPower:-220,RayGI:1,Shadows:2}});
+  assert(custom.saved);
+  assert.equal(custom.values.Mist,123);
+  assert.equal((await call('gamma_environment')).revision,custom.revision);
+  await call('gamma_set_environment',{revision:sky.revision,changes:{Rain:50}},false);
+  read=await call('gamma_inspect');
   const zone={id:'test_shelter',center:[1,2,30],size:[10,8,20],speed:42,connected:true};
   const made=await call('gamma_set_patrol_area',{...zone,revision:read.revision});
   assert(made.created&&made.saved);
@@ -54,7 +63,25 @@ try{
   const live=await call('gamma_inspect');
   assert.equal(live.mode,'editor');
   assert.equal(live.revision,read.revision);
-  const edited=await call('gamma_set_patrol_area',{...zone,connected:false,revision:live.revision});
+  const openSky=await call('gamma_environment');
+  assert.equal(openSky.revision,custom.revision);
+  await call('gamma_set_environment',{revision:openSky.revision,changes:{Mist:301}},false);
+  await call('gamma_set_environment',{revision:openSky.revision,changes:{unknown:123}},false);
+  const wet=await call('gamma_set_environment',{revision:openSky.revision,r4:true,changes:{Rain:72,RayFog:0,Reflections:0}});
+  assert.equal(wet.saved,false);
+  assert.equal(wet.values.RayReflection,0);
+  const published=await call('gamma_publish_environment',{revision:wet.revision});
+  const weather=readFileSync(join(published.directory,'environment.grw'));
+  const video=readFileSync(join(published.directory,'video.grv'));
+  assert.equal(weather.length,388);
+  assert.equal(video.length,72);
+  assert.equal(weather.readInt32LE(4+13*4),123);
+  assert.equal(weather.readInt32LE(4+24*4),72);
+  assert.equal(weather.readInt32LE(4+71*4),-220);
+  assert.equal(video.readInt32LE(4+16*4),0);
+  await call('gamma_save_scene',{revision:live.revision},false);
+  const updated=await call('gamma_inspect');
+  const edited=await call('gamma_set_patrol_area',{...zone,connected:false,revision:updated.revision});
   assert.equal(edited.saved,false);
   assert(!edited.code.includes(zone.id));
   writeFileSync(join(host,'check.undo'),'');
@@ -97,13 +124,16 @@ try{
   const result=await call('gamma_export_patrol',{revision:merged.revision});
   const exported=readFileSync(result.route_output,'utf8');
   const manifest=JSON.parse(readFileSync(join(host,'yanov.json'),'utf8'));
+  const weatherBytes=readFileSync(join(host,'gamma-weather.grw'));
+  assert(weatherBytes.equals(weather));
+  assert.equal(manifest.weather,createHash('sha256').update(weatherBytes).digest('hex'));
   assert.equal(manifest.route,createHash('sha256').update(exported).digest('hex'));
   assert.equal(manifest.rules,createHash('sha256').update(result.code).digest('hex'));
   // No report from a previous road, different graph or damaged capture may be returned.
   const receipt=join(host,'verification.json');
-  const fixture={route_hash:result.route_hash,packet:result.code,timing:{samples:80},modified:6,unchanged:18};
+  const fixture={weather_hash:result.weather_hash,route_hash:result.route_hash,packet:result.code,timing:{samples:80},modified:6,unchanged:18};
   const query={revision:result.revision};
-  for(const override of [{route_hash:step.route_hash},{packet:'GRBP1 0\nend\n'}]){
+  for(const override of [{weather_hash:''},{route_hash:step.route_hash},{packet:'GRBP1 0\nend\n'}]){
     writeFileSync(receipt,JSON.stringify({...fixture,...override}));
     await call('gamma_last_report',query,false);
   }
@@ -124,6 +154,8 @@ try{
   assert.doesNotMatch(report,/SCRIPT ERROR|ERROR:|Assertion failed/);
   const final=await call('gamma_inspect');
   assert.equal(final.mode,'headless');
+  assert.equal((await call('gamma_environment')).revision,wet.revision);
+  console.log('Native weather ranges, undoable live profile, save, reopen, GRW3 and GRV1 export OK');
   assert.equal(final.revision,merged.revision);
   const reset=await call('gamma_set_waypoint',{station:'614',reset:true,revision:final.revision});
   assert.equal(reset.knots.find(k=>k.id==='614').x,-92);

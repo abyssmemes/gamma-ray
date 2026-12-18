@@ -1,41 +1,4 @@
-// Same parameter order and ranges in the SDK and runtime.
-struct WeatherProfile {
-#define FIELD(key,lo,hi,a,b,c,d,e) key,
-    enum {
-#include "GammaWeather.inc"
-        Count
-    };
-#undef FIELD
-    static constexpr int schema[Count][7]={
-#define FIELD(key,lo,hi,a,b,c,d,e) {lo,hi,a,b,c,d,e},
-#include "GammaWeather.inc"
-#undef FIELD
-    };
-    int values[Count]{};
-    void preset(int n){for(int i=0;i<Count;++i)values[i]=schema[i][2+n];}
-    bool read(const wchar_t* path){
-        FILE* f=nullptr;
-        if(_wfopen_s(&f,path,L"rb"))return false;
-        int header=0,data[Count]{};
-        bool ok=fread(&header,sizeof header,1,f)==1&&(header==0x31575247||header==0x32575247||header==0x33575247);
-        const int count=header==0x31575247?SkyX:header==0x32575247?StartHour:Count;
-        for(int i=count;i<Count;++i)data[i]=schema[i][2];
-        ok=ok&&fread(data,sizeof(int),count,f)==size_t(count)&&fgetc(f)==EOF&&!ferror(f);
-        fclose(f);
-        if(!ok)return false;
-        for(int i=0;i<count;++i)if(data[i]<schema[i][0]||data[i]>schema[i][1])return false;
-        if(count==SkyX){
-            // GRW1 used the shaft origin for both lights. Seed independent
-            // controls on import, preserving the authored placement.
-            std::copy_n(data+BeamX,3,data+SkyX);
-            data[SkyRadius]=data[BeamLength]*3;
-            data[SkyRed]=88;data[SkyGreen]=100;data[SkyBlue]=84;
-            data[SkyPower]=std::min(100,data[BeamPower]);
-        }
-        std::copy_n(data,Count,values);
-        return true;
-    }
-};
+#include "GammaWeatherProfile.inl"
 static int weatherChoice=0;
 static bool airBurst=false,autoExposure=false,showMist=true,showMirror=true;
 static bool hybridReflection=true,walkAutoFocus=false,multipleScattering=true;
@@ -214,6 +177,8 @@ struct Weather:WeatherProfile {
     float hour=0;
     // The simulation may restore an absolute hour and phase before drawing.
     // A negative phase releases ownership to the local demonstration clock.
+    // The SDK owns the day cycle and precipitation when live-editing a profile.
+    bool editorProfile=false;
     double simulationSeconds=-1;
     float simulationHour=0;
     void setWorldClock(double seconds,float localHour){
@@ -386,10 +351,10 @@ struct Weather:WeatherProfile {
         auto f=[&](int i){return values[i]*.01f;};
         auto ramp=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
         const float preview=std::clamp((time-6.f)/7.958333f,0.f,1.f);
-        const bool dynamic=simulationSeconds>=0||tour.enabled||lanternDemo||dayDemo||values[DayMinutes]>0;
+        const bool dynamic=simulationSeconds>=0||(tour.enabled&&!editorProfile)||lanternDemo||dayDemo||values[DayMinutes]>0;
         const float elapsed=dayDemo?16.f*preview:values[DayMinutes]>0?time*.4f/values[DayMinutes]:0.f;
         hour=lanternDemo?16.7f+3.2f*preview:std::fmod(values[StartHour]+elapsed,24.f);
-        if(simulationSeconds<0&&tour.enabled){
+        if(simulationSeconds<0&&tour.enabled&&!editorProfile){
             tour.tick(time);
             hour=tour.hour;
         }
@@ -401,7 +366,7 @@ struct Weather:WeatherProfile {
         float rain=ramp((phase-.17f)/.13f)*ramp((.49f-phase)/.11f);
         float wet=ramp((phase-.17f)/.18f)*ramp((.95f-phase)/.48f);
         if(simulationSeconds<0&&(tour.showcase||tour.holdSun))front=rain=wet=0; // take or daylight bookmark
-        if(simulationSeconds<0&&tour.enabled){
+        if(simulationSeconds<0&&tour.enabled&&!editorProfile){
             front*=tour.mix[0];rain*=tour.mix[0];wet*=tour.mix[0];
         }
         data.climate.z+=(f(CloudPeak)-data.climate.z)*front;
@@ -478,7 +443,7 @@ struct Weather:WeatherProfile {
         worldLight(v.time);
         data.simulation={float(simulationSeconds),data.climate.w>=3?float(effectLevel):0.f,0,0};
         data.optics={0,0,data.climate.y*.28f,0};
-        if(simulationSeconds<0&&tour.enabled)tour.apply(data);
+        if(simulationSeconds<0&&tour.enabled&&!editorProfile)tour.apply(data);
         if(tour.enabled&&(tour.showcase||tour.lampFocus||tour.focusMix>0)){
             const Vec lamp{values[LampX]*.1f-v.camX,values[LampY]*.1f-v.alt,values[LampZ]*.1f-v.camZ};
             const float plane=lamp.dot(v.forward);
