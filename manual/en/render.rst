@@ -189,19 +189,45 @@ the inputs of configure_render_path. Code 0 indicates normal operation,
 slot and −6 a failed fallback. A system HRESULT is also possible.
 Raster rendering remains available if DX12 is unavailable.
 
+Environment capture and lighting stability
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In Gamma Optics use configure_light_transport after configure_render_path.
+Enable Direct12 Compute for these passes.
+
+* Probe renders six depth-tested views of nearby static geometry. The
+  capture refreshes after 30 frames or 2 m of movement. It supplies
+  off-screen reflections and indirect light.
+* Two Bounces adds a second diffuse bounce when Ray Bounce is enabled.
+  Specular reflections remain independent.
+* History Percent limits previous lighting to 0–95%. Start at 72%.
+  Lower it if you notice trails. Mode changes, rapid camera movement
+  and mismatched depth invalidate old samples.
+* set_water_reflections enables the nearest visible horizontal water plane
+  with Wet Reflections and either Probe or Ray Reflections. The ray uses
+  the flat plane. The water shader adds ripples and refraction. Depth
+  mismatch preserves the regular reflection.
+* With HDR Lighting and Bloom enabled, a separate R11G11B10_FLOAT target
+  preserves opaque highlights before tone mapping.
+
+After request_horizon_state, light_transport reports capture, second
+bounce, accumulation and HDR bloom activity. light_passes returns face
+draws and D3D12 lighting resolves. water_reflections_active indicates
+plane processing. An individual ray can still miss.
+
 R4 limitations
 ~~~~~~~~~~~~~~
 
 Opaque surfaces receive reflected light from the linear FP16 light
 buffer before tone mapping. HDR Lighting applies the Horizon curve.
-Sky and transparent surfaces use separate R4 passes. Rasterization and
+Sky and transparent surfaces use separate R4 passes. Main geometry and
 SDR output remain on D3D11. HDR10 output is pending.
 
 Wet film uses screen depth and sky colour with a fade from 16 to 32 m.
 Rays refine visibility. Off-screen colour is approximate. Transparent water
 keeps its own shader and may report bottom depth. DXR queries up to
 98,304 static collision triangles near the camera and rebuilds after 8 m.
-Dynamic characters are excluded. One diffuse ray estimates local bounce.
+Dynamic characters are excluded. Diffuse lighting uses one or two bounces.
 Fog uses one or three sun visibility samples.
 Contact shading and colour transfer use half width and height before tone
 mapping. The display-space fallback runs only if that pass is unavailable.

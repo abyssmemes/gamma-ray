@@ -12,7 +12,9 @@ using namespace DirectX::PackedVector;
 static void check(HRESULT hr){assert(SUCCEEDED(hr));}
 static unsigned plane(void*,Vec,Vertex* v,unsigned){
     v[0]={-20,1,-20};v[1]={-20,1,20};v[2]={20,1,20};
-    v[3]=v[0];v[4]=v[2];v[5]={20,1,-20};return 2;
+    v[3]=v[0];v[4]=v[2];v[5]={20,1,-20};
+    for(int i=0;i<6;++i){v[6+i]=v[i];v[6+i].y=-1;}
+    return 4;
 }
 int main(){
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;
@@ -49,14 +51,21 @@ int main(){
         visibility=XMConvertHalfToFloat(row[24].w);
         ctx->Unmap(stage.Get(),0);
         auto s=status();
-        printf("flags %u applied %u error %08x triangles %u builds %u dispatches %u RB %.5f %.5f AO %.5f\n",
-            flags,s.active,unsigned(s.error),s.triangles,s.builds,s.dispatches,value,z,visibility);fflush(stdout);
+        printf("flags %u applied %u probe %u resolve %u history %u error %08x triangles %u builds %u dispatches %u RB %.5f %.5f AO %.5f\n",
+            flags,s.active,s.probeDraws,s.resolves,s.history,unsigned(s.error),s.triangles,s.builds,s.dispatches,value,z,visibility);fflush(stdout);
         assert(std::isfinite(value));
         return value;
     };
     float a=draw(Reflection),b=draw(Reflection|Direct12);
     assert(std::abs(a)>.001f&&std::abs(a-b)<.001f);
     if(!(status().active&Direct12))return 2;
+    const unsigned atlas=Direct12|Reflection|Probe|(75u<<23);
+    float covered=draw(atlas);
+    assert(std::abs(covered-b)>.0001f);
+    assert(status().probeDraws==6&&status().resolves==2&&status().history==0);
+    draw(atlas);assert(status().probeDraws==6&&status().history==1);
+    p.eye.x=3;draw(atlas);assert(status().probeDraws==12&&!status().history);
+    p.eye.x=0;
     float shade=draw(Direct12|Shadow);
     if(!(status().active&Shadow))return 3;
     assert(shade<-.1f);
@@ -64,9 +73,31 @@ int main(){
     assert(std::abs(reflected-b)>.0001f);
     assert(draw(Direct12|Bounce)>0);
     float shadeFog=draw(Direct12|Fog);
-    p.sun.y=-1;
+    // The room has a floor. Aim the fog ray through the open side.
+    p.sun.y=0;p.sun.x=1;
     assert(draw(Direct12|Fog)>shadeFog);
-    p.sun.y=1;
+    p.sun.y=1;p.sun.x=0;
+    float direct=draw(Direct12|Bounce);
+    assert(draw(Direct12|Bounce|Second)>direct);
+    assert(status().transport==2);
+    p.forward.w=-.65f;
+    draw(Direct12|Reflection|Mirror|Water);
+    auto* water=waterView();
+    assert(water&&status().transport==4);
+    ComPtr<ID3D11Resource> planeTexture;
+    water->GetResource(&planeTexture);
+    ctx->CopyResource(stage.Get(),planeTexture.Get());
+    D3D11_MAPPED_SUBRESOURCE planeMap={};
+    check(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&planeMap));
+    auto* wet=reinterpret_cast<XMHALF4*>(static_cast<char*>(planeMap.pData)+planeMap.RowPitch*22);
+    float planeZ=XMConvertHalfToFloat(wet[24].w);
+    float energy=XMConvertHalfToFloat(wet[24].x);
+    auto* above=reinterpret_cast<XMHALF4*>(planeMap.pData);
+    assert(above[24].w==0&&energy>0&&std::abs(planeZ-1.664f)<.01f);
+    ctx->Unmap(stage.Get(),0);
+    printf("Water hit depth %.4f light %.5f\n",planeZ,energy);
+    draw(Direct12|Shadow);assert(!waterView());
+    p.forward.w=0;
     for(int i=0;i<4;i++)draw(Direct12|Rays|Reflection);
     assert(status().builds==1);
     p.eye.x=9;draw(Direct12|Shadow);assert(status().builds==2);

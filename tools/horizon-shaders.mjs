@@ -86,5 +86,5 @@ export function lightR4Shaders(){
   const h=materialShader('GammaAir');
   const from=h.indexOf('float sideIntegral('),to=h.indexOf('ContactLight groundTruthAO(',from);
   if(from<0||to<0)throw Error('Horizon contact integral missing');
-  return Buffer.from(materialShader('GammaLightR4').replace('// SHARED_CONTACT',()=>h.slice(from,to)));
+  return Buffer.from(materialShader('GammaLightR4').replace('// DX12_GRAPHICS',()=>materialShader('GammaLightGraphics')).replace('// SHARED_CONTACT',()=>h.slice(from,to)));
 }

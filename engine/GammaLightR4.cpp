@@ -4,7 +4,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <algorithm>
-#include <array>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -75,8 +75,9 @@ struct Bridge {
     ComPtr<ID3D11DeviceContext4> ctx11;
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D11Fence> shared;
-    Resource textures[3];
-    ComPtr<ID3D11Texture2D> imported[3];
+    Resource textures[4];
+    ComPtr<ID3D11Texture2D> imported[4];
+    ComPtr<ID3D11ShaderResourceView> water;
     ComPtr<ID3D11ShaderResourceView> output;
     struct Slot {
         ComPtr<ID3D12CommandAllocator> alloc;
@@ -86,6 +87,139 @@ struct Bridge {
     unsigned cursor=0;
     UINT64 serial=0;
     std::shared_ptr<Accel> scene;
+    // Native colour/depth targets. Only the resolved FP16 output crosses back to R4.
+    ComPtr<ID3D12PipelineState> capturePSO,resolvePSO;
+    ComPtr<ID3D12DescriptorHeap> rtvs,dsv;
+    Resource atlas,depth,raw,history[2];
+    Params last{};
+    Vec centre{};
+    UINT age=0,write=0;
+    bool valid=false,hasProbe=false;
+    unsigned lastMode=0;
+    void* lastOwner=nullptr;
+
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv(unsigned i)const{
+        auto h=rtvs->GetCPUDescriptorHandleForHeapStart();
+        h.ptr+=i*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        return h;
+    }
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuAt(unsigned i)const{
+        auto h=heap->GetGPUDescriptorHandleForHeapStart();
+        h.ptr+=i*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        return h;
+    }
+    void setupGraphics(const Params& p){
+        D3D12_DESCRIPTOR_HEAP_DESC handles={D3D12_DESCRIPTOR_HEAP_TYPE_RTV,4};
+        check(device->CreateDescriptorHeap(&handles,IID_PPV_ARGS(&rtvs)));
+        handles.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;handles.NumDescriptors=1;
+        check(device->CreateDescriptorHeap(&handles,IID_PPV_ARGS(&dsv)));
+        auto make=[&](Resource& out,UINT w,UINT h,D3D12_RESOURCE_FLAGS usage,D3D12_RESOURCE_STATES initial){
+            D3D12_HEAP_PROPERTIES hp={};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
+            D3D12_RESOURCE_DESC d={};
+            d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.MipLevels=d.DepthOrArraySize=1;
+            d.SampleDesc.Count=1;d.Width=w;d.Height=h;d.Flags=usage;
+            d.Format=usage==D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL?DXGI_FORMAT_D32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT;
+            check(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,initial,nullptr,IID_PPV_ARGS(&out)));
+        };
+        const UINT w=(p.w+1)/2,h=(p.h+1)/2;
+        make(atlas,384,256,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        make(depth,384,256,D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        make(raw,w,h,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        device->CreateDepthStencilView(depth.Get(),nullptr,dsv->GetCPUDescriptorHandleForHeapStart());
+        device->CreateRenderTargetView(atlas.Get(),nullptr,rtv(0));
+        device->CreateRenderTargetView(textures[2].Get(),nullptr,rtv(1));
+        auto view=[&](unsigned i){
+            auto h=heap->GetCPUDescriptorHandleForHeapStart();
+            h.ptr+=i*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            return h;
+        };
+        device->CreateUnorderedAccessView(raw.Get(),nullptr,nullptr,view(2));
+        device->CreateShaderResourceView(atlas.Get(),nullptr,view(3));
+        device->CreateShaderResourceView(raw.Get(),nullptr,view(4));
+        for(unsigned i=0;i<2;i++){
+            make(history[i],w,h,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            device->CreateRenderTargetView(history[i].Get(),nullptr,rtv(2+i));
+            device->CreateShaderResourceView(history[i].Get(),nullptr,view(5+i));
+        }
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC pipelineDesc={};
+        auto& g=pipelineDesc;
+        g.pRootSignature=root.Get();g.SampleMask=UINT_MAX;g.SampleDesc.Count=1;
+        g.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;
+        g.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;g.RasterizerState.DepthClipEnable=TRUE;
+        g.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        g.BlendState.RenderTarget[0].RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+        g.VS={code::probeVS,sizeof(code::probeVS)};g.PS={code::probePS,sizeof(code::probePS)};
+        g.NumRenderTargets=1;g.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;
+        g.DepthStencilState.DepthEnable=TRUE;g.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS;
+        g.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;g.DSVFormat=DXGI_FORMAT_D32_FLOAT;
+        check(device->CreateGraphicsPipelineState(&g,IID_PPV_ARGS(&capturePSO)));
+        g.VS={code::resolveVS,sizeof(code::resolveVS)};g.PS={code::resolvePS,sizeof(code::resolvePS)};
+        g.NumRenderTargets=2;g.RTVFormats[1]=g.RTVFormats[0];
+        g.DepthStencilState.DepthEnable=FALSE;g.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;
+        g.DSVFormat=DXGI_FORMAT_UNKNOWN;
+        check(device->CreateGraphicsPipelineState(&g,IID_PPV_ARGS(&resolvePSO)));
+    }
+    void transition(Resource& r,D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after){
+        D3D12_RESOURCE_BARRIER bar={};bar.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        bar.Transition={r.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};
+        cmd->ResourceBarrier(1,&bar);
+    }
+    void viewport(UINT x,UINT y,UINT w,UINT h){
+        D3D12_VIEWPORT v={float(x),float(y),float(w),float(h),0,1};
+        D3D12_RECT scissor={LONG(x),LONG(y),LONG(x+w),LONG(y+h)};
+        cmd->RSSetViewports(1,&v);cmd->RSSetScissorRects(1,&scissor);
+    }
+    static float distance2(Vec a,Vec b){
+        float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;
+        return x*x+y*y+z*z;
+    }
+    void capture(const Params& p,Report& report){
+        transition(atlas,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto colour=rtv(0),z=dsv->GetCPUDescriptorHandleForHeapStart();
+        const float empty[4]={};
+        cmd->OMSetRenderTargets(1,&colour,FALSE,&z);
+        cmd->ClearRenderTargetView(colour,empty,0,nullptr);
+        cmd->ClearDepthStencilView(z,D3D12_CLEAR_FLAG_DEPTH,1,0,0,nullptr);
+        cmd->SetPipelineState(capturePSO.Get());
+        cmd->SetGraphicsRootShaderResourceView(3,scene->vertices->GetGPUVirtualAddress());
+        centre=p.eye;centre.w=0;
+        for(unsigned i=0;i<6;i++){
+            Vec face=centre;face.w=float(i);
+            cmd->SetGraphicsRoot32BitConstants(5,4,&face,0);
+            viewport(128*(i%3),128*(i/3),128,128);
+            cmd->DrawInstanced(scene->count*3,1,0,0);
+        }
+        cmd->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+        transition(atlas,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        age=0;hasProbe=true;report.probeDraws+=6;
+    }
+    void resolve(const Params& p,void* owner,unsigned mode,Report& report){
+        transition(raw,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        transition(history[write],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        transition(textures[2],D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        auto f=p.forward,g=last.forward;
+        bool reuse=valid&&owner==lastOwner&&last.flags==p.flags&&last.quality==p.quality&&mode==lastMode&&
+            f.x*g.x+f.y*g.y+f.z*g.z>.86f&&distance2(last.eye,p.eye)<4&&
+            std::abs(last.up.w-p.up.w)<.06f&&std::abs(last.right.w-p.right.w)<.08f&&
+            distance2(last.light,p.light)<.04f&&distance2(last.sun,p.sun)<.01f&&std::abs(last.eye.w-p.eye.w)<.1f;
+        Vec prior[]={last.right,last.up,last.forward,last.eye};
+        prior[3].w=reuse?.01f*float((p.flags>>23)&127):0.f;
+        cmd->SetPipelineState(resolvePSO.Get());
+        cmd->SetGraphicsRoot32BitConstants(6,16,prior,0);
+        cmd->SetGraphicsRootDescriptorTable(7,gpuAt(4));
+        cmd->SetGraphicsRootDescriptorTable(8,gpuAt(5+(write^1)));
+        D3D12_CPU_DESCRIPTOR_HANDLE targets[]={rtv(1),rtv(2+write)};
+        cmd->OMSetRenderTargets(2,targets,FALSE,nullptr);
+        viewport(0,0,(p.w+1)/2,(p.h+1)/2);
+        cmd->DrawInstanced(3,1,0,0);
+        cmd->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
+        transition(textures[2],D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
+        transition(history[write],D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        transition(raw,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        valid=true;last=p;lastMode=mode;lastOwner=owner;write^=1;
+        report.history=prior[3].w>0;
+        ++report.resolves;
+    }
     Bridge(ID3D11Device* gpu,ID3D11DeviceContext* context,const Params& p){
         static HMODULE library=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!library||sizeof(code::lighting12)<4)throw E_NOINTERFACE;
@@ -106,11 +240,23 @@ struct Bridge {
         check(device->CreateSharedHandle(fence.Get(),nullptr,GENERIC_ALL,nullptr,&h.value));
         check(dev11->OpenSharedFence(h.value,IID_PPV_ARGS(&shared)));
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,2,0,0,0},{D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,2}};
-        D3D12_ROOT_PARAMETER params[3]={};
+        D3D12_ROOT_PARAMETER params[10]={};
         params[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[0].Constants={0,0,sizeof(Params)/4};
         params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[1].DescriptorTable={2,ranges};
         params[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[2].Descriptor={2,0};
-        D3D12_ROOT_SIGNATURE_DESC desc={};desc.NumParameters=3;desc.pParameters=params;
+        params[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[3].Descriptor={3,0};
+        D3D12_DESCRIPTOR_RANGE views[3]={};
+        for(unsigned i=0;i<3;i++){
+            unsigned index=i==0?4:6+i;
+            views[i]={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,4+i,0,0};
+            params[index].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[index].DescriptorTable={1,&views[i]};
+        }
+        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[5].Constants={1,0,4};
+        params[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[6].Constants={2,0,16};
+        D3D12_DESCRIPTOR_RANGE waves={D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,1,0,0};
+        params[9].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[9].DescriptorTable={1,&waves};
+        D3D12_ROOT_SIGNATURE_DESC desc={};desc.NumParameters=10;desc.pParameters=params;
         ComPtr<ID3DBlob> bytes;
         check(serialize(&desc,D3D_ROOT_SIGNATURE_VERSION_1,&bytes,nullptr));
         check(device->CreateRootSignature(0,bytes->GetBufferPointer(),bytes->GetBufferSize(),IID_PPV_ARGS(&root)));
@@ -123,7 +269,7 @@ struct Bridge {
             ps.CS={code::lightingDXR,sizeof(code::lightingDXR)};
             device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&ray));
         }
-        D3D12_DESCRIPTOR_HEAP_DESC dh={D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,3,D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,0};
+        D3D12_DESCRIPTOR_HEAP_DESC dh={D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,9,D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,0};
         check(device->CreateDescriptorHeap(&dh,IID_PPV_ARGS(&heap)));
         auto cpu=heap->GetCPUDescriptorHandleForHeapStart();
         for(unsigned i=0;i<3;i++){
@@ -131,18 +277,39 @@ struct Bridge {
             D3D12_RESOURCE_DESC d={};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
             d.Width=i==2?(p.w+1)/2:p.w;d.Height=i==2?(p.h+1)/2:p.h;d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;
             d.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS|D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-            if(i==2)d.Flags|=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
             check(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_SHARED,&d,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&textures[i])));
             Handle handle;
             check(device->CreateSharedHandle(textures[i].Get(),nullptr,GENERIC_ALL,nullptr,&handle.value));
             ComPtr<ID3D11Resource> sharedResource;
             check(dev11->OpenSharedResource1(handle.value,IID_PPV_ARGS(&sharedResource)));
             check(sharedResource.As(&imported[i]));
-            if(i==2)device->CreateUnorderedAccessView(textures[i].Get(),nullptr,nullptr,cpu);
-            else device->CreateShaderResourceView(textures[i].Get(),nullptr,cpu);
+            if(i<2)device->CreateShaderResourceView(textures[i].Get(),nullptr,cpu);
             cpu.ptr+=device->GetDescriptorHandleIncrementSize(dh.Type);
         }
         check(gpu->CreateShaderResourceView(imported[2].Get(),nullptr,&output));
+        setupGraphics(p);
+        // A null UAV keeps the optional water path allocation-free on dry levels.
+        D3D12_UNORDERED_ACCESS_VIEW_DESC nullView={};
+        nullView.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+        nullView.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+        device->CreateUnorderedAccessView(nullptr,nullptr,&nullView,waterSlot(7));
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE waterSlot(unsigned index)const{
+        auto h=heap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr+=index*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        return h;
+    }
+    void prepareWater(){
+        auto d=textures[2]->GetDesc();
+        d.Flags|=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        D3D12_HEAP_PROPERTIES hp={};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
+        check(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_SHARED,&d,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&textures[3])));
+        Handle h;
+        check(device->CreateSharedHandle(textures[3].Get(),nullptr,GENERIC_ALL,nullptr,&h.value));
+        check(dev11->OpenSharedResource1(h.value,IID_PPV_ARGS(&imported[3])));
+        check(dev11->CreateShaderResourceView(imported[3].Get(),nullptr,&water));
+        device->CreateUnorderedAccessView(textures[3].Get(),nullptr,nullptr,waterSlot(8));
     }
     ~Bridge(){
         if(!serial||fence->GetCompletedValue()>=serial)return;
@@ -161,9 +328,10 @@ struct Bridge {
             structure?D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE:D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&out)));
         return out;
     }
-    void build(Geometry geometry,Vec eye,Report& report){
+    void build(Geometry geometry,Vec eye,bool rays,Report& report){
         const auto sq=[](float x){return x*x;};
-        if(scene&&scene->owner==geometry.owner&&sq(eye.x-scene->centre.x)+sq(eye.y-scene->centre.y)+sq(eye.z-scene->centre.z)<64)return;
+        if(scene&&(!rays||scene->top||!scene->count)&&scene->owner==geometry.owner&&sq(eye.x-scene->centre.x)+sq(eye.y-scene->centre.y)+sq(eye.z-scene->centre.z)<64)return;
+        hasProbe=valid=false;
         auto next=std::make_shared<Accel>();
         constexpr unsigned maxTriangles=98304;
         std::vector<Vertex> points(maxTriangles*3);
@@ -175,6 +343,7 @@ struct Bridge {
             void* ptr=nullptr;check(target->Map(0,nullptr,&ptr));memcpy(ptr,data,size);target->Unmap(0,nullptr);
         };
         put(next->vertices,points.data(),size_t(n)*3*sizeof(Vertex));
+        if(!rays){scene=next;return;}
         D3D12_RAYTRACING_GEOMETRY_DESC g={};
         g.Type=D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;g.Flags=D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
         g.Triangles.VertexBuffer={next->vertices->GetGPUVirtualAddress(),sizeof(Vertex)};
@@ -206,21 +375,44 @@ struct Bridge {
     }
     ID3D11ShaderResourceView* draw(ID3D11Resource** source,const Params& p,Geometry geo,Report& report){
         auto& slot=slots[cursor];
-        if(fence->GetCompletedValue()<slot.serial)return nullptr;
+        if(fence->GetCompletedValue()<slot.serial){valid=false;return nullptr;}
         check(slot.alloc->Reset());check(cmd->Reset(slot.alloc.Get(),nullptr));
-        if(ray&&(p.flags&Rays)&&geo.owner)build(geo,p.eye,report);
-        else scene.reset();
+        const bool rays=ray&&(p.flags&Rays);
+        const bool probe=(p.flags&Probe)&&(p.flags&(Reflection|Bounce));
+        if((rays||probe)&&geo.owner&&geo.read)build(geo,p.eye,rays,report);
+        else {scene.reset();hasProbe=false;}
         slot.scene=scene;
-        const bool trace=scene&&scene->count;
+        const bool trace=rays&&scene&&scene->count&&scene->top;
+        const bool useProbe=probe&&scene&&scene->count;
+        Params active=p;
+        if(!useProbe)active.flags&=~Probe;
+        const bool wetPlane=(p.flags&Water)&&(p.flags&Reflection)&&(useProbe||(trace&&(p.flags&Mirror)));
+        if(!wetPlane)active.flags&=~Water;
+        if(wetPlane&&!water)prepareWater();
+        cmd->SetDescriptorHeaps(1,heap.GetAddressOf());
+        cmd->SetGraphicsRootSignature(root.Get());
+        cmd->SetGraphicsRoot32BitConstants(0,sizeof(Params)/4,&active,0);
+        cmd->SetGraphicsRootDescriptorTable(1,gpuAt(0));
+        cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        if(useProbe&&(!hasProbe||++age>=30||distance2(centre,p.eye)>4||distance2(last.light,p.light)>.04f))
+            capture(p,report);
+        if(!useProbe)hasProbe=false;
         cmd->SetPipelineState(trace?ray.Get():pipeline.Get());
         cmd->SetComputeRootSignature(root.Get());
-        cmd->SetDescriptorHeaps(1,heap.GetAddressOf());
-        cmd->SetComputeRoot32BitConstants(0,sizeof(Params)/4,&p,0);
-        cmd->SetComputeRootDescriptorTable(1,heap->GetGPUDescriptorHandleForHeapStart());
-        if(trace)cmd->SetComputeRootShaderResourceView(2,scene->top->GetGPUVirtualAddress());
+        cmd->SetComputeRoot32BitConstants(0,sizeof(Params)/4,&active,0);
+        cmd->SetComputeRootDescriptorTable(1,gpuAt(0));
+        cmd->SetComputeRootDescriptorTable(4,gpuAt(3));
+        cmd->SetComputeRootDescriptorTable(9,gpuAt(water?8:7));
+        cmd->SetComputeRoot32BitConstants(5,4,&centre,0);
+        if(trace){
+            cmd->SetComputeRootShaderResourceView(2,scene->top->GetGPUVirtualAddress());
+            cmd->SetComputeRootShaderResourceView(3,scene->vertices->GetGPUVirtualAddress());
+        }
         // Simultaneous-access resources promote from COMMON at dispatch and
         // decay at ExecuteCommandLists boundaries. Both queues share one fence.
         cmd->Dispatch((p.w+15)/16,(p.h+15)/16,1);
+        const unsigned transport=(useProbe?1u:0u)|((trace&&(p.flags&Bounce)&&(p.flags&Second))?2u:0u);
+        resolve(active,geo.owner,transport|(trace?4u:0u),report);
         check(cmd->Close());
         for(int i=0;i<2;i++)ctx11->CopyResource(imported[i].Get(),source[i]);
         check(ctx11->Signal(shared.Get(),serial+1));ctx11->Flush();
@@ -229,13 +421,17 @@ struct Bridge {
         check(queue->Signal(fence.Get(),serial+2));serial+=2;slot.serial=serial;
         check(ctx11->Wait(shared.Get(),serial));
         cursor=(cursor+1)%3;
-        report.triangles=trace?scene->count:0;
+        report.triangles=scene?scene->count:0;
+        report.transport=transport|(wetPlane?4u:0u);
         report.active=Direct12|(trace?(p.flags&Rays):0);
         if(!trace&&(p.flags&Rays))report.error=ray?-3:-2;
         return output.Get();
     }
 };
 static std::unique_ptr<Bridge> bridge;
+ID3D11ShaderResourceView* waterView(){
+    return bridge&&(status().transport&4)?bridge->water.Get():nullptr;
+}
 static std::unique_ptr<Raster> raster;
 static unsigned width=0,height=0;
 static HRESULT failed=S_OK;
@@ -245,7 +441,7 @@ void release(){
 ID3D11ShaderResourceView* compute(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* pos,
     ID3D11ShaderResourceView* light,const Params& p,Geometry geometry){
     if(p.w!=width||p.h!=height){release();width=p.w;height=p.h;}
-    Report report=status();report.active=report.triangles=0;report.error=0;
+    Report report=status();report.transport=report.history=report.active=report.triangles=0;report.error=0;
     ID3D11ShaderResourceView* output=nullptr;
     const bool lighting=(p.flags&(Reflection|Contact))||((p.flags&Direct12)&&(p.flags&Rays));
     if(!(p.flags&Direct12)||!lighting){bridge.reset();failed=S_OK;}

@@ -74,6 +74,7 @@ static struct GammaOpticsBinder : public R_constant_setup {
     [/if \(ps_r2_ls_flags\.test\(R2FLAG_DOF\)\)\s*phase_dof\(\);/,()=> 'if (!gammaLens && ps_r2_ls_flags.test(R2FLAG_DOF)) phase_dof();'],
     [/vDofKernel\.mul\(kernel_size\);/,s=>'if(gammaLens)kernel_size=0;\n        '+s],
     [/RCache\.set_c\s*\("ssao_kernel_size",\s*fSSAOKernelSize\s*\);/,s=>s+'\n        GammaPostR4::LightBinding gammaLight(rt_Position->pTexture->get_SRView(),rt_Accumulator->pTexture->get_SRView());'],
+    [/RImplementation\.r_dsgraph_render_water\(\);/,s=>'{GammaPostR4::WaterBinding water;\n        '+s+'}'],
     [/phase_flares\(\);/,s=>s+'\n    if(!_menu_pp)GammaPostR4::combine(rt_Position?rt_Position->pTexture->get_SRView():nullptr);'],
     [/void\s+CRenderTarget::phase_combine\s*\(\s*\)\s*\{/,s=>s+'\n    GammaVolumeR4::SkyBinding gammaSky;\n    const bool gammaBelow=GammaAtlasR4::sheltered();\n    const bool gammaLens=GammaPlayActive&&g_pGameLevel&&RImplementation.currentViewPort==MAIN_VIEWPORT&&!RImplementation.o.dx10_msaa&&strstr(Core.Params,"-gamma_scatter")&&GammaPostR4::controlsDof();'],
     [/g_pGamePersistent->Environment\(\)\.RenderLast\(\);/,s=>'if(!gammaBelow) '+s],

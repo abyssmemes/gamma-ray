@@ -26,12 +26,36 @@ inline bool injectWater(std::string& text){
     auto a=text.find(rain),b=text.find(spec);
     if(a==std::string::npos||b==std::string::npos||a>=b||text.find("gammaRainSlopes")!=std::string::npos||
        text.find("SSFX_get_depth")==std::string::npos||text.find("rain_cover")==std::string::npos)return false;
+    // Only the material knows the actual rippled normal. Reject a different
+    // plane and leave refraction, Fresnel and fog in the stock water path.
+    const auto boundary=text.find("// Fresnel");
     text.replace(b,spec.size(),R"(
     float3 gammaGlint=gammaWaterLight(vreflect,-L_sun_dir_w,L_sun_color.rgb,
         gammaWaterUV(gammaSurface,timers.x),gammaFootprint,water_shadows*gammaCloudTransmission(w_s+eye_position.xyz,-L_sun_dir_w),rain_params.x);
     float gammaSunFade=smoothstep(.01,.06,-L_sun_dir_w.y)*(1-smoothstep(.16,.34,-L_sun_dir_w.y));
-    acc+=spec*water_shadows*(1-.62*gammaSunFade)+gammaGlint*max(0,G_SSR_WATER_SPECULAR/6.0);
+    // Filter the narrow stock lobe by the normal variation over a pixel.
+    float3 gx=ddx(Nf),gy=ddy(Nf);
+    float variance=min(.018,.11*(dot(gx,gx)+dot(gy,gy)));
+    float power=rcp(1./512+variance);
+    float ndh=saturate(abs(dot(normalize(v2point+L_sun_dir_w),Nf)));
+    float3 filtered=L_sun_color.rgb*pow(ndh,power)*(power/512.)*G_SSR_WATER_SPECULAR;
+    float3 glints=filtered*water_shadows*(1-.62*gammaSunFade)+gammaGlint*max(0,G_SSR_WATER_SPECULAR/6.0);
+    // Keep hue as the water pass approaches the display ceiling.
+    float peak=max(glints.r,max(glints.g,glints.b));
+    float room=max(.05,1-max(acc.r,max(acc.g,acc.b)));
+    acc+=glints*(room/(room+peak));
 )");
+    if(boundary>a&&boundary<b)text.insert(boundary,R"(
+#ifndef USE_MSAA
+    if(Pv.z>.18&&Pv.z<32){
+        float2 gammaUv=PosTc+clamp(N_Scr,-.025,.025)*.33;
+        float4 gammaHit=gammaWaterRays.SampleLevel(smp_linear,gammaUv,0);
+        float gammaWeight=(1-smoothstep(.025,.095,abs(gammaHit.w/Pv.z-1)))*(1-smoothstep(20,32,Pv.z));
+        float3 gammaReflection=pow(saturate(gammaHit.rgb/(1+gammaHit.rgb)),1./2.2);
+        reflection=lerp(reflection,gammaReflection,.74*gammaWeight);
+    }
+#endif
+    )");
     text.replace(a,rain.size(),R"(
     float2 gammaSurface=w_s.xz+eye_position.xz;
     float gammaFootprint=max(length(ddx(gammaSurface)),length(ddy(gammaSurface)));
@@ -59,7 +83,7 @@ inline bool inject(std::string& text){
         // at a world-space altitude more than 100 m below the marsh.
         "if(!ao_debug() && gammaLocalCount.w>0 && P.z>0){\n"
         " float3 fill=float3(.022,.030,.039)*SRGBToLinear(saturate(D.rgb))*saturate(occ.rgb);\n"
-        " float3 localRGB=max(0,L.rgb+hdiffuse.rgb)+fill;\n"
+        " float3 localRGB=max(0,SRGBToLinear(color))+fill;\n"
         // Finite cone, evaluated up to the first visible surface. This is
         // a diffuse fill and air term for the player's existing torch.
         " if(gammaLocalCount.w>1.5){\n"
@@ -115,11 +139,20 @@ inline bool inject(std::string& text){
 #endif
         )");
     }
+    // Preserve exposed scene-linear intensity separately from R4's encoded
+    // high buffer, which is reused as a distortion target after bloom.
+    const auto semantic=text.find("SV_Target1");
+    if(semantic==std::string::npos)return false;
+    const auto member=text.find(';',semantic);
+    if(member==std::string::npos)return false;
+    text.insert(member+1,"\n#ifndef USE_MSAA\nfloat4 gammaHighlights : SV_Target2;\n#endif\n");
     const auto tone=text.find(call);
     text.insert(tone+sizeof(call)-1,R"(
 #ifndef USE_MSAA
+    o.gammaHighlights=0;
     [branch]if(gammaSceneGrade.w>0&&!ao_debug()){
         float3 sceneLinear=max(0,SRGBToLinear(color))*max(0,tm_scale)*gammaSceneGrade.x;
+        o.gammaHighlights=float4(min(sceneLinear,256),1);
         o.low.rgb=LinearTosRGB(gammaSceneFilm(sceneLinear));
         o.high.rgb=LinearTosRGB(sceneLinear)/def_hdr;
     }

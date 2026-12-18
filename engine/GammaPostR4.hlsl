@@ -10,6 +10,7 @@ cbuffer Parameters:register(b0) {
 }
 #define quality clockAir.z
 #define GRE_R4_LENS 1
+Texture2D<float3> sceneHighlights:register(t9);
 Texture2D<float> weaponMask:register(t8);
 Texture2D<float4> rawImage:register(t0);
 Texture2D<float4> positions:register(t1);
@@ -111,8 +112,19 @@ float4 resolvePS(Sky input):SV_Target{
 float4 bloomPS(Sky input):SV_Target{
     float3 sum=0;
     [unroll]for(int y=-1;y<=1;y+=2)[unroll]for(int x=-1;x<=1;x+=2){
-        float3 c=sceneColour.SampleLevel(frameFilter,(input.clip.xy*4+float2(x,y))*viewport.zw,0).rgb;
-        sum+=c*smoothstep(.38,.92,max(c.r,max(c.g,c.b)));
+        float2 uv=(input.clip.xy*4+float2(x,y))*viewport.zw;
+        float3 c=sceneColour.SampleLevel(frameFilter,uv,0).rgb;
+        float peak=max(c.r,max(c.g,c.b));
+        float3 glow=c*smoothstep(.38,.92,peak);
+        [branch]if(enabled(32)){
+            float3 hdr=sceneHighlights.SampleLevel(frameFilter,uv,0);
+            float energy=max(hdr.r,max(hdr.g,hdr.b));
+            // Suppress hidden emitters after forward transparency and HUD weapons.
+            float visible=smoothstep(.08,.42,peak)*(viewmodel(uv)?0:1);
+            float knee=smoothstep(.65,1.35,energy);
+            glow=max(glow,visible*knee*hdr/(1+.25*energy));
+        }
+        sum+=glow;
     }
     return float4(sum*.25,1);
 }

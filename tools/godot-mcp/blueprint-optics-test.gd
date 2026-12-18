@@ -10,6 +10,14 @@ var sky := -1
 var active_light := 0
 var triangles := 0
 var light_error := 0
+var transport := []
+var passes := []
+func _transport(probe: bool, two: bool, history: bool, hdr: bool):
+    transport = [probe,two,history,hdr]
+    print("TRANSPORT ",transport)
+func _passes(draws: int, resolves: int):
+    passes = [draws,resolves]
+    print("PASSES ",passes)
 var light_frames := 0
 func _light(mask: int, count: int, builds: int, frames: int, fallback: int):
     active_light = mask
@@ -21,6 +29,8 @@ func _light(mask: int, count: int, builds: int, frames: int, fallback: int):
 func check_lighting() -> bool:
     if world.configure_render_path(true,true,false,true,true,false,false) or world.configure_aim_blur(101):
         return false
+    if world.configure_light_transport(true,true,96) or not world.configure_light_transport(true,false,72):
+        return false
     if not climate.configure_precipitation(0,0,100,100):
         return false
     if not world.configure_render_path(true,true,true,false,false,false,false):
@@ -31,7 +41,11 @@ func check_lighting() -> bool:
     await create_timer(.15).timeout
     if active_light!=896 or light_error!=0 or light_frames<=0:
         return false
+    if passes.size()!=2 or passes[0]<6 or passes[1]<2 or transport!=[true,false,true,true]:
+        return false
     var count := light_frames
+    if not world.configure_light_transport(true,true,72):
+        return false
     if not world.configure_render_path(true,true,true,true,true,true,true):
         return false
     if not await wait_mask(31) or await sample("post-dxr")<=0:
@@ -39,6 +53,15 @@ func check_lighting() -> bool:
     world.request_horizon_state()
     await create_timer(.2).timeout
     if active_light!=16256 or light_error!=0 or triangles<=0 or light_frames<=count:
+        return false
+    if transport!=[true,true,true,true]:
+        return false
+    if not world.configure_light_transport(false,false,0) or not await wait_mask(31):
+        return false
+    await create_timer(.2).timeout
+    world.request_horizon_state()
+    await create_timer(.18).timeout
+    if transport!=[false,false,false,true]:
         return false
     if not world.configure_render_path(true,true,false,false,false,false,false):
         return false
@@ -219,6 +242,9 @@ func run():
     world.take_input=false
     world.horizon_applied.connect(_applied)
     world.lighting_report.connect(_light)
+    world.water_reflections_active.connect(func(enabled): print("WATER PLANE ",enabled))
+    world.light_transport.connect(_transport)
+    world.light_passes.connect(_passes)
     world.horizon_failed.connect(func(msg): reason=msg)
     world.horizon_state.connect(_state)
     world.atmosphere_state.connect(_atmosphere)

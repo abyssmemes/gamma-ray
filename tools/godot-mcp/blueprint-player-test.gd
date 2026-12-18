@@ -9,11 +9,18 @@ func _ready():
     world.take_input = false
     world.filesystem = OS.get_cmdline_user_args()[0]
     var squad := stage.get_node("World/Rangers") as GammaR4Squad
+    world.water_reflections = false
+    world.light_history = 0
+    world.reflection_probe = false
     world.aim_edge_blur = 8
     world.hdr_lighting = false
     var dxr := OS.get_cmdline_user_args().has("dxr")
     var paths := []
     var rays := []
+    var transport := []
+    world.light_transport.connect(func(probe,two,_history,hdr):
+        if probe and two and hdr:
+            transport.append(true))
     world.lighting_report.connect(func(mask,faces,builds,dispatches,fallback):
         paths.append(mask)
         if mask==16256 and faces>0 and builds>0 and dispatches>0 and fallback==0:
@@ -41,10 +48,11 @@ func _ready():
     print("LINK TARGETS ",leader.tracked_id()," ",follower.tracked_id())
     ok = ok and leader.tracked_id()==squad.commander_id and leader.tracked_id()>0 and follower.tracked_id()>0 and follower.tracked_id()==world.get_node("Stalker2").spawned_id
     print("OPTICS GRAPH ",optics," ",world.aperture_radius," ",world.aim_edge_blur," ",paths)
-    ok = ok and optics.has(31) and world.post_mode==1 and world.aperture_radius==14 and world.aim_edge_blur==65 and paths.has(16256 if dxr else 384)
+    ok = ok and optics.has(31) and world.post_mode==1 and world.aperture_radius==14 and world.aim_edge_blur==65 and world.light_history==72 and world.reflection_probe and world.water_reflections and paths.has(16256 if dxr else 384)
     if dxr:
         print("EXPORTED DXR ",rays)
-        ok = ok and not rays.is_empty()
+        print("EXPORTED TRANSPORT ",transport)
+        ok = ok and not rays.is_empty() and not transport.is_empty() and world.second_bounce
     world.shutdown()
     if ok:
         print("GRE PLAYER OK ",items)

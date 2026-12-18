@@ -18,7 +18,7 @@ struct Options {
 struct Stats {
     unsigned applied=0,mask=0,frames=0,w=0,h=0,history=0;
     int state=0;
-    unsigned weapon=0,aim=0,motion=0;
+    unsigned weapon=0,aim=0,motion=0,highlights=0;
 };
 static std::mutex guard;
 static Options requested;
@@ -46,13 +46,14 @@ extern "C" __declspec(dllexport) int __cdecl GammaHorizonOptionsV1(const int* da
     if(!text||size<128||(count!=0&&count!=4))return 0;
     std::lock_guard<std::mutex> lock(guard);
     if(count){
-        if(!data||(unsigned(data[0])>>16)>100||(data[0]&0xc000)!=0||unsigned(data[1])>11||unsigned(data[2])>50000||
+        if(!data||((unsigned(data[0])>>16)&127)>100||unsigned(data[0])>0x7fffffffu||((unsigned(data[0])>>23)&127)>95||unsigned(data[1])>11||unsigned(data[2])>50000||
            (data[2]!=0&&data[2]<22)||unsigned(data[3])>24)return 0;
         requested={requested.revision+1,unsigned(data[0]),unsigned(data[1]),unsigned(data[2]),unsigned(data[3])};
     }
     const auto light=GammaLightR4::status();
-    return sprintf_s(text,size,"%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u|%u|%u|%u|%u|%d",requested.revision,stats.applied,
-        stats.mask,stats.frames,stats.w,stats.h,stats.state,stats.history,skyState,stats.weapon,stats.aim,stats.motion,light.active,light.triangles,light.builds,light.dispatches,light.error)>0;
+    return sprintf_s(text,size,"%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u",requested.revision,stats.applied,
+        stats.mask,stats.frames,stats.w,stats.h,stats.state,stats.history,skyState,stats.weapon,stats.aim,stats.motion,light.active,light.triangles,light.builds,light.dispatches,light.error,
+        light.probeDraws,light.resolves,light.history,light.transport,stats.highlights)>0;
 }
 
 struct Target {
@@ -69,6 +70,22 @@ struct Target {
             (!writable||SUCCEEDED(gpu->CreateRenderTargetView(image.Get(),nullptr,&write)));
     }
 };
+static Target highlights;
+static unsigned highlightFrame=~0u;
+ID3D11RenderTargetView* highlightTarget(ID3D11Device* dev,unsigned w,unsigned h,unsigned frame){
+    highlightFrame=~0u;
+    if(!dev){highlights={};return nullptr;}
+    D3D11_TEXTURE2D_DESC d={};
+    if(highlights.image)highlights.image->GetDesc(&d);
+    if(d.Width!=w||d.Height!=h){
+        highlights={};
+        if(!highlights.create(dev,w,h,DXGI_FORMAT_R11G11B10_FLOAT)){
+            highlights={};return nullptr;
+        }
+    }
+    highlightFrame=frame;
+    return highlights.write.Get();
+}
 struct Constants {
     Vec viewport,grade,optics,clock,right,up,forward,oldRight,oldUp,oldForward,step,focusMode;
 };
@@ -176,9 +193,10 @@ struct Post {
         const float moving=std::clamp(std::max((speed-.18f)/.85f,(turn-.13f)/.54f),0.f,1.f);
         motion=continuity?motion+(moving-motion)*(1-std::exp(-dt*(moving>motion?22.f:8.f))):0.f;
         diff.w=float(opts.periphery)*.01f;
+        const bool hdrBloom=(mask&2)&&highlightFrame==v.frame&&highlights.read;
         Constants c={{float(width),float(height),1.f/width,1.f/height},v.grade,
             {opts.cm*.01f,opts.cm?std::min(24.f,opts.radius*height/1440.f):-1.f,float(opts.radius),v.bounce},
-            {dt,retained?.72f:0.f,float(opts.quality&3),float(mask)},
+            {dt,retained?.72f:0.f,float(opts.quality&3),float(mask|(hdrBloom?32:0))},
             v.right,v.up,v.forward,old.right,old.up,old.forward,diff,{float(opts.quality>>2),v.aim,motion,maskFrame==v.frame?1.f:0.f}};
         ctx->CopyResource(raw.image.Get(),frame);
         ctx->UpdateSubresource(params.Get(),0,nullptr,&c,0,0);
@@ -225,6 +243,7 @@ struct Post {
             ctx->PSSetShaderResources(6,1,half.read.GetAddressOf());
         }
         if(mask&2){
+            if(hdrBloom)ctx->PSSetShaderResources(9,1,highlights.read.GetAddressOf());
             pass(bloom.Get(),glare.write.Get(),4);
             ctx->PSSetShaderResources(7,1,glare.read.GetAddressOf());
         }
@@ -242,7 +261,7 @@ void markWeapon(ID3D11DeviceContext* main,ID3D11DepthStencilView* depth,unsigned
     if(pass)pass->mark(main,depth,frame);
 }
 void release(){
-    pass.reset();
+    pass.reset();highlights={};highlightFrame=~0u;
     std::lock_guard<std::mutex> lock(guard);
     stats={};
 }
@@ -250,7 +269,7 @@ void render(ID3D11Device* gpu,ID3D11DeviceContext* main,ID3D11RenderTargetView* 
             ID3D11ShaderResourceView* positions,const View& view){
     Options options;
     {std::lock_guard<std::mutex> lock(guard);options=requested;}
-    options.periphery=options.mask>>16;
+    options.periphery=(options.mask>>16)&127;
     options.mask&=31;
     const unsigned contacts=view.linearContact?(options.mask&8):0;
     options.mask&=~contacts;
@@ -296,6 +315,7 @@ void render(ID3D11Device* gpu,ID3D11DeviceContext* main,ID3D11RenderTargetView* 
     if(!pass->draw(main,resource.Get(),back,positions,view,options,retained)){fail(-5);return;}
     std::lock_guard<std::mutex> lock(guard);
     stats.applied=options.revision;stats.mask=options.mask|contacts;stats.state=depth?1:2;
+    stats.highlights=(options.mask&2)&&highlightFrame==view.frame&&highlights.read;
     stats.weapon=pass->maskFrame==view.frame;stats.aim=unsigned(1000*view.aim);stats.motion=unsigned(1000*pass->motion);
     stats.w=d.Width;stats.h=d.Height;stats.frames++;if(retained)stats.history++;
 }

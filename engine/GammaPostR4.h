@@ -10,6 +10,7 @@ struct View {
 };
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* back,
             ID3D11ShaderResourceView* positions, const View& camera);
+ID3D11RenderTargetView* highlightTarget(ID3D11Device*,unsigned,unsigned,unsigned);
 void markWeapon(ID3D11DeviceContext*,ID3D11DepthStencilView*,unsigned frame);
 void release();
 bool controlsDof();

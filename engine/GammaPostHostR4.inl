@@ -1,5 +1,6 @@
 #include "../../xrEngine/GammaPlay.h"
 #include "GammaPostR4.h"
+#include "../xrRender/FBasicVisual.h"
 #include "GammaLightR4.h"
 #include "../../xrEngine/IGame_Level.h"
 namespace GammaPostR4 {
@@ -39,11 +40,42 @@ static unsigned localTriangles(void* owner,Vec eye,GammaLightR4::Vertex* out,uns
     }
     return n;
 }
+static unsigned waterFrame=~0u;
+static void chooseWaterPlane(GammaLightR4::Params& p){
+    p.flags&=~GammaLightR4::Water;
+    float best=32.f*32.f;
+    for(const auto& node:RImplementation.mapWater){
+        if(!node.second.pVisual)continue;
+        const auto& b=node.second.pVisual->vis.box;
+        float y=(b.min.y+b.max.y)*.5f;
+        if(b.max.y-b.min.y>.85f||y>p.eye.y-.05f)continue;
+        float x=std::max(0.f,std::max(b.min.x-p.eye.x,p.eye.x-b.max.x));
+        float z=std::max(0.f,std::max(b.min.z-p.eye.z,p.eye.z-b.max.z));
+        float d=x*x+z*z+(y-p.eye.y)*(y-p.eye.y);
+        if(d<best){best=d;p.forward.w=y;p.flags|=GammaLightR4::Water;}
+    }
+}
+struct WaterBinding {
+    ID3D11ShaderResourceView* saved=nullptr;
+    bool bound=false;
+    WaterBinding(){
+        if(waterFrame!=Device.dwFrame||RImplementation.currentViewPort!=MAIN_VIEWPORT)return;
+        if(auto* view=GammaLightR4::waterView()){
+            HW.pContext->PSGetShaderResources(45,1,&saved);
+            HW.pContext->PSSetShaderResources(45,1,&view);
+            bound=true;
+        }
+    }
+    ~WaterBinding(){
+        if(bound)HW.pContext->PSSetShaderResources(45,1,&saved);
+        if(saved)saved->Release();
+    }
+};
 static bool hdrThisFrame=false;
 static unsigned contactFrame=~0u;
 struct LightBinding {
     ID3D11ShaderResourceView* saved=nullptr;
-    bool bound=false;
+    bool bound=false,withHighlights=false;
     LightBinding(ID3D11ShaderResourceView* position,ID3D11ShaderResourceView* light){
         hdrThisFrame=false;
         contactFrame=~0u;
@@ -72,12 +104,20 @@ struct LightBinding {
         int values[WeatherProfile::Count]{};
         bool profile=GammaPlayActive->profile(GammaPlayActive->self,values,WeatherProfile::Count);
         if(profile)data.light.w=.01f*values[WeatherProfile::Bounce];
+        if(flags&GammaLightR4::Water)chooseWaterPlane(data);
         auto* result=GammaLightR4::compute(HW.pDevice,HW.pContext,position,light,data,
             {g_pGameLevel->ObjectSpace.GetStaticModel(),localTriangles});
+        if(result&&(data.flags&GammaLightR4::Water))waterFrame=Device.dwFrame;
         HW.pContext->PSGetShaderResources(44,1,&saved);
         HW.pContext->PSSetShaderResources(44,1,&result);
         bound=true;
         hdrThisFrame=(flags&GammaLightR4::Hdr)!=0;
+        if(auto* target=highlightTarget(hdrThisFrame&&(flags&2)?HW.pDevice:nullptr,data.w,data.h,Device.dwFrame)){
+            const float empty[4]={};
+            HW.pContext->ClearRenderTargetView(target,empty);
+            RCache.set_RT(target,2);
+            withHighlights=true;
+        }
         if(result&&(flags&GammaLightR4::Contact))contactFrame=Device.dwFrame;
         Vec grade={1,1,1,0};
         if(hdrThisFrame&&(flags&1)&&profile){
@@ -88,7 +128,10 @@ struct LightBinding {
         RCache.set_c("gammaSceneGrade",grade.x,grade.y,grade.z,hdrThisFrame?1.f:0.f);
         RCache.set_c("gammaSceneLight",result?1.f:0.f,float(data.w),float(data.h),0.f);
     }
-    ~LightBinding(){if(bound){HW.pContext->PSSetShaderResources(44,1,&saved);if(saved)saved->Release();}}
+    ~LightBinding(){
+        if(withHighlights)RCache.set_RT(nullptr,2);
+        if(bound){HW.pContext->PSSetShaderResources(44,1,&saved);if(saved)saved->Release();}
+    }
 };
 static void combine(ID3D11ShaderResourceView* position){
     if(!GammaPlayActive||!g_pGameLevel||RImplementation.currentViewPort!=MAIN_VIEWPORT||

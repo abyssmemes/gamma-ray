@@ -1,6 +1,7 @@
 #include "GammaWaterOptics.hlsl"
 #include "GammaCloudProjection.hlsl"
 uniform float4 wind_params;
+Texture2D<float4> gammaWaterRays:register(t45);
 float2 gammaWaterUV(float2 p,float time){
     float2 axis=float2(sin(wind_params.x),cos(wind_params.x));
     float2 drift=p-axis*(min(wind_params.y,20)*.19*time);

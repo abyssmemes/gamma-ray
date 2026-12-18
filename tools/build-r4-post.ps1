@@ -28,13 +28,19 @@ try {
     $dxc=Join-Path $fxc.DirectoryName 'dxc.exe'
     $light="$dir/GammaLightR4.bytecode.h"
     $parts=@()
-    foreach($name in 'lighting11','lighting12','lightingDXR'){
+    foreach($name in 'lighting11','lighting12','lightingDXR','probeVS','probePS','resolveVS','resolvePS'){
         $path="$dir/$name.h"
         if($name -eq 'lighting11'){
             & $fxc.FullName /nologo /O3 /T cs_5_0 /E computeLight /Vn $name /Fh $path "$dir/GammaLightR4.generated.hlsl"
         }elseif(Test-Path $dxc){
             $defines=if($name -eq 'lightingDXR'){'-DGRE_RAY=1'}else{'-DGRE_COMPUTE=1'}
-            & $dxc $defines -T cs_6_5 -E computeLight -O3 -Qstrip_debug -Qstrip_reflect -Vn $name -Fh $path "$dir/GammaLightR4.generated.hlsl"
+            $target='cs_6_5'
+            $function='computeLight'
+            if($name -match '(VS|PS)$'){
+                $target=$Matches[1].ToLowerInvariant()+'_6_0'
+                $function=$name
+            }
+            & $dxc $defines -T $target -E $function -O3 -Qstrip_debug -Qstrip_reflect -Vn $name -Fh $path "$dir/GammaLightR4.generated.hlsl"
         }else{
             $parts+="static const unsigned char $name[]={0};"
             continue

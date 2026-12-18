@@ -18,7 +18,7 @@ if($DXR){
     $graph=@(Get-ChildItem -Path "$src/attempt_*_gamma_optics.torch")
     if($graph.Count -ne 1){throw 'Expected a single Gamma Optics graph'}
     $text=[IO.File]::ReadAllText($graph[0].FullName)
-    foreach($pin in 'dx12','shadows','mirrors','bounce','fog'){
+    foreach($pin in 'dx12','shadows','mirrors','bounce','fog','two_bounces'){
         $pattern='("pin_name":\s*&"'+$pin+'"[^{}]*?"dv":\s*)false'
         if([regex]::Matches($text,$pattern).Count -ne 1){throw "Missing disabled Gamma Optics pin $pin"}
         $text=$text -replace $pattern,'$1true'

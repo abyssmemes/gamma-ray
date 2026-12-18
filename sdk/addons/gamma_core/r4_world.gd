@@ -51,6 +51,13 @@ const Profile = preload("res://addons/gamma_core/environment_preset.gd")
 @export var ray_reflections := false
 @export var ray_bounce := false
 @export var ray_fog := false
+@export var reflection_probe := true
+@export var water_reflections := true
+signal water_reflections_active(enabled: bool)
+@export var second_bounce := false
+@export_range(0,95,1,"suffix:%") var light_history := 72
+signal light_transport(probe: bool, two_bounces: bool, accumulated: bool, hdr_bloom: bool)
+signal light_passes(probe_draws: int, resolves: int)
 signal lighting_path(hdr: bool, reflections: bool, dx12: bool, shadows: bool, mirrors: bool, bounce: bool, fog: bool)
 signal lighting_report(active_flags: int, triangles: int, rebuilds: int, dispatches: int, fallback: int)
 @export_enum("Off", "Auto", "Manual") var lens_mode := 1
@@ -591,6 +598,17 @@ func configure_aim_blur(percent: int) -> bool:
     aim_edge_blur = percent
     return true
 
+func set_water_reflections(enabled: bool) -> void:
+    water_reflections = enabled
+
+func configure_light_transport(probe: bool, two_bounces: bool, history_percent: int) -> bool:
+    if history_percent<0 or history_percent>95:
+        return false
+    reflection_probe = probe
+    second_bounce = two_bounces
+    light_history = history_percent
+    return true
+
 func configure_render_path(hdr: bool, reflections: bool, dx12: bool, shadows: bool, mirrors: bool, bounce: bool, fog: bool) -> bool:
     if (not dx12 and (shadows or mirrors or bounce or fog)) or (mirrors and not reflections):
         return false
@@ -642,6 +660,14 @@ func _post_key() -> String:
             mask |= 512 | (int(ray_shadows)<<10) | (int(ray_reflections and wet_reflections)<<11) | (int(ray_bounce)<<12) | (int(ray_fog)<<13)
         if lens_mode==2:
             cm = roundi(focus_distance*100)
+    if mask&512:
+        if reflection_probe and (mask&(256|4096)):
+            mask |= 16384
+        if second_bounce and (mask&4096):
+            mask |= 32768
+        if water_reflections and (mask&256) and (mask&(16384|2048)):
+            mask |= 1<<30
+        mask |= clampi(light_history,0,95)<<23
     if mask&4:
         mask |= aim_edge_blur<<16
     mask |= atmosphere
@@ -679,7 +705,7 @@ func _post_reply(token: int, data: Dictionary):
         return
     _post_token = 0
     var fields := str(data.text).split("|")
-    if data.status or fields.size()!=17:
+    if data.status or fields.size()!=22:
         _post_waiting = 0
         horizon_failed.emit(str(data.text))
         return
@@ -697,6 +723,10 @@ func _post_reply(token: int, data: Dictionary):
         _post_waiting = 0
         horizon_applied.emit(applied,mask,size)
     var active := fields[12].to_int()
+    var transport := fields[20].to_int()
+    water_reflections_active.emit(bool(transport&4))
+    light_transport.emit(bool(transport&1),bool(transport&2),fields[19].to_int()!=0,fields[21].to_int()!=0)
+    light_passes.emit(fields[17].to_int(),fields[18].to_int())
     lighting_report.emit(active,fields[13].to_int(),fields[14].to_int(),fields[15].to_int(),fields[16].to_int())
     lighting_path.emit(bool(active&128),bool(active&256),bool(active&512),bool(active&1024),bool(active&2048),bool(active&4096),bool(active&8192))
     lens_state.emit(fields[9].to_int()!=0,fields[10].to_int()*.001,fields[11].to_int()*.001)
