@@ -10,6 +10,7 @@ Write-Host $lab
 $null=New-Item -ItemType Directory -Path "$lab/addons/gamma_core" -Force
 "config_version=5`n[physics]`n3d/physics_engine=`"Jolt Physics`"`njolt_physics_3d/queries/enable_ray_cast_face_index=true"|Set-Content "$lab/project.godot"
 Copy-Item "$root/sdk/addons/gamma_core/*" "$lab/addons/gamma_core" -Recurse -Force
+Copy-Item -LiteralPath "$root/tools/godot-mcp/step-test.gd" -Destination $lab
 Copy-Item -LiteralPath "$root/tools/godot-mcp/gre-world-r4-test.gd" -Destination "$lab/test.gd"
 function Invoke-GreLab([string]$label,[string]$options){
     $log="$lab/$label.log"

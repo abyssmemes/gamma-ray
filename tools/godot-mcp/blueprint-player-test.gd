@@ -104,6 +104,8 @@ func _ready():
         ok=await check_simulation_commands(service,follower.tracked_id())
     if ok:
         ok=await check_impact_graph(world,actor_physics)
+    if ok:
+        ok=await preload("res://step-test.gd").check(world,actor_physics)
     print("EXPORTED GUIDE ",carriage.position," progress ",world.load_fraction())
     ok=ok and absf(carriage.position.x-.3)<.02 and world.load_fraction()==1.0
     if native_mode and ok:

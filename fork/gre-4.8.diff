@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..2e12b72
+index 0000000..29c6d48
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,907 @@
+@@ -0,0 +1,909 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -227,6 +227,7 @@ index 0000000..2e12b72
 +        ClassDB::bind_static_method("GammaR4Runtime",D_METHOD("configure_guide","joint","lower","upper"),&GammaMotionOwnership::set_guide);
 +        ClassDB::bind_static_method("GammaR4Runtime",D_METHOD("set_joint_drive","joint","axis","speed","effort","linear"),&GammaMotionOwnership::set_drive,DEFVAL(false));
 +        ClassDB::bind_method(D_METHOD("take_motion_events"),&GammaR4Runtime::take_motion_events);
++        ClassDB::bind_method(D_METHOD("set_step_height","id","meters"),&GammaR4Runtime::set_step_height);
 +        ClassDB::bind_method(D_METHOD("set_impact_damage","id","scale"),&GammaR4Runtime::set_impact_damage);
 +        ClassDB::bind_method(D_METHOD("inspect_motion","id","rig"),&GammaR4Runtime::inspect_motion);
 +        ClassDB::bind_method(D_METHOD("adopt_motion","id","root","rig","layer","mask"),&GammaR4Runtime::adopt_motion);
@@ -482,6 +483,7 @@ index 0000000..2e12b72
 +        return snapshot;
 +    }
 +    Array take_motion_events(){return locomotion.take_events();}
++    bool set_step_height(int id,float meters){return locomotion.set_step_height(id,meters);}
 +    bool set_impact_damage(int id,float scale){return locomotion.set_damage_scale(id,scale);}
 +    Dictionary inspect_motion(int id,bool rig) const{return locomotion.inspect(session,id,rig);}
 +    Node3D *adopt_motion(int id,Node3D* root,bool rig,uint32_t layer,uint32_t mask){

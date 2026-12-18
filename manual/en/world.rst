@@ -126,6 +126,8 @@ Impacts and joint failure
 
 Connect **character_impact** on GammaR4World to receive the network ID, normal approach speed in m/s, hit power, world contact point and world normal. The highest approach speed wins each tick. Repeated contact is suppressed until speed drops below 0.5 m/s or the normal changes significantly. A moving prop can receive an impulse at the contact point.
 
+In **GammaR4World**, **Character Step Height** sets the initial step assist limit for each new Jolt character. The default is 0.32 m. For an active character, call ``set_step_height(id, meters)`` on the world or ``set_step_height(meters)`` on **GammaR4Object** from a graph. The accepted range is 0 to 0.6 m. Zero disables assistance. After hitting a static obstacle while grounded, the controller checks the slope on top and sweeps the capsule upward and forward for clearance. Assistance stays off during jumps.
+
 For a character currently controlled by Jolt call ``set_impact_damage(id, scale)`` on the world or ``set_impact_damage(scale)`` on GammaR4Object. Set the scale between 0 and 1. Zero keeps the event and suppresses damage. Each new loan starts at 1. Read **min_crash_speed** and **max_crash_speed** with ``inspect_motion(id)``. A Strike GE_HIT passes through gameplay immunity and equipment rules, so hit power and health loss can differ. Special material damage is outside this path.
 
 For an authored GRE constraint add **GammaBreakableJoint3D** under Joint3D. Set **Break Force** in newtons and **Break Torque** in N·m. Zero disables that threshold. **Consecutive Ticks** counts successive physics ticks above either limit. PinJoint3D reports force only.

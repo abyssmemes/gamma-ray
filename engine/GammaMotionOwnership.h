@@ -22,7 +22,7 @@ class GammaMotionOwnership {
         bool touching=false;
         Vector3 point,normal;
         Vector2 load;
-        float jump_speed=5.f;
+        float jump_speed=5.f,step_height=.32f;
         std::shared_ptr<GammaPlay::Rig> rig;
         ObjectID parts[32],joints[32];
     };
@@ -85,6 +85,43 @@ class GammaMotionOwnership {
         collider->set_position(B::read(l.control.center));
         return true;
     }
+    // Probe only after a grounded wall contact. The ordinary movement sweep
+    // still owns the horizontal displacement, gravity and the landing.
+    static void step_up(CharacterBody3D* body,const Link& l,const Vector3& velocity,const Vector3& up,double dt){
+        if(l.step_height<=0||!body->is_on_wall()||!body->is_on_floor()||body->is_on_ceiling())return;
+        const Vector3 stride=velocity.slide(up)*dt;
+        if(velocity.dot(up)>0||stride.length_squared()<1e-8f)return;
+        auto* server=PhysicsServer3D::get_singleton();
+        const RID rid=body->get_rid();
+        const auto start=body->get_global_transform();
+        const real_t margin=body->get_safe_margin();
+        auto* space=server->space_get_direct_state(server->body_get_space(rid));
+        if(!space)return;
+        PS3DT::MotionResult wall;
+        if(!server->body_test_motion(rid,{start,stride,margin},&wall)||!wall.collision_count)return;
+        const auto& hit=wall.collisions[0];
+        if(hit.normal.dot(stride)>=0||hit.normal.dot(up)>=Math::cos(body->get_floor_max_angle())||
+           server->body_get_mode(hit.collider)!=PS3DE::BODY_MODE_STATIC)return;
+        const Vector3 feet=start.xform(B::read(l.control.center))-up*(.5f*l.control.size[1]);
+        const Vector3 probe=feet+(hit.position-feet).slide(up)+stride.normalized()*.035f;
+        PS3DT::RayParameters ray;
+        ray.from=probe+up*(l.step_height+.01f);
+        ray.to=probe;
+        ray.exclude.insert(rid);
+        ray.collision_mask=body->get_collision_mask();
+        ray.hit_from_inside=true;
+        PS3DT::RayResult top;
+        if(!space->intersect_ray(ray,top)||top.rid!=hit.collider||
+           top.normal.dot(up)<Math::cos(body->get_floor_max_angle()))return;
+        const real_t rise=(top.position-feet).dot(up);
+        if(rise<=margin||rise>l.step_height+margin)return;
+        const Vector3 lift=up*(rise+2*margin);
+        auto raised=start;
+        raised.origin+=lift;
+        if(server->body_test_motion(rid,{start,lift,margin})||
+           server->body_test_motion(rid,{raised,stride,margin}))return;
+        body->set_global_transform(raised);
+    }
     static bool move(GammaR4::Session* session,int id,Link& l,Node3D* root,double dt,bool closing){
         auto *body=lookup<CharacterBody3D>(l.node);
         if(!usable(body,root)||body->get_parent()!=root||!prepare(body,l))return false;
@@ -103,6 +140,7 @@ class GammaMotionOwnership {
             l.commanded=false;
             body->set_velocity(root->get_global_basis().xform(v));
             const Vector3 incoming=body->get_velocity();
+            step_up(body,l,incoming,root->get_global_basis().get_column(1),dt);
             body->move_and_slide();
             contacts(body,l,inverse,incoming);
             c.grounded=body->is_on_floor();
@@ -294,6 +332,12 @@ public:
         }
 #endif
         return Vector2(-1,-1);
+    }
+    bool set_step_height(int id,float meters){
+        Link* l=active.getptr(id);
+        if(!l||l->rig||!(meters>=0&&meters<=.6f))return false;
+        l->step_height=meters;
+        return true;
     }
     bool set_damage_scale(int id,float value){
         Link* l=active.getptr(id);

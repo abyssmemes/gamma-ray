@@ -432,6 +432,7 @@ func motion_test() -> bool:
     game.set_player_input(false,false)
     print("XR INPUT ",body.global_position.distance_to(input_start))
     if body.global_position.distance_to(input_start)<.15:return false
+    if not await preload("res://step-test.gd").check(game,body,actor):return false
     if not actor.release_motion() or game.get_motion(0) or game.release_motion(0):return false
     await physics_frame
     await physics_frame

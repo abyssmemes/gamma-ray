@@ -33,6 +33,8 @@ signal collision_unavailable
 @export_flags_3d_physics var scene_body_mask := 2
 ## Transfer only while the local collision window covers the actor or skeleton.
 @export_enum("Manual", "Player", "Characters", "Characters and rigs") var motion_policy := 3
+## Initial step limit for each newly adopted character. Zero disables assisted stepping.
+@export_range(0.0,0.6,0.01,"suffix:m") var character_step_height:=0.32
 @export_range(1,64,1) var motion_limit := 12
 @export_range(1.0,12.0,0.5,"suffix:m") var motion_radius := 10.0
 @export_flags_3d_physics var motion_layer := 4
@@ -667,6 +669,9 @@ func _adopt_motion(id: int, rig: bool, layer: int, mask: int) -> Node3D:
     if not runtime or _resuming or layer<0 or layer>0xffffffff or mask<0 or mask>0xffffffff:
         return null
     var body: Node3D=runtime.adopt_motion(id,self,rig,layer,mask)
+    if body and not rig and not set_step_height(id,character_step_height):
+        runtime.release_motion(id)
+        return null
     if body and is_instance_valid(_world_root):
         var key:=StringName("%s/motion/%d"%[_world_root.get_path_to(self),id])
         if not _world_root.track_entity(key,body):
@@ -699,6 +704,9 @@ func drive_character(id: int, velocity: Vector3, jump: bool=false, jump_speed: f
     if not runtime or _resuming or not velocity.is_finite():return false
     velocity.y=0
     return runtime.drive_character(id,velocity,jump,jump_speed)
+
+func set_step_height(id:int, meters:float) -> bool:
+    return runtime!=null and not _resuming and runtime.set_step_height(id,meters)
 
 func set_impact_damage(id:int, scale:float) -> bool:
     return runtime!=null and not _resuming and runtime.set_impact_damage(id,scale)
