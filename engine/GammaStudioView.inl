@@ -32,12 +32,19 @@ static void studioReport(Renderer& r,const std::wstring& studioDir){
     fprintf(report,",\"transforms\":%u,\"terrainReads\":%u,\"terrainRequests\":%u}",r.scene.studioChanges,io[0],io[1]);
     check(fclose(report)==0,"Cannot close studio results");
 }
-static int studioViewLoop(Renderer& r,GammaView::Shared& channel){
+// Only the built-in runtime can request a matched depth plane. Leave the
+// legacy shared-memory layout and colour-only editor path unchanged.
+struct StudioDepth {
+    volatile LONG requested=0;
+    unsigned width=0,height=0;
+    float pixels[GammaView::width*GammaView::height];
+};
+static int studioViewLoop(Renderer& r,GammaView::Shared& channel,StudioDepth* plane=nullptr){
     D3D11_TEXTURE2D_DESC desc{};
     r.color->GetDesc(&desc);
     check(desc.Width==GammaView::width&&desc.Height==GammaView::height,"Invalid editor surface");
     desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Texture2D> staging;
+    ComPtr<ID3D11Texture2D> staging,zStaging;
     dx(r.device->CreateTexture2D(&desc,nullptr,&staging));
     using Clock=std::chrono::steady_clock;
     const auto start=Clock::now();
@@ -61,6 +68,18 @@ static int studioViewLoop(Renderer& r,GammaView::Shared& channel){
         r.update(cam,false);
         r.render(cam,6.f+std::chrono::duration<float>(now-start).count());
         r.context->CopyResource(staging.Get(),r.color.Get());
+        const bool withDepth=plane&&InterlockedCompareExchange(&plane->requested,0,0);
+        if(withDepth){
+            if(!zStaging){
+                D3D11_TEXTURE2D_DESC zDesc{};
+                r.depth->GetDesc(&zDesc);
+                check(zDesc.Width<=GammaView::width&&zDesc.Height<=GammaView::height&&
+                    zDesc.Format==DXGI_FORMAT_R32_TYPELESS,"Invalid Horizon depth buffer");
+                zDesc.Usage=D3D11_USAGE_STAGING;zDesc.BindFlags=0;zDesc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                dx(r.device->CreateTexture2D(&zDesc,nullptr,&zStaging));
+            }
+            r.context->CopyResource(zStaging.Get(),r.depth.Get());
+        }
         D3D11_MAPPED_SUBRESOURCE mapped{};
         dx(r.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped));
         for(unsigned y=0;y<desc.Height;++y){
@@ -68,6 +87,16 @@ static int studioViewLoop(Renderer& r,GammaView::Shared& channel){
             for(unsigned x=0;x<desc.Width;++x)channel.pixels[y*desc.Width+x]=row[x]|0xff000000u;
         }
         r.context->Unmap(staging.Get(),0);
+        if(plane)plane->width=0;
+        if(withDepth){
+            plane->width=r.weather.drawW;
+            plane->height=r.weather.drawH;
+            check(plane->width<=r.width&&plane->height<=r.height,"Invalid active depth rectangle");
+            dx(r.context->Map(zStaging.Get(),0,D3D11_MAP_READ,0,&mapped));
+            for(unsigned y=0;y<plane->height;++y)
+                memcpy(plane->pixels+y*plane->width,static_cast<const BYTE*>(mapped.pData)+y*mapped.RowPitch,plane->width*sizeof(float));
+            r.context->Unmap(zStaging.Get(),0);
+        }
         InterlockedExchange(&channel.ready,1);
     }
     return 0;

@@ -16,6 +16,7 @@ var cameras: Array[Node3D] = []
 var shot: Node3D
 var layer: CanvasLayer
 var picture: TextureRect
+var surface: MeshInstance3D
 var image: ImageTexture
 var viewport: SubViewport
 var previous := -1
@@ -112,7 +113,17 @@ func stop():
     pid = -1
     revision = ""
     frames = 0
+    clear_picture()
+    if previous!=-1 and is_instance_valid(viewport):
+        viewport.debug_draw = previous
+    previous = -1
+
+func clear_picture():
     image = null
+    if is_instance_valid(surface):
+        surface.hide()
+        surface.queue_free()
+    surface = null
     if is_instance_valid(layer):
         layer.hide()
         layer.queue_free()
@@ -120,9 +131,6 @@ func stop():
     if suspended and is_instance_valid(viewport):
         viewport.disable_3d = false
     suspended = false
-    if previous!=-1 and is_instance_valid(viewport):
-        viewport.debug_draw = previous
-    previous = -1
 
 func fail(reason: String):
     var sink := FileAccess.open("user://gamma-viewport.log",FileAccess.WRITE)
@@ -264,10 +272,24 @@ func tick(root: Node, in_3d: bool):
             if not runtime.start(destination,models,assets[1],pose):
                 fail("Horizon native view could not start")
                 return
-        var rgba: PackedByteArray = runtime.exchange(pose)
-        if rgba.size()==SIZE.x*SIZE.y*4:
-            present(rgba)
-        elif not runtime.active() or now-last_frame>(30000 if frames else 240000):
+        # A fixed shot uses a different projection from the editor camera.
+        # Composite only when both renderers share the free camera.
+        if not is_instance_valid(shot):
+            var planes: Dictionary = runtime.exchange_layers(pose)
+            if not planes.is_empty():
+                if is_instance_valid(layer):
+                    clear_picture()
+                surface = World.present_layers(viewport,surface,planes)
+                image = surface.get_meta(&"gamma_color")
+                frames += 1
+                last_frame = now
+        else:
+            var rgba: PackedByteArray = runtime.exchange(pose)
+            if rgba.size()==SIZE.x*SIZE.y*4:
+                if is_instance_valid(surface):
+                    clear_picture()
+                present(rgba)
+        if not runtime.active() or now-last_frame>(30000 if frames else 240000):
             fail("Native view stopped. See horizon-error.log")
         return
     var data: PackedByteArray = ClassDB.class_call_static("GammaRuntime","view_exchange",pose)

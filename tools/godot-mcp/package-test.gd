@@ -7,6 +7,8 @@ func _initialize():
 
 func run():
     assert(ClassDB.class_exists("GammaWorldRuntime") and ClassDB.class_exists("GammaPatrolGraph"))
+    assert(ClassDB.class_exists("GammaDistrictSimulation") and ClassDB.class_exists("GammaXRayLevel"))
+    assert(ClassDB.class_has_method("GammaWorldRuntime","exchange_layers"))
     assert(not ClassDB.class_exists("GammaRuntime"))
     assert(Model.initialize())
     print("BUILTIN ENGINE OK")

@@ -30,4 +30,11 @@ Native sampling
 
 Pass local Godot positions. The native code handles the Z conversion. Results are byte pairs. The second byte is the one-based index of the connected rule, or zero outside. The 4,096-position limit is a batch size. It makes no claim about the number of simulated NPCs.
 
-The patrol graph covers area rules and behavior branching. General-purpose visual scripting, persistence across region eviction and full online/offline A-Life handover remain separate work.
+Background patrols
+------------------
+
+Add GammaDistrictPatrol and draw its Path3D curve. Set Gates M to increasing distances inside the route. Closed blocks the selected gates in both directions. Set Survey to the root containing GammaPatrolArea nodes. Call initialize after editing the curve or rules to start a new simulation.
+
+GammaDistrictSimulation uses the GammaDistrict code from xrGame. It moves 24 residents with stable IDs. Assign an Actor Scene with a Node3D root for nearby proxies. Radius and Retention control their lifetime. An optional Atlas also requires an active collision window. Movement continues without a proxy. Store simulation.snapshot() and pass those bytes to simulation.restore() after initializing the same route and rules. Restoration validates the version, route, rules and checksum.
+
+This simulation covers patrol movement. Inventories, quests and the full xrGame NPC handover are separate systems.

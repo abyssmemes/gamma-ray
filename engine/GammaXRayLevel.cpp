@@ -37,7 +37,7 @@ struct Level {
     std::vector<float> xyz;
 
     ~Level(){
-        if(header)UnmapViewOfFile(header);
+        if(header&&mapping)UnmapViewOfFile(header);
         if(mapping)CloseHandle(mapping);
         if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
     }
@@ -48,8 +48,11 @@ struct Level {
         mapping=CreateFileMappingW(file,nullptr,PAGE_READONLY,0,0,nullptr);
         if(!mapping)return false;
         header=static_cast<const Header*>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,0));
-        if(!header||header->version!=4||header->vertices<3||!header->faces||
-           36ull+12ull*header->vertices+16ull*header->faces!=uint64_t(length.QuadPart))return false;
+        return validate(length.QuadPart);
+    }
+    bool validate(uint64_t bytes){
+        if(!header||bytes<36||bytes>512ull*1024*1024||header->version!=4||header->vertices<3||!header->faces||
+           36ull+12ull*header->vertices+16ull*header->faces!=bytes)return false;
         points=reinterpret_cast<const Vertex*>(header+1);
         faces=reinterpret_cast<const Triangle*>(points+header->vertices);
         for(uint32_t i=0;i<header->vertices;++i){
@@ -106,6 +109,14 @@ Level* open_level(const wchar_t* path) noexcept{
     try{
         auto level=std::make_unique<Level>();
         if(level->index(path))return level.release();
+    }catch(...){}
+    return nullptr;
+}
+Level* open_memory(const uint8_t* data,uint64_t length) noexcept{
+    try{
+        auto level=std::make_unique<Level>();
+        level->header=reinterpret_cast<const Header*>(data);
+        if(level->validate(length))return level.release();
     }catch(...){}
     return nullptr;
 }

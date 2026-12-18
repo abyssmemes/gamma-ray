@@ -96,7 +96,7 @@ patch('Environment.cpp',[
   [/void CEnvironment::OnFrame\s*\(\)/,s=>'#include "GammaWeatherR4.inl"\n'+s],
   [/calculate_dynamic_sun_dir\s*\(\s*\);/,s=>s+'\n    GammaWeatherR4::update(CurrentEnv,wetness_accum);']
 ]);
-for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaHeightFile.h','GammaGroundPages.h','GammaFramePacer.h','GammaVideo.h','GammaHeadroom.h','GammaRegionPlan.h','GammaMemoryMonitor.inl','GammaLanding.inl','GammaDetail.h','GammaPageFeedback.h','GammaBackend12.h','GammaDevelop12.h','GammaUpscale12.h','GammaWaterTrail.h','GammaLightGrid.h','GammaScattering.h'])put(file,readFileSync('engine/'+file));
+for(const file of ['GammaHorizon.cpp','GammaHorizon.h','GammaTerrainPaint.inl','GammaHeightFile.h','GammaGroundPages.h','GammaFramePacer.h','GammaVideo.h','GammaHeadroom.h','GammaRegionPlan.h','GammaMemoryMonitor.inl','GammaLanding.inl','GammaDetail.h','GammaPageFeedback.h','GammaBackend12.h','GammaDevelop12.h','GammaUpscale12.h','GammaWaterTrail.h','GammaLightGrid.h','GammaScattering.h'])put(file,readFileSync('engine/'+file));
 put('GammaForest.inl',readFileSync('engine/GammaForest.inl'));
 put('GammaScene.inl',readFileSync('engine/GammaScene.inl'));
 put('GammaTextures.inl',readFileSync('engine/GammaTextures.inl'));

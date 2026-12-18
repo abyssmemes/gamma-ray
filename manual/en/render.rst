@@ -15,7 +15,9 @@ Camera and rendering
 
 In the 3D toolbar choose **Godot**, **Без освещения** for unlit color, **Без текстур** for lighting or **Horizon** for the native package. Select **Камера** to switch between the editor, perspective Camera3D and PhantomCamera3D. For host blends choose the parent Camera3D. Scene cameras use a 16:9 gate. Returning to the editor camera restores navigation.
 
-In a running scene enable **Render In Game** on GammaHorizonWorld and activate a perspective Camera3D. Horizon takes over the 3D picture after the first frame. Scripted input and Godot physics continue. The current bridge transfers a 1280 × 720 color frame at up to 30 FPS. It has no shared depth buffer, so ordinary Godot meshes do not occlude or appear alongside a native package.
+For gameplay enable **Render In Game** on GammaHorizonWorld with a perspective Camera3D. In the running scene and the free editor view, Horizon returns color and depth from the same frame. A spatial shader reprojects depth into the GRE camera. A regular MeshInstance3D can occlude Horizon terrain or disappear behind it. A fixed camera selected in the editor menu uses a different projection and shows Horizon alone.
+
+CPU transfers are limited to 1280 × 720 at 30 FPS. Moving the camera can introduce lag relative to GRE objects. Lighting, shadows, reflections, transparency and postprocessing remain separate for those objects. Keep visibility layer 1 enabled on the main camera.
 
 Rendering options
 -----------------

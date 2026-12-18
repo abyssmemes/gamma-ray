@@ -17,8 +17,29 @@ signal ground_ready(center: Vector3)
 const Model = preload("res://addons/gamma_core/environment.gd")
 var _view: RefCounted
 var _frame: ImageTexture
-var _layer: CanvasLayer
-var _owns_view := false
+var _surface: MeshInstance3D
+var _depth: ImageTexture
+const COMPOSITE = """
+shader_type spatial;
+render_mode unshaded, fog_disabled, cull_disabled, shadows_disabled;
+uniform sampler2D horizon_color : source_color, filter_linear, repeat_disable;
+uniform sampler2D horizon_z : filter_nearest, repeat_disable;
+void vertex() {
+    POSITION = vec4(VERTEX.xy, 1.0, 1.0);
+}
+void fragment() {
+    float aspect = VIEWPORT_SIZE.x / VIEWPORT_SIZE.y;
+    vec2 crop = min(vec2(1.0),vec2(aspect * 0.5625, (16.0 / 9.0) / aspect));
+    vec2 uv = (SCREEN_UV - 0.5) * crop + 0.5;
+    ALBEDO = texture(horizon_color,uv).rgb;
+    // Horizon stores reversed infinite Z with a 15 cm near plane.
+    // Reproject to the actual GRE camera, including GLES clip space.
+    float z = texture(horizon_z,uv).r;
+    vec4 clip = PROJECTION_MATRIX * vec4(0.0,0.0,-0.15,max(z,0.0));
+    float d = (clip.z/clip.w - CLIP_SPACE_FAR)/(1.0 - CLIP_SPACE_FAR);
+    DEPTH = clamp(d,0.0000001,1.0);
+}
+"""
 var _assets := PackedStringArray()
 var _directory := ""
 var _revision := ""
@@ -128,29 +149,52 @@ func _process(_delta: float):
         if not _view.start(_directory,"" if _assets[0]=="-" else _assets[0],_assets[1],pose):
             _fail_view("Cannot start Horizon runtime")
             return
-    var pixels: PackedByteArray = _view.exchange(pose)
+    var layers: Dictionary = _view.exchange_layers(pose)
     if not _view.active():
         _fail_view("Horizon stopped")
         return
-    if pixels.is_empty():
+    if layers.is_empty():
         return
-    var image := Image.create_from_data(1280,720,false,Image.FORMAT_RGBA8,pixels)
-    if not _frame:
-        _frame = ImageTexture.create_from_image(image)
-        _layer = CanvasLayer.new()
-        _layer.layer = -1
-        add_child(_layer,false,Node.INTERNAL_MODE_BACK)
-        var screen := TextureRect.new()
-        screen.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-        screen.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-        screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
-        _layer.add_child(screen)
-        screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-        screen.texture = _frame
-        _owns_view = not get_viewport().disable_3d
-        get_viewport().disable_3d = true
+    _surface = present_layers(self,_surface,layers)
+    _frame = _surface.get_meta(&"gamma_color")
+    _depth = _surface.get_meta(&"gamma_z_texture")
+
+static func present_layers(host: Node, surface: MeshInstance3D, layers: Dictionary) -> MeshInstance3D:
+    var image := Image.create_from_data(1280,720,false,Image.FORMAT_RGBA8,layers.color)
+    var size: Vector2i = layers.size
+    var z := Image.create_from_data(size.x,size.y,false,Image.FORMAT_RF,layers.depth)
+    var color_texture: ImageTexture
+    var z_texture: ImageTexture
+    if not is_instance_valid(surface):
+        surface = MeshInstance3D.new()
+        color_texture = ImageTexture.create_from_image(image)
+        z_texture = ImageTexture.create_from_image(z)
+        var shader := Shader.new()
+        shader.code = COMPOSITE
+        var material := ShaderMaterial.new()
+        material.shader = shader
+        material.set_shader_parameter("horizon_color",color_texture)
+        material.set_shader_parameter("horizon_z",z_texture)
+        var quad := QuadMesh.new()
+        quad.size = Vector2(2,2)
+        quad.material = material
+        surface.mesh = quad
+        surface.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+        surface.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+        surface.ignore_occlusion_culling = true
+        surface.extra_cull_margin = 16384
+        surface.set_meta(&"gamma_color",color_texture)
+        surface.set_meta(&"gamma_z_texture",z_texture)
+        host.add_child(surface,false,Node.INTERNAL_MODE_BACK)
     else:
-        _frame.update(image)
+        color_texture = surface.get_meta(&"gamma_color")
+        z_texture = surface.get_meta(&"gamma_z_texture")
+        color_texture.update(image)
+        if z_texture.get_size()!=Vector2(size):
+            z_texture.set_image(z)
+        else:
+            z_texture.update(z)
+    return surface
 
 func _fail_view(message: String):
     push_error(message)
@@ -161,12 +205,10 @@ func _close_view():
     if _view:
         _view.stop()
         _view = null
-    if _owns_view:
-        get_viewport().disable_3d = false
-        _owns_view = false
-    if is_instance_valid(_layer):
-        _layer.queue_free()
-    _layer = null
+    if is_instance_valid(_surface):
+        _surface.queue_free()
+    _surface = null
+    _depth = null
     _frame = null
 
 func _exit_tree():

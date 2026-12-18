@@ -3,6 +3,9 @@ class_name GammaXRayCollision
 
 # Local X-Ray CFORM coordinates become Godot coordinates with Z reversed.
 # The body transform places the region in the larger world.
+signal read_failed
+var archive_id := ""
+var archive_bounds: AABB
 signal window_changed(cell: Vector2i)
 @export_global_file("*.cform") var level_file := ""
 @export var target: Node3D
@@ -14,7 +17,7 @@ var _previous := Vector2i(2147483647,2147483647)
 var _shape: CollisionShape3D
 
 func _ready():
-    if not ClassDB.class_exists("GammaXRayLevel") or not FileAccess.file_exists(level_file):
+    if not ClassDB.class_exists("GammaXRayLevel") or (archive_id.is_empty() and not FileAccess.file_exists(level_file)):
         set_physics_process(false)
         push_error("GammaXRayLevel requires GRE and a local CFORM file")
         return
@@ -22,9 +25,54 @@ func _ready():
     _shape = CollisionShape3D.new()
     add_child(_shape,false,Node.INTERNAL_MODE_BACK)
 
-static func read_window(reader: RefCounted, path: String, cell: Vector2i) -> Dictionary:
-    var count: int = reader.open(path) if not path.is_empty() else 0
-    if not path.is_empty() and count<=0:
+static func mount_available() -> bool:
+    var exe := OS.get_environment("GAMMA_XR_READER")
+    var fs := OS.get_environment("GAMMA_XR_MOUNT")
+    return exe.is_absolute_path() and fs.is_absolute_path() and FileAccess.file_exists(exe) and FileAccess.file_exists(fs) and not fs.contains(" ") and fs.length()<240
+
+# The workspace launcher selects the trusted build and isolated VFS. A project
+# layout never provides a command, executable, archive path or working directory.
+static func _read_archive(id: String, bounds: AABB) -> PackedByteArray:
+    if not mount_available() or not RegEx.create_from_string("^[a-z][a-z0-9_]{0,62}$").search(id):
+        return PackedByteArray()
+    var args := PackedStringArray(["-gamma_smoke","-gamma_nature","-nolog","-fsltx",OS.get_environment("GAMMA_XR_MOUNT")])
+    var proc := OS.execute_with_pipe(OS.get_environment("GAMMA_XR_READER"),args,false)
+    if proc.is_empty():
+        return PackedByteArray()
+    var pipe: FileAccess = proc.stdio
+    if not pipe.store_buffer(("|collision|"+id).to_ascii_buffer()):
+        return PackedByteArray()
+    var bytes := PackedByteArray()
+    var deadline := Time.get_ticks_msec()+30000
+    var size := 0
+    while Time.get_ticks_msec()<deadline:
+        var chunk := pipe.get_buffer(4-bytes.size() if not size else mini(65536,size-bytes.size()))
+        if chunk.is_empty():
+            if not OS.is_process_running(proc.pid):
+                break
+            OS.delay_usec(500)
+            continue
+        bytes.append_array(chunk)
+        if not size and bytes.size()==4:
+            size = bytes.decode_u32(0)
+            if size<36 or size>512*1024*1024:
+                break
+            bytes.clear()
+        elif size and bytes.size()==size:
+            var lo := Vector3(bytes.decode_float(12),bytes.decode_float(16),-bytes.decode_float(32))
+            var hi := Vector3(bytes.decode_float(24),bytes.decode_float(28),-bytes.decode_float(20))
+            if lo.distance_to(bounds.position)<0.02 and hi.distance_to(bounds.end)<0.02:
+                return bytes
+            break
+    return PackedByteArray()
+
+static func read_window(reader: RefCounted, path: String, cell: Vector2i, id: String, bounds: AABB) -> Dictionary:
+    var count := 0
+    if not id.is_empty():
+        count = reader.open_memory(_read_archive(id,bounds))
+    elif not path.is_empty():
+        count = reader.open(path)
+    if (not path.is_empty() or not id.is_empty()) and count<=0:
         return {}
     var data: Dictionary = reader.window(cell)
     if data.is_empty():
@@ -45,6 +93,7 @@ func _physics_process(_delta: float):
         var data: Dictionary = _worker.wait_to_finish()
         if data.is_empty():
             set_physics_process(false)
+            read_failed.emit()
             push_error("Invalid CFORM or excessive collision density")
             return
         if data.count:
@@ -62,10 +111,18 @@ func _physics_process(_delta: float):
             _previous = cell
             window_changed.emit(cell)
     if _previous!=cell:
-        var path := ProjectSettings.globalize_path(level_file) if not source_faces else ""
-        if _worker.start(read_window.bind(_reader,path,cell))!=OK:
+        var path := ProjectSettings.globalize_path(level_file) if not source_faces and archive_id.is_empty() else ""
+        var id := archive_id if not source_faces else ""
+        if _worker.start(read_window.bind(_reader,path,cell,id,archive_bounds))!=OK:
+            read_failed.emit()
             set_physics_process(false)
             push_error("Cannot start CFORM reader")
+
+func covers_point(world_point: Vector3) -> bool:
+    if not _shape or not _shape.shape:
+        return false
+    var p := to_local(world_point)
+    return absi(floori(p.x/32)-_previous.x)<=1 and absi(floori(p.z/32)-_previous.y)<=1
 
 func can_retire() -> bool:
     return not _worker.is_alive()

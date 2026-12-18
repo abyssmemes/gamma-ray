@@ -1,4 +1,4 @@
-// Local editor bridge. Read only landscape resources from the mounted CoP
+// Local editor bridge. Read landscape resources and level surveys from the mounted
 // installation. Output is framed on the parent process pipe, never a raw dump.
 static int GammaNature(){
     HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
@@ -23,6 +23,72 @@ static int GammaNature(){
         string_path token;strconcat(sizeof(token),token,"|",name,"|");
         return strstr(query,token)!=nullptr;
     };
+    if(want("atlas_rects")){
+        FS_FileSet configs;
+        FS.file_list(configs,"$game_config$",FS_ListFiles,"*.ltx");
+        for(const auto& item:configs){
+            const char* path=item.name.c_str();
+            if(!strstr(path,"map")&&!strstr(path,"level"))continue;
+            if(want("catalog")){emit(path,nullptr,0);continue;}
+            auto f=FS.r_open("$game_config$",path);
+            if(!f)continue;
+            xr_string section,line;
+            while(!f->eof()){
+                f->r_string(line);
+                if(line.empty()||line[0]==';')continue;
+                if(line[0]=='['){
+                    const auto end=line.find(']');
+                    if(end!=xr_string::npos)section=line.substr(1,end-1);
+                    continue;
+                }
+                if(section.empty()||line.find("global_rect")==xr_string::npos)continue;
+                float rect[4]={};
+                if(sscanf(line.c_str()," global_rect = %f , %f , %f , %f",&rect[0],&rect[1],&rect[2],&rect[3])==4)
+                    emit(section.c_str(),rect,sizeof(rect));
+            }
+            FS.r_close(f);
+        }
+        return 0;
+    }
+    if(!strncmp(query,"|collision|",11)){
+        // One trusted local VFS mount, one read-only region per worker.
+        char* id=query+11;
+        if(!*id||strlen(id)>63||strspn(id,"abcdefghijklmnopqrstuvwxyz0123456789_")!=strlen(id))return 46;
+        string_path path;
+        strconcat(sizeof(path),path,id,"\\level.cform");
+        if(!FS.exist("$game_levels$",path))return 47;
+        auto file=FS.r_open("$game_levels$",path);
+        if(!file)return 47;
+        const u32 length=file->length();
+        bool ok=length>=36 && length<=512u*1024*1024 && write(&length,4) && write(file->pointer(),length);
+        FS.r_close(file);
+        return ok?0:48;
+    }
+    // Only a fixed-size CFORM survey and data availability bits cross this pipe.
+    // Region IDs come from the SDK inventory, never accept relative paths.
+    if(want("atlas")){
+        char* ctx=nullptr;
+        for(char* id=strtok_s(query,"|",&ctx);id;id=strtok_s(nullptr,"|",&ctx)){
+            if(!strcmp(id,"atlas"))continue;
+            if(strlen(id)>63||strspn(id,"abcdefghijklmnopqrstuvwxyz0123456789_")!=strlen(id))return 46;
+            string_path path;
+            strconcat(sizeof(path),path,id,"\\level.cform");
+            if(!FS.exist("$game_levels$",path))continue;
+            auto file=FS.r_open("$game_levels$",path);
+            if(!file)return 47;
+            u32 record[11]={};
+            record[9]=file->length();
+            if(record[9]>=36)file->r(record,36);
+            FS.r_close(file);
+            const char* names[]={"level","level.geom","level.ai","level.gct","level.details","level.spawn"};
+            for(unsigned i=0;i<6;i++){
+                strconcat(sizeof(path),path,id,"\\",names[i]);
+                if(FS.exist("$game_levels$",path))record[10]|=1u<<i;
+            }
+            if(!emit(id,record,sizeof(record)))return 48;
+        }
+        return 0;
+    }
     bool list=want("catalog");
     FS_FileSet files;
     FS.file_list(files,"$game_textures$",FS_ListFiles,"*.dds");

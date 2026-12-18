@@ -223,6 +223,10 @@ func _enter_tree():
     atmosphere.pressed.connect(open_lighting)
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,atmosphere)
     shading.setup()
+    shading.menu.item_selected.connect(func(_mode):
+        if is_instance_valid(world_view.active):
+            world_view.active.visible = true
+    )
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.camera_menu)
     main_screen_changed.connect(func(next: String): in_3d = next=="3D")
@@ -461,6 +465,10 @@ func launch_probe(interactive := false):
 func _process(delta: float):
     on_workspace_frame()
     shading.tick(EditorInterface.get_edited_scene_root(),in_3d)
+    # The baked survey proxy duplicates Horizon terrain and props. Keep
+    # authored nodes and editor handles active during depth composition.
+    if is_instance_valid(world_view.active):
+        world_view.active.visible = not is_instance_valid(shading.surface)
     interval += delta
     if interval<0.15:
         return

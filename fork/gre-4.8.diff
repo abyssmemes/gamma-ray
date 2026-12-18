@@ -56,14 +56,15 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..ca4b1ce
+index 0000000..6122b14
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,323 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
 +#include <GammaPatrolRules.h>
++#include <GammaDistrict.h>
 +#include "GammaEnvironmentSchema.h"
 +#ifdef WINDOWS_ENABLED
 +#include "GammaEditorCore.h"
@@ -73,11 +74,13 @@ index 0000000..ca4b1ce
 +class GammaXRayLevel : public RefCounted {
 +    GDCLASS(GammaXRayLevel, RefCounted);
 +    GammaCore::Level *level = nullptr;
++    PackedByteArray source;
 +    std::mutex guard;
 +
 +protected:
 +    static void _bind_methods() {
 +        ClassDB::bind_method(D_METHOD("open", "path"), &GammaXRayLevel::open);
++        ClassDB::bind_method(D_METHOD("open_memory", "bytes"), &GammaXRayLevel::open_memory);
 +        ClassDB::bind_method(D_METHOD("window", "cell"), &GammaXRayLevel::window);
 +    }
 +
@@ -86,6 +89,14 @@ index 0000000..ca4b1ce
 +        std::lock_guard<std::mutex> lock(guard);
 +        if (level || path.is_empty()) return 0;
 +        level = GammaCore::open_level(reinterpret_cast<const wchar_t *>(path.utf16().get_data()));
++        return GammaCore::level_faces(level);
++    }
++    int open_memory(const PackedByteArray &bytes) {
++        std::lock_guard<std::mutex> lock(guard);
++        if (level || bytes.is_empty()) return 0;
++        source = bytes;
++        level = GammaCore::open_memory(source.ptr(),source.size());
++        if (!level) source.clear();
 +        return GammaCore::level_faces(level);
 +    }
 +    Dictionary window(const Vector2i &cell) {
@@ -117,7 +128,7 @@ index 0000000..ca4b1ce
 +    GDCLASS(GammaWorldRuntime, RefCounted);
 +    GammaCore::View *view = nullptr;
 +    GammaCore::Ground *ground = nullptr;
-+    PackedByteArray frame;
++    PackedByteArray frame,depth;
 +    PackedFloat32Array grid;
 +
 +    static const wchar_t *wide(const Char16String &text) {
@@ -129,6 +140,7 @@ index 0000000..ca4b1ce
 +    static void _bind_methods() {
 +        ClassDB::bind_static_method("GammaWorldRuntime",D_METHOD("environment_schema"), &GammaWorldRuntime::environment_schema);
 +        ClassDB::bind_method(D_METHOD("start", "directory", "models", "heights", "pose"), &GammaWorldRuntime::start);
++        ClassDB::bind_method(D_METHOD("exchange_layers", "pose"), &GammaWorldRuntime::exchange_layers);
 +        ClassDB::bind_method(D_METHOD("exchange", "pose"), &GammaWorldRuntime::exchange);
 +        ClassDB::bind_method(D_METHOD("active"), &GammaWorldRuntime::active);
 +        ClassDB::bind_method(D_METHOD("stop"), &GammaWorldRuntime::stop);
@@ -154,6 +166,21 @@ index 0000000..ca4b1ce
 +        PackedByteArray published;
 +        SWAP(frame,published);
 +        return published;
++    }
++    Dictionary exchange_layers(const PackedByteArray &pose) {
++        Dictionary result;
++        if (!view || pose.size()!=32) return result;
++        unsigned dimensions[2]{};
++        frame.resize(GammaCore::image_bytes);
++        depth.resize(GammaCore::image_bytes);
++        if (!GammaCore::exchange(view,pose.ptr()+4,frame.ptrw(),depth.ptrw(),dimensions)) return result;
++        depth.resize(dimensions[0]*dimensions[1]*4);
++        result["color"] = frame;
++        result["depth"] = depth;
++        result["size"] = Vector2i(dimensions[0],dimensions[1]);
++        frame.clear();
++        depth.clear();
++        return result;
 +    }
 +    bool open_ground(const String &path) {
 +        if (ground || path.is_empty()) return false;
@@ -226,9 +253,128 @@ index 0000000..ca4b1ce
 +    }
 +};
 +
++// The same fixed-point walkers and save codec as GammaPassWalk in xrGame.
++// All points passed by the editor are in Godot survey space, in metres.
++class GammaDistrictSimulation : public RefCounted {
++    GDCLASS(GammaDistrictSimulation, RefCounted);
++    using Population = GammaDistrict::Population;
++    Population population;
++    GammaRules::Program rules;
++    PackedVector3Array points;
++    PackedFloat64Array distances;
++
++    Vector3 locate(uint32_t mm) const {
++        const double *begin = distances.ptr();
++        const double *end = begin + distances.size();
++        const double *right = std::lower_bound(begin + 1, end, double(mm));
++        if (right == end) return points[points.size()-1];
++        const int i = int(right - begin);
++        return points[i-1].lerp(points[i], real_t((mm-right[-1])/(*right-right[-1])));
++    }
++
++protected:
++    static void _bind_methods() {
++        ClassDB::bind_method(D_METHOD("configure", "route", "gates", "code"), &GammaDistrictSimulation::configure);
++        ClassDB::bind_method(D_METHOD("advance", "milliseconds", "observer", "closed"), &GammaDistrictSimulation::advance);
++        ClassDB::bind_method(D_METHOD("residents"), &GammaDistrictSimulation::residents);
++        ClassDB::bind_method(D_METHOD("snapshot"), &GammaDistrictSimulation::snapshot);
++        ClassDB::bind_method(D_METHOD("restore", "bytes"), &GammaDistrictSimulation::restore);
++    }
++
++public:
++    bool configure(const PackedVector3Array &route, Vector2 gates, const String &code) {
++        if (route.size()<2 || route.size()>65536 || !gates.is_finite() ||
++                gates.x<=0 || gates.x>=gates.y || gates.y>=50000 || code.length()>8192) return false;
++        GammaRules::Program program;
++        std::istringstream in(code.utf8().get_data());
++        in.imbue(std::locale::classic());
++        if (!program.read(in)) return false;
++        PackedFloat64Array offsets;
++        offsets.resize(route.size());
++        double length = 0;
++        uint32_t hash = 2166136261u;
++        for (int i=0; i<route.size(); ++i) {
++            Vector3 p = route[i];
++            if (!p.is_finite() || p.length_squared()>3.0*50000.0*50000.0) return false;
++            for (int axis=0; axis<3; ++axis) {
++                if (std::abs(p[axis])>50000) return false;
++                hash = (hash ^ uint32_t(int32_t(std::round(double(p[axis])*1000)))) * 16777619u;
++            }
++            if (i) {
++                const double step = double(p.distance_to(route[i-1]))*1000;
++                if (step<0.5 || length+step>50000000) return false;
++                length += step;
++            }
++            offsets.set(i,length);
++        }
++        if (!population.begin(hash ^ program.revision, uint32_t(std::round(length)),
++                uint32_t(std::round(double(gates.x)*1000)),uint32_t(std::round(double(gates.y)*1000)))) return false;
++        points = route;
++        distances = offsets;
++        rules = program;
++        return true;
++    }
++
++    bool advance(int64_t milliseconds, int observer, int closed) {
++        if (!population.span || milliseconds<0 || milliseconds>1000 || observer<0 ||
++                observer>int(Population::lanes) || closed<0 || closed>3) return false;
++        Population::Rates rates{};
++        for (unsigned i=0; i<Population::people; ++i) {
++            const Vector3 p = locate(population.position(i).at);
++            rates[i] = rules.speed(p.x,p.y,-p.z);
++        }
++        population.advance(uint32_t(milliseconds),unsigned(observer),unsigned(closed),&rates);
++        return true;
++    }
++
++    Dictionary residents() const {
++        Dictionary out;
++        if (!population.span) return out;
++        PackedVector3Array positions;
++        PackedInt32Array ids;
++        PackedByteArray regions, reverse;
++        for (unsigned i=0; i<Population::people; ++i) {
++            auto at = population.position(i);
++            positions.push_back(locate(at.at));
++            ids.push_back(Population::first+i);
++            regions.push_back(uint8_t(at.region));
++            reverse.push_back(uint8_t(at.reverse));
++        }
++        out["positions"] = positions;
++        out["ids"] = ids;
++        out["regions"] = regions;
++        out["reverse"] = reverse;
++        return out;
++    }
++
++    PackedByteArray snapshot() const {
++        PackedByteArray bytes;
++        if (population.span) {
++            auto words = population.encode();
++            bytes.resize(words.size()*4);
++            uint8_t *dst = bytes.ptrw();
++            for (uint32_t word : words) {
++                for (unsigned shift=0; shift<32; shift+=8) *dst++ = uint8_t(word>>shift);
++            }
++        }
++        return bytes;
++    }
++
++    bool restore(const PackedByteArray &bytes) {
++        Population::Words words{};
++        if (bytes.size()!=int64_t(words.size()*4)) return false;
++        const uint8_t *src = bytes.ptr();
++        for (uint32_t &word : words) {
++            for (unsigned shift=0; shift<32; shift+=8) word |= uint32_t(*src++)<<shift;
++        }
++        return population.restore(words);
++    }
++};
++
 +void initialize_gamma_ray_module(ModuleInitializationLevel p_level) {
 +    if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
 +        GDREGISTER_CLASS(GammaPatrolGraph);
++        GDREGISTER_CLASS(GammaDistrictSimulation);
 +#ifdef WINDOWS_ENABLED
 +        GDREGISTER_CLASS(GammaWorldRuntime);
 +        GDREGISTER_CLASS(GammaXRayLevel);

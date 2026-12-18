@@ -299,6 +299,24 @@ func stream_test(source: Node3D,camera: Camera3D,area: Node3D,path: String):
                 await process_frame
             var capture := root.get_texture().get_image()
             assert(capture.save_png(path.get_base_dir().path_join("game-view.png"))==OK)
+            assert(not root.disable_3d and world._depth)
+            var probe := MeshInstance3D.new()
+            var cube := BoxMesh.new()
+            var mat := StandardMaterial3D.new()
+            mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+            mat.albedo_color = Color(1,0,1)
+            cube.material = mat
+            probe.mesh = cube
+            camera.add_child(probe)
+            var middle := capture.get_size()/2
+            for distance in [1.0,40.0,1.0]:
+                probe.position = Vector3(0,0,-distance)
+                for i in 5:
+                    await process_frame
+                var pixel := root.get_texture().get_image().get_pixelv(middle)
+                print("OCCLUSION ",distance," ",pixel)
+                assert((pixel.r>0.8 and pixel.g<0.2 and pixel.b>0.8)==(distance<2.0))
+            probe.queue_free()
             print("HORIZON GAME OK")
         world.queue_free()
         await process_frame

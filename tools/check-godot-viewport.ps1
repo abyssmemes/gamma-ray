@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([switch]$RayTracing)
+param([switch]$RayTracing,[string]$ShaderCache)
 Push-Location (Split-Path $PSScriptRoot)
 try{
 $ErrorActionPreference='Stop'
@@ -19,6 +19,10 @@ Set-Content -LiteralPath $plugin -Value ($code+"`n"+(Get-Content -Raw -LiteralPa
 Write-Host $dir
 $exe=Join-Path $root '.build/gre-source/bin/godot.windows.editor.x86_64.exe'
 $folder="$dir\.build\godot-bridge"
+if($ShaderCache){
+    $null=New-Item -ItemType Directory -Force -Path "$folder/horizon/shader-cache"
+    Get-ChildItem -LiteralPath $ShaderCache -File -Filter *.dxbc |Copy-Item -Destination "$folder/horizon/shader-cache"
+}
 # Match the viewport's cold shader compilation window on a first DXR launch.
 $frameLimit='10400'
 $arguments=@('--editor','--path',"`"$dir/godot`"",'--audio-driver','Dummy','--windowed','--resolution','1730x980','--max-fps','40','--quit-after',$frameLimit,'--log-file',"`"$folder/visual.log`"",'res://worlds/yanov.tscn','--','--gamma-home','--gamma-ui-check','--gamma-3d')

@@ -10,6 +10,7 @@ static_assert(grid_size==3*GammaHorizon::cells+1);
 static std::atomic_flag occupied=ATOMIC_FLAG_INIT;
 struct View {
     GammaView::Shared mailbox{};
+    GammaHorizon::StudioDepth plane{};
     std::thread thread;
     std::atomic<bool> running{true};
     std::wstring folder,models,heights;
@@ -52,7 +53,7 @@ struct View {
         }
         r.update(cam,true,false);
         applyVideo(r,nullptr,settings);
-        studioViewLoop(r,mailbox);
+        studioViewLoop(r,mailbox,&plane);
         studioReport(r,folder);
     }
     void run() noexcept {
@@ -79,9 +80,10 @@ View* start(const wchar_t* dir,const wchar_t* models,const wchar_t* heights,cons
     }catch(...){occupied.clear();return nullptr;}
 }
 bool alive(View* view) noexcept{return view&&view->running;}
-bool exchange(View* view,const uint8_t* pose,uint8_t* rgba) noexcept{
+bool exchange(View* view,const uint8_t* pose,uint8_t* rgba,uint8_t* depth,unsigned* dimensions) noexcept{
     if(!alive(view))return false;
     auto& channel=view->mailbox;
+    InterlockedExchange(&view->plane.requested,depth?1:0);
     GammaView::Pose camera;
     memcpy(&camera,pose,sizeof(camera));
     if(!camera.valid())return false;
@@ -91,6 +93,15 @@ bool exchange(View* view,const uint8_t* pose,uint8_t* rgba) noexcept{
         channel.unlock();
     }
     if(!InterlockedCompareExchange(&channel.ready,0,0))return false;
+    if(depth){
+        if(!dimensions||!view->plane.width){
+            InterlockedExchange(&channel.ready,0);
+            return false;
+        }
+        dimensions[0]=view->plane.width;
+        dimensions[1]=view->plane.height;
+        memcpy(depth,view->plane.pixels,dimensions[0]*dimensions[1]*sizeof(float));
+    }
     memcpy(rgba,channel.pixels,image_bytes);
     InterlockedExchange(&channel.ready,0);
     return true;

@@ -41,6 +41,7 @@ func check_viewport():
             sky.change({"Shadows":2,"RayReflection":1,"RayGI":1,"RayFog":1})
         choose_view(shading.HORIZON)
     if check_phase==0 and shading.frames>=16:
+        assert(not world_view.active.visible)
         capture_view("Horizon-3D")
         shot_pid = shading.pid
         assert(shot_pid==-1 and shading.runtime and shading.runtime.active())
@@ -53,7 +54,7 @@ func check_viewport():
         check_phase = 1
     if check_phase==1 and Time.get_ticks_msec()>changed_at+1600 and shading.frames>=24:
         print("updated frames ",shading.frames-16," in ",Time.get_ticks_msec()-changed_at," ms")
-        assert(shading.pid==shot_pid and shading.viewport.disable_3d)
+        assert(shading.pid==shot_pid and not shading.viewport.disable_3d and shading.surface)
         base_view = shading.image.get_image()
         var final_light := brightness(shading.image.get_image())
         print("exposure ",initial_light," to ",final_light)
@@ -82,6 +83,7 @@ func check_viewport():
         choose_view(shading.NATIVE)
         check_phase = 2
     if check_phase==2 and not shading.runtime:
-        assert(not shading.session and not shading.layer and not shading.viewport.disable_3d and shading.viewport.debug_draw==Viewport.DEBUG_DRAW_DISABLED)
+        assert(not shading.session and not shading.layer and not shading.surface and not shading.viewport.disable_3d and shading.viewport.debug_draw==Viewport.DEBUG_DRAW_DISABLED)
+        assert(world_view.active.visible)
         print("VIEWPORT OK")
         get_tree().quit()

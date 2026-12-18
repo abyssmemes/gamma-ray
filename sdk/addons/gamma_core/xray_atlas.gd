@@ -1,7 +1,7 @@
 extends Node3D
 class_name GammaXRayAtlas
 
-## Local GRU1 coordinates are reflected once at import. Each child reads
+## Local GRU1 or GRU2 coordinates are reflected once at import. Each child reads
 ## its own X-Ray file in local space, including when the atlas is moved.
 const Collision = preload("res://addons/gamma_core/xray_collision.gd")
 const IDS = ["zaton","jupiter","pripyat","jupiter_underground","labx8"]
@@ -12,6 +12,7 @@ signal region_unavailable(id: String, reason: String)
 
 @export_global_file("*.gru") var layout := ""
 @export_global_dir var levels_directory := ""
+@export var mounted_archives := false
 @export var target: Node3D
 @export_flags_3d_physics var collision_layer := 1
 @export_range(0,256,1,"suffix:m") var prefetch := 80.0
@@ -33,48 +34,73 @@ static func _bounds(a: Vector3, b: Vector3) -> AABB:
 
 static func parse_layout(path: String) -> Dictionary:
     var file := FileAccess.open(path, FileAccess.READ)
-    if not file or file.get_length()>65536:
+    if not file or file.get_length()>262144:
         return {}
     var lines := file.get_as_text().split("\n",false)
-    if lines.size()<8 or lines.size()>19 or lines[0].strip_edges()!="GRU 1":
+    if lines.size()<2 or lines.size()>1281:
+        return {}
+    var legacy := lines[0].strip_edges()=="GRU 1"
+    if legacy and (lines.size()<8 or lines.size()>19):
+        return {}
+    if not legacy and lines[0].strip_edges()!="GRU 2":
         return {}
     var boxes := {}
     var links: Array[Dictionary] = []
+    var valid_id := RegEx.create_from_string("^[a-z][a-z0-9_]{0,62}$")
     for i in range(1,lines.size()):
         var row := lines[i].strip_edges().split(" ",false)
-        var zone := i<=IDS.size()
-        var trail := i==IDS.size()+1
-        var expected: String = IDS[i-1] if zone else ("trail" if trail else "threshold")
-        if row.size()!=(10 if zone else (7 if trail else 9)) or row[0]!=expected:
+        if row.is_empty():
             return {}
-        for k in range(1,row.size()):
+        var zone := i<=IDS.size() if legacy else row[0]=="region"
+        var trail := legacy and i==IDS.size()+1
+        if not legacy and zone:
+            row = row.slice(1)
+        if row.size()!=(10 if zone else (7 if trail else 9)):
+            return {}
+        var start_at := 1 if legacy or zone else 3
+        for k in range(start_at,row.size()):
             if not row[k].is_valid_float() or not is_finite(row[k].to_float()) or absf(row[k].to_float())>50000:
                 return {}
         if zone:
+            var id := row[0]
+            if not links.is_empty() or boxes.size()>=256 or boxes.has(id) or not valid_id.search(id):
+                return {}
+            if legacy and id!=IDS[i-1]:
+                return {}
             var box := _bounds(_point(row,4),_point(row,7))
             if not box.has_volume():
                 return {}
             for other in boxes.values():
                 if box.intersects(other.bounds):
                     return {}
-            boxes[expected] = {"offset": _point(row,1), "bounds": box}
+            boxes[id] = {"offset": _point(row,1), "bounds": box}
         else:
-            var a := 1
-            var b := 2
-            if not trail:
-                if not row[1].is_valid_int() or not row[2].is_valid_int():
-                    return {}
-                a = row[1].to_int()
-                b = row[2].to_int()
-                if (a>=3)==(b>=3) or mini(a,b)<0 or maxi(a,b)>=IDS.size():
-                    return {}
+            var a := row[1]
+            var b := row[2]
+            if legacy:
+                if trail:
+                    if row[0]!="trail":
+                        return {}
+                    a = IDS[1]
+                    b = IDS[2]
+                else:
+                    if row[0]!="threshold" or not a.is_valid_int() or not b.is_valid_int():
+                        return {}
+                    var ia := a.to_int()
+                    var ib := b.to_int()
+                    if (ia>=3)==(ib>=3) or mini(ia,ib)<0 or maxi(ia,ib)>=IDS.size():
+                        return {}
+                    a = IDS[ia]
+                    b = IDS[ib]
+            elif row[0]!="link" or not boxes.has(a) or not boxes.has(b) or a==b or links.size()>=1024:
+                return {}
             var start := _point(row,row.size()-6)
             var end := _point(row,row.size()-3)
             if start.is_equal_approx(end):
                 return {}
-            if not boxes[IDS[a]].bounds.grow(0.5).has_point(start) or not boxes[IDS[b]].bounds.grow(0.5).has_point(end):
+            if not boxes[a].bounds.grow(0.5).has_point(start) or not boxes[b].bounds.grow(0.5).has_point(end):
                 return {}
-            links.append({"ids":[IDS[a],IDS[b]],"start":start,"end":end})
+            links.append({"ids":[a,b],"start":start,"end":end})
     return {"regions":boxes,"links":links}
 
 static func matches_file(path: String, region: Dictionary) -> bool:
@@ -93,12 +119,17 @@ static func matches_file(path: String, region: Dictionary) -> bool:
 
 func _ready():
     var data := parse_layout(layout)
-    if data.is_empty() or levels_directory.is_empty() or not ClassDB.class_exists("GammaXRayLevel"):
+    if data.is_empty() or (not mounted_archives and levels_directory.is_empty()) or not ClassDB.class_exists("GammaXRayLevel"):
         set_physics_process(false)
-        push_error("GammaXRayAtlas requires GRE, a GRU1 layout and a levels directory")
+        push_error("GammaXRayAtlas requires GRE, a GRU layout and a level source")
         return
     regions = data.regions
     _links = data.links
+    if mounted_archives:
+        if not Collision.mount_available():
+            push_error("Missing local X-Ray reader or filesystem")
+            set_physics_process(false)
+        return
     for id in regions:
         var path := levels_directory.path_join(id+"/level.cform")
         if not FileAccess.file_exists(path):
@@ -108,13 +139,32 @@ func _ready():
         if unavailable.has(id):
             region_unavailable.emit(id,unavailable[id])
 
+func has_collision_window(world_point: Vector3) -> bool:
+    var p := to_local(world_point)
+    for id in loaded:
+        var body: Collision = loaded[id]
+        if body.covers_point(world_point) and regions[id].bounds.has_point(p):
+            return true
+    return false
+
 func _mount(id: String, focus: Node3D):
     var body := Collision.new()
     body.name = id
     body.target = focus
     body.collision_layer = collision_layer
-    body.level_file = levels_directory.path_join(id+"/level.cform")
+    if mounted_archives:
+        body.archive_id = id
+        body.archive_bounds = regions[id].bounds
+        body.archive_bounds.position -= regions[id].offset
+    else:
+        body.level_file = levels_directory.path_join(id+"/level.cform")
     body.position = regions[id].offset
+    body.read_failed.connect(func():
+        unavailable[id] = "invalid or mismatched collision data"
+        region_unavailable.emit(id,unavailable[id])
+        loaded.erase(id)
+        body.queue_free()
+    )
     body.window_changed.connect(func(cell): region_window.emit(id,cell))
     loaded[id] = body
     add_child(body,false,Node.INTERNAL_MODE_BACK)
