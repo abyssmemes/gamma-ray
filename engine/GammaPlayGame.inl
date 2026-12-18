@@ -1,6 +1,27 @@
 #include "../xrEngine/GammaPlay.h"
 #include "alife_object_registry.h"
 #include "../xrScripts/luajit/lauxlib.h"
+// Safe graph lookup for authored markers. level.vertex_id assumes an in-bounds
+// position and can assert before Lua can handle a bad placement.
+static int GammaPlayVertex(lua_State* vm){
+    Fvector p;
+    p.x=float(luaL_checknumber(vm,1));
+    p.y=float(luaL_checknumber(vm,2));
+    p.z=float(luaL_checknumber(vm,3));
+    const auto& graph=ai().level_graph();
+    if(!_valid(p)||!graph.valid_vertex_position(p))
+        return luaL_error(vm,"Position outside the active level");
+    const u32 node=graph.vertex_id(p);
+    if(!graph.valid_vertex_id(node))
+        return luaL_error(vm,"No navigation cell at this position");
+    const float ground=graph.vertex_plane_y(node,p.x,p.z);
+    if(p.y<ground-.35f || p.y>ground+3.f)
+        return luaL_error(vm,"Position too far from walkable ground");
+    lua_pushinteger(vm,node);
+    lua_pushnumber(vm,ground);
+    return 2;
+}
+
 static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimulator* sim,lua_State* vm){
     GammaPlay::Reply out{};
     out.token=request.token;
@@ -14,6 +35,7 @@ static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimul
         }else out.status=-1;
     }else if(vm){
         const int top=lua_gettop(vm);
+        lua_register(vm,"gre_level_vertex",GammaPlayVertex);
         int rc=luaL_loadbuffer(vm,request.code,strlen(request.code),"@GRE");
         if(!rc)rc=lua_pcall(vm,0,1,0);
         out.status=rc;

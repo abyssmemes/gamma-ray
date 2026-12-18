@@ -48,6 +48,15 @@ Use Windows x64 with the classic game installed. From the source checkout, run t
 #. Use Take Input and Capture Mouse for gameplay. Focus loss releases held controls. Only a subset of X-Ray keys and mouse buttons is forwarded.
 #. Add **GammaR4Object** under the world. Object ID 0 tracks the player. Online positions come from the client and offline data from the server. The server_updated signal returns the section, parent, graph and level node, status and position. An empty result means no record. Session IDs can be reused.
 
+Placing A-Life items
+--------------------
+
+Add **GammaR4Spawn** as a child of GammaR4World. Set Level Name and Section to names from the game configuration. To test on Zaton, use ``zaton``, ``bandage`` and local position (256.24, 20.01, -550.824). The marker and GammaR4Object follow translations and rotations of the world. Use unit scale.
+
+At play time the marker creates one item through the game Lua VM. Supported classes are S_FOOD and AMMO_S with a visual. For event-driven placement, disable Auto Spawn and call spawn() after world_ready. The spawned signal carries the network ID. Assign it to object_id on a GammaR4Object to track the item. The failed signal reports errors. You can correct the marker and retry after failure.
+
+The engine checks the navigation cell beneath the marker and maps it to the game graph through the cross table. The height must be between −0.35 and 3 m relative to the navigation plane. Snap To Ground sets the initial height to 12 cm above that plane. Use manual height for tables and shelves. The scene stores the marker. The item belongs to the running A-Life session. The all.spawn file stays unchanged.
+
 Call the game VM
 ----------------
 

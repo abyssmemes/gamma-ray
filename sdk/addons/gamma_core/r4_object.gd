@@ -48,7 +48,7 @@ func _process(delta: float):
     if present:
         section = data.section
         if follow_position:
-            global_position = data.position
+            global_position = world.to_global(data.position)
     if online!=present:
         online = present
         _elapsed = 0
@@ -68,5 +68,5 @@ func _reply(token: int, result: Dictionary):
     if not online:
         section = server.get("text","")
         if follow_position and not server.is_empty():
-            global_position = server.position
+            global_position = world.to_global(server.position)
     server_updated.emit(server)

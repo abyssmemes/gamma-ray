@@ -3,6 +3,7 @@ extends SceneTree
 const R4 = preload("res://addons/gamma_core/r4_world.gd")
 const ObjectBinding = preload("res://addons/gamma_core/r4_object.gd")
 const Model = preload("res://addons/gamma_core/environment.gd")
+const Spawn = preload("res://addons/gamma_core/r4_spawn.gd")
 var results := {}
 var actor_node
 var startup := {}
@@ -19,6 +20,22 @@ func fail(reason: String):
 
 func go():
     world = R4.new()
+    world.position = Vector3(37,4,-75)
+    world.rotation.y = 0.36
+    var item := Spawn.new()
+    item.position = Vector3(256.24,20.01,-550.824)
+    world.add_child(item)
+    var ammo := Spawn.new()
+    ammo.auto_spawn = false
+    ammo.position = item.position + Vector3(0,0.35,0)
+    ammo.section = "ammo_9x18_fmj"
+    ammo.snap_to_ground = false
+    world.add_child(ammo)
+    var outside := Spawn.new()
+    outside.position = Vector3(100000,0,100000)
+    world.add_child(outside)
+    var rejected := []
+    outside.failed.connect(func(reason): rejected.append(reason))
     world.filesystem = OS.get_cmdline_user_args()[0]
     world.take_input = false
     world.startup_lua = "return level.get_time_minutes()"
@@ -46,6 +63,7 @@ func go():
     var after := 0
     var lookup := 0
     var distant := 0
+    var placed := 0
     var got_frame := false
     var from := Vector3.ZERO
     var begin := 0
@@ -86,7 +104,7 @@ func go():
                     if distance>0.05 and distance<500:
                         samples += 1
             print("DEPTH ",samples," camera ",camera.global_position," track ",actor_node.global_position)
-            if samples<100 or camera.global_position.distance_to(from)>20:
+            if samples<100 or camera.global_position.distance_to(world.to_global(from))>20 or actor_node.global_position.distance_to(world.to_global(from))>0.5:
                 fail("Empty R4 depth or incorrect camera")
                 return
             if DisplayServer.get_name()!="headless":
@@ -124,6 +142,12 @@ func go():
             if before.a<0.9 or snap.density<=0:
                 fail("Invalid frame or initial environment")
                 return
+            if item.spawned_id<=0 or rejected.size()!=1 or not "outside the active level" in rejected[0]:
+                fail("Spawn and boundary checks failed: %d %s" % [item.spawned_id,rejected])
+                return
+            item.spawn()
+            ammo.spawn()
+            placed = world.query_alife(item.spawned_id)
             script = world.execute_lua("return level.get_time_hours()")
             actor = world.query_alife(0)
             invalid = world.execute_lua("return (")
@@ -158,6 +182,14 @@ func go():
             world.take_input = false
             var remote: Dictionary = results[distant]
             print("OFFLINE ",remote)
+            if not results.has(placed) or results[placed].status or results[placed].text!="bandage" or results[placed].position.distance_to(item.position)>2.0 or not world.objects.has(item.spawned_id) or item._token:
+                fail("A-Life did not retain the authored item %s" % [results.get(placed,{})])
+                return
+            if not world.objects.has(ammo.spawned_id) or world.objects[ammo.spawned_id].section!=ammo.section:
+                fail("On-demand ammunition marker was not created")
+                return
+            print("AMMO ",ammo.spawned_id," ",world.objects[ammo.spawned_id])
+            print("PLACED ",results[placed]," INVALID MARKER ",rejected)
             if remote.status or remote.online or remote.id!=results[lookup].text.to_int() or world.objects.has(remote.id):
                 fail("A-Life server and active object list disagree")
                 return

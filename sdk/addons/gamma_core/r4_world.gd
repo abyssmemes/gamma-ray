@@ -29,6 +29,34 @@ const Profile = preload("res://addons/gamma_core/environment_preset.gd")
 @export_multiline var startup_lua := ""
 signal startup_finished(result: Dictionary)
 var _startup_token := 0
+var _placements: Array[WeakRef] = []
+var _placement_cursor := 0
+var _placement_replies := {}
+
+func _queue_placement(marker: Marker3D):
+    _placements.append(weakref(marker))
+
+# Leave command slots for gameplay, scripts and server queries. Retry only
+# requests which were never accepted by the native command queue.
+func _submit_placements():
+    if current.is_empty():
+        return
+    for i in 4:
+        if _placement_cursor == _placements.size():
+            _placements.clear()
+            _placement_cursor = 0
+            return
+        if _placement_replies.size()>=8:
+            return
+        var ref := _placements[_placement_cursor]
+        var marker = ref.get_ref()
+        if is_instance_valid(marker) and marker.is_inside_tree() and marker.world==self:
+            var token: int = execute_lua(marker._command)
+            if not token:
+                return
+            _placement_replies[token] = ref
+            marker._token = token
+        _placement_cursor += 1
 
 var runtime: RefCounted
 var texture: ImageTexture
@@ -229,6 +257,13 @@ func _process(delta: float):
         var result: Dictionary = runtime.poll()
         if result.is_empty():
             break
+        if _placement_replies.has(result.token):
+            var marker = _placement_replies[result.token].get_ref()
+            _placement_replies.erase(result.token)
+            if is_instance_valid(marker):
+                marker._reply(result.token,result)
+            if not runtime:
+                return
         if _startup_token==result.token:
             _startup_token = 0
             startup_finished.emit(result)
@@ -237,6 +272,7 @@ func _process(delta: float):
         reply.emit(result.token,result)
         if not runtime:
             return
+    _submit_placements()
     _elapsed += delta
     if _elapsed>=1.0/object_updates:
         _elapsed = 0
@@ -256,6 +292,9 @@ func shutdown():
         texture = null
         current = {}
         objects = {}
+        _placement_replies.clear()
+        _placements.clear()
+        _placement_cursor = 0
         stopped.emit()
 
 func _exit_tree():
