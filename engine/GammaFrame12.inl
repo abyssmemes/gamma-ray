@@ -44,7 +44,16 @@ struct FrameDriver final:GammaLightR4::Bridge {
         check(image->SetPrivateData(tag,sizeof(version),&version));
     }
     Resource sceneColor,zBuffer,display,opaqueImage,cubes[2];
-    unsigned extra()const{return unsigned(library.size())+2+512;}
+    // Keep level, skin and history descriptor offsets fixed across scene edits.
+    static constexpr unsigned bankSize=4096;
+    unsigned levelEnd=0;
+    unsigned extra()const{return levelEnd;}
+    struct SceneBuffers {
+        unsigned revision=0,bank=0;
+        size_t firstVB=0,firstIB=0;
+        std::vector<Resource> geometry,images;
+    };
+    std::shared_ptr<SceneBuffers> activeSet;
     ComPtr<ID3D12PipelineState> solid[2],glass[2],skinned[2],skinCompute,dome,outputPSO[2];
     struct Output {
         Resource pixels,z,parameters,pose;
@@ -53,10 +62,12 @@ struct FrameDriver final:GammaLightR4::Bridge {
         std::vector<Rigid> rigidPose;
         unsigned rigidTriangles=0;
         std::vector<Resource> transit;
+        std::shared_ptr<SceneBuffers> submitted;
         Params camera{};
         bool paired=false;
         UINT64 order=0;
     } frames[3];
+    void updateSubmission(const Scene* source,Output& out);
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT colorRow{},depthRow{};
     void bindDisplay(){
         D3D12_RENDER_TARGET_VIEW_DESC target={};
@@ -119,7 +130,8 @@ struct FrameDriver final:GammaLightR4::Bridge {
         ComPtr<ID3DBlob> bytes;
         check(serialize(&sig,D3D_ROOT_SIGNATURE_VERSION_1,&bytes,nullptr));
         check(device->CreateRootSignature(0,bytes->GetBufferPointer(),bytes->GetBufferSize(),IID_PPV_ARGS(&root)));
-        D3D12_DESCRIPTOR_HEAP_DESC dh={D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,extra()+6,D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        levelEnd=unsigned(library.size())-(view.authored?view.authored->imageCount:0u)+2+512;
+        D3D12_DESCRIPTOR_HEAP_DESC dh={D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,extra()+6+(shared?3*bankSize:0u),D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
         check(device->CreateDescriptorHeap(&dh,IID_PPV_ARGS(&heap)));
         dh={D3D12_DESCRIPTOR_HEAP_TYPE_RTV,4};check(device->CreateDescriptorHeap(&dh,IID_PPV_ARGS(&rtvs)));
         dh={D3D12_DESCRIPTOR_HEAP_TYPE_DSV,1};check(device->CreateDescriptorHeap(&dh,IID_PPV_ARGS(&dsv)));
@@ -275,9 +287,11 @@ struct FrameDriver final:GammaLightR4::Bridge {
         desc.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;desc.TextureCube.MipLevels=1;
         device->CreateShaderResourceView(cube.Get(),&desc,descriptor(extra()+id));
     }
-    void dds(Material& mat,const unsigned char* data,unsigned length){
-        const auto found=lookup.find(mat.name);
-        if(found!=lookup.end()){mat.slot=found->second;return;}
+    void dds(Material& mat,const unsigned char* data,unsigned length,Resource* owned=nullptr,unsigned slot=0){
+        if(!owned){
+            const auto found=lookup.find(mat.name);
+            if(found!=lookup.end()){mat.slot=found->second;return;}
+        }
         if(length<128)return;
         auto field=[&](unsigned at){unsigned n;memcpy(&n,data+at,4);return n;};
         if(field(0)!=0x20534444||field(4)!=124||field(112)&0xfe00)return;
@@ -311,7 +325,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         d.Format=fmt;d.DepthOrArraySize=1;d.MipLevels=UINT16(levels);d.SampleDesc.Count=1;
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT rows[16]={};UINT64 bytes=0;
         device->GetCopyableFootprints(&d,0,levels,0,rows,nullptr,nullptr,&bytes);
-        if(!bytes||bytes>(32ull<<20)||textureBytes+bytes>(512ull<<20))return;
+        if(!bytes||bytes>((owned?64ull:32ull)<<20)||(!owned&&(textureBytes+bytes>(512ull<<20)||surfaces.size()+2>=extra())))return;
         auto tmp=buffer(bytes,true);unsigned char* ptr=nullptr;
         check(tmp->Map(0,nullptr,reinterpret_cast<void**>(&ptr)));
         for(unsigned level=0;level<levels;level++){
@@ -332,7 +346,14 @@ struct FrameDriver final:GammaLightR4::Bridge {
             cmd->CopyTextureRegion(&to,0,0,0,&from,nullptr);
         }
         transition(image,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        staging.push_back(tmp);uploadBytes+=bytes;textureBytes+=bytes;
+        staging.push_back(tmp);uploadBytes+=bytes;
+        if(owned){
+            mat.slot=slot;
+            device->CreateShaderResourceView(image.Get(),nullptr,descriptor(slot));
+            *owned=image;
+            return;
+        }
+        textureBytes+=bytes;
         mat.slot=unsigned(surfaces.size())+2;
         device->CreateShaderResourceView(image.Get(),nullptr,descriptor(mat.slot));
         if(mat.name.find("grnd_dry_gr_01")!=std::string::npos)
@@ -386,14 +407,15 @@ struct FrameDriver final:GammaLightR4::Bridge {
     }
     void prepareSkins(const View& view,Output& out){
         stats.hands=stats.bodies=stats.bones=0;
-        instances.clear();matrices.clear();out.transit.clear();
+        instances.clear();matrices.clear();
         for(auto i=shapes.begin();i!=shapes.end();){
             if(stats.frames-i->second.used>240)i=shapes.erase(i);
             else ++i;
         }
-        if(!view.gather||(!view.mode.hands&&!view.mode.characters))return;
-        skinReader=view.readSkin;drawing=true;
-        view.gather(view.mode,this,[](void* self,const SkinDraw& d){static_cast<FrameDriver*>(self)->skinPart(d);});
+        if(view.gather&&(view.mode.hands||view.mode.characters)){
+            skinReader=view.readSkin;
+            view.gather(view.mode,this,[](void* self,const SkinDraw& d){static_cast<FrameDriver*>(self)->skinPart(d);});
+        }
         drawing=false;
         out.transit.swap(staging);uploadBytes=0;
         if(matrices.empty())return;
@@ -621,8 +643,10 @@ struct FrameDriver final:GammaLightR4::Bridge {
         if(!shared)deliver(view);
         auto& slot=slots[cursor];auto& out=frames[cursor];
         if(fence->GetCompletedValue()<slot.serial)return;
-        list(view);
         check(slot.alloc->Reset());check(cmd->Reset(slot.alloc.Get(),nullptr));
+        out.transit.clear();drawing=true;
+        updateSubmission(view.authored,out);
+        list(view);
         if(displaySampled)transition(display,D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         if(sceneSampled)transition(sceneColor,D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         const Params& p=view.camera;
@@ -638,7 +662,7 @@ struct FrameDriver final:GammaLightR4::Bridge {
         if(trace&&((view.mode.rayGeometry&&stats.bodies)||view.rigidCount))traceDynamic(view,out,lightReport);
         trace=trace&&(scene->top||stats.rayTriangles);
         stats.opaque=unsigned(opaque.size())+stats.hands+stats.bodies;stats.transparent=unsigned(alpha.size());
-        stats.triangles=0;stats.textures=unsigned(surfaces.size());
+        stats.triangles=0;stats.textures=unsigned(surfaces.size())+(view.authored?view.authored->imageCount:0);
         cmd->SetDescriptorHeaps(1,heap.GetAddressOf());
         cmd->SetGraphicsRootSignature(root.Get());
         cmd->SetGraphicsRootDescriptorTable(5,gpuAt(extra()));
@@ -737,7 +761,6 @@ static unsigned attachedRevision=0,baseMeshes=0,baseMaterials=0;
 static std::vector<Rigid> attachedPoses;
 static void detach(){
     if(!attachedRevision)return;
-    native.reset();
     meshes.resize(baseMeshes);library.resize(baseMaterials);
     attachedRevision=0;attachedPoses.clear();
 }
@@ -745,7 +768,6 @@ static void attach(const Scene* source){
     if(attachedRevision==(source?source->revision:0u))return;
     detach();
     if(!source)return;
-    native.reset();
     if(!source->partCount||!source->imageCount||!source->parts||!source->images||!source->poses||
        source->imageCount>4096||source->partCount>8192||library.size()+source->imageCount>=65534)throw E_INVALIDARG;
     baseMeshes=unsigned(meshes.size());
@@ -785,26 +807,62 @@ void skinTexture(const char* name,const unsigned char* data,unsigned bytes){
     Material mat{name};
     if(native)native->dds(mat,data,bytes);
 }
-static void uploadAttached(const Scene& source){
-    std::vector<unsigned short> sequential(65535);
+void FrameDriver::updateSubmission(const Scene* next,Output& out){
+    // The caller checked this slot's fence. Other slots own copies of the
+    // resources they reference, including immutable descriptor ranges.
+    out.submitted.reset();
+    if(activeSet&&next&&next->revision==activeSet->revision){
+        out.submitted=activeSet;
+        return;
+    }
+    if(!activeSet&&!next)return;
+    if(activeSet){
+        vertexViews.resize(activeSet->firstVB);vbs.resize(activeSet->firstVB);
+        indexViews.resize(activeSet->firstIB);ibs.resize(activeSet->firstIB);
+        activeSet.reset();
+    }
+    valid=false;
+    unsigned busy=0;
+    for(auto& frame:frames){
+        // A new mesh may have the same transform and index as its predecessor.
+        frame.rigidScene.reset();
+        if(frame.submitted)busy|=1u<<frame.submitted->bank;
+    }
+    if(!next)return;
+    if(!shared||next->imageCount>bankSize)throw E_INVALIDARG;
+    const auto& source=*next;
+    auto set=std::make_shared<SceneBuffers>();
+    while(busy&(1u<<set->bank))++set->bank;
+    if(set->bank>=3)throw E_FAIL;
+    set->revision=source.revision;
+    set->firstVB=vbs.size();set->firstIB=ibs.size();
+    set->images.resize(source.imageCount);
+    const unsigned firstSlot=extra()+6+bankSize*set->bank;
+    unsigned maxCount=0;
+    for(unsigned i=0;i<source.partCount;++i)maxCount=std::max(maxCount,source.parts[i].count);
+    if(!maxCount||maxCount>65535)throw E_INVALIDARG;
+    std::vector<unsigned short> sequential(maxCount);
     for(unsigned i=0;i<sequential.size();++i)sequential[i]=static_cast<unsigned short>(i);
-    const unsigned ib=unsigned(native->ibs.size());
+    const unsigned ib=unsigned(ibs.size());
     indices(ib,sequential.data(),unsigned(sequential.size()));
     for(unsigned i=0;i<source.imageCount;++i){
         auto& mat=library[baseMaterials+i];
-        mat.name="$gre/"+std::to_string(i);
+        mat.slot=0;
         const auto& img=source.images[i];
-        texture(baseMaterials+i,img.data,img.bytes);
+        dds(mat,img.data,img.bytes,&set->images[i],firstSlot+i);
         if(!mat.slot)throw E_FAIL;
     }
     for(unsigned i=0;i<source.partCount;++i){
         const auto& part=source.parts[i];
         if(!part.vertices||!part.count||part.count>65535||part.count%3||part.texture>=source.imageCount)throw E_INVALIDARG;
         auto& m=meshes[baseMeshes+i];
-        m.ib=ib;m.vb=unsigned(native->vbs.size());
+        m.ib=ib;m.vb=unsigned(vbs.size());
         m.count=m.length=part.count;m.shader=baseMaterials+part.texture;m.kind=part.kind;
         vertices(m.vb,part.vertices,part.count);
     }
+    set->geometry.assign(vbs.begin()+set->firstVB,vbs.end());
+    set->geometry.push_back(ibs[ib]);
+    out.submitted=activeSet=set;
 }
 bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& input,GammaLightR4::Geometry geo){
     auto view=input;
@@ -830,7 +888,6 @@ bool render(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const View& input,GammaLi
             native=std::make_unique<FrameDriver>(gpu,ctx,view);
             for(auto& m:library)m.slot=0;
             if(!view.load()||native->vbs.empty()||native->ibs.empty()||native->surfaces.empty())throw E_FAIL;
-            if(view.authored)uploadAttached(*view.authored);
             native->flushUpload(true);native->setSkyNames(view);
         }else native->updateSky(view);
         native->drawFrame(view,geo);

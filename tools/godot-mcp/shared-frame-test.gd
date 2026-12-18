@@ -9,7 +9,20 @@ static func sample(world:GammaR4World, label:String) -> Color:
     # Avoid UI crosshairs in the middle of the image.
     return image.get_pixel(int(image.get_width()*0.509),image.get_height()>>1)
 
+static func frame_id(world:GammaR4World) -> int:
+    var frames:=[]
+    var collect:=func(n,_solid,_alpha,_triangles,_textures,_sent,_error):frames.append(n)
+    world.native_frame.connect(collect)
+    for i in 60:
+        world.request_horizon_state()
+        await world.get_tree().process_frame
+        if not frames.is_empty():break
+    world.native_frame.disconnect(collect)
+    return -1 if frames.is_empty() else frames.back()
+
 static func check(world:GammaR4World, check_depth:=false) -> bool:
+    var before:=await frame_id(world)
+    if before<1:return false
     var layer:=GammaR4Geometry3D.new()
     layer.game_world=world
     layer.auto_start=false
@@ -55,8 +68,21 @@ static func check(world:GammaR4World, check_depth:=false) -> bool:
     var away:=await sample(world,"shared-moved")
     print("SHARED R4 ",front," -> ",away)
     if not layer.is_active() or box.layers!=0:return false
+    box.global_position=world.eye_position()+world.look_direction()*2.3
+    # Replace faster than the three frame slots can be retired as a group.
+    for i in 7:
+        material.albedo_color=Color.GREEN if i%2==0 else Color.BLUE
+        if not layer.rebuild():return false
+        for j in 90:
+            await world.get_tree().process_frame
+            if layer.is_active():break
+        if not layer.is_active() or box.layers!=0:return false
+    var replaced:=await sample(world,"shared-replaced")
+    if replaced.g<replaced.r+0.10:return false
     layer.stop()
     var restored:bool=box.layers==5 and not layer.is_active() and world.runtime.active()
     layer.queue_free()
     box.queue_free()
-    return restored and front.r>front.g+0.10 and front.r-front.g>away.r-away.g+0.08
+    var after:=await frame_id(world)
+    print("SHARED REPLACEMENT ",replaced," frames ",before," -> ",after)
+    return after>before and restored and front.r>front.g+0.10 and front.r-front.g>away.r-away.g+0.08
