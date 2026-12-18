@@ -25,6 +25,7 @@ foreach($addon in Get-ChildItem "$target/addons" -Directory){
 }
 $project="$target/project.godot"
 $text=(Get-Content -LiteralPath $project -Raw) -replace 'enabled=PackedStringArray\(.*\)','enabled=PackedStringArray("res://addons/gamma_core/plugin.cfg")'
+if('phantom-camera' -notin $Name){$text=$text -replace '(?m)^PhantomCameraManager=.*$',''}
 Set-Content -LiteralPath $project -Value $text
 & $exe --headless --path $target --editor --import *> "$target-import.log"
 if($LASTEXITCODE){throw "Import failed. See $target-import.log"}

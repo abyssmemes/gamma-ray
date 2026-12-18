@@ -224,6 +224,7 @@ func _enter_tree():
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,atmosphere)
     shading.setup()
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
+    add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.camera_menu)
     main_screen_changed.connect(func(next: String): in_3d = next=="3D")
     dock.name = "Gamma-Ray"
     brand_header()
@@ -314,6 +315,8 @@ func _exit_tree():
     atmosphere.queue_free()
     lighting.queue_free()
     remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
+    remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.camera_menu)
+    shading.camera_menu.queue_free()
     shading.menu.queue_free()
     world_view.detach()
     if FileAccess.get_file_as_string(folder.path_join("editor.pid")).strip_edges()==channel:

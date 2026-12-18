@@ -5,6 +5,7 @@
 #include "GammaViewBridge.h"
 #include "gdextension_interface.h"
 #include "GammaVideo.h"
+#include "GammaPatrolRules.h"
 #include <string>
 #include <sstream>
 #include <locale>
@@ -112,7 +113,42 @@ void exchange(void* input,void* output){
     if(!error)memcpy(write(output,0),shared.pixels,length);
     InterlockedExchange(&shared.ready,0);
 }
-void invoke(void*,void*,const GDExtensionConstVariantPtr* args,GDExtensionInt count,GDExtensionVariantPtr out,GDExtensionCallError* err){
+// Packed [count, x y z ... in Godot metres, GRBP1]. One speed and one
+// connected-area ordinal per position. Keep the last validated program per thread.
+void patrol(void* input,void* output){
+    int64_t length=0;
+    size(input,nullptr,&length,0);
+    if(length<17||length>4+4096*12+8192)return;
+    auto* bytes=read(input,0);
+    uint32_t count;
+    memcpy(&count,bytes,4);
+    if(!count||count>4096)return;
+    int64_t header=4+count*12;
+    if(length<=header||length-header>8192)return;
+    const char* code=reinterpret_cast<const char*>(bytes+header);
+    const size_t n=size_t(length-header);
+    thread_local std::string cached;
+    thread_local GammaRules::Program program;
+    if(cached.size()!=n||memcmp(code,cached.data(),n)!=0){
+        std::istringstream in(std::string(code,n));
+        in.imbue(std::locale::classic());
+        if(!program.read(in))return;
+        cached.assign(code,n);
+    }
+    int64_t amount=count*2,error=0;
+    const void* args[]={&amount};
+    resize(output,args,&error,1);
+    if(error)return;
+    auto* dst=write(output,0);
+    for(unsigned i=0;i<count;++i){
+        float p[3];
+        memcpy(p,bytes+4+i*12,12);
+        auto result=program.sample(p[0],p[1],-p[2]);
+        dst[i*2]=uint8_t(result.percent);
+        dst[i*2+1]=uint8_t(result.ordinal);
+    }
+}
+void invoke(void* action,void*,const GDExtensionConstVariantPtr* args,GDExtensionInt count,GDExtensionVariantPtr out,GDExtensionCallError* err){
     if(count!=1){*err={count?GDEXTENSION_CALL_ERROR_TOO_MANY_ARGUMENTS:GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS,0,1};return;}
     if(get<GDExtensionInterfaceVariantGetType>("variant_get_type")(args[0])!=type){
         *err={GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT,0,type};return;
@@ -120,14 +156,14 @@ void invoke(void*,void*,const GDExtensionConstVariantPtr* args,GDExtensionInt co
     alignas(8) uint8_t input[16],output[16];
     unpack(input,const_cast<void*>(args[0]));
     construct(output,nullptr);
-    exchange(input,output);
+    (action?patrol:exchange)(input,output);
     pack(out,output);
     destroy(output);destroy(input);
     *err={GDEXTENSION_CALL_OK,0,0};
 }
-void typed(void*,void*,const GDExtensionConstTypePtr* args,GDExtensionTypePtr out){
+void typed(void* action,void*,const GDExtensionConstTypePtr* args,GDExtensionTypePtr out){
     destroy(out);construct(out,nullptr);
-    exchange(const_cast<void*>(args[0]),out);
+    (action?patrol:exchange)(const_cast<void*>(args[0]),out);
 }
 void setup(void** empty,void** hint){
     auto lookup=get<GDExtensionInterfaceVariantGetPtrBuiltinMethod>("variant_get_ptr_builtin_method");
@@ -153,6 +189,11 @@ void setup(void** empty,void** hint){
     fn.has_return_value=true;fn.return_value_info=&result;
     fn.argument_count=1;fn.arguments_info=&input;fn.arguments_metadata=&meta;
     fn.call_func=invoke;fn.ptrcall_func=typed;
+    get<GDExtensionInterfaceClassdbRegisterExtensionClassMethod>("classdb_register_extension_class_method")(library,&class_name,&fn);
+    free_name(&name);
+    make_name(&name,"patrol_sample",false);
+    static int patrolAction;
+    fn.method_userdata=&patrolAction;
     get<GDExtensionInterfaceClassdbRegisterExtensionClassMethod>("classdb_register_extension_class_method")(library,&class_name,&fn);
     free_name(&param);free_name(&name);
 }

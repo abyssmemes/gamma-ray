@@ -21,6 +21,20 @@ func exercise():
     await process_frame
     terrain.change_region_size(128)
     terrain.vertex_spacing = 2.0
+    for layer in 2:
+        var asset = ClassDB.instantiate("Terrain3DTextureAsset")
+        var img := Image.create(128,128,false,Image.FORMAT_RGBA8)
+        var color := Color("9e7544") if layer==0 else Color("508647")
+        var rng := RandomNumberGenerator.new()
+        rng.seed = 140+layer
+        for row in 128:
+            for col in 128:
+                var shade := 0.13*sin(col*PI/8)*sin(row*PI/16)+rng.randf_range(-0.17,0.17)
+                img.set_pixel(col,row,color.lightened(shade) if shade>0 else color.darkened(-shade))
+        img.set_pixel(0,0,color)
+        img.generate_mipmaps()
+        asset.set_albedo_texture(ImageTexture.create_from_image(img))
+        terrain.assets.set_texture_asset(layer,asset)
     for x in [-1,0]:
         var pos := Vector2i(x,0)
         terrain.data.add_region_blank(pos,false)
@@ -28,8 +42,36 @@ func exercise():
         for j in 128:
             for i in 128:
                 heights.set_pixel(i,j,Color(2.0+(128*x+i)/16.0+j/32.0,0,0))
+    for z in range(0,256,2):
+        for x in range(-256,256,2):
+            var blend := clampi(128+12*x,0,255)
+            terrain.data.set_control(Vector3(x,0,z),Terrain3DUtil.enc_overlay(1)|Terrain3DUtil.enc_blend(blend))
     terrain.data.update_maps()
     assert(is_equal_approx(terrain.data.get_height(Vector3(-2,0,64)),2.9375))
+    var plant = ClassDB.instantiate("Terrain3DMeshAsset")
+    terrain.assets.set_mesh_asset(0,plant)
+    var mat := StandardMaterial3D.new()
+    mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+    mat.albedo_color = Color("6d8e35")
+    var patch := Image.create(64,64,false,Image.FORMAT_RGBA8)
+    patch.fill(Color(1,1,1,0))
+    for i in 19:
+        var tip := 5+(i*13)%34
+        for j in range(tip,64):
+            var v := float(j-tip)/(64-tip)
+            var x := roundi(10+2.35*i+(1-v)*(1-v)*9*sin(1.2*i))
+            var color := Color("c9ca6b").lerp(Color("3e5723"),v)
+            for k in range(1+int(v*3)):
+                patch.set_pixel(x+k,j,color)
+    mat.albedo_texture = ImageTexture.create_from_image(patch)
+    plant.set_material_override(mat)
+    var transforms: Array[Transform3D] = []
+    for i in range(-18,19):
+        for row in range(6):
+            var p := Vector3(i*0.48+0.18*sin(i*row),0,80+row*1.45+sin(i))
+            p.y = terrain.data.get_height(p)
+            transforms.append(Transform3D(Basis(Vector3.UP,float(i)*0.3),p))
+    terrain.instancer.add_transforms(0,transforms,[])
     var baker := Baker.new()
     assert(baker.begin(world,terrain,path)==OK)
     while baker.worker.is_alive():
@@ -37,7 +79,37 @@ func exercise():
     var result: Dictionary = baker.worker.wait_to_finish()
     assert(result.get("regions")==2 and result.pages>0 and result.pages<300,str(result))
     print("TERRAIN OK ",result)
+    var original := FileAccess.get_sha256(path)
+    var snapshot := Baker.snapshot(world,terrain)
+    var repeat := baker.write(snapshot,path)
+    assert(repeat.reused==result.pages and FileAccess.get_sha256(path)==original)
+    var damaged := FileAccess.open(path,FileAccess.READ_WRITE)
+    damaged.seek_end(-1)
+    damaged.store_8(127)
+    damaged.close()
+    var repair := baker.write(snapshot,path)
+    assert(repair.rebuilt==1 and FileAccess.get_sha256(path)==original)
+    terrain.data.set_color(Vector3(128,0,128),Color(0.4,0.8,0.2))
+    var partial := baker.write(Baker.snapshot(world,terrain),path)
+    assert(partial.reused>partial.rebuilt and partial.rebuilt>0 and FileAccess.get_sha256(path)!=original)
+    assert(partial.instances.count==222 and partial.instances.meshes==1 and partial.instances.groups==2)
+    assert(partial.instances.path==result.instances.path)
+    # Preserve the previously published pair when the plant transform cannot be represented.
+    var bad := Baker.snapshot(world,terrain)
+    bad.instances.placements[0][1] = Transform3D(Basis(Vector3.RIGHT,0.5),Vector3.ZERO)
+    var before := FileAccess.get_sha256(path)
+    assert(baker.write(bad,path).has("error"))
+    assert(FileAccess.get_sha256(path)==before and FileAccess.file_exists(partial.instances.path))
+    var link := FileAccess.open(path+".plants",FileAccess.WRITE)
+    link.store_string(partial.instances.path)
+    link.close()
+    print("PARTIAL OK ",partial)
+    world.generated_geometry = partial.instances.path
     world.terrain = path
+    assert(world.package_files()[0]==ProjectSettings.globalize_path(partial.instances.path).simplify_path())
+    world.include_instances = false
+    assert(world.package_files()[0]=="-")
+    world.include_instances = true
     assert(world.package_files().size()==2)
     var stage := Node3D.new()
     root.add_child(stage)
@@ -57,6 +129,27 @@ func exercise():
     var task := preload("res://ai/tasks/gamma_ray/bt_gamma_patrol.gd").new()
     var board := Blackboard.new()
     task.initialize(actor,board,stage)
+    assert(task.sampler.native)
+    var positions := PackedVector3Array([Vector3(-1,0,64),Vector3(0,0,64),Vector3(-256,0,64)])
+    assert(task.sampler.batch(positions)==PackedByteArray([47,1,100,0,47,1]))
+    var group := PackedVector3Array()
+    group.resize(4096)
+    for n in group.size():
+        group[n] = positions[n%positions.size()]
+    var results := task.sampler.batch(group)
+    assert(results.size()==8192)
+    for n in group.size():
+        assert(results[n*2]==(100 if n%3==1 else 47))
+        assert(results[n*2+1]==(0 if n%3==1 else 1))
+    group.push_back(Vector3.ZERO)
+    assert(task.sampler.batch(group).is_empty())
+    var invalid := task.sampler.packet.duplicate()
+    invalid[invalid.size()-2] = 0
+    assert(ClassDB.class_call_static("GammaRuntime","patrol_sample",invalid).is_empty())
+    assert(task.sampler.batch(positions)==PackedByteArray([47,1,100,0,47,1]))
+    var condition := preload("res://ai/tasks/gamma_ray/bt_gamma_in_patrol_area.gd").new()
+    condition.initialize(actor,board,stage)
+    assert(condition.execute(0.1)==BTTask.FAILURE)
     var rules := FileAccess.open(path+".grbp",FileAccess.WRITE)
     rules.store_string(task.program.code)
     rules.close()
@@ -65,6 +158,25 @@ func exercise():
         assert(task.execute(0.1)==BTTask.SUCCESS)
         assert(board.get_var("patrol_speed_percent")== (47 if x<0 else 100))
         assert(board.get_var("patrol_area_id")== ("marsh" if x<0 else ""))
+        for selected in ["","marsh","road"]:
+            condition.area_id = selected
+            var matches: bool = x<0 and selected!="road"
+            assert(condition.execute(0.1)==(BTTask.SUCCESS if matches else BTTask.FAILURE))
+    var road := preload("res://addons/gamma_core/patrol_area.gd").new()
+    stage.add_child(road)
+    road.owner = stage
+    road.area_id = "road"
+    road.size_m = Vector3(16,10,160)
+    road.speed_percent = 40
+    const Blueprint = preload("res://addons/gamma_core/patrol_blueprint.gd")
+    for speed in [40,47,180]:
+        road.speed_percent = speed
+        var program := Blueprint.compile(stage,stage)
+        var sampler := Blueprint.Sampler.new(program)
+        for pos in positions:
+            assert(sampler.sample(pos)==Blueprint.evaluate(program.areas,pos))
+        assert(sampler.sample(positions[0]).id==("road" if speed==40 else "marsh"))
+    assert(task.sampler.batch(positions)==PackedByteArray([47,1,100,0,47,1]))
     print("LIMBO PATROL OK")
     world.scale = Vector3(2,1,1)
     assert(baker.snapshot(world,terrain).has("error"))

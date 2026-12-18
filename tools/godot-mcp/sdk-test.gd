@@ -74,12 +74,16 @@ func exercise():
     if args.has("--test-package"):
         var world := preload("res://addons/gamma_core/horizon_world.gd").new()
         world.name = "GammaHorizonWorld"
-        world.geometry = "" if args[1]=="-" else args[1]
+        var pair := args[2].ends_with("pair.grh")
+        if pair:
+            world.generated_geometry = args[1]
+        else:
+            world.geometry = args[1]
         world.terrain = args[2]
-        world.position = Vector3(0,-4,-80) if args[1]=="-" else Vector3(74,0,-780)
+        world.position = Vector3(0,-4,-80) if pair else Vector3(74,0,-780)
         root.add_child(world)
         world.owner = root
-        form.change({},4)
+        form.change({"Autofocus":0} if pair else {},4)
         EditorInterface.set_main_screen_editor("3D")
         await get_tree().create_timer(0.7).timeout
         if shading.menu.is_item_disabled(shading.HORIZON):
@@ -99,6 +103,46 @@ func exercise():
             return
         var frame := EditorInterface.get_base_control().get_viewport().get_texture().get_image()
         frame.save_png(ProjectSettings.globalize_path("res://../horizon.png"))
+        if pair:
+            var view_camera: Camera3D = shading.viewport.get_camera_3d()
+            var initial: PackedByteArray = shading.request(root,view_camera)
+            var real := Camera3D.new()
+            real.name = "StudioCamera"
+            real.position = Vector3(12,6,18)
+            real.keep_aspect = Camera3D.KEEP_WIDTH
+            real.fov = 90
+            root.add_child(real)
+            real.owner = root
+            var virtual: Node3D = load("res://addons/phantom_camera/scripts/phantom_camera/phantom_camera_3d.gd").new()
+            virtual.name = "Travelling"
+            virtual.position = Vector3(-12,9,25)
+            var optics: Resource = load("res://addons/phantom_camera/scripts/resources/camera_3d_resource.gd").new()
+            optics.fov = 60.0
+            virtual.set("camera_3d_resource",optics)
+            root.add_child(virtual)
+            virtual.owner = root
+            await settle(6)
+            assert(shading.camera_menu.visible)
+            var popup: PopupMenu = shading.camera_menu.get_popup()
+            popup.about_to_popup.emit()
+            assert(shading.cameras.has(real) and shading.cameras.has(virtual))
+            popup.id_pressed.emit(shading.cameras.find(real)+1)
+            var pose: PackedByteArray = shading.request(root,view_camera)
+            assert(is_equal_approx(pose.decode_float(4),12) and is_equal_approx(pose.decode_float(28),0.5625))
+            popup.id_pressed.emit(shading.cameras.find(virtual)+1)
+            var count: int = shading.frames
+            await settle(12)
+            pose = shading.request(root,view_camera)
+            assert(is_equal_approx(pose.decode_float(4),-12) and is_equal_approx(pose.decode_float(28),tan(PI/6)))
+            virtual.position.x += 3
+            await settle(8)
+            assert(is_equal_approx(shading.request(root,view_camera).decode_float(4),-9))
+            assert(shading.frames>count and shading.picture.stretch_mode==TextureRect.STRETCH_KEEP_ASPECT_CENTERED)
+            virtual.queue_free()
+            await settle(5)
+            assert(shading.request(root,view_camera)==initial)
+            real.queue_free()
+            print("HORIZON CAMERAS OK")
         var report_path: String = shading.destination.path_join("render.json")
         var pid: int = shading.pid
         shading.menu.select(shading.NATIVE)
@@ -109,6 +153,9 @@ func exercise():
         assert(not OS.is_process_running(pid))
         var report = JSON.parse_string(FileAccess.get_file_as_string(report_path))
         assert(report.terrainReads>0 and report.terrainRequests>=report.terrainReads)
+        if pair:
+            assert(report.paintUploads>0 and report.layers==2 and report.placements==222)
+            print("HORIZON PAINT ",report.paintUploads," PLANTS ",report.placements)
         print("PACKAGE OK ",report.terrainReads,"/",report.terrainRequests)
     print("SDK OK")
     get_tree().quit()

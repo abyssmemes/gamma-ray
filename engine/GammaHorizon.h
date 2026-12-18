@@ -89,6 +89,8 @@ template<class Height> float surface(const Height& h,double x,double z,int step=
 struct Sample {float height,dx,dz,parent,px,pz;};
 struct Page {
     Sample points[side*side];
+    struct Paint {uint32_t layers,tint;};
+    std::array<Paint,side*side> paint{};
     template<class Height> void fill(Tile t,const Height& h){
         const int step=t.size/cells;
         constexpr int width=side+4;

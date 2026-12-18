@@ -8,9 +8,9 @@
 
 | Набор | Кандидат | Результат и следующий шаг |
 | --- | --- | --- |
-| Мир | [Terrain3D 1.1.0](https://github.com/TokisanGames/Terrain3D/releases/tag/v1.1.0-stable) | Работает перенос высот в GRH2. Стык двух регионов проверен на CPU и в окне Horizon. Следом нужны маски грунта и экземпляры растительности. |
-| Камера | [Phantom Camera 0.12.1.1](https://github.com/ramokz/phantom-camera/releases/tag/v0.12.1.1) | Плагин включился. Проверить плавные пролёты, одинаковый FOV и автофокус на пути из экстерьера в интерьер. Для Horizon ещё требуется привязка к игровой камере. |
-| NPC | [LimboAI 1.9.0 для Godot 4.8](https://github.com/limbonaut/limboai/releases/tag/v1.9.0) | Загружены BTPlayer и LimboHSM. Действие BTGammaPatrol использует правила скорости из общего графа. Дальше нужны память фракций и восстановление задачи после выгрузки. |
+| Мир | [Terrain3D 1.1.0](https://github.com/TokisanGames/Terrain3D/releases/tag/v1.1.0-stable) | GRH3 переносит высоты, карты смешивания и цвет, GRM3 — экземпляры кисти. Проверены два региона, частичная пересборка, чтение высот для коллизий и предпросмотр Horizon. Дальше нужны нормали и управление LOD экземпляров. |
+| Камера | [Phantom Camera 0.12.1.1](https://github.com/ramokz/phantom-camera/releases/tag/v0.12.1.1) | Камера выбирается в Horizon. Проверены позиция, угол обзора, смещение PhantomCamera3D и возврат к виду редактора. Остались пролёты с переходами и автофокусом. |
+| NPC | [LimboAI 1.9.0 для Godot 4.8](https://github.com/limbonaut/limboai/releases/tag/v1.9.0) | BTGammaPatrol обращается к расчёту GRBP1 в GammaRuntime. BTGammaInPatrolArea управляет ветвлением по ID области. Дальше нужны память фракций и восстановление задачи после выгрузки. |
 | Сценарии | [Dialogue Manager 4.2.0](https://github.com/nathanhoad/godot_dialogue_manager) | Плагин включился. После закрытия редактора без окна остались ресурсы, в том числе иконка плагина. Повторилось в паре с gamma_core без трёх других кандидатов. До выяснения причины оставить отдельно. |
 | Растительность | [ProtonScatter](https://github.com/HungryProton/scatter) | Следующий кандидат. Проверить воспроизводимость по seed, исключения для воды и дорог, выгрузку регионов, запекание инстансов. В текущий тест не входил. |
 

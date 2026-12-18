@@ -29,6 +29,7 @@ struct Pixel {
     float3 normal : TEXCOORD1;
     float2 uv : TEXCOORD2;
     nointerpolation float level : TEXCOORD3;
+    nointerpolation uint paintSlot : TEXCOORD4;
 };
 // Stable complementary 8x8 coverage. Both instances use the same pixel
 // coordinates in each projection, including depth-only and shadow views.
@@ -71,6 +72,7 @@ Pixel landVS(uint v:SV_VertexID,uint instance:SV_InstanceID){
     o.clip=project(o.delta);
     o.normal=float3(-h.y,1,-h.z);
     o.level=log2(tile.size/64);
+    o.paintSlot=(tile.address&0x80000000u)?(tile.address&65535u)+1u:0u;
     o.uv=uv;
     return o;
 }
@@ -646,6 +648,46 @@ float4 wetReceiver(float4 colour,float film,float rough,float distanceM){
 float filmResponse(float alpha){
     return alpha<0?(1+((f32tof16(-alpha)-0x400u)>>11))*(1./15):0;
 }
+StructuredBuffer<uint2> groundPaint:register(t51);
+Texture2DArray<float4> groundLayers:register(t52);
+StructuredBuffer<float> groundScale:register(t53);
+SamplerState groundRepeat:register(s5);
+float3 groundTex(uint layer,float2 pointXZ,float2 gx,float2 gy,float3 fallback){
+    float uv=groundScale[layer&31u];
+    if(uv<=0)return fallback;
+    return groundLayers.SampleGrad(groundRepeat,float3(pointXZ*uv,layer&31u),gx*uv,gy*uv).rgb;
+}
+float3 groundPair(uint key,float blend,float2 uv,float2 gx,float2 gy,float3 fallback){
+    if(!(key&1u))return fallback;
+    uint a=key>>27,b=(key>>22)&31u;
+    float3 base=groundTex(a,uv,gx,gy,fallback);
+    [branch]if(a!=b&&blend>0)base=lerp(base,groundTex(b,uv,gx,gy,base),blend);
+    return base;
+}
+float3 paintTerrain(Pixel p,float2 xz,float3 fallback){
+    float2 uv=xz*float2(1,-1);
+    float2 gx=ddx(uv),gy=ddy(uv);
+    float2 coord=saturate(p.uv)*32;
+    uint2 cell=min((uint2)coord,31u);
+    float2 f=coord-cell;
+    uint at=(p.paintSlot-1)*1089+cell.y*33+cell.x;
+    uint2 a=groundPaint[at],b=groundPaint[at+1],c=groundPaint[at+33],d=groundPaint[at+34];
+    uint4 keys=uint4(a.x,b.x,c.x,d.x);
+    if(!any(keys&1u))return fallback;
+    float4 w=float4(1-f.x,f.x,1-f.x,f.x)*float4(1-f.y,1-f.y,f.y,f.y);
+    uint4 tint=uint4(a.y,b.y,c.y,d.y);
+    float3 rgb=float3(dot(w,tint&255u),dot(w,(tint>>8)&255u),dot(w,(tint>>16)&255u))/255;
+    float4 mixAmount=((keys>>14)&255u)/255.0;
+    float3 tex=0;
+    // Most patches use the same pair across the full quad.
+    [branch]if(all(((keys^a.x)&0xffc00001u)==0))
+        tex=groundPair(a.x,dot(w,mixAmount),uv,gx,gy,fallback);
+    else{
+        [unroll]for(int i=0;i<4;++i)
+            tex+=w[i]*groundPair(keys[i],mixAmount[i],uv,gx,gy,fallback);
+    }
+    return tex*rgb;
+}
 float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     surface=0;
     float3 n=normalize(p.normal);
@@ -692,7 +734,9 @@ float4 landPS(Pixel p,out uint surface:SV_Target2):SV_Target0{
     if(viewport.z<0)albedo=.46136;
     float wet=localWetness(p.delta)*(.4+.6*rough);
     if(viewport.z<0)wet=0;
-    float3 reflectance=linearRGB(albedo)*(1-.25*wet);
+    float3 reflectance=linearRGB(albedo);
+    [branch]if(p.paintSlot!=0&&viewport.z>=0)reflectance=paintTerrain(p,xz,reflectance);
+    reflectance*=1-.25*wet;
     float3 ambient=window+bounce+access*solar.w*float3(.49,.62,.75)*(.56+.44*n.y)*(.76+.24*shadow);
     float3 color=reflectance*(lampDiffuse(p.delta,n,false)+ambient+1.35*sunlight()*lit*cloudShade*shadow);
     float3 reflected=reflect(dir,n);

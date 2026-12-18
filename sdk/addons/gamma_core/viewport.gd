@@ -11,6 +11,9 @@ var next_world := 0
 enum { NATIVE, UNSHADED, LIGHTING, HORIZON }
 const SIZE := Vector2i(1280,720)
 var menu := OptionButton.new()
+var camera_menu := MenuButton.new()
+var cameras: Array[Node3D] = []
+var shot: Node3D
 var layer: CanvasLayer
 var picture: TextureRect
 var image: ImageTexture
@@ -53,6 +56,50 @@ func setup():
     menu.fit_to_longest_item = false
     menu.select(HORIZON if OS.get_cmdline_user_args().has("--gamma-horizon") else NATIVE)
     menu.item_selected.connect(func(_index: int): stop())
+    camera_menu.visible = false
+    camera_menu.text = "Камера"
+    camera_menu.get_popup().about_to_popup.connect(list_cameras)
+    camera_menu.get_popup().id_pressed.connect(select_camera)
+
+func phantom(node: Node3D) -> bool:
+    return node.has_method("get_transform_output") and node.has_method("get_camera_3d_resource")
+
+func perspective(node: Node3D) -> bool:
+    if node is Camera3D:
+        return node.projection==Camera3D.PROJECTION_PERSPECTIVE
+    if not phantom(node):
+        return false
+    var optics: Resource = node.call("get_camera_3d_resource")
+    return not optics or optics.projection==Camera3D.PROJECTION_PERSPECTIVE
+
+func list_cameras():
+    var popup := camera_menu.get_popup()
+    popup.clear()
+    popup.add_radio_check_item("Камера редактора",0)
+    popup.set_item_checked(0,not is_instance_valid(shot))
+    cameras.clear()
+    var root := EditorInterface.get_edited_scene_root()
+    if not root is Node3D:
+        return
+    var nodes := root.find_children("*","Node3D",true,true)
+    nodes.push_front(root)
+    for node in nodes:
+        if node is Camera3D or phantom(node):
+            cameras.append(node)
+            var id := cameras.size()
+            popup.add_radio_check_item(str(node.name),id)
+            popup.set_item_checked(id,node==shot)
+            popup.set_item_disabled(id,not perspective(node))
+
+func select_camera(id: int):
+    shot = cameras[id-1] if id>0 and id<=cameras.size() else null
+
+func shot_lens(optics: Object) -> float:
+    # Scene shots retain the renderer's 16:9 gate even in narrow editor panes.
+    var lens := tan(deg_to_rad(float(optics.fov) if optics else 75.0)*0.5)
+    if optics and optics.keep_aspect==Camera3D.KEEP_WIDTH:
+        lens *= float(SIZE.y)/SIZE.x
+    return lens
 
 func stop():
     if session:
@@ -81,11 +128,29 @@ func fail(reason: String):
     stop()
     menu.select(NATIVE)
 
-func request(_root: Node3D, camera: Camera3D) -> PackedByteArray:
+func request(root: Node3D, camera: Camera3D) -> PackedByteArray:
     var survey := anchor
-    if not survey or camera.projection!=Camera3D.PROJECTION_PERSPECTIVE:
+    if not survey:
         return PackedByteArray()
-    var tr := survey.global_transform.affine_inverse()*camera.get_camera_transform()
+    var pose: Transform3D
+    var lens: float
+    if not is_instance_valid(shot) or (shot!=root and not root.is_ancestor_of(shot)) or not perspective(shot):
+        shot = null
+    if shot is Camera3D:
+        pose = shot.get_camera_transform()
+        lens = shot_lens(shot)
+    elif shot:
+        pose = shot.call("get_transform_output")
+        if shot.has_method("get_follow_mode") and shot.has_method("get_look_at_mode") and shot.call("get_follow_mode")==0 and shot.call("get_look_at_mode")==0:
+            pose = shot.global_transform
+        lens = shot_lens(shot.call("get_camera_3d_resource"))
+    else:
+        if camera.projection!=Camera3D.PROJECTION_PERSPECTIVE:
+            return PackedByteArray()
+        pose = camera.get_camera_transform()
+        var proj := camera.get_camera_projection()
+        lens = maxf(1.0/absf(proj.y.y),float(SIZE.y)/SIZE.x/absf(proj.x.x))
+    var tr := survey.global_transform.affine_inverse()*pose
     var p := tr.origin
     if not tr.is_finite() or absf(p.x)>=8190 or absf(p.z)>=8190 or absf(p.y)>=15000:
         return PackedByteArray()
@@ -97,9 +162,6 @@ func request(_root: Node3D, camera: Camera3D) -> PackedByteArray:
     if absf(forward.y)>0.999999:
         yaw = atan2(basis.x.z,basis.x.x)
         roll = 0
-    # Render the enclosing 16:9 frustum. KEEP_ASPECT_COVERED crops it back to the editor gate.
-    var proj := camera.get_camera_projection()
-    var lens := maxf(1.0/absf(proj.y.y),float(SIZE.y)/SIZE.x/absf(proj.x.x))
     if not is_finite(lens) or lens<=0.001 or lens>=50:
         return PackedByteArray()
     var data := PackedFloat32Array([0,p.x,p.y,-p.z,yaw,pitch,roll,lens]).to_byte_array()
@@ -146,7 +208,6 @@ func present(data: PackedByteArray):
         picture = TextureRect.new()
         picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
         picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-        picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
         layer.add_child(picture)
         picture.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
         picture.texture = image
@@ -155,6 +216,7 @@ func present(data: PackedByteArray):
             viewport.disable_3d = true
     else:
         image.update(frame)
+    picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED if is_instance_valid(shot) else TextureRect.STRETCH_KEEP_ASPECT_COVERED
     frames += 1
     last_frame = Time.get_ticks_msec()
 
@@ -173,6 +235,7 @@ func tick(root: Node, in_3d: bool):
         scene_id = id
         assets = paths
     var supported := available and is_instance_valid(anchor) and assets.size()==2
+    camera_menu.visible = supported and menu.selected==HORIZON
     if menu.is_item_disabled(HORIZON)!=(not supported):
         menu.set_item_disabled(HORIZON,not supported)
     if available and not supported and menu.selected==HORIZON:
@@ -193,7 +256,7 @@ func tick(root: Node, in_3d: bool):
         viewport.debug_draw = Viewport.DEBUG_DRAW_UNSHADED if menu.selected==UNSHADED else Viewport.DEBUG_DRAW_LIGHTING
         return
     var camera := viewport.get_camera_3d()
-    if not camera or camera.projection!=Camera3D.PROJECTION_PERSPECTIVE:
+    if not camera or (not is_instance_valid(shot) and camera.projection!=Camera3D.PROJECTION_PERSPECTIVE):
         if session:
             stop()
         if camera:

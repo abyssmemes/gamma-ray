@@ -33,7 +33,8 @@ mesh = SubResource("Ball")
     $limit=if(($Horizon -or $Terrain) -and !(Test-Path "$dir/native/shader-cache")){'11000'}else{'1200'}
     $arguments=@('--editor','--path',"`"$dir`"",'--audio-driver','Dummy','--windowed','--resolution','1560x955','--max-fps','40','--quit-after',$limit,'--log-file',"`"$dir.log`"",'res://studio.tscn')
     if($Terrain){
-        $arguments+=@('--','--test-package','-',"`"$PWD/.build/godot-native/pair.grh`"")
+        $models=Get-Content -Raw -LiteralPath "$PWD/.build/godot-native/pair.grh.plants"
+        $arguments+=@('--','--test-package',"`"$models`"","`"$PWD/.build/godot-native/pair.grh`"")
     }elseif($Horizon){
         $arguments+=@('--','--test-package',"`"$PWD/out/Gamma-Ray-Marsh/scenes/marsh.grm`"","`"$PWD/out/Gamma-Ray-Marsh/terrain/basin.grh`"")
     }

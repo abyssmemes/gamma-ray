@@ -1,9 +1,17 @@
 [gd_resource type="BehaviorTree" format=3]
 
-[ext_resource type="Script" path="res://ai/tasks/gamma_ray/bt_gamma_patrol.gd" id="1_dkjn5"]
+[ext_resource type="Script" path="res://ai/tasks/gamma_ray/bt_gamma_patrol.gd" id="1_5omnu"]
+[ext_resource type="Script" path="res://ai/tasks/gamma_ray/bt_gamma_in_patrol_area.gd" id="2_8iw4r"]
 
-[sub_resource type="BTAction" id="BTAction_5baf1"]
-script = ExtResource("1_dkjn5")
+[sub_resource type="BTAction" id="BTAction_xfrsr"]
+script = ExtResource("1_5omnu")
+
+[sub_resource type="BTCondition" id="BTCondition_dc0wf"]
+script = ExtResource("2_8iw4r")
+area_id = "marsh"
+
+[sub_resource type="BTSequence" id="BTSequence_8bwxe"]
+children = [SubResource("BTAction_xfrsr"), SubResource("BTCondition_dc0wf")]
 
 [resource]
-root_task = SubResource("BTAction_5baf1")
+root_task = SubResource("BTSequence_8bwxe")

@@ -27,8 +27,19 @@ class HeightFile {
     using Index=std::array<uint32_t,entries>;
     using Heights=std::array<float,width*width>;
     std::unique_ptr<Index> index;
+    bool painted=false;
+    unsigned layerCount=0;
+    static constexpr long layerStart=16+sizeof(Index)+4;
+    long firstPage=16+sizeof(Index);
+    long strideBytes=sizeof(Heights);
     void openSparse(uint32_t samples,uint32_t stride,uint32_t used,GammaMemory::Owner& budget){
-        const size_t bytes=16+sizeof(Index)+size_t(used)*sizeof(Heights);
+        if(painted){
+            if(fseek(file,layerStart-4,SEEK_SET)||fread(&layerCount,4,1,file)!=1||layerCount>32)
+                throw std::runtime_error("Invalid GRH3 palette");
+            firstPage=layerStart+layerCount*(sizeof(Layer)+4);
+            strideBytes+=32+sizeof(Page::paint);
+        }
+        const size_t bytes=firstPage+size_t(used)*strideBytes;
         if(samples!=extent/cell+1||stride!=width||used>entries||
            fseek(file,0,SEEK_END)||ftell(file)!=long(bytes)||fseek(file,16,SEEK_SET))
             throw std::runtime_error("Invalid GRH2 dimensions");
@@ -50,9 +61,11 @@ class HeightFile {
             std::lock_guard<std::mutex> lock(guard);
             if(render)++requests;
             if(entry){
-                const long pos=long(16+sizeof(Index)+(entry-1)*sizeof(Heights));
+                const long pos=firstPage+(entry-1)*strideBytes+(painted?32:0);
                 if(fseek(file,pos,SEEK_SET)||fread(values.data(),sizeof(Heights),1,file)!=1)
-                    throw std::runtime_error("Invalid GRH2 height page");
+                    throw std::runtime_error("Invalid terrain height page");
+                if(painted&&render&&fread(page.paint.data(),sizeof(page.paint),1,file)!=1)
+                    throw std::runtime_error("Invalid GRH3 paint page");
                 if(render)++reads;
             }
         }
@@ -65,6 +78,17 @@ class HeightFile {
         });
     }
 public:
+    static constexpr unsigned layerSide=128;
+    using Layer=std::array<uint32_t,layerSide*layerSide>;
+    bool hasPaint()const{return painted;}
+    unsigned layers()const{return layerCount;}
+    float readLayer(unsigned i,Layer& pixels){
+        float uv=0;
+        if(i>=layerCount||fseek(file,layerStart+i*(sizeof(Layer)+4),SEEK_SET)||fread(&uv,4,1,file)!=1||
+           !(uv>0&&uv<=1024)||fread(pixels.data(),sizeof(Layer),1,file)!=1)
+            throw std::runtime_error("Invalid GRH3 layer");
+        return uv;
+    }
     static constexpr unsigned cacheLimit=128;
     unsigned reads=0,requests=0;
     std::array<unsigned,2> ioCounts(){std::lock_guard<std::mutex> lock(guard);return {reads,requests};}
@@ -76,7 +100,8 @@ public:
         static_assert(sizeof(h)==16);
         if(_wfopen_s(&file,path,L"rb")||fread(&h,sizeof h,1,file)!=1)
             throw std::runtime_error("Missing terrain header");
-        if(!std::memcmp(h.magic,"GRH2",4)){
+        painted=!std::memcmp(h.magic,"GRH3",4);
+        if(painted||!std::memcmp(h.magic,"GRH2",4)){
             uint32_t fields[4];
             std::memcpy(fields,&h,16);
             return openSparse(h.samples,fields[2],fields[3],budget);

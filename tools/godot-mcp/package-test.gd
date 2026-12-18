@@ -28,13 +28,18 @@ func run():
     var stage := patrol.instantiate()
     root.add_child(stage)
     var player := stage.get_node("Agent/BTPlayer")
+    var results := []
+    player.updated.connect(func(status): results.append(status))
     await physics_frame
     await physics_frame
     print("Patrol board ",player.blackboard.get_vars_as_dict())
     assert(player.blackboard.get_var("patrol_speed_percent")==60)
+    assert(results.back()==BTTask.SUCCESS)
+    results.clear()
     stage.get_node("Agent").position.x = 64.0
     await physics_frame
     await physics_frame
     assert(player.blackboard.get_var("patrol_speed_percent")==100)
+    assert(results.back()==BTTask.FAILURE)
     print("EXAMPLES OK")
     quit()

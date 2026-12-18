@@ -22,6 +22,7 @@ func _enter_tree():
         shading = preload("res://addons/gamma_core/viewport.gd").new()
         shading.setup()
         add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
+        add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.camera_menu)
     inspector.history = get_undo_redo()
     inspector.bake_requested.connect(select_terrain)
     inspector.export_requested.connect(export_patrol)
@@ -42,6 +43,8 @@ func _exit_tree():
     if shading:
         shading.stop()
         remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
+        remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.camera_menu)
+        shading.camera_menu.queue_free()
         shading.menu.queue_free()
     remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,add)
     add.queue_free()
@@ -131,11 +134,13 @@ func finish_bake():
     baker.target = null
     if not result is Dictionary or result.has("error") or not is_instance_valid(world) or not world.is_inside_tree():
         return
-    if world.terrain!=baker.path:
+    if world.terrain!=baker.path or world.generated_geometry!=result.instances.path:
         var history := get_undo_redo()
         history.create_action("Gamma-Ray · рельеф",UndoRedo.MERGE_DISABLE,world)
         history.add_do_property(world,"terrain",baker.path)
         history.add_undo_property(world,"terrain",world.terrain)
+        history.add_do_property(world,"generated_geometry",result.instances.path)
+        history.add_undo_property(world,"generated_geometry",world.generated_geometry)
         history.commit_action()
 
 func add_environment():

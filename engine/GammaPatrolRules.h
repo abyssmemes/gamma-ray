@@ -43,13 +43,20 @@ struct Program {
         if(!(in>>tag)||tag!="end"||(in>>tag)||!in.eof())return false;
         *this=next;return true;
     }
-    unsigned speed(float x,float y,float z)const{
+    struct Match { unsigned percent=100,ordinal=0; };
+    Match sample(float x,float y,float z)const{
         if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z)||
-           std::abs(x)>50001.f||std::abs(y)>50001.f||std::abs(z)>50001.f)return 100;
+           std::abs(x)>50001.f||std::abs(y)>50001.f||std::abs(z)>50001.f)return {};
         const std::array<int,3> p={int(std::round(double(x)*1000)),int(std::round(double(y)*1000)),int(std::round(double(z)*1000))};
-        unsigned value=251;
-        for(unsigned i=0;i<count;++i)if(boxes[i].percent<value&&boxes[i].contains(p))value=boxes[i].percent;
-        return value==251?100:value;
+        Match best;
+        for(unsigned i=0;i<count;++i){
+            if((!best.ordinal||boxes[i].percent<best.percent)&&boxes[i].contains(p))
+                best={boxes[i].percent,i+1};
+        }
+        return best;
+    }
+    unsigned speed(float x,float y,float z)const{
+        return sample(x,y,z).percent;
     }
 };
 }

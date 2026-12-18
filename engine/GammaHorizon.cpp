@@ -311,8 +311,8 @@ struct Renderer {
         height(std::max(rows,capacity)),outputWidth(rows*16/9),outputHeight(rows){}
     static constexpr UINT indices=cells*cells*6;
     static constexpr GammaMemory::Amount payload{GroundPages<HeightFile>::bytes+sizeof(Job)*Stream::chunk+sizeof(Stream::Ground)*Stream::maxGround,
-        sizeof(Page)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
-    static constexpr GammaMemory::Amount terrainPages{0,sizeof(Page)*slots};
+        sizeof(Page::points)*slots+sizeof(Patch)*maxTiles+sizeof(unsigned short)*indices+sizeof(View)};
+    static constexpr GammaMemory::Amount terrainPages{0,sizeof(Page::points)*slots};
     static constexpr GammaMemory::Amount basePayload{payload.ram,payload.video-terrainPages.video};
     const GammaMemory::Amount foliage{Forest::sideCount*Forest::sideCount*sizeof(UINT),Forest::bytes(width,height)};
     std::unique_ptr<Forest> forest;
@@ -362,6 +362,7 @@ struct Renderer {
     ComPtr<ID3D11PixelShader> skyPS,landPS;
     ComPtr<ID3D11Buffer> pages,patches,ib,constants;
     ComPtr<ID3D11ShaderResourceView> heights,instances;
+    #include "GammaTerrainPaint.inl"
     unsigned visible=0,inView=0;
     Camera previous{};
     unsigned lastCover=0,lists=0;
@@ -373,6 +374,7 @@ struct Renderer {
         if(context)context->ClearState();
         forest.reset();
         if(forestReady)forestOwner.release(foliage);
+        if(paintBytes)owner.release({0,paintBytes});
         if(allocated&&pages)owner.release(terrainPages);
         heights.Reset();instances.Reset();
         pages.Reset();patches.Reset();ib.Reset();constants.Reset();stream.jobs.reset();stream.ground.reset();
@@ -580,8 +582,14 @@ struct Renderer {
         scene.update(device.Get(),cam,sync&&!start);
         if(revision!=scene.uploads+scene.drops+scene.sceneVersion)forest->prepared=0;
         auto upload=[&](unsigned slot,const Page& page){
-            D3D11_BOX box{UINT(slot*sizeof(Page)),0,0,UINT((slot+1)*sizeof(Page)),1,1};
-            context->UpdateSubresource(pages.Get(),0,&box,&page,0,0);
+            D3D11_BOX box{UINT(slot*sizeof(page.points)),0,0,UINT((slot+1)*sizeof(page.points)),1,1};
+            context->UpdateSubresource(pages.Get(),0,&box,page.points,0,0);
+            slotPaint[slot]=paintPages&&std::any_of(page.paint.begin(),page.paint.end(),[](const auto& v){return v.layers!=0;});
+            if(slotPaint[slot]){
+                box.left=UINT(slot*sizeof(page.paint));box.right=box.left+sizeof(page.paint);
+                context->UpdateSubresource(paintPages.Get(),0,&box,page.paint.data(),0,0);
+                ++paintUploads;
+            }
         };
         // Shift the cover centre by at most 24 m. The previous complete
         // cover stays pinned and supports the body throughout a handoff.
@@ -611,7 +619,7 @@ struct Renderer {
         for(unsigned i=0;i<inView;++i){
             if(cull&&horizon.hidden(boxes[i]))continue;
             const auto& r=stream.draw[boxes[i].index];
-            list[visible++]={float(r.tile.x-cam.x),float(r.tile.z-cam.z),float(r.tile.size),r.slot|(r.mask<<16)};
+            list[visible++]={float(r.tile.x-cam.x),float(r.tile.z-cam.z),float(r.tile.size),r.slot|(r.mask<<16)|(slotPaint[r.slot]?0x80000000u:0u)};
         }
         if(visible){
             D3D11_BOX box{0,0,0,UINT(visible*sizeof(Patch)),1,1};
@@ -822,7 +830,9 @@ struct Renderer {
             ID3D11ShaderResourceView* views[]={heights.Get(),instances.Get()};
             context->VSSetShaderResources(0,2,views);
             context->VSSetShader(landVS.Get(),nullptr,0);context->PSSetShader(landPS.Get(),nullptr,0);
+            if(paintPages)bindPaint(true);
             context->DrawIndexedInstanced(indices,visible,0,0,0);
+            if(paintPages)bindPaint(false);
             views[0]=views[1]=nullptr;
             context->VSSetShaderResources(0,2,views);
         }
@@ -3014,7 +3024,7 @@ static int run(bool probe,bool airTest,bool film){
             r.weather.readAir(objects);
         }
         r.init(wnd,objects!=nullptr);
-        if(terrain)r.stream.source.open(terrain,r.owner);
+        if(terrain){r.stream.source.open(terrain,r.owner);r.openPaint();}
         if(objects)r.scene.open(objects,r.device.Get(),r.depth.Get());
         if(objects&&r.probes.file)r.weather.readCubes(r.device.Get(),r.context.Get(),objects,r.probes.h.hash);
     }
@@ -3043,8 +3053,9 @@ static int run(bool probe,bool airTest,bool film){
         for(int k=0;k<WeatherProfile::Count;++k)fprintf(report,"%s%d",k?",":"",r.weather.values[k]);
         fprintf(report,"],\"video\":[");
         for(int k=0;k<GammaVideo::Count;++k)fprintf(report,"%s%d",k?",":"",menu.current.v[k]);
+        fprintf(report,"],\"paintUploads\":%u,\"layers\":%u,\"placements\":%u",r.paintUploads,r.stream.source.layers(),UINT(r.scene.placements.size()));
         const auto io=r.stream.source.ioCounts();
-        fprintf(report,"],\"transforms\":%u,\"terrainReads\":%u,\"terrainRequests\":%u}",r.scene.studioChanges,io[0],io[1]);
+        fprintf(report,",\"transforms\":%u,\"terrainReads\":%u,\"terrainRequests\":%u}",r.scene.studioChanges,io[0],io[1]);
         check(fclose(report)==0,"Cannot close studio results");
         return 0;
     }

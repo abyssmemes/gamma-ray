@@ -12,6 +12,9 @@ int wmain(int argc,wchar_t** args){
     GammaMemory::Owner owner(ledger,0);
     HeightFile terrain;
     terrain.open(args[1],owner);
+    check(terrain.hasPaint()&&terrain.layers()==2);
+    HeightFile::Layer pixels;
+    check(terrain.readLayer(0,pixels)>0&&(pixels[0]&0xffffff)==0x44759e);
     Page left,right,coarse,empty;
     terrain.fill({-64,-128,64},left);
     terrain.fill({0,-128,64},right);
@@ -19,6 +22,9 @@ int wmain(int argc,wchar_t** args){
     terrain.fill({1024,1024,64},empty);
     for(int z=0;z<side;z++){
         auto a=left.points[z*side+32],b=right.points[z*side];
+        const auto paint=left.paint[z*side+32];
+        check(paint.layers==right.paint[z*side].layers&&paint.tint==right.paint[z*side].tint);
+        check((paint.layers>>22)==1&&((paint.layers>>14)&255)==128);
         check(a.height==b.height&&a.dx==b.dx&&a.dz==b.dz);
         check(a.height==4-z/32.f&&a.dx==1/32.f&&a.dz==-1/64.f);
         if(!(z&1))check(coarse.points[z/2*side].height==a.height);
