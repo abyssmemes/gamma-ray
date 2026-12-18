@@ -1,0 +1,15 @@
+{% extends "!layout.html" %}
+{% set rus = language == "ru" %}
+{% set root = "../" * (pagename.count("/") + 1) %}
+{% block sidebartitle %}
+<a class="gre-logo" href="{{ pathto('index') }}"><img width="38" height="38" src="{{ pathto('_static/gamma-ray.png', 1) }}" alt="">Gamma Ray Engine</a>
+<div class="gre-lang"><a href="{{root}}en/{{pagename}}.html" hreflang="en" {% if not rus %}aria-current="page"{% endif %}>English</a><a href="{{root}}ru/{{pagename}}.html" hreflang="ru" {% if rus %}aria-current="page"{% endif %}>Русский</a></div>
+{% include "searchbox.html" %}
+{% endblock %}
+{% block document %}
+{% if not pagename.startswith("gre/") and pagename != "index" %}
+<p class="gre-base">{{ "База Godot 4.8" if rus else "Godot 4.8 reference" }} <span>/</span> <a href="{{ pathto('gre/runtime') }}">{{ "Отличия GRE" if rus else "What changes in GRE" }}</a></p>
+{% endif %}
+{{ super() }}
+<div class="gre-credit"><a href="{{pathto('gre/credits')}}">{{ "Источники и лицензии" if rus else "Credits and licenses" }}</a> · Godot 4.8 · Juan Linietsky, Ariel Manzur and the Godot community · <a href="{{root}}CC-BY-3.0.txt">CC BY 3.0</a> · <a href="{{root}}MIT-Godot.txt">MIT</a></div>
+{% endblock %}
