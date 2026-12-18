@@ -379,13 +379,30 @@ patch('xr_object_list.cpp',[
   [/ZoneScopedN\("net_Destroy\/Destroy"\);/,s=>s+'\n            '+partScope('Dispose')]
 ]);
 const gammaDrive=(movement,jump)=>[
-  '    extern bool GammaMotionRequest(CPHMovementControl*,const Fvector&,float);',
-  '    if(GammaMotionRequest(this,'+movement+','+jump+')){',
+  '    extern bool GammaMotionRequest(CPHMovementControl*,const Fvector&,float,float,float,bool);',
+  '    if(GammaMotionRequest(this,'+movement+','+jump+',fMinCrashSpeed,fMaxCrashSpeed,block_damage_step_end!=u64(-1)&&physics_world()->StepsNum()<block_damage_step_end)){',
   '        fActualVelocity=vVelocity.magnitude();',
   '        gcontact_HealthLost=0;gcontact_Was=false;',
   '        return;',
   '    }',''
 ].join('\n');
+// Preserve the upstream object layout. Split only through the existing shell
+// splitter so the original spawn/copy and save logic handles the fragments.
+patch('../xrPhysics/PHJointDestroyInfo.h',[
+  [/IC\s+dJointFeedback\*\s*JointFeedback/,s=>'float GammaForce2() const {return m_sq_break_force;}\nfloat GammaTorque2() const {return m_sq_break_torque;}\n'+s]
+]);
+patch('../xrPhysics/PHShellSplitter.h',[
+  [/IC\s+bool\s+Breaked\s*\(\)/,s=>[
+    'bool GammaJoint(u16 index,bool fracture){',
+    '    if(m_unbreakable||m_has_breaks)return false;',
+    '    for(auto& part:m_splitters){',
+    '        if(part.m_type!=CPHShellSplitter::splJoint||part.m_joint!=index)continue;',
+    '        if(fracture){part.m_breaked=true;m_has_breaks=true;}',
+    '        return true;',
+    '    }',
+    '    return false;',
+    '}',s].join('\n')]
+]);
 const motionHooks=[
   [/Fvector previous_position \{ vPosition \};/,s=>gammaDrive('Fvector().mul(vAccel,0.1f)','jump')+s],
   [/m_character->SetAcceleration\(dir\);/,s=>gammaDrive('Fvector().mul(dir,speed)','0.f')+s]

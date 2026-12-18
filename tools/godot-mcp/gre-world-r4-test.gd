@@ -54,7 +54,7 @@ func run():
     game.add_child(actor)
     world.add_child(game)
     root.add_child(world)
-    var ok:=await exercise()
+    var ok:=await joint_test() and await exercise()
     game.shutdown()
     await physics_frame
     if world.get_entity("Legacy/cform") or world.get_entity("Legacy/xr/0") or world.get_entity("Legacy/alife/0"):
@@ -366,6 +366,9 @@ func motion_test() -> bool:
     var state:=game.inspect_motion(0)
     print("CONTROLLER ",state)
     if state.is_empty() or game.inspect_motion(0,true).size()>0:return false
+    var impacts:Array=[]
+    game.character_impact.connect(func(id,speed,power,point,normal):
+        if id==0:impacts.append([speed,power,point,normal]))
     var body:=actor.adopt_character(4,8|32)
     if not body or game.adopt_character(0) or game.get_motion(0)!=body:return false
     var start:=body.global_position
@@ -393,7 +396,9 @@ func motion_test() -> bool:
         high=maxf(high,body.global_position.y)
     print("JUMP ",high-y," land ",body.global_position.y-y)
     if high-y<.3 or absf(body.global_position.y-y)>.1:return false
+    if not await check_impacts(body,state,impacts):return false
     wall.queue_free()
+    if not await check_push(body):return false
     var input_start:=body.global_position
     var key:=InputEventKey.new()
     key.physical_keycode=KEY_W
@@ -439,6 +444,8 @@ func motion_test() -> bool:
         var rig:=game.inspect_motion(id,true)
         if rig.is_empty():continue
         choices+=1
+        for limits in rig.break_limits:
+            if limits!=Vector2.ZERO:print("BREAKABLE SHELL ",id," ",limits)
         if seen.has(str(rig.joints)):continue
         if not await check_rig(id,rig):return false
         seen[str(rig.joints)]=true
@@ -485,3 +492,111 @@ func check_rig(id:int,info:Dictionary) -> bool:
     if worst>.05 or not game.release_motion(id):return false
     await physics_frame
     return not game.get_motion(id)
+
+func joint_test() -> bool:
+    var anchor:=StaticBody3D.new()
+    root.add_child(anchor)
+    anchor.position=Vector3(0,50,0)
+    var weight:=RigidBody3D.new()
+    var shape:=CollisionShape3D.new()
+    shape.shape=BoxShape3D.new()
+    weight.add_child(shape)
+    weight.mass=2.0
+    weight.position=Vector3(0,49,0)
+    root.add_child(weight)
+    var joint:=PinJoint3D.new()
+    root.add_child(joint)
+    joint.position=Vector3(0,49,0)
+    joint.node_a=joint.get_path_to(anchor)
+    joint.node_b=joint.get_path_to(weight)
+    var sensor:=GammaBreakableJoint3D.new()
+    joint.add_child(sensor)
+    var breaks:Array=[]
+    sensor.broken.connect(func(f,t):breaks.append([f,t]))
+    if not sensor.set_limits(1000,0):return false
+    for i in 6:await physics_frame
+    print("PIN LOAD ",sensor.current_load())
+    if sensor.is_broken() or sensor.current_load().x<10.0:return false
+    if not sensor.set_limits(5,0,2):return false
+    for i in 12:await physics_frame
+    print("PIN BREAK ",breaks," displacement ",49-weight.position.y)
+    if not sensor.is_broken() or breaks.size()!=1 or weight.position.y>48.95:return false
+    sensor.enabled=false
+    if not sensor.restore_joint() or joint.node_b!=joint.get_path_to(weight):return false
+    joint.queue_free()
+    await physics_frame
+    # A one metre lever along Z loads the constrained X axis of a Z hinge.
+    weight.position=anchor.position+Vector3.BACK
+    weight.linear_velocity=Vector3.ZERO
+    weight.angular_velocity=Vector3.ZERO
+    var hinge:=HingeJoint3D.new()
+    root.add_child(hinge)
+    hinge.position=anchor.position
+    hinge.node_a=hinge.get_path_to(anchor)
+    hinge.node_b=hinge.get_path_to(weight)
+    var torque:=GammaBreakableJoint3D.new()
+    hinge.add_child(torque)
+    if not torque.set_limits(0,1000):return false
+    for i in 6:await physics_frame
+    print("HINGE LOAD ",torque.current_load())
+    if torque.is_broken() or absf(torque.current_load().y-19.6)>2:return false
+    if not torque.set_limits(0,5,3):return false
+    for i in 2:await physics_frame
+    if torque.is_broken():return false
+    torque.enabled=false
+    await physics_frame
+    torque.enabled=true
+    for i in 2:await physics_frame
+    if torque.is_broken():return false
+    await physics_frame
+    print("HINGE BROKEN ",torque.is_broken())
+    if not torque.is_broken():return false
+    weight.queue_free()
+    await physics_frame
+    if torque.restore_joint():return false
+    hinge.queue_free()
+    anchor.queue_free()
+    return true
+
+func check_impacts(body:CharacterBody3D,state:Dictionary,impacts:Array) -> bool:
+    var test_speed:=lerpf(state.min_crash_speed,state.max_crash_speed,.15)
+    if actor.set_impact_damage(-1.0) or actor.set_impact_damage(1.1):return false
+    for scale in [0.0,1.0]:
+        if not actor.set_impact_damage(scale):return false
+        var before:=game.read_entity(0).health()
+        if not actor.drive_character(Vector3.ZERO,true,4.0):return false
+        for i in 7:await physics_frame
+        impacts.clear()
+        body.velocity=Vector3.DOWN*test_speed
+        for i in 25:await physics_frame
+        var after:=game.read_entity(0).health()
+        print("IMPACT ",scale," hp ",before," -> ",after," events ",impacts)
+        if impacts.size()!=1 or impacts[0][0]<state.min_crash_speed:return false
+        if scale==0 and (impacts[0][1]!=0 or after<before-.001):return false
+        if scale>0 and (impacts[0][1]<=0 or after>=before):return false
+    return true
+
+func check_push(body:CharacterBody3D) -> bool:
+    var crate:=RigidBody3D.new()
+    crate.mass=6
+    crate.gravity_scale=0
+    crate.collision_layer=32
+    crate.collision_mask=0
+    var collider:=CollisionShape3D.new()
+    var box:=BoxShape3D.new()
+    box.size=Vector3(.3,.8,.8)
+    collider.shape=box
+    crate.add_child(collider)
+    crate.position=body.global_position+Vector3(-.85,.75,0)
+    root.add_child(crate)
+    var start:=crate.global_position
+    var peak_speed:=0.0
+    for i in 20:
+        if not actor.drive_character(Vector3.LEFT*3):return false
+        await physics_frame
+        peak_speed=maxf(peak_speed,crate.linear_velocity.length())
+    var displacement:=start.x-crate.global_position.x
+    print("JOLT PUSH ",displacement," velocity ",crate.linear_velocity," peak ",peak_speed)
+    var moved:=displacement>.05 and crate.linear_velocity.x<0 and peak_speed<3.2
+    crate.queue_free()
+    return moved

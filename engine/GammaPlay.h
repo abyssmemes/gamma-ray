@@ -2,7 +2,7 @@
 // The host and gameplay share a thread. Exchange values at the completed-frame
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaPlay {
-constexpr unsigned version=11, limit=4096;
+constexpr unsigned version=12, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -51,14 +51,16 @@ struct Dynamics {
 };
 struct Controller {
     unsigned token,grounded,jump;
+    float mass,minimum,maximum,impact,normal[3],hitPower,damageScale;
     float position[3],velocity[3],desired[3],center[3],size[3],kick[3];
 };
 struct Articulation {
     unsigned type,a,b;
+    float maxForce,maxTorque;
     float anchor[3],axis[9],low[3],high[3];
 };
 struct Rig {
-    unsigned token,count,joints;
+    unsigned token,count,joints,fracture;
     unsigned bones[32],fixed[32];
     Dynamics parts[32];
     Articulation links[32];

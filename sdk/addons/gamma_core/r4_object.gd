@@ -180,6 +180,9 @@ func adopt_rig(layer: int=4, mask: int=7) -> Node3D:
 func drive_character(velocity: Vector3, jump: bool=false, jump_speed: float=5.0) -> bool:
     return is_instance_valid(world) and _id==tracked_id() and world.drive_character(_id,velocity,jump,jump_speed)
 
+func set_impact_damage(scale:float) -> bool:
+    return is_instance_valid(world) and _id==tracked_id() and world.set_impact_damage(_id,scale)
+
 func release_motion() -> bool:
     return is_instance_valid(world) and _id==tracked_id() and world.release_motion(_id)
 

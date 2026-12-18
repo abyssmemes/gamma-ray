@@ -17,7 +17,8 @@ func run():
             ["GammaR4Runtime","draw_geometry"],["GammaR4Runtime","inspect_motion"],
             ["GammaR4Runtime","adopt_motion"],["GammaR4Runtime","get_motion"],["GammaR4Runtime","release_motion"],
             ["GammaR4Runtime","drive_character"],["GammaR4Runtime","request_inventory"],["GammaR4Runtime","change_health"],
-            ["GammaR4Runtime","weapon_details"],["GammaR4Runtime","item_details"],["GammaR4Runtime","fire_once"]]:
+            ["GammaR4Runtime","weapon_details"],["GammaR4Runtime","item_details"],["GammaR4Runtime","fire_once"],
+            ["GammaR4Runtime","set_impact_damage"],["GammaR4Runtime","take_motion_events"],["GammaR4Runtime","joint_load"]]:
         if not ClassDB.class_has_method(native[0],native[1]):
             push_error("Missing world binding "+str(native))
             quit(2)

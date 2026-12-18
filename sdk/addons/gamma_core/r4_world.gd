@@ -27,6 +27,8 @@ signal collision_unavailable
 @export_flags_3d_physics var motion_mask := 6
 signal motion_entered(id:int, body:Node3D)
 signal motion_left(id:int)
+signal character_impact(id:int, speed:float, power:float, point:Vector3, normal:Vector3)
+signal rig_fractured(id:int, joint_index:int, force:float, torque:float)
 var _managed_motion: Dictionary={}
 var _motion_ids: Array=[]
 var _motion_index:=0
@@ -628,6 +630,9 @@ func drive_character(id: int, velocity: Vector3, jump: bool=false, jump_speed: f
     velocity.y=0
     return runtime.drive_character(id,velocity,jump,jump_speed)
 
+func set_impact_damage(id:int, scale:float) -> bool:
+    return runtime!=null and not _resuming and runtime.set_impact_damage(id,scale)
+
 func release_motion(id: int) -> bool:
     return runtime!=null and not _resuming and runtime.release_motion(id)
 
@@ -682,6 +687,12 @@ func _physics_process(delta: float):
             shutdown()
             return
         if not last_step.is_empty() and last_step.ready and not _resuming:
+            for event in runtime.take_motion_events():
+                if event.has("joint"):
+                    rig_fractured.emit(event.id,event.joint,event.force,event.torque)
+                else:
+                    character_impact.emit(event.id,event.speed,event.power,event.point,event.normal)
+                if not runtime or _resuming:return
             simulation_advanced.emit(last_step.tick,last_step.frame,last_step.time_ms)
             _update_watches()
             for i in 128:

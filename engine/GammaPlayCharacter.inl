@@ -1,5 +1,9 @@
 #include "CharacterPhysicsSupport.h"
 #include "PHMovementControl.h"
+#include "Hit.h"
+#include "../xrPhysics/PHJointDestroyInfo.h"
+#include "../xrPhysics/PHShellSplitter.h"
+#include "../xrPhysics/console_vars.h"
 
 // Actor input and AI path following still produce intent. The GRE character
 // owns displacement, gravity and contacts until the loan is returned.
@@ -11,6 +15,8 @@ struct Loan {
     Fvector desired;
     bool jump;
     unsigned last;
+    float minimum,maximum;
+    bool blocked;
 };
 static xr_map<unsigned,Loan> actors;
 static void restore(Loan& loan){
@@ -50,11 +56,15 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     if(start){
         GammaDynamics::pack(state->position,o->Position());
         GammaDynamics::pack(state->velocity,m->GetVelocity());
+        state->mass=m->GetMass();
+        state->minimum=READ_IF_EXISTS(pSettings,r_float,*o->cNameSect(),"ph_crash_speed_min",10.f);
+        state->maximum=READ_IF_EXISTS(pSettings,r_float,*o->cNameSect(),"ph_crash_speed_max",30.f);
+        state->damageScale=1.f;
         state->grounded=m->Environment()==CPHMovementControl::peOnGround;
         if(mode==GammaPlay::Inspect)return true;
         if(!++GammaDynamics::generation)++GammaDynamics::generation;
         state->token=GammaDynamics::generation;
-        Loan loan={o,m,state->token,{},false,Device.dwFrame};
+        Loan loan={o,m,state->token,{},false,Device.dwFrame,state->minimum,state->maximum,false};
         loan.desired.set(0,0,0);
         actors[id]=loan;
     }else{
@@ -67,6 +77,27 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
         if(Device.dwFrame-loan.last>3)loan.desired.set(0,0,0);
         GammaDynamics::pack(state->desired,loan.desired);
         state->jump=loan.jump;loan.jump=false;
+        state->minimum=loan.minimum;
+        state->maximum=loan.maximum;
+        state->hitPower=0;
+        if(mode==GammaPlay::Commit&&!loan.blocked&&_valid(state->impact)&&state->impact>loan.minimum&&
+           loan.maximum>loan.minimum&&state->damageScale>0&&state->damageScale<=1.f){
+            Fvector normal;
+            GammaDynamics::unpack(normal,state->normal);
+            if(!_valid(normal)||normal.square_magnitude()<.5f)return false;
+            normal.normalize_safe();
+            const float severity=(state->impact-loan.minimum)/(loan.maximum-loan.minimum);
+            state->hitPower=_min(1.f,severity*state->damageScale);
+            NET_Packet packet;
+            SHit hit;
+            hit.GenHeader(GE_HIT,o->ID());
+            hit.whoID=o->ID();hit.weaponID=o->ID();
+            hit.dir=normal;hit.power=state->hitPower;hit.boneID=0;
+            hit.p_in_bone_space.set(0,0,0);hit.impulse=0;
+            hit.hit_type=ALife::eHitTypeStrike;
+            hit.Write_Packet(packet);
+            o->u_EventSend(packet);
+        }
         m->SetPosition(p);m->SetVelocity(v);
         m->SetEnvironment(state->grounded?0:2,int(m->Environment()));
         o->Position().set(p);
@@ -77,12 +108,13 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     return true;
 }
 }
-bool GammaMotionRequest(CPHMovementControl* m,const Fvector& desired,float jump){
+bool GammaMotionRequest(CPHMovementControl* m,const Fvector& desired,float jump,float minimum,float maximum,bool blocked){
     for(auto& entry:GammaMotion::actors){
         auto& loan=entry.second;
         if(loan.control!=m)continue;
         if(_valid(desired))loan.desired.set(desired);
         loan.jump|=jump>0;
+        loan.minimum=minimum;loan.maximum=maximum;loan.blocked=blocked;
         loan.last=Device.dwFrame;
         return true;
     }
@@ -107,7 +139,7 @@ static bool rig(unsigned id,GammaPlay::Ownership mode,GammaPlay::Rig* state){
     auto* living=smart_cast<CEntityAlive*>(o);
     if(living&&living->g_Alive())return false;
     const unsigned n=shell->get_ElementsNumber(),k=shell->get_JointsNumber();
-    if(n<2||n>32||!k||k>32)return false;
+    if(n<2||n>32||!k||k>32||shell->isFractured())return false;
     if(start){
         if(it!=owned.end())return false;
         state->count=n;state->joints=k;
@@ -136,8 +168,17 @@ static bool rig(unsigned id,GammaPlay::Ownership mode,GammaPlay::Rig* state){
         };
         for(unsigned i=0;i<k;++i){
             auto* joint=shell->get_JointByStoreOrder(u16(i));
-            if(!joint||!joint->bActive||joint->isBreakable())return false;
+            if(!joint||!joint->bActive)return false;
             auto& link=state->links[i];
+            if(auto* limits=joint->JointDestroyInfo()){
+                auto* split=shell->SplitterHolder();
+                if(!split||!split->GammaJoint(u16(i),false)||limits->Breaked())return false;
+                const float factor=ph_console::phBreakCommonFactor;
+                if(!(factor>0))return false;
+                link.maxForce=_sqrt(limits->GammaForce2()/factor);
+                link.maxTorque=_sqrt(limits->GammaTorque2()/factor);
+                if(!(link.maxForce>0||link.maxTorque>0))return false;
+            }
             link.a=index(joint->PFirst_element());
             link.b=index(joint->PSecond_element());
             if(link.a>=n||link.b>=n||link.a==link.b)return false;
@@ -193,6 +234,14 @@ static bool rig(unsigned id,GammaPlay::Ownership mode,GammaPlay::Rig* state){
     Fmatrix result;
     shell->GetGlobalTransformDynamic(&result);
     o->XFORM().set(result);
+    if(state->fracture){
+        const unsigned index=state->fracture-1;
+        if(index>=k||!shell->get_JointByStoreOrder(u16(index))->isBreakable())return false;
+        auto* split=shell->SplitterHolder();
+        if(!split||!split->GammaJoint(u16(index),true))return false;
+        restore(it->second);owned.erase(it);
+        return true;
+    }
     if(mode==GammaPlay::Return){restore(it->second);owned.erase(it);}
     return true;
 }

@@ -114,9 +114,22 @@ On **GammaR4World**, choose **Motion Policy**. The default **Characters and rigs
 
 * ``adopt_character(id, layer, mask)`` returns a CharacterBody3D or null. It uses the movement box of the active X-Ray character to fit a capsule. X-Ray supplies player or path intent. The scene handles displacement, gravity, floor tests and sliding. Use ``drive_character(id, velocity, jump, jump_speed)`` to replace horizontal intent for one physics tick. Velocity is in world metres per second. Repeat in physics process for sustained motion.
 * Use ``inspect_motion(id, true)`` to check an articulated shell. Call ``adopt_rig`` and ``rig_bone(id, bone_id)`` to access individual RigidBody3D nodes. The anchor, axes and angular bounds are mapped to PinJoint3D, HingeJoint3D or Generic6DOFJoint3D. The last approximates the original motor with passive limits around the transfer pose. The source shell and its joints are disabled during the loan. The original renderer and game receive the new bone transforms and velocities.
-* ``get_motion(id)`` returns the current character or rig. ``release_motion(id)`` hands it back. The runtime can track up to 64 loans with at most 32 bodies and 32 joints per rig. Wheel, slider and breakable joints, animated shells and unsupported shapes remain in X-Ray. Test special locomotion, damage, climbing and scripted motion separately. Those systems still use legacy character state.
+* ``get_motion(id)`` returns the current character or rig. ``release_motion(id)`` hands it back. The runtime can track up to 64 loans with at most 32 bodies and 32 joints per rig. Wheel and slider joints, animated shells and unsupported shapes remain in X-Ray. Test special locomotion, damage, climbing and scripted motion separately. Those systems still use legacy character state.
 
 Native gameplay commands
 ------------------------
 
 **GammaR4Gameplay** queues player status, money, inventory pages, item condition, magazine contents, health, active weapon, firing, reloading and fire mode as native commands. Their existing token and signal interfaces are preserved. The FIFO also carries Lua and A-Life requests. Invalid operations return an error through **command_failed**. Trading, dialogue, factions, scripted AI and the remaining game rules still require xrGame or its script VM.
+
+Impacts and joint failure
+-------------------------
+
+Connect **character_impact** on GammaR4World to receive the network ID, normal approach speed in m/s, hit power, world contact point and world normal. The highest approach speed wins each tick. Repeated contact is suppressed until speed drops below 0.5 m/s or the normal changes significantly. A moving prop can receive an impulse at the contact point.
+
+For a character currently controlled by Jolt call ``set_impact_damage(id, scale)`` on the world or ``set_impact_damage(scale)`` on GammaR4Object. Set the scale between 0 and 1. Zero keeps the event and suppresses damage. Each new loan starts at 1. Read **min_crash_speed** and **max_crash_speed** with ``inspect_motion(id)``. A Strike GE_HIT passes through gameplay immunity and equipment rules, so hit power and health loss can differ. Special material damage is outside this path.
+
+For an authored GRE constraint add **GammaBreakableJoint3D** under Joint3D. Set **Break Force** in newtons and **Break Torque** in N·m. Zero disables that threshold. **Consecutive Ticks** counts successive physics ticks above either limit. PinJoint3D reports force only.
+
+* ``current_load()`` returns force and torque. Graphs can call ``set_limits(force, torque, ticks)``, ``break_joint()`` and ``restore_joint()``. Connect the **broken** and **restored** signals.
+* Restoration reconnects the same bodies if they still exist at their original paths. Move them back into alignment before restoring.
+* For X-Ray rigs use **break_limits** from ``inspect_motion(id, true)``. An overloaded joint returns its rig to the original shell splitter. **rig_fractured** reports acceptance by the splitter. New entities may appear later. Keep GammaBreakableJoint3D off borrowed joints. The original shell handoff still requires a live test with a breakable asset.

@@ -1,11 +1,16 @@
 #pragma once
 #include "GammaBodyOwnership.h"
+#include "core/config/engine.h"
 #include "scene/3d/physics/character_body_3d.h"
 #include "scene/resources/3d/capsule_shape_3d.h"
 #include "scene/3d/physics/joints/pin_joint_3d.h"
 #include "scene/3d/physics/joints/hinge_joint_3d.h"
 #include "scene/3d/physics/joints/generic_6dof_joint_3d.h"
 #include <memory>
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_JOLT_PHYSICS_ENABLED
+#include "modules/jolt_physics/jolt_physics_server_3d.h"
+#endif
 
 class GammaMotionOwnership {
     using B=GammaBodyOwnership;
@@ -14,11 +19,51 @@ class GammaMotionOwnership {
         GammaPlay::Controller control{};
         Vector3 input;
         bool commanded=false;
+        bool touching=false;
+        Vector3 point,normal;
+        Vector2 load;
         float jump_speed=5.f;
         std::shared_ptr<GammaPlay::Rig> rig;
         ObjectID parts[32],joints[32];
     };
     HashMap<int,Link> active;
+    Array events;
+    static void contacts(CharacterBody3D* body,Link& l,const Transform3D& inverse,const Vector3& incoming){
+        auto& c=l.control;
+        c.impact=0;c.hitPower=0;
+        real_t peak=0;
+        ObjectID touched;
+        Vector3 point,normal;
+        for(int i=0;i<body->get_slide_collision_count();++i){
+            const auto hit=body->get_slide_collision(i);
+            for(int j=0;j<hit.collision_count;++j){
+                const auto& contact=hit.collisions[j];
+                const real_t closing=(contact.collider_velocity-incoming).dot(contact.normal);
+                if(closing>peak){
+                    peak=closing;point=contact.position;normal=contact.normal;
+                    touched=contact.collider_id;
+                }
+            }
+        }
+        if(peak<.5f){l.touching=false;return;}
+        if(!l.touching||normal.dot(l.normal)<.8f){
+            c.impact=peak;
+            B::write(c.normal,inverse.basis.xform(normal));
+            l.normal=normal;l.point=point;
+        }
+        l.touching=true;
+        auto* prop=lookup<RigidBody3D>(touched);
+        if(prop&&!prop->is_freeze_enabled()&&c.mass>0){
+            // Include angular response at the contact. Using just the two masses
+            // accelerates a light prop twice when it pivots into the capsule.
+            const Vector3 arm=point-prop->to_global(prop->get_center_of_mass());
+            const Vector3 axis=arm.cross(normal);
+            const real_t spin=axis.dot(prop->get_inverse_inertia_tensor().xform(axis));
+            const real_t inverse_mass=1.f/c.mass+1.f/prop->get_mass()+MAX(real_t(0),spin);
+            const real_t impulse=MIN(peak/inverse_mass,real_t(500));
+            prop->apply_impulse(-normal*impulse,point-prop->get_global_position());
+        }
+    }
     template<class T> static T *lookup(ObjectID id){
         return Object::cast_to<T>(ObjectDB::get_instance(id));
     }
@@ -57,7 +102,9 @@ class GammaMotionOwnership {
             else v+=inverse.basis.xform(body->get_gravity())*dt;
             l.commanded=false;
             body->set_velocity(root->get_global_basis().xform(v));
+            const Vector3 incoming=body->get_velocity();
             body->move_and_slide();
+            contacts(body,l,inverse,incoming);
             c.grounded=body->is_on_floor();
         }
         if(!body->get_velocity().is_finite())return false;
@@ -73,6 +120,15 @@ class GammaMotionOwnership {
         for(unsigned j=0;j<r.joints;++j){
             auto *joint=lookup<Joint3D>(l.joints[j]);
             if(!joint||joint->is_queued_for_deletion()||joint->get_parent()!=holder)return false;
+            auto& limit=r.links[j];
+            if(!closing&&!r.fracture&&(limit.maxForce>0||limit.maxTorque>0)){
+                Vector2 load=joint_load(joint);
+                if(load.x<0)return false;
+                if((limit.maxForce>0&&load.x>limit.maxForce)||(limit.maxTorque>0&&load.y>limit.maxTorque)){
+                    l.load=load;
+                    r.fracture=j+1;
+                }
+            }
         }
         for(unsigned i=0;i<r.count;++i){
             auto *body=lookup<RigidBody3D>(l.parts[i]);
@@ -147,6 +203,36 @@ class GammaMotionOwnership {
         return node;
     }
 public:
+    // Only query solver data on the synchronized physics tick.
+    static Vector2 joint_load(Joint3D* joint){
+#ifdef MODULE_JOLT_PHYSICS_ENABLED
+        if(!Thread::is_main_thread()||!Engine::get_singleton()->is_in_physics_frame()||
+           !joint||!joint->is_inside_tree()||joint->is_queued_for_deletion())return Vector2(-1,-1);
+        auto* s=JoltPhysicsServer3D::get_singleton();
+        RID rid=joint->get_rid();
+        if(!s||!rid.is_valid()||!s->get_joint(rid))return Vector2(-1,-1);
+        switch(s->joint_get_type(rid)){
+            case PS3DE::JOINT_TYPE_PIN:return Vector2(s->pin_joint_get_applied_force(rid),0);
+            case PS3DE::JOINT_TYPE_HINGE:return Vector2(s->hinge_joint_get_applied_force(rid),s->hinge_joint_get_applied_torque(rid));
+            case PS3DE::JOINT_TYPE_6DOF:return Vector2(s->generic_6dof_joint_get_applied_force(rid),s->generic_6dof_joint_get_applied_torque(rid));
+            case PS3DE::JOINT_TYPE_CONE_TWIST:return Vector2(s->cone_twist_joint_get_applied_force(rid),s->cone_twist_joint_get_applied_torque(rid));
+            case PS3DE::JOINT_TYPE_SLIDER:return Vector2(s->slider_joint_get_applied_force(rid),s->slider_joint_get_applied_torque(rid));
+            default:break;
+        }
+#endif
+        return Vector2(-1,-1);
+    }
+    bool set_damage_scale(int id,float value){
+        Link* l=active.getptr(id);
+        if(!l||l->rig||!(value>=0&&value<=1))return false;
+        l->control.damageScale=value;
+        return true;
+    }
+    Array take_events(){
+        Array result=events;
+        events=Array();
+        return result;
+    }
     Node3D* get(int id) const{
         const Link* l=active.getptr(id);
         return l?lookup<Node3D>(l->node):nullptr;
@@ -160,12 +246,16 @@ public:
             out["size"]=B::read(c.size);out["center"]=B::read(c.center);
             out["position"]=B::read(c.position);out["velocity"]=B::read(c.velocity);
             out["grounded"]=bool(c.grounded);
+            out["mass"]=c.mass;out["min_crash_speed"]=c.minimum;out["max_crash_speed"]=c.maximum;
         }else{
             auto r=std::make_unique<GammaPlay::Rig>();
             if(!GammaR4::rig(session,id,GammaPlay::Inspect,*r))return out;
             PackedInt32Array bones,types;
             for(unsigned i=0;i<r->count;++i)bones.push_back(r->bones[i]);
             for(unsigned i=0;i<r->joints;++i)types.push_back(r->links[i].type);
+            PackedVector2Array limits;
+            for(unsigned i=0;i<r->joints;++i)limits.push_back(Vector2(r->links[i].maxForce,r->links[i].maxTorque));
+            out["break_limits"]=limits;
             out["bones"]=bones;out["joints"]=types;out["position"]=B::read(r->parts[0].origin);
         }
         return out;
@@ -262,7 +352,20 @@ public:
             auto* root=lookup<Node3D>(l->root);
             bool ok=root&&root->is_inside_world()&&B::valid_pose(root->get_global_transform())&&
                 (l->rig?project(session,id,*l,root,closing):move(session,id,*l,root,delta,closing));
-            if(!ok||closing){
+            const bool broken=ok&&l->rig&&l->rig->fracture;
+            if(ok&&!closing&&events.size()<128&&(broken||(!l->rig&&l->control.impact>=.5f))){
+                Dictionary event;
+                event["id"]=id;
+                if(broken){
+                    event["joint"]=int(l->rig->fracture-1);
+                    event["force"]=l->load.x;event["torque"]=l->load.y;
+                }else{
+                    event["speed"]=l->control.impact;event["power"]=l->control.hitPower;
+                    event["normal"]=l->normal;event["point"]=l->point;
+                }
+                events.push_back(event);
+            }
+            if(!ok||closing||broken){
                 discard(session,id,*l,!ok);
                 active.erase(id);
             }
