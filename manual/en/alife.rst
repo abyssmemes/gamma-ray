@@ -89,7 +89,7 @@ Use the mouse, keys 1–9 or keyboard focus. Escape cancels when enabled. The se
 Drag GammaR4Gameplay from the scene tree into a graph and select a member call. Connect signals before sending commands and match responses by token.
 
 * **Inventory.** request_inventory returns up to 16 entries starting at the requested index. Use ID 0 for the player. inspect_item reports owner, price, mass, condition and quest status. set_item_condition accepts 0 to 1.
-* **Trade.** trade_item takes the stalker ID, item ID, direction and price. Set buy_from_npc to buy from the stalker. Range is 5 m. Use price 0 for gifts. trade_submitted acknowledges submission. Balances update immediately while ownership travels through server events. Confirm owner_id with inspect_item before chaining another reward. A disconnected session has no automatic rollback.
+* **Trade.** trade_item takes the stalker ID, item ID, direction and price. Set buy_from_npc to buy from the stalker. Range is 5 m. Use price 0 for gifts. trade_submitted acknowledges submission. Balances update immediately while ownership travels through server events. Wait for trade_completed with the matching token. GRE checks ownership on the A-Life server and blocks another trade for that item and paired saves while pending. On command_failed check owner_id via inspect_item before retrying. A disconnected session has no automatic rollback.
 * **Weapons.** After equip_player_slot wait for the desired ID and idle state 0 through inspect_active_weapon. Check ready_to_fire before shooting. Use fire_once, reload_weapon and next_fire_mode. weapon_command acknowledges dispatch to the actor. Check results with request_weapon. A chambered round can bring the total one above nominal capacity. Use set_magazine for scripted ammunition changes.
 * **Physics.** trace_segment takes GRE endpoints, a static-only flag and a flag to ignore the player. trace_aim uses the R4 camera. Maximum length in R4 space is 5 km. trace_result includes the point, distance, object and element. Static hits have ID −1 and a triangle index. A miss has hit set to false. submit_hit sends a game hit event. change_health adjusts health directly.
 * **A-Life.** configure_stalker controls talk, trade and vision. set_stalker_faction switches community. Call faction_goodwill with zero delta to read standing with the player. set_simulation_policy permits online and offline transitions for an unattached object. Query actual status through query_alife. X-Ray story logic can change NPC settings.
@@ -99,7 +99,7 @@ Paired world saves
 
 The R4 outpost template creates a GammaR4Save named WorldSave. For manual setup assign World and Progress. Use a unique Campaign name. Call save_world or load_world with slot 0–99. Wait for world_saved, world_loaded or operation_failed. Avoid changing objectives or starting another save while busy.
 
-GRE alternates two native X-Ray files per slot and stores the reference, checksum and Progress snapshot under user://. Move both parts together. The Zaton check covers same-session restore, wallet changes, objective state and rejection of mismatched checksums. Load paired slots through WorldSave. To resume a conversation or custom graph, store the branch in Progress and restore it on world_loaded. Arbitrary GRE nodes, execution stacks and suspended graphs are outside the snapshot.
+GRE alternates two native X-Ray files per slot and stores the reference, checksum and Progress snapshot under user://. Move both parts together. The Zaton check covers same-session and new-process restore, wallet changes, objective state and rejection of mismatched checksums. Load paired slots through WorldSave. To resume a conversation or custom graph, store the branch in Progress and restore it on world_loaded. Arbitrary GRE nodes, execution stacks and suspended graphs are outside the snapshot.
 
 Stalkers outside the active area
 ---------------------------------
@@ -109,3 +109,10 @@ Call inspect_server_stalker with an AI_STL_S server ID. The server_stalker signa
 For an offline edit, use set_simulation_policy with allow_online off and allow_offline on. Wait for online = false in server_stalker. Use set_stalker_travel for map and in-level travel speeds, then set_stalker_standing for rank and total goodwill. Enable online switching and wait for object_entered before interacting with the client object. Set both permissions to true to restore automatic A-Life switching.
 
 inspect_stalker reports personal goodwill. The total includes faction effects. A +5 contribution and a total of 65 can yield a personal value of 60. Use inspect_faction_relation to read standing from the first faction towards the second. set_faction_relation changes it for the simulation. Store the previous value for temporary effects.
+
+Resuming at startup
+-------------------
+
+Set Resume Slot on one WorldSave to a number from 0 through 99. The default −1 disables automatic loading. An absent file starts a fresh world. With a file present, GRE defers input and initial scene events until restore completes. A damaged pair raises resume_failed and closes the session.
+
+Connect initial objectives and rewards to world_ready. Connect continuation logic to world_restored on GammaR4World. Handle world_loaded on WorldSave for an in-session load. Resuming skips startup Lua and world_ready. GammaR4Spawn uses the relative scene path and section to restore its saved ID and emits restored. Renaming the marker or its parent breaks the association. Check the section before sending commands because IDs can be reused after an actor disappears.

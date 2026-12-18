@@ -6,6 +6,7 @@ class_name GammaR4Spawn
 const World = preload("res://addons/gamma_core/r4_world.gd")
 signal spawned(id: int)
 signal activated(id: int)
+signal restored(id: int)
 signal failed(reason: String)
 @export var world: World
 @export var section := "bandage"
@@ -38,6 +39,7 @@ func _ready():
     if not world:
         _reject("GammaR4Spawn requires a GammaR4World")
         return
+    world._markers.append(weakref(self))
     if auto_spawn:
         if world.current.is_empty():
             world.world_ready.connect(spawn,CONNECT_ONE_SHOT)
@@ -51,7 +53,7 @@ func _reject(reason: String):
 func spawn() -> void:
     if _token or not _command.is_empty() or spawned_id >= 0:
         return
-    if not is_instance_valid(world) or world.current.is_empty():
+    if not is_instance_valid(world) or world.current.is_empty() or world._resuming:
         _reject("R4 world is not ready")
         return
     var p := world.to_local(global_position)
@@ -86,3 +88,11 @@ func _entered(id: int, active_section: String):
         activated.emit(id)
     else:
         _reject("A-Life ID reused before activation")
+
+func _rebind(id: int):
+    if world.object_entered.is_connected(_entered):
+        world.object_entered.disconnect(_entered)
+    if world.world_ready.is_connected(spawn):
+        world.world_ready.disconnect(spawn)
+    spawned_id = id
+    restored.emit(id)

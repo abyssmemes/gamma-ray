@@ -4,6 +4,7 @@ const Gameplay = preload("res://addons/gamma_core/r4_gameplay.gd")
 const EnvironmentNode = preload("res://addons/gamma_core/environment_node.gd")
 var responses := {}
 var errors := {}
+var receipts := {}
 var world
 var game
 var environment
@@ -39,6 +40,7 @@ func go():
     game.item_details.connect(func(t,id,owner,s,c,p,w,q): responses[t]=[id,owner,s,c,p,w,q])
     game.weapon_state.connect(func(t,id,n,cap,kind,c): responses[t]=[id,n,cap,kind,c])
     game.npc_behavior.connect(func(t,id,talk,trade,vision,enemy,sees): responses[t]=[id,talk,trade,vision,enemy,sees])
+    game.trade_completed.connect(func(t,id,owner): receipts[t]=[id,owner])
     game.trade_submitted.connect(func(t,id,owner,m,n): responses[t]=[id,owner,m,n])
     game.faction_status.connect(func(t,c,g): responses[t]=[c,g])
     game.faction_relation.connect(func(t,a,b,g): responses[t]=[a,b,g])
@@ -120,11 +122,20 @@ func exercise_gameplay(id: int, item_id: int, balance: int) -> bool:
     var details := await check(game.inspect_item(item_id))
     var policy := await check(game.set_simulation_policy(id,true,false))
     var behavior := await check(game.configure_stalker(id,true,true,true))
-    var sell := await check(game.trade_item(id,item_id,false,0))
+    var sale: int = game.trade_item(id,item_id,false,0)
+    var duplicate: int = game.trade_item(id,item_id,false,0)
+    var sell := await check(sale)
     await create_timer(0.6).timeout
     var receipt := await check(game.inspect_item(item_id))
-    var buy := await check(game.trade_item(id,item_id,true,7))
-    await create_timer(0.25).timeout
+    var purchase: int = game.trade_item(id,item_id,true,7)
+    var buy := await check(purchase)
+    for i in 30:
+        if receipts.has(purchase):
+            break
+        await create_timer(0.1).timeout
+    print("RECEIPTS ",receipts," duplicate ",duplicate)
+    if duplicate or receipts.get(sale)!=[item_id,id] or receipts.get(purchase)!=[item_id,0]:
+        return false
     var returned := await check(game.inspect_item(item_id))
     var f := await check(game.faction_goodwill("stalker",0))
     var f2 := await check(game.faction_goodwill("stalker",5))

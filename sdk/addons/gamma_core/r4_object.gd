@@ -45,7 +45,7 @@ func _reset():
         online_changed.emit(false)
 
 func _process(delta: float):
-    if not is_instance_valid(world) or world.current.is_empty():
+    if not is_instance_valid(world) or world.current.is_empty() or world._resuming:
         _disable_sensor()
         return
     if _id!=object_id:

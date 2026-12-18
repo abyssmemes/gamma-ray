@@ -4,6 +4,13 @@ class_name GammaR4World
 ## A single native X-Ray session inside the GRE game process.
 ## Use only trusted local projects. Lua runs in the live xrGame VM.
 signal world_ready
+signal world_restored(slot: int)
+signal resume_failed(slot: int, reason: String)
+var _resume_owner: Node
+var _resuming := false
+var _restored_slot := -1
+var _markers: Array[WeakRef] = []
+var _trading := {}
 signal object_entered(id: int, section: String)
 signal object_left(id: int)
 signal reply(token: int, result: Dictionary)
@@ -139,7 +146,7 @@ func _notification(what: int):
         _focused = true
 
 func _input(event: InputEvent):
-    if not runtime or not take_input or not _focused:
+    if not runtime or not take_input or not _focused or _resuming:
         return
     if event is InputEventKey and not event.echo:
         var scan: int = SCANS.get(event.physical_keycode,0)
@@ -195,6 +202,14 @@ func _refresh():
         return
     var initial := current.is_empty()
     current = snapshot
+    if initial and _resuming:
+        if is_instance_valid(_resume_owner):
+            _resume_owner._resume()
+        else:
+            _end_resume(-1,"Resume node was removed")
+        return
+    if _resuming:
+        return
     var next := {}
     for i in snapshot.ids.size():
         var id: int = snapshot.ids[i]
@@ -207,7 +222,11 @@ func _refresh():
     for id in next:
         if not old.has(id) or old[id].section!=next[id].section:
             object_entered.emit(id,next[id].section)
-    if initial:
+    if _restored_slot>=0:
+        var slot := _restored_slot
+        _restored_slot = -1
+        world_restored.emit(slot)
+    elif initial:
         if not on_start.is_empty() or not startup_lua.is_empty():
             var source := FileAccess.get_file_as_string(on_start) if not on_start.is_empty() else startup_lua
             _startup_token = execute_lua(source)
@@ -277,7 +296,7 @@ func _process(delta: float):
     runtime.set_depth(is_instance_valid(scene_camera))
     runtime.set_lighting(sunlight,fog_density)
     runtime.set_tint(sun_tint,ambient_tint,fog_tint)
-    if take_input and _focused:
+    if take_input and _focused and not _resuming:
         if capture_mouse and not _captured and DisplayServer.get_name()!="headless":
             Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
             _captured = true
@@ -290,7 +309,7 @@ func _process(delta: float):
     else:
         _release()
     var frame: Dictionary = runtime.capture()
-    if not frame.is_empty():
+    if not frame.is_empty() and not _resuming:
         _present(frame)
     for i in 32:
         var result: Dictionary = runtime.poll()
@@ -320,7 +339,8 @@ func _process(delta: float):
         reply.emit(result.token,result)
         if not runtime:
             return
-    _submit_placements()
+    if not _resuming:
+        _submit_placements()
     _elapsed += delta
     if _elapsed>=1.0/object_updates:
         _elapsed = 0
@@ -343,6 +363,7 @@ func shutdown():
         _forward = Vector3.ZERO
         objects = {}
         _lookups.clear()
+        _trading.clear()
         _placement_replies.clear()
         _placements.clear()
         _placement_cursor = 0
@@ -406,3 +427,39 @@ func is_looking_at(point: Vector3, max_distance: float, half_angle_degrees: floa
     var delta := point-eye_position()
     var direction := look_direction()
     return direction!=Vector3.ZERO and delta.length_squared()<=max_distance*max_distance and direction.dot(delta.normalized())>=cos(deg_to_rad(half_angle_degrees))
+
+func _register_resume(owner_node: Node) -> bool:
+    if not current.is_empty() or is_instance_valid(_resume_owner):
+        return false
+    _resume_owner = owner_node
+    _resuming = true
+    return true
+
+func _end_resume(slot: int, reason: String):
+    if not _resuming:
+        return
+    _resuming = false
+    _resume_owner = null
+    if not reason.is_empty():
+        resume_failed.emit(slot,reason)
+        if runtime:
+            shutdown()
+        return
+    _restored_slot = slot
+    _elapsed = 1.0
+
+func _marker_snapshot() -> Dictionary:
+    var markers := {}
+    for ref in _markers:
+        var marker = ref.get_ref()
+        if is_instance_valid(marker) and marker.is_inside_tree() and marker.world==self:
+            markers[str(get_path_to(marker))] = [marker.section,marker.spawned_id]
+    return markers
+
+func _restore_markers(saved: Dictionary):
+    for ref in _markers:
+        var marker = ref.get_ref()
+        if is_instance_valid(marker) and marker.is_inside_tree() and marker.world==self:
+            var state = saved.get(str(get_path_to(marker)),[])
+            if state is Array and state.size()==2 and state[0]==marker.section and state[1] is int and state[1]>=-1 and state[1]<65535:
+                marker._rebind(state[1])

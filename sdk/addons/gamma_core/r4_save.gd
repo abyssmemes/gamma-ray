@@ -4,6 +4,9 @@ class_name GammaR4Save
 ## Two alternating native saves per slot. The .sav manifest commits last.
 @export var world: GammaR4World
 @export var progress: GammaProgress
+## -1 starts a fresh game. Other values resume only when a paired slot exists.
+@export_range(-1,99,1) var resume_slot := -1
+var _boot := false
 signal world_saved(slot: int)
 signal world_loaded(slot: int)
 signal operation_failed(slot: int, reason: String)
@@ -24,7 +27,16 @@ func _ready():
     if world:
         world.reply.connect(_reply)
         world.stopped.connect(_release)
+        if resume_slot>=0 and progress and progress.has_checkpoint(resume_slot):
+            if not world._register_resume(self):
+                operation_failed.emit(resume_slot,"Resume already configured or session started")
     set_process(false)
+
+func _resume():
+    _boot = true
+    if not load_world(resume_slot) and _boot:
+        _boot = false
+        world._end_resume(resume_slot,"Cannot resume checkpoint")
 
 func is_busy() -> bool:
     return _slot>=0
@@ -46,6 +58,10 @@ func _finish(reason: String):
     if is_instance_valid(world) and world.get_meta(&"gre_save_owner",0)==get_instance_id():
         world.remove_meta(&"gre_save_owner")
     set_process(false)
+    if _boot:
+        _boot = false
+        if is_instance_valid(world):
+            world._end_resume(slot,reason)
     if not reason.is_empty():
         operation_failed.emit(slot,reason)
     elif loading:
@@ -62,6 +78,12 @@ func load_world(slot: int) -> bool:
 func _begin(slot: int, loading: bool) -> bool:
     if not is_instance_valid(world) or world.current.is_empty() or world.has_meta(&"gre_save_owner") or not is_instance_valid(progress) or progress._path(slot).is_empty():
         operation_failed.emit(slot,"World busy or configuration invalid")
+        return false
+    if not world._trading.is_empty():
+        operation_failed.emit(slot,"Wait for pending trades")
+        return false
+    if not world._placement_replies.is_empty() or world._placement_cursor<world._placements.size():
+        operation_failed.emit(slot,"Wait for pending placements")
         return false
     var old := progress._read_slot(slot)
     var prev: String = old.get("world_tag","")
@@ -82,6 +104,7 @@ func _begin(slot: int, loading: bool) -> bool:
     if _snapshot.is_empty():
         _finish("Patrol not initialized")
         return false
+    _snapshot.markers = world._marker_snapshot()
     _tag = ("1" if prev.begins_with("0") else "0")+Crypto.new().generate_random_bytes(8).hex_encode()
     _name = prefix+_tag.left(1)
     return _send("prepare",_resolve())
@@ -161,6 +184,8 @@ return 'queued'
         "restored":
             if response.text==_tag:
                 var ok := progress._restore(_slot,_snapshot)
+                if ok and _snapshot.get("markers") is Dictionary:
+                    world._restore_markers(_snapshot.markers)
                 _finish("" if ok else "Failed to restore checkpoint")
             elif response.text!="pending":
                 _finish("World and progress revisions differ")

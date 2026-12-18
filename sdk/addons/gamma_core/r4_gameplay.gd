@@ -14,6 +14,7 @@ signal inventory_page(token: int, owner_id: int, total: int, first: int, ids: Pa
 signal item_details(token: int, item_id: int, owner_id: int, section: String, condition: float, price: int, weight: float, quest: bool)
 signal weapon_state(token: int, weapon_id: int, loaded: int, capacity: int, ammo_type: int, condition: float)
 signal equipment_changed(token: int, slot: int, item_id: int)
+signal trade_completed(token: int, item_id: int, recipient: int)
 signal trade_submitted(token: int, item_id: int, recipient: int, player_money: int, npc_money: int)
 signal faction_status(token: int, community: String, goodwill: int)
 signal npc_behavior(token: int, id: int, talk: bool, trade: bool, vision: bool, enemy: int, sees_player: bool)
@@ -28,6 +29,8 @@ signal trace_result(token: int, hit: bool, point: Vector3, distance: float, obje
 signal hit_submitted(token: int, receiver_id: int)
 signal command_failed(token: int, action: String, reason: String)
 var _requests := {}
+var _trades := {}
+var _confirmations := {}
 const ACTOR := """
 local actor = level.object_by_id(0)
 if not actor or not actor:is_actor() then error('No active player') end
@@ -36,6 +39,7 @@ const CLOCK := "return level.get_time_hours()..'|'..level.get_time_minutes()..'|
 const NPC_RESULT := "return npc:character_community()..'|'..npc:goodwill(actor)..'|'..tostring(npc:alive())"
 
 func _ready():
+    set_process(false)
     if not world:
         world = get_parent() as World
     if world:
@@ -45,7 +49,16 @@ func _ready():
 func _cancel():
     var pending := _requests
     _requests = {}
+    set_process(false)
+    var active := _trades
+    _trades = {}
+    _confirmations.clear()
+    for token in active:
+        _unlock(active[token].item)
+        command_failed.emit(token,"trade","Trade was not confirmed")
     for token in pending:
+        if pending[token].action=="trade":
+            _unlock(pending[token].key.to_int())
         command_failed.emit(token,pending[token].action,"World stopped")
 
 func _fail(action: String, reason: String) -> int:
@@ -120,12 +133,23 @@ func _stalker(id: int,delta: int,edit: bool) -> int:
     return _request("npc",code+NPC_RESULT,str(id))
 
 func _reply(token: int, response: Dictionary):
+    if _confirmations.has(token):
+        var submitted: int = _confirmations[token]
+        _confirmations.erase(token)
+        if _trades.has(submitted):
+            var state: Dictionary = _trades[submitted]
+            state.checking = false
+            if response.status==0 and response.get("id")==state.item and response.get("parent")==state.to:
+                _end_trade(submitted,true)
+        return
     if not _requests.has(token):
         return
     var req: Dictionary = _requests[token]
     _requests.erase(token)
     var text: String = response.text
     if response.status!=0:
+        if req.action=="trade":
+            _unlock(req.key.to_int())
         command_failed.emit(token,req.action,text)
         return
     var fields := text.split("|")
@@ -187,8 +211,12 @@ func _reply(token: int, response: Dictionary):
                 return
         "trade":
             if fields.size()==3:
+                _trades[token] = {"item":req.key.to_int(),"to":fields[0].to_int(),"checking":false,
+                    "next":0,"deadline":Time.get_ticks_msec()+5000}
+                set_process(true)
                 trade_submitted.emit(token,req.key.to_int(),fields[0].to_int(),fields[1].to_int(),fields[2].to_int())
                 return
+            _unlock(req.key.to_int())
         "faction":
             if text.is_valid_int():
                 faction_status.emit(token,req.key,text.to_int())
@@ -308,7 +336,9 @@ return item:id()
 func trade_item(stalker_id: int, item_id: int, buy_from_npc: bool, price: int) -> int:
     if stalker_id<1 or stalker_id>=65535 or item_id<1 or item_id>=65535 or price<0 or price>2147483647:
         return _fail("trade","Invalid trade")
-    return _request("trade",ACTOR+STALKER%stalker_id+ITEM%item_id+"""
+    if not is_instance_valid(world) or world._trading.has(item_id) or world.has_meta(&"gre_save_owner"):
+        return _fail("trade","World unavailable or trade pending")
+    var token := _request("trade",ACTOR+STALKER%stalker_id+ITEM%item_id+"""
 local seller,buyer=actor,npc
 if %s then seller,buyer=npc,actor end
 local price=%d
@@ -324,6 +354,9 @@ seller:transfer_item(item,buyer)
 if price>0 then buyer:transfer_money(price,seller) end
 return table.concat({buyer:id(),actor:money(),npc:money()},'|')
 """%[str(buy_from_npc),price],str(item_id))
+    if token:
+        world._trading[item_id] = get_instance_id()
+    return token
 
 const COMMUNITY := """
 local community='%s'
@@ -504,3 +537,36 @@ func _relation(a: String, b: String, value: int, write: bool) -> int:
     if write:
         code += "relation_registry.set_community_relation(sender,community,%d) "%value
     return _request("relation",code+"return sender..'|'..community..'|'..relation_registry.community_relation(sender,community)")
+
+func _unlock(item_id: int):
+    if is_instance_valid(world) and world._trading.get(item_id)==get_instance_id():
+        world._trading.erase(item_id)
+
+func _end_trade(token: int, success: bool):
+    var state: Dictionary = _trades[token]
+    _trades.erase(token)
+    _unlock(state.item)
+    if _trades.is_empty():
+        set_process(false)
+    if success:
+        trade_completed.emit(token,state.item,state.to)
+    else:
+        command_failed.emit(token,"trade","Ownership was not confirmed in time")
+
+func _process(_delta: float):
+    var now := Time.get_ticks_msec()
+    for token in _trades.keys():
+        if not _trades.has(token):
+            continue
+        var state: Dictionary = _trades[token]
+        if not is_instance_valid(world) or now>state.deadline:
+            _end_trade(token,false)
+        elif not state.checking and now>=state.next:
+            state.next = now+100
+            var check := world.query_alife(state.item)
+            if check:
+                _confirmations[check] = token
+                state.checking = true
+
+func _exit_tree():
+    _cancel()
