@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Open,[switch]$ReinstallDependencies,[switch]$Environment)
+param([switch]$Open,[switch]$ReinstallDependencies,[switch]$Environment,[switch]$World)
 $root=Split-Path $PSScriptRoot
 $ErrorActionPreference='Stop'
 $version='4.8-stable'
@@ -35,6 +35,15 @@ if($ReinstallDependencies -or !(Test-Path "$service/node_modules/@modelcontextpr
     & npm.cmd --prefix $service ci --ignore-scripts --no-audit --no-fund --cache "$root/.build/npm-cache"
     if($LASTEXITCODE){throw 'Could not prepare the local MCP dependencies'}
 }
+# Import local Marsh assets once. An existing editable scene belongs to its author.
+if((Test-Path "$root/out/Gamma-Ray-Marsh/scenes/marsh.grm") -and !(Test-Path "$project/worlds/marsh.scn")){
+    $importer=Start-Process -FilePath $exe.Replace('_console.exe','.exe') -WindowStyle Hidden -PassThru -ArgumentList @(
+        '--path',"`"$project`"",'--audio-driver','Dummy','--resolution','800x500',
+        '--log-file',"`"$bridge/import.log`"",'--script','res://addons/gamma_ray/import_marsh.gd')
+    if(!$importer.WaitForExit(120000) -or $importer.ExitCode -or !(Test-Path "$project/worlds/marsh.scn")){
+        throw "Marsh import failed. See $bridge/import.log"
+    }
+}
 # Use only the isolated, self-contained editor. Never change global Godot preferences.
 $settings=Join-Path $sdkDir 'editor_data/editor_settings-4.8.tres'
 $installed="$sdkDir/editor_data/gamma-initialized"
@@ -67,6 +76,15 @@ $sky.Arguments=$link.Arguments+' --gamma-environment --gamma-snapshot'
 $sky.IconLocation=$link.IconLocation
 $sky.Description='Gamma-Ray Editor / Horizon'
 $sky.Save()
+$worldPath=Join-Path $root 'out/Gamma-Ray 3D.lnk'
+$view=$shell.CreateShortcut($worldPath)
+$view.TargetPath=$link.TargetPath
+$view.WorkingDirectory=$project
+$view.Arguments=$link.Arguments+' --gamma-3d'
+$view.IconLocation=$link.IconLocation
+$view.Description='Gamma-Ray Editor / 3D'
+$view.Save()
 if($Environment){$path=$skyPath}
+if($World){$path=$worldPath}
 Write-Host "Gamma-Ray Editor $path"
 if($Open){Start-Process -FilePath $path}

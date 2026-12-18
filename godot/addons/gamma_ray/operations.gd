@@ -51,15 +51,15 @@ static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = n
         area = Area.new()
         area.name = "Zone_" + str(cmd.id)
         area.area_id = cmd.id
-    var parent = root if create else area.get_parent()
-    var changes := {"position":parent.to_local(center), "size_m":size, "speed_percent":int(speed), "connected":cmd.connected}
+    var parent = Rules.survey(root) if create else area.get_parent()
+    var changes := {"position":parent.to_local(Rules.survey(root).to_global(center)), "size_m":size, "speed_percent":int(speed), "connected":cmd.connected}
     if undo != null:
         undo.create_action("Gamma-Ray · " + str(cmd.id), UndoRedo.MERGE_DISABLE, root)
         if create:
-            undo.add_do_method(root,"add_child",area,true)
+            undo.add_do_method(parent,"add_child",area,true)
             undo.add_do_property(area,"owner",root)
             undo.add_do_reference(area)
-            undo.add_undo_method(root,"remove_child",area)
+            undo.add_undo_method(parent,"remove_child",area)
         for key in changes:
             undo.add_do_property(area,key,changes[key])
             if not create:
@@ -67,7 +67,7 @@ static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = n
         undo.commit_action()
     else:
         if create:
-            root.add_child(area,true)
+            parent.add_child(area,true)
             area.owner = root
         for key in changes:
             area.set(key,changes[key])
@@ -76,7 +76,7 @@ static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = n
     return result
 
 static func edit_road(root: Node, cmd: Dictionary, before: Dictionary, undo: EditorUndoRedoManager) -> Dictionary:
-    var road = root.get_node("Road")
+    var road = Rules.survey(root).get_node("Road")
     var original: Dictionary = road.authoring
     var next := original.duplicate(true)
     var action := "Обновить маршрут"

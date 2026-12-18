@@ -43,7 +43,7 @@ async function live(pid,command){
   }
 }
 async function offline(command){
-  if(command.op==='save'||command.op==='open')throw Error('Open the Gamma-Ray editor first. Offline edits already persist.');
+  if(command.op==='save'||command.op==='open'||command.op==='open_marsh')throw Error('Open the Gamma-Ray editor first. Offline edits already persist.');
   const payload=Buffer.from(JSON.stringify(command)).toString('base64');
   const args=['--headless','--audio-driver','Dummy','--path',project,'--quit-after','120',
     '--script','res://addons/gamma_ray/command.gd','--',payload];

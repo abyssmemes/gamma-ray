@@ -5,6 +5,8 @@ const Ops = preload("res://addons/gamma_ray/operations.gd")
 const Gizmo = preload("res://addons/gamma_ray/gizmo.gd")
 const Area = preload("res://addons/gamma_ray/area.gd")
 var gizmo := Gizmo.new()
+var world_view := preload("res://addons/gamma_ray/world_view.gd").new()
+var in_3d := false
 var dock := VBoxContainer.new()
 var page := VBoxContainer.new()
 var sky := preload("res://addons/gamma_ray/sky_panel.gd").new()
@@ -89,6 +91,11 @@ func brand_header():
     play.pressed.connect(launch_probe.bind(true))
     play.visible = OS.get_name()=="Windows"
     header.add_child(play)
+    var assets := Button.new()
+    assets.text = "Объекты Топи"
+    assets.pressed.connect(world_view.open_assets)
+    assets.visible = FileAccess.file_exists(world_view.PATH)
+    header.add_child(assets)
     var view := Button.new()
     view.text = "К сцене 3D"
     view.pressed.connect(func():
@@ -159,6 +166,10 @@ func on_workspace_frame():
             EditorInterface.get_selection().add_node(zone)
             EditorInterface.inspect_object(zone)
         screen.make_visible()
+        if OS.get_cmdline_user_args().has("--gamma-3d"):
+            EditorInterface.get_selection().clear()
+            EditorInterface.set_main_screen_editor("3D")
+            in_3d = true
         if OS.get_cmdline_user_args().has("--gamma-environment"):
             select_page(1)
             if OS.get_cmdline_user_args().has("--gamma-snapshot") and sky.ready_ui:
@@ -186,6 +197,7 @@ func add_block(id: String, heading: String, x: float, control: Control, source: 
 
 func _enter_tree():
     add_node_3d_gizmo_plugin(gizmo)
+    main_screen_changed.connect(func(next: String): in_3d = next=="3D")
     dock.name = "Gamma-Ray"
     brand_header()
     var bar := HBoxContainer.new()
@@ -269,6 +281,7 @@ func _enter_tree():
 
 func _exit_tree():
     set_process(false)
+    world_view.detach()
     if FileAccess.get_file_as_string(folder.path_join("editor.pid")).strip_edges()==channel:
         DirAccess.remove_absolute(folder.path_join("editor.pid"))
     remove_node_3d_gizmo_plugin(gizmo)
@@ -305,7 +318,7 @@ func refresh():
         var info := Rules.inspect_scene(current)
         road_controls.update_view(info)
         reload_road.disabled = not info.ok
-        preview.update_preview(info,folder,current.get_node("Road").result.curve if info.ok else PackedVector3Array())
+        preview.update_preview(info,folder,Rules.survey(current).get_node("Road").result.curve if info.ok else PackedVector3Array())
         photo.disabled = not (info.ok and preview.report.get("packet","")==info.code and preview.report.get("route_hash","")==info.route_hash and preview.report.get("weather_hash","")==info.weather_hash and preview.report.has("frame_sha256") and preview.report.has("timing"))
 
 func move_waypoint(id: String, axis: String, value: float, revision: String):
@@ -331,7 +344,7 @@ func new_area(knot: Dictionary):
     if not data.ok:
         Log.write(data.error)
         return
-    while data.areas.any(func(a): return a.id==id) or root.has_node("Zone_"+id):
+    while data.areas.any(func(a): return a.id==id) or Rules.survey(root).has_node("Zone_"+id):
         index += 1
         id = base+"_"+str(index)
     var cmd := {"op":"set","id":id,"center":[knot.x,knot.y,float(knot.id)],"size":[45,30,65],
@@ -340,7 +353,7 @@ func new_area(knot: Dictionary):
     if not answer.ok:
         Log.write(answer.error)
         return
-    var item := root.get_node("Zone_"+id)
+    var item := Rules.survey(root).get_node("Zone_"+id)
     EditorInterface.get_selection().clear()
     EditorInterface.get_selection().add_node(item)
     EditorInterface.inspect_object(item)
@@ -416,6 +429,8 @@ func _process(delta: float):
         return
     interval = 0
     identity()
+    if DisplayServer.get_name()!="headless":
+        world_view.update(EditorInterface.get_edited_scene_root(),in_3d)
     if sky.visible or sky.walk>0:
         sky.refresh()
     sky.poll()
@@ -449,7 +464,13 @@ func handle(filename: String):
         return
     var scene := EditorInterface.get_edited_scene_root()
     var result: Dictionary
-    if query.get("op")=="open":
+    if query.get("op")=="open_marsh":
+        if not FileAccess.file_exists(world_view.PATH):
+            result = Rules.invalid("Marsh import required")
+        else:
+            world_view.open_assets()
+            result = {"ok":true,"scene":world_view.PATH}
+    elif query.get("op")=="open":
         EditorInterface.open_scene_from_path(Rules.SCENE)
         result = {"ok":true,"scene":Rules.SCENE}
     elif query.get("op")=="save":

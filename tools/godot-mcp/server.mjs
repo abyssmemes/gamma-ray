@@ -21,6 +21,7 @@ operation('gamma_set_environment','set_environment','Apply environment overrides
   changes:z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/),z.number().int().min(-100000).max(100000))
 });
 operation('gamma_publish_environment','publish_environment','Write GRW3 and GRV1 into the local Horizon preview folder. Requires gamma_environment revision. Does not touch the ordinary demo.',{revision});
+operation('gamma_open_marsh','open_marsh','Open the imported editable Marsh scene in a separate 3D tab without saving the current scene.');
 operation('gamma_open_yanov','open','Open the Yanov scene in the running Gamma-Ray Godot editor.');
 operation('gamma_set_patrol_area','set','Create or update one axis-aligned patrol zone in Godot metres. Reversible in the running editor. Offline edits are saved to the Yanov scene.',{
   revision,id:z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),

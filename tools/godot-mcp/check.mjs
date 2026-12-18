@@ -19,7 +19,7 @@ async function call(name,args={},expected=true){
 }
 try{
   const {tools}=await client.listTools();
-  assert.equal(tools.length,12);
+  assert.equal(tools.length,13);
   if(process.argv.includes('--environment')){
     const env=await call('gamma_environment');
     assert.equal(Object.keys(env.values).length,113);

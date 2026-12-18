@@ -12,7 +12,7 @@ import {root,executable} from './connection.mjs';
 // Exercise the same transport on a disposable project, never the artist's scene.
 const scratch=mkdtempSync(join(root,'.build/g0-'));
 const project=join(scratch,'godot');
-cpSync(join(root,'godot'),project,{recursive:true,filter:p=>!p.endsWith('.godot')||p.endsWith('project.godot')});
+cpSync(join(root,'godot'),project,{recursive:true,filter:p=>!p.endsWith('marsh.scn')&&(!p.endsWith('.godot')||p.endsWith('project.godot'))});
 mkdirSync(join(scratch,'worlds'));
 cpSync(join(root,'worlds/yanov.route'),join(scratch,'worlds/yanov.route'));
 const host=join(scratch,'.build/godot-bridge');

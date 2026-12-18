@@ -6,7 +6,7 @@ func verify_undo():
         return
     DirAccess.remove_absolute(folder.path_join("check.undo"))
     var root := EditorInterface.get_edited_scene_root()
-    var item = root.get_node("Zone_test_shelter")
+    var item = Rules.survey(root).get_node("Zone_test_shelter")
     var undo := get_undo_redo()
     var history := undo.get_history_undo_redo(undo.get_object_history_id(root))
     assert(not item.connected)
@@ -22,7 +22,7 @@ func verify_undo():
     refresh()
     assert(graph.is_node_connected("Inside",0,"Speed",0))
     # Exercise the controls, selection, undo and the very same curve used for the 3D ribbon.
-    var road = root.get_node("Road")
+    var road = Rules.survey(root).get_node("Road")
     road_controls.select_id("614")
     var old_hash: String = road.result.hash
     road_controls.x.value = -95.5
@@ -63,9 +63,9 @@ func verify_undo():
     dump.store_string(JSON.stringify(samples))
     dump.close()
     road_controls.add.pressed.emit()
-    assert(root.get_node("Zone_zone_614").position==Vector3(-94,47.2,614))
+    assert(Rules.survey(root).get_node("Zone_zone_614").position==Vector3(-94,47.2,614))
     assert(history.undo())
-    assert(not root.has_node("Zone_zone_614"))
+    assert(not Rules.survey(root).has_node("Zone_zone_614"))
     refresh()
     var done := FileAccess.open(folder.path_join("undo.ok"),FileAccess.WRITE)
     done.store_string("OK")

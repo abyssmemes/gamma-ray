@@ -5,7 +5,9 @@ try{
 $root=$PWD.Path
 $dir=(Join-Path $root (".build/g0-window-"+[Guid]::NewGuid().ToString('N').Substring(0,8)))
 $null=New-Item -ItemType Directory -Path "$dir/godot","$dir/worlds","$dir/.build/godot-bridge" -Force
-Copy-Item -LiteralPath godot/addons,godot/worlds,godot/project.godot,godot/branding,godot/native -Destination "$dir/godot" -Recurse
+Copy-Item -LiteralPath godot/addons,godot/project.godot,godot/branding,godot/native -Destination "$dir/godot" -Recurse
+$null=New-Item -ItemType Directory -Path "$dir/godot/worlds" -Force
+Copy-Item -LiteralPath godot/worlds/yanov.tscn -Destination "$dir/godot/worlds"
 Copy-Item -LiteralPath worlds/yanov.route -Destination "$dir/worlds"
 @'
 extends RefCounted

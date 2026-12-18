@@ -15,11 +15,15 @@ static func valid_id(id: String) -> bool:
     var re := RegEx.create_from_string("^[a-z][a-z0-9_]{0,31}$")
     return re.search(id) != null and not id.contains("\n")
 
+static func survey(root: Node) -> Node3D:
+    return root.get_node("Survey") if root.has_node("Survey") else root
+
 static func inspect_scene(root: Node) -> Dictionary:
     if not root is Node3D or root.scene_file_path != SCENE:
         return invalid("Open " + SCENE)
-    var road = root.get_node_or_null("Road")
-    if not road is Road or not road.global_transform.is_equal_approx(Transform3D.IDENTITY):
+    var frame := survey(root)
+    var road = frame.get_node_or_null("Road")
+    if not road is Road or not frame.global_basis.is_equal_approx(Basis.IDENTITY) or not road.global_transform.is_equal_approx(frame.global_transform):
         return invalid("Маршрут Road должен быть в мировых координатах")
     if not road.result.get("ok",false):
         return invalid(road.result.get("error","Маршрут не загружен"))
@@ -36,7 +40,7 @@ static func inspect_scene(root: Node) -> Dictionary:
             return invalid("Only saved, local area nodes are supported: " + id)
         if not area.global_transform.basis.is_equal_approx(Basis.IDENTITY):
             return invalid("Use size_m, rotation and scaling are unsupported: " + id)
-        var p: Vector3 = area.global_position
+        var p: Vector3 = frame.to_local(area.global_position)
         var size: Vector3 = area.size_m
         if not p.is_finite() or not size.is_finite() or size[size.min_axis_index()] < 0.002:
             return invalid("Invalid dimensions: " + id)
@@ -91,7 +95,7 @@ static func export_scene(root: Node) -> Dictionary:
     var dir := ProjectSettings.globalize_path(OUTPUT).simplify_path()
     if DirAccess.make_dir_recursive_absolute(dir) != OK:
         return invalid("Cannot create export folder")
-    var guide: Dictionary = root.get_node("Road").result
+    var guide: Dictionary = survey(root).get_node("Road").result
     var files := {"gamma-patrol.grbp":info.code, "yanov.route":guide.text}
     # Publish the manifest last. The launcher verifies both staged files
     # against one manifest before handing the pair to R4.
