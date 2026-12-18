@@ -51,6 +51,8 @@ func exercise(args:PackedStringArray) -> bool:
             if not level.open_static_level(args[0],level.texture_directory,true):return false
     elif not level.rebuild():return false
     if level.open_static_level("",level.texture_directory,true):return false
+    # Depth probe measures only the collision surface, excluding grass.
+    if not level.configure_ground_cover(0):return false
     var body:=level.get_level_collision()
     if archived:
         if not body or not body.database or body.database.mount(args[3]):return false
@@ -92,6 +94,8 @@ func exercise(args:PackedStringArray) -> bool:
     print("LEVEL PHYSICS ",body.source_faces," ground ",level.to_local(ground)," D3D12 depth ",near," .. ",far)
     if near<1.5 or far>1.8:return false
     var initial:=0
+    var initial_cover:=0
+    if not level.configure_ground_cover(36):return false
     for phase in 3:
         if phase!=1:
             camera.look_at_from_position(ground+Vector3.UP*1.65,level.to_global(Vector3(250,24,-490)))
@@ -118,6 +122,15 @@ func exercise(args:PackedStringArray) -> bool:
         if args.size()>2:image.save_png(args[2].path_join("level-%d.png"%phase))
         if info.level_meshes<1 or info.level_textures<1 or hi-lo<.03 or info.triangles<1:return false
         if database and info.level_textures<300:return false
+        if archived and args[4]=="zaton":
+            print("LEVEL COVER ",phase," ",level.ground_cover_draws()," ",level.ground_cover_instances())
+            if phase==0:
+                initial_cover=level.ground_cover_instances()
+                if initial_cover==0 or level.ground_cover_draws() not in range(1,17):return false
+                if not level.configure_ground_cover(0):return false
+            elif phase==1:
+                if level.ground_cover_instances()!=0 or not level.configure_ground_cover(36):return false
+            elif level.ground_cover_instances()!=initial_cover:return false
         if phase==0:initial=info.triangles
         elif phase==1 and (info.triangles==initial or info.ray_triangles==0):return false
         elif phase==2 and info.triangles!=initial:return false

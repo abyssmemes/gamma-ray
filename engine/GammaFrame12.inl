@@ -1,5 +1,6 @@
 // Compiled in the light backend translation unit to share device selection,
 // fenced command allocators and the local acceleration structure builder.
+#include "GammaDetail12.h"
 namespace GammaFrame12 {
 namespace code=GammaLightR4::code;
 using GammaLightR4::Resource;
@@ -62,9 +63,10 @@ struct FrameDriver final:GammaLightR4::Device12 {
         std::vector<Resource> geometry,images;
     };
     std::shared_ptr<SceneBuffers> activeSet;
-    ComPtr<ID3D12PipelineState> solid[2],glass[2],skinned[2],skinCompute,dome,outputPSO[2];
+    ComPtr<ID3D12PipelineState> solid[2],glass[2],skinned[2],coverPSO[2],skinCompute,dome,outputPSO[2];
+    Resource coverVertices,coverIndices;
     struct Output {
-        Resource pixels,z,parameters,pose;
+        Resource pixels,z,parameters,pose,plants;
         Resource triangles,bottom,top,scratch,objects;
         std::weak_ptr<GammaLightR4::Accel> rigidScene;
         std::vector<Rigid> rigidPose;
@@ -230,6 +232,8 @@ struct FrameDriver final:GammaLightR4::Device12 {
             b.BlendEnable=FALSE;b.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
             g.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;
             check(device->CreateGraphicsPipelineState(&g,IID_PPV_ARGS(&solid[i])));
+            auto grass=g;grass.VS={code::coverVS,sizeof(code::coverVS)};
+            check(device->CreateGraphicsPipelineState(&grass,IID_PPV_ARGS(&coverPSO[i])));
             static_assert(sizeof(SkinVertex)==56);
             D3D12_INPUT_ELEMENT_DESC skinLayout[]={layout[0],layout[1],layout[2],
                 {"BLENDINDICES",0,DXGI_FORMAT_R16G16B16A16_UINT,0,32},
@@ -578,6 +582,45 @@ struct FrameDriver final:GammaLightR4::Device12 {
             stats.triangles+=m.indices/3;
         }
     }
+    void uploadCover(const View& view){
+        if(!view.cover)return;
+        auto& c=*view.cover;
+        coverVertices=upload(c.vertices.data(),UINT(c.vertices.size()*sizeof(Vertex)),D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        coverIndices=upload(c.indices.data(),UINT(c.indices.size()*2),D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    }
+    void submitCover(const View& view,Output& out,bool trace){
+        stats.coverInstances=stats.coverDraws=0;
+        if(!view.cover||!view.coverDistance||!coverVertices||!coverIndices)return;
+        auto& c=*view.cover;
+        const auto n=c.gather(view.camera,std::min(view.coverDistance,view.mode.distance));
+        if(!n)return;
+        const UINT64 bytes=UINT64(n)*2*sizeof(Vec);
+        if(!out.plants||out.plants->GetDesc().Width<bytes)out.plants=buffer((bytes+65535)&~65535ull,true);
+        void* mapped=nullptr;check(out.plants->Map(0,nullptr,&mapped));
+        auto* data=static_cast<Vec*>(mapped);
+        for(const auto& s:c.species)if(!s.instances.empty()){
+            memcpy(data,s.instances.data(),s.instances.size()*sizeof(Vec));data+=s.instances.size();
+        }
+        out.plants->Unmap(0,nullptr);
+        const D3D12_VERTEX_BUFFER_VIEW vb={coverVertices->GetGPUVirtualAddress(),UINT(c.vertices.size()*sizeof(Vertex)),sizeof(Vertex)};
+        const D3D12_INDEX_BUFFER_VIEW ib={coverIndices->GetGPUVirtualAddress(),UINT(c.indices.size()*2),DXGI_FORMAT_R16_UINT};
+        cmd->IASetVertexBuffers(0,1,&vb);cmd->IASetIndexBuffer(&ib);
+        cmd->SetPipelineState(coverPSO[trace].Get());
+        Vec model[4];memcpy(model,c.axes,sizeof model);model[3].w=129.f;
+        cmd->SetGraphicsRoot32BitConstants(1,16,model,0);
+        UINT64 address=out.plants->GetGPUVirtualAddress();
+        for(const auto& s:c.species){
+            const auto count=UINT(s.instances.size()/2);
+            if(count&&s.material<library.size()&&library[s.material].slot){
+                cmd->SetGraphicsRootDescriptorTable(2,gpuAt(library[s.material].slot));
+                cmd->SetGraphicsRootShaderResourceView(7,address);
+                cmd->DrawIndexedInstanced(s.count,count,s.start,s.base,0);
+                stats.coverInstances+=count;stats.triangles+=s.count/3*count;++stats.coverDraws;
+            }
+            address+=s.instances.size()*sizeof(Vec);
+        }
+        stats.opaque+=stats.coverDraws;
+    }
     void list(const View& view){
         const Params& p=view.camera;
         opaque.clear();alpha.clear();
@@ -718,6 +761,7 @@ struct FrameDriver final:GammaLightR4::Device12 {
         D3D12_VIEWPORT worldDepth={0,0,float(w),float(h),.02f,1};
         cmd->RSSetViewports(1,&worldDepth);
         submit(opaque,solid[trace].Get());
+        submitCover(view,out,trace);
         submitSkins(out,false,trace);
         if(!alpha.empty()){
             cmd->OMSetRenderTargets(0,nullptr,FALSE,nullptr);
@@ -929,6 +973,7 @@ bool render(IDXGIAdapter* adapter,const View& input,GammaLightR4::Geometry geo){
             // Skinned surfaces upload their vertex buffers and materials on
             // first visibility in prepareSkins, after static level loading.
             if(!view.load()||native->ibs.empty()||(!skeletonOnly&&(native->vbs.empty()||native->surfaces.empty())))throw E_FAIL;
+            native->uploadCover(view);
             native->flushUpload(true);native->setSkyNames(view);
         }else native->updateSky(view);
         native->drawFrame(view,geo);

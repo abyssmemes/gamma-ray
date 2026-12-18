@@ -57,6 +57,25 @@ Pixel worldVS(float3 p:POSITION,float3 n:NORMAL,float2 uv:TEXCOORD){
     return o;
 }
 StructuredBuffer<float4> pose:register(t8);
+// Ground cover uses a separate PSO. The two instance rows reuse the
+// vertex-stage pose binding while no skeleton draw is in flight.
+Pixel coverVS(float3 p:POSITION,float3 n:NORMAL,float2 uv:TEXCOORD,uint id:SV_InstanceID){
+    float4 root=pose[id*2],yaw=pose[id*2+1];
+    float2 xz=float2(yaw.x*p.x-yaw.y*p.z,yaw.y*p.x+yaw.x*p.z);
+    float3 blade=root.xyz+float3(xz.x,p.y,xz.y)*root.w;
+    float height=saturate(p.y*1.7);
+    float2 wind=float2(sin(weather.y),cos(weather.y));
+    float phase=dot(root.xz,wind)*.54+forward.w*(1.45+.08*weather.z);
+    blade.xz+=wind*height*height*root.w*yaw.w*saturate(weather.z)*(.018+.008*min(10.0,weather.z))*(sin(phase)+.25*sin(phase*2.4+yaw.x));
+    Pixel o;
+    o.pointWS=rotate(blade)+translation.xyz;
+    float3 v=o.pointWS-eye.xyz;
+    float z=dot(v,forward.xyz);
+    o.clip=float4(dot(v,right.xyz)/right.w,dot(v,up.xyz)/up.w,(z-.07)*sky.w/(sky.w-.07),z);
+    o.normal=rotate(float3(yaw.x*.18,1,yaw.y*.18))*(.6+.4*yaw.z);
+    o.uv=uv;
+    return o;
+}
 void skinPose(float3 p,float3 n,uint4 ids,float4 weights,out float3 posed,out float3 normal){
     posed=0;normal=0;
     [unroll]for(uint i=0;i<4;i++){
@@ -137,6 +156,7 @@ float4 worldPS(Pixel i,bool face:SV_IsFrontFace):SV_Target{
     if((kind&1)&&!water)clip(albedo.a-.38);
     bool hands=(kind&64)!=0;
     if(kind&8)albedo=float4(.17,.19,.15,1);
+    if(kind&128)albedo.rgb*=saturate(length(i.normal));
     float3 p=i.pointWS;
     if(kind&16){
         float3 grain=ground.Sample(filtered,p.xz*.55).rgb;
@@ -148,7 +168,8 @@ float4 worldPS(Pixel i,bool face:SV_IsFrontFace):SV_Target{
     float3 n=i.normal;
     if(dot(n,n)<.01)n=cross(ddx(p),ddy(p));
     n*=rsqrt(max(1e-12,dot(n,n)));
-    if(dot(n,d)>0)n=-n;
+    // Crossed grass cards have an upward canopy normal on both sides.
+    if(!(kind&128)&&dot(n,d)>0)n=-n;
     float wet=eye.w*smoothstep(.16,.84,n.y);
     float footprint=max(length(ddx(p.xz)),length(ddy(p.xz)));
     float2 drift=p.xz-float2(sin(weather.y),cos(weather.y))*forward.w*(.22+.06*weather.z);

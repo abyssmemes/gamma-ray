@@ -29,7 +29,7 @@ if($DXR -or $NativeFrame){
     [IO.File]::WriteAllText($graph[0].FullName,$text)
     $variant=if($NativeFrame){' dxr native'}else{' dxr'}
 }
-Copy-Item -LiteralPath "$root/tools/godot-mcp/step-test.gd","$root/tools/godot-mcp/step-test.torch","$root/tools/godot-mcp/impact-test.torch","$root/tools/godot-mcp/guide-test.torch" -Destination $src
+Copy-Item -LiteralPath "$root/tools/godot-mcp/step-test.gd","$root/tools/godot-mcp/step-test.torch","$root/tools/godot-mcp/impact-test.torch","$root/tools/godot-mcp/guide-test.torch","$root/tools/godot-mcp/cover-test.torch" -Destination $src
 Copy-Item -LiteralPath "$root/tools/godot-mcp/blueprint-player-test.gd" -Destination "$src/player.gd"
 @"
 config_version=5

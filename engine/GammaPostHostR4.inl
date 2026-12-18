@@ -161,6 +161,7 @@ static void combine(ID3D11ShaderResourceView* position){
 extern ENGINE_API float psHUD_FOV;
 namespace GammaFrame12 {
 bool loadLevel();
+GammaDetail12::Field* groundCover();
 void loadSky();
 static bool send(const Params& p,bool hdr,const void* data,unsigned pitch,const void* depth,unsigned zPitch){
     auto* host=GammaPlayActive;
@@ -214,6 +215,7 @@ static bool submitWorld(bool directOnly){
     view.weather={e.rain_density,e.wind_direction,e.wind_velocity,GammaPostR4::environment().ripples};
     for(int i=0;i<2;i++)if(env.Current[i])view.sky[i]=env.Current[i]->sky_texture_name.c_str();
     view.reloadSky=loadSky;
+    view.cover=groundCover();view.coverDistance=GammaPlayActive->coverDistance;
     view.gather=gatherSkins;view.readSkin=readSkin;
     if(g_pGamePersistent->m_pGShaderConstants&&mode.hands){
         float aim=std::clamp(g_pGamePersistent->m_pGShaderConstants->hud_params.x,0.f,1.f);
@@ -226,6 +228,9 @@ static bool submitWorld(bool directOnly){
     if(directOnly&&!view.present)return false;
     if(!render(view.present?nullptr:HW.m_pAdapter,view,
         {g_pGameLevel->ObjectSpace.GetStaticModel(),GammaPostR4::localTriangles}))return false;
+    const auto coverReport=report();
+    GammaPlayActive->coverDraws=coverReport.coverDraws;
+    GammaPlayActive->coverInstances=coverReport.coverInstances;
     acknowledge(view,flags&31);
     return true;
 }

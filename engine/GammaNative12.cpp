@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "GammaNative12.h"
 #include "GammaLevel12.h"
+#include "GammaDetail12.h"
 #include <memory>
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,7 @@ struct Part {
 };
 struct StaticLevel {
     GammaLevel12::Level data;
+    std::unique_ptr<GammaDetail12::Field> cover;
     std::vector<std::vector<F::Vertex>> vertices;
     std::vector<std::vector<uint16_t>> indices;
     void* host=nullptr;
@@ -61,12 +63,16 @@ World* begin(void* queue){
     return current;
 }
 bool load_level(World* w,const unsigned char* file,unsigned fileSize,const unsigned char* geom,unsigned geomSize,
-                const float* pose,void* host,TextureReader reader){
+                const float* pose,void* host,TextureReader reader,const unsigned char* details,unsigned detailSize){
     if(!w||current!=w||w->sealed||w->level||!pose||!file||!geom||!reader||fileSize>(128u<<20)||geomSize>(512u<<20))return false;
     try{
         GammaLevel12::Layout layout;
         auto level=std::make_unique<StaticLevel>();
         if(!layout.parse({geom,geomSize})||!level->data.parse({file,fileSize},layout,true))return false;
+        if(details&&detailSize){
+            auto field=std::make_unique<GammaDetail12::Field>();
+            if(field->init({details,detailSize},layout,level->data,pose))level->cover=std::move(field);
+        }
         level->vertices.resize(layout.vb.size());
         size_t bytes=0;
         for(size_t i=0;i<layout.vb.size();++i){
@@ -349,6 +355,7 @@ bool frame(World* w,const Camera& c,Image& result){
                     const auto& mat=data.materials[i];
                     F::material(base+i,mat.shader.c_str(),mat.texture.c_str());
                 }
+                if(w->level->cover)w->level->cover->bind();
                 for(auto m:data.meshes){
                     m.shader+=base;m.vb+=id;m.ib+=1;
                     F::mesh(m);
@@ -367,11 +374,14 @@ bool frame(World* w,const Camera& c,Image& result){
     view.haze=vec(c.haze);view.curve={1,1,1,.12f};view.frame=++w->index;
     view.rigid=w->poses.data();view.rigidCount=unsigned(w->poses.size());
     if(!w->skins.empty()){view.gather=gather;view.readSkin=readSkin;}
+    if(w->level)view.cover=w->level->cover.get();
+    view.coverDistance=c.coverDistance;
     view.hostQueue=w->queue;view.wantsDepth=true;view.load=upload;view.present=present;
     w->output=&result;
     bool ok=F::render(nullptr,view,{w,read});
     w->output=nullptr;
     const auto stats=F::report();
+    result.coverDraws=stats.coverDraws;result.coverInstances=stats.coverInstances;
     result.skinDraws=stats.bodies;result.skinBones=stats.bones;
     result.draws=stats.opaque+stats.transparent;result.triangles=stats.triangles;
     if(w->level){

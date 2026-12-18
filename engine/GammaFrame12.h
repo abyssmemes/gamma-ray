@@ -1,6 +1,7 @@
 #pragma once
 #include "GammaLighting12.h"
 struct IDXGIAdapter;
+namespace GammaDetail12 {struct Field;}
 namespace GammaFrame12 {
 using GammaLightR4::Params;
 using GammaLightR4::Vec;
@@ -39,6 +40,7 @@ struct Report {
     unsigned frames=0,opaque=0,transparent=0,triangles=0,textures=0,returned=0;
     int error=0;
     unsigned bodies=0,hands=0,bones=0,rayTriangles=0;
+    unsigned coverDraws=0,coverInstances=0;
 };
 // GRE-owned expanded triangle lists, one immutable VB per part.
 struct Rigid { unsigned mesh; Vec bounds,model[4]; };
@@ -77,6 +79,8 @@ struct View {
     const Rigid* rigid=nullptr;
     unsigned rigidCount=0;
     const Scene* authored=nullptr;
+    GammaDetail12::Field* cover=nullptr;
+    unsigned coverDistance=0;
 };
 void gatherSkins(const Controls&,void*,Visit);
 void readSkin(const char*);

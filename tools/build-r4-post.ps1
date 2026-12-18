@@ -5,7 +5,7 @@ param([switch]$FrameOnly)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
-    $frames='worldVS','skinVS','skinCS','worldPS','worldRayPS','screenVS','skyPS','outputPS'
+    $frames='worldVS','coverVS','skinVS','skinCS','worldPS','worldRayPS','screenVS','skyPS','outputPS'
     if($FrameOnly){
         $dir='.build/gre-core'
         $null=New-Item -ItemType Directory -Force -Path $dir
@@ -58,7 +58,7 @@ try {
                 $function=$name
             }
             $source="$dir/GammaLightR4.generated.hlsl"
-            if($name -match '^(world|skin|screen|sky|output)'){
+            if($name -match '^(world|cover|skin|screen|sky|output)'){
                 $source="$dir/GammaFrame12.generated.hlsl"
                 if($name -eq 'skinCS'){$target='cs_6_0';$function='skinCS'}
                 if($name -eq 'worldRayPS'){$defines='-DGRE_RAY=1';$target='ps_6_5';$function='worldPS'}

@@ -205,7 +205,11 @@ Set **Game World** on **GammaR4Geometry3D** to the **GammaR4World** of the same 
 
 A successful ``rebuild()`` queues a submission. Wait for **started** before relying on its presence in the frame. Only then does GRE clear the original draw layers. The masks return on fallback, world shutdown or ``stop()``. The latter detaches the geometry while the game keeps running. Only one submission can own a world. A replacement uploads just the new set. Level buffers stay resident. The graphics queue retains earlier sets until their frames finish. Building a large replacement still takes work on the main thread. Use transforms and visibility for movement. Keep the world's transform rigid. This feature adds rendering only. Use physics bodies for collision.
 
-The standalone frame uses only D3D12 and eight Shader Model 6 programs. Build it with the Windows SDK including DXC. The compiler dependency check rejects D3D11 headers in the two native graphics units. Switching between SDR and HDR replaces the output surface and resets temporal history while retaining geometry and ray acceleration structures. The full game loader still needs D3D11.
+For a level with version 3 ``level.details``, set **Ground Cover Distance** on **GammaR4World** or a standalone **GammaR4Geometry3D**. The default distance is 36 m. In a shared frame the world owns this setting. Graphs can call **configure_ground_cover** with 0 to 56 metres. Zero stops drawing and keeps the loaded field. Out-of-range values return false and leave the previous setting intact. After the next frame read **ground_cover_instances** and **ground_cover_draws**.
+
+The renderer batches plants by model and reconstructs placement from the density grid and terrain triangles. Provide the model textures, usually ``build_details.dds``. Placement may differ from the original R4. Plants grow on terrain only. They have no colliders and are excluded from ray acceleration structures.
+
+The standalone frame uses only D3D12 and nine Shader Model 6 programs. Build it with the Windows SDK including DXC. The compiler dependency check rejects D3D11 headers in the two native graphics units. Switching between SDR and HDR replaces the output surface and resets temporal history while retaining geometry and ray acceleration structures. The full game loader still needs D3D11.
 
 Presentation in the Windows editor
 ----------------------------------

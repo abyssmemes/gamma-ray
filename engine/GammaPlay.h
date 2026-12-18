@@ -3,7 +3,7 @@
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaFrame12 { struct Scene; }
 namespace GammaPlay {
-constexpr unsigned version=17, limit=4096;
+constexpr unsigned version=18, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -112,6 +112,7 @@ struct Host {
     // Valid between level_Load and level_Unload, on the host thread at a yield.
     int (*horizon)(const int*,unsigned,char*,unsigned);
     unsigned directPrecache,legacyPrecache;
+    unsigned coverDistance,coverDraws,coverInstances;
 };
 }
 #ifdef ENGINE_API

@@ -35,6 +35,8 @@ class_name GammaR4Geometry3D
 @export_group("Frame")
 @export_range(1,20000,1,"suffix:m") var distance := 800
 @export_range(1.0,16.0,0.1) var hdr_peak := 1.0
+## Ground plants from level.details in metres. In shared mode configure the game world instead.
+@export_range(0,56,1,"suffix:m") var ground_cover_distance:=36
 @export var ray_tracing := false
 @export_range(0.0,500.0,0.1,"suffix:m") var focus := 0.0
 @export_range(0.0,1.0,0.01) var aperture := 0.0
@@ -318,6 +320,7 @@ func draw() -> bool:
     if is_instance_valid(sunlight):
         sun = sunlight.global_basis.z.normalized()
         color = sunlight.light_color*(sunlight.light_energy if sunlight.is_visible_in_tree() else 0.0)
+    if not _runtime.set_ground_cover_distance(ground_cover_distance):return _reject("ground_cover_distance")
     var result: Dictionary = _runtime.draw_geometry(cam.get_camera_transform().orthonormalized(),angle,size,sun,color,ambient,haze,fog,wetness,_elapsed,distance,hdr_peak,ray_tracing,focus,aperture)
     if result.is_empty():return _reject("render")
     if result.get("pending",false):return true
@@ -339,3 +342,17 @@ func _process(delta: float):
     if _runtime and not _shared:
         _elapsed += delta
         draw()
+
+func configure_ground_cover(metres:int) -> bool:
+    if metres<0 or metres>56:return false
+    if is_instance_valid(game_world):return game_world.configure_ground_cover(metres)
+    ground_cover_distance=metres
+    return true
+
+func ground_cover_draws() -> int:
+    if is_instance_valid(game_world):return game_world.ground_cover_draws()
+    return _frame.get("cover_draws",0)
+
+func ground_cover_instances() -> int:
+    if is_instance_valid(game_world):return game_world.ground_cover_instances()
+    return _frame.get("cover_instances",0)

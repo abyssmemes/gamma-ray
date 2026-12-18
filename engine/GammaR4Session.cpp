@@ -209,6 +209,7 @@ Session* open(const wchar_t* dll,const char* fs,unsigned* error,
         strcpy_s(s->host.level,level);
     }
     strcpy_s(s->fs,fs);s->run=run;
+    s->host.coverDistance=36;
     s->host.finishStep=Session::yieldFrame;
     s->host.event=Session::emit;
     s->host.surface=Session::surface;
@@ -235,6 +236,11 @@ void close(Session* s) noexcept{
     delete s;
 }
 bool running(Session* s) noexcept{return s&&s->onHost()&&!s->finished&&!s->quit;}
+bool cover_distance(Session* s,unsigned metres) noexcept{
+    if(!running(s)||metres>56)return false;
+    s->host.coverDistance=metres;
+    return true;
+}
 bool horizon(Session* s,const int* options,unsigned count,char (&out)[1024]) noexcept{
     if(!running(s)||!s->host.horizon||(count!=0&&(count!=4||!options)))return false;
     return s->host.horizon(options,count,out,sizeof(out))!=0;
@@ -246,11 +252,12 @@ bool step(Session* s,double seconds,Tick& tick,const GammaFrame12::Scene* scene)
     if(!running(s)||!std::isfinite(seconds)||seconds<=0)return false;
     s->host.seconds=std::min(seconds,.1);
     s->host.scene=scene;
+    s->host.coverDraws=s->host.coverInstances=0;
     s->resume();
     s->host.scene=nullptr;
     if(!running(s)||s->host.owner!=s->owner)return false;
     const auto& h=s->host;
-    tick={h.gameFrame,h.gameTime,h.owner,service_ready(s),h.loadCycle,h.loadStage,h.loadTotal,h.loadDraws,h.loading!=0,h.directPasses,h.legacyPasses,h.directPrecache,h.legacyPrecache,h.horizon!=nullptr};
+    tick={h.gameFrame,h.gameTime,h.owner,service_ready(s),h.loadCycle,h.loadStage,h.loadTotal,h.loadDraws,h.loading!=0,h.directPasses,h.legacyPasses,h.directPrecache,h.legacyPrecache,h.horizon!=nullptr,h.coverDraws,h.coverInstances};
     return true;
 }
 unsigned residents(Session* s,unsigned first,GammaPlay::Resident* out,unsigned limit) noexcept{

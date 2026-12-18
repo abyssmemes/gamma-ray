@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..d84b156
+index 0000000..0b456ab
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,972 @@
+@@ -0,0 +1,984 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -181,6 +181,7 @@ index 0000000..d84b156
 +    struct MovingSurface {ObjectID node;Transform3D inverse;unsigned handle;};
 +    LocalVector<MovingSurface> moving;
 +    GammaGreSkins skins;
++    unsigned ground_cover_distance=36;
 +    ObjectID levelRoot;
 +    String levelDirectory,textureDirectory,archiveDirectory;
 +    Ref<GammaXRayDatabase> database;
@@ -245,6 +246,7 @@ index 0000000..d84b156
 +        ClassDB::bind_method(D_METHOD("start_shared","filesystem","level","triangles"), &GammaR4Runtime::start_shared);
 +        ClassDB::bind_method(D_METHOD("active"), &GammaR4Runtime::active);
 +        ClassDB::bind_method(D_METHOD("set_lighting","sun","fog"), &GammaR4Runtime::set_lighting);
++        ClassDB::bind_method(D_METHOD("set_ground_cover_distance","metres"),&GammaR4Runtime::set_ground_cover_distance);
 +        ClassDB::bind_method(D_METHOD("horizon_options","options"), &GammaR4Runtime::horizon_options);
 +        ClassDB::bind_method(D_METHOD("set_depth","enabled"), &GammaR4Runtime::set_depth);
 +        ClassDB::bind_method(D_METHOD("set_weather","profile"), &GammaR4Runtime::set_weather);
@@ -331,8 +333,9 @@ index 0000000..d84b156
 +        const auto data=read("level",128<<20);
 +        if(data.is_empty())return false;
 +        const auto buffers=read("level.geom",512<<20);
++        const auto details=read("level.details",68<<20);
 +        if(buffers.is_empty()||!GammaNative12::load_level(geometry,data.ptr(),unsigned(data.size()),
-+                buffers.ptr(),unsigned(buffers.size()),pose,this,readLevelTexture))return false;
++                buffers.ptr(),unsigned(buffers.size()),pose,this,readLevelTexture,details.ptr(),unsigned(details.size())))return false;
 +        levelDirectory=directory;textureDirectory=textures;
 +        database=db;archiveDirectory=prefix;
 +        return true;
@@ -414,6 +417,7 @@ index 0000000..d84b156
 +            c.right[i]=camera.basis[i][0];c.up[i]=camera.basis[i][1];c.forward[i]=-camera.basis[i][2];
 +            c.eye[i]=camera.origin[i];c.sun[i]=sun[i];c.light[i]=light[i];c.ambient[i]=ambient[i];c.haze[i]=haze[i];
 +        }
++        c.coverDistance=ground_cover_distance;
 +        c.width=size.x;c.height=size.y;c.distance=distance;c.tangent=Math::tan(Math::deg_to_rad(.5f*fov));
 +        c.time=seconds;c.fog=fog;c.peak=peak;c.wetness=wetness;c.focus=focus;c.aperture=aperture;c.rayTracing=rays;
 +        if(!skins.update(geometry,camera,c.tangent,float(size.x)/size.y,MIN(distance,120)))return result;
@@ -426,6 +430,7 @@ index 0000000..d84b156
 +        result["rgba16f"]=peak>1;result["size"]=size;result["linear_depth"]=true;
 +        result["draws"]=image.draws;result["triangles"]=image.triangles;result["ray_triangles"]=image.rays;
 +        result["ray_builds"]=image.builds;
++        result["cover_draws"]=image.coverDraws;result["cover_instances"]=image.coverInstances;
 +        result["level_meshes"]=image.levelMeshes;
 +        result["level_textures"]=image.levelTextures;
 +        result["skin_draws"]=image.skinDraws;result["skin_bones"]=image.skinBones;
@@ -465,6 +470,12 @@ index 0000000..d84b156
 +    }
 +    bool active() const { return GammaR4::running(session); }
 +    void set_lighting(float sun,float fog) { GammaR4::lighting(session,sun,fog); }
++    bool set_ground_cover_distance(int metres){
++        if(!Thread::is_main_thread()||metres<0||metres>56)return false;
++        if(session&&!GammaR4::cover_distance(session,metres))return false;
++        ground_cover_distance=unsigned(metres);
++        return true;
++    }
 +    PackedInt32Array horizon_options(const PackedInt32Array &options) {
 +        if(!Thread::is_main_thread() || (options.size()!=4 && !options.is_empty()))return {};
 +        char response[1024]{};
@@ -563,6 +574,7 @@ index 0000000..d84b156
 +        d["load_draws"]=result.loadDraws;
 +        d["direct_passes"]=result.directPasses;d["legacy_passes"]=result.legacyPasses;
 +        d["direct_precache"]=result.directPrecache;d["legacy_precache"]=result.legacyPrecache;
++        d["cover_draws"]=result.coverDraws;d["cover_instances"]=result.coverInstances;
 +        d["render_ready"]=result.renderReady;
 +        return d;
 +    }

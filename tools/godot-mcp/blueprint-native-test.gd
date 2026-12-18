@@ -80,7 +80,15 @@ func exercise() -> bool:
         var probe:=preload("res://shared-frame-test.gd")
         if not await probe.check_skinned_submission(world):return false
         return await probe.check_animated_actor(world)
+    print("GROUND COVER ",world.ground_cover_draws()," ",world.ground_cover_instances())
+    if world.ground_cover_draws()<1 or world.ground_cover_draws()>16 or world.ground_cover_instances()<1:return false
     await snap("native-level")
+    if world.configure_ground_cover(-1) or world.configure_ground_cover(57):return false
+    if not world.configure_ground_cover(0) or not await wait_for_frame(true,true):return false
+    if world.ground_cover_draws()!=0 or world.ground_cover_instances()!=0:return false
+    await snap("native-no-cover")
+    if not world.configure_ground_cover(36) or not await wait_for_frame(true,true):return false
+    if world.ground_cover_instances()<1:return false
     if not await check_characters():return false
     if active!=16256:return false
     if RenderingServer.get_current_rendering_driver_name()=="d3d12":
@@ -178,6 +186,7 @@ return true"""
     world.configure_native_frame(false,true,520,1)
     if not await wait_for_frame(false,true):return false
     if not await preload("res://shared-frame-test.gd").check_dispatch(world,false):return false
+    if world.ground_cover_draws()!=0 or world.ground_cover_instances()!=0:return false
     await snap("native-restored")
     if d3d12:
         # A second switch must reuse the compatibility hierarchy without

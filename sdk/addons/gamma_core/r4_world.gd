@@ -105,6 +105,9 @@ signal display_output(hdr_active: bool, max_linear: float)
 var _hdr_window: Window
 var _hdr_previous := false
 var _last_peak := -1
+## Ground plants from level.details in metres. Zero disables drawing.
+@export_range(0,56,1,"suffix:m") var ground_cover_distance:=36
+var _last_cover:=-1
 @export var native_transparency := true
 @export var native_characters := true
 @export var native_hands := true
@@ -260,6 +263,7 @@ func _ready():
         runtime = null
         push_error("R4 startup failed (%d)" % error)
         return
+    _last_cover=-1
     runtime.set_depth(is_instance_valid(scene_camera))
     _apply_weather()
     var layer := CanvasLayer.new()
@@ -762,6 +766,8 @@ func physics_body(id: int, impulse: Vector3 = Vector3.ZERO) -> Dictionary:
 
 func _physics_process(delta: float):
     if runtime and delta>0:
+        if _last_cover!=ground_cover_distance and runtime.set_ground_cover_distance(ground_cover_distance):
+            _last_cover=ground_cover_distance
         last_step=runtime.step(delta)
         if not runtime.active():
             shutdown()
@@ -1319,3 +1325,14 @@ func _update_post(prime:bool=false):
     var sky := fields[8]
     atmosphere_state.emit(bool(sky&1),bool(sky&2),bool(sky&4))
     horizon_state.emit(requested,applied,mask,fields[3],size,status,fields[7])
+
+func configure_ground_cover(metres:int) -> bool:
+    if metres<0 or metres>56:return false
+    ground_cover_distance=metres
+    return true
+
+func ground_cover_draws() -> int:
+    return last_step.get("cover_draws",0)
+
+func ground_cover_instances() -> int:
+    return last_step.get("cover_instances",0)

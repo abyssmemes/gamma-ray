@@ -1,6 +1,8 @@
 // Read the level before the legacy loader creates any visuals or materials.
 // No references into the archive survive the call.
 #include "GammaLevel12.h"
+#include "GammaDetail12.h"
+#include <memory>
 #include "../../xrEngine/Environment.h"
 #include "../../xrEngine/GammaPlay.h"
 namespace GammaPostR4 {
@@ -8,6 +10,12 @@ extern "C" int __cdecl GammaHorizonOptionsV1(const int*,unsigned,char*,unsigned)
 }
 namespace GammaFrame12 {
 bool drawLevel12();
+static std::unique_ptr<GammaDetail12::Field> plants;
+GammaDetail12::Field* groundCover(){return plants.get();}
+static void releaseCover(){
+    plants.reset();
+    if(GammaPlayActive)GammaPlayActive->coverDraws=GammaPlayActive->coverInstances=0;
+}
 static GammaLevel12::Bytes contents(IReader* data){
     if(!data||data->length()<=0||data->tell()<0||data->tell()>data->length())return {};
     return {static_cast<const u8*>(data->pointer())-data->tell(),size_t(data->length())};
@@ -18,12 +26,23 @@ static bool prepareLevel(IReader* fs){
     GammaLevel12::Layout layout;
     GammaLevel12::Level level;
     const bool ok=layout.parse(contents(file))&&level.parse(contents(fs),layout,false);
+    if(ok&&FS.exist("$level$","level.details")){
+        if(auto* details=FS.r_open("$level$","level.details")){
+            auto field=std::make_unique<GammaDetail12::Field>();
+            if(field->init(contents(details),layout,level)){
+                Msg("* GRE cover: %u species, %u slots, %u terrain triangles",unsigned(field->species.size()),unsigned(field->slots.size()),unsigned(field->triangles.size()));
+                plants=std::move(field);
+            }else Msg("! GRE cover: unsupported field or no terrain");
+            FS.r_close(details);
+        }
+    }
     FS.r_close(file);
     if(!ok){Msg("! GRE: unsupported static level data, using compatibility renderer");return false;}
     for(unsigned i=0;i<level.materials.size();++i){
         const auto& mat=level.materials[i];
         material(i,mat.shader.c_str(),mat.texture.c_str());
     }
+    if(plants)plants->bind();
     for(const auto& m:level.meshes)mesh(m);
     Msg("* GRE Frame12: decoded %u static meshes and %u materials before legacy visual creation",
         unsigned(level.meshes.size()),unsigned(level.materials.size()));
