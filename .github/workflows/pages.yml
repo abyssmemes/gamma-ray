@@ -1,0 +1,59 @@
+name: Gamma Ray documentation
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gamma-ray-pages
+  cancel-in-progress: false
+
+jobs:
+  manual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            manual
+            branding/gamma-ray.png
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Fetch pinned upstream documentation
+        run: |
+          python manual/sources.py
+          python -m pip install -r .build/gre-docs/src/requirements.txt imageio-ffmpeg==0.6.0
+      - name: Build English and Russian editions
+        run: |
+          python manual/build.py en &
+          en=$!
+          python manual/build.py ru &
+          ru=$!
+          wait "$en"
+          wait "$ru"
+      - name: Verify both editions and prepare static files
+        run: python manual/build.py finish
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: .build/gre-docs/site
+
+  publish:
+    needs: manual
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish the verified site
+        id: deployment
+        uses: actions/deploy-pages@v4
