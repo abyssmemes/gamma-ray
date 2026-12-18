@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "GammaPostR4.h"
+#include "GammaLightR4.h"
 #include <wrl/client.h>
 #include <mutex>
 #include <cmath>
@@ -12,7 +13,7 @@ namespace code {
 #include "GammaPostR4.bytecode.h"
 }
 struct Options {
-    unsigned revision=0,mask=0,quality=0,cm=0,radius=0;
+    unsigned revision=0,mask=0,quality=0,cm=0,radius=0,periphery=0;
 };
 struct Stats {
     unsigned applied=0,mask=0,frames=0,w=0,h=0,history=0;
@@ -23,8 +24,9 @@ static std::mutex guard;
 static Options requested;
 static Stats stats;
 static unsigned skyState=0;
-unsigned skyFlags(){
+unsigned skyFlags(unsigned* quality){
     std::lock_guard<std::mutex> lock(guard);
+    if(quality)*quality=requested.quality&3;
     return requested.mask;
 }
 bool controlsDof(){
@@ -44,12 +46,13 @@ extern "C" __declspec(dllexport) int __cdecl GammaHorizonOptionsV1(const int* da
     if(!text||size<128||(count!=0&&count!=4))return 0;
     std::lock_guard<std::mutex> lock(guard);
     if(count){
-        if(!data||unsigned(data[0])>127||unsigned(data[1])>11||unsigned(data[2])>50000||
+        if(!data||(unsigned(data[0])>>16)>100||(data[0]&0xc000)!=0||unsigned(data[1])>11||unsigned(data[2])>50000||
            (data[2]!=0&&data[2]<22)||unsigned(data[3])>24)return 0;
         requested={requested.revision+1,unsigned(data[0]),unsigned(data[1]),unsigned(data[2]),unsigned(data[3])};
     }
-    return sprintf_s(text,size,"%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u",requested.revision,stats.applied,
-        stats.mask,stats.frames,stats.w,stats.h,stats.state,stats.history,skyState,stats.weapon,stats.aim,stats.motion)>0;
+    const auto light=GammaLightR4::status();
+    return sprintf_s(text,size,"%u|%u|%u|%u|%u|%u|%d|%u|%u|%u|%u|%u|%u|%u|%u|%u|%d",requested.revision,stats.applied,
+        stats.mask,stats.frames,stats.w,stats.h,stats.state,stats.history,skyState,stats.weapon,stats.aim,stats.motion,light.active,light.triangles,light.builds,light.dispatches,light.error)>0;
 }
 
 struct Target {
@@ -172,6 +175,7 @@ struct Post {
         const float turn=std::sqrt(sq(v.forward.x-old.forward.x)+sq(v.forward.y-old.forward.y)+sq(v.forward.z-old.forward.z))/dt;
         const float moving=std::clamp(std::max((speed-.18f)/.85f,(turn-.13f)/.54f),0.f,1.f);
         motion=continuity?motion+(moving-motion)*(1-std::exp(-dt*(moving>motion?22.f:8.f))):0.f;
+        diff.w=float(opts.periphery)*.01f;
         Constants c={{float(width),float(height),1.f/width,1.f/height},v.grade,
             {opts.cm*.01f,opts.cm?std::min(24.f,opts.radius*height/1440.f):-1.f,float(opts.radius),v.bounce},
             {dt,retained?.72f:0.f,float(opts.quality&3),float(mask)},
@@ -246,11 +250,14 @@ void render(ID3D11Device* gpu,ID3D11DeviceContext* main,ID3D11RenderTargetView* 
             ID3D11ShaderResourceView* positions,const View& view){
     Options options;
     {std::lock_guard<std::mutex> lock(guard);options=requested;}
+    options.periphery=options.mask>>16;
     options.mask&=31;
+    const unsigned contacts=view.linearContact?(options.mask&8):0;
+    options.mask&=~contacts;
     if(!options.mask){
         if(pass)release();
         std::lock_guard<std::mutex> lock(guard);
-        stats.applied=options.revision;stats.mask=0;stats.state=0;
+        stats.applied=options.revision;stats.mask=contacts;stats.state=contacts?1:0;
         return;
     }
     auto fail=[](int why){
@@ -288,7 +295,7 @@ void render(ID3D11Device* gpu,ID3D11DeviceContext* main,ID3D11RenderTargetView* 
     bool retained=false;
     if(!pass->draw(main,resource.Get(),back,positions,view,options,retained)){fail(-5);return;}
     std::lock_guard<std::mutex> lock(guard);
-    stats.applied=options.revision;stats.mask=options.mask;stats.state=depth?1:2;
+    stats.applied=options.revision;stats.mask=options.mask|contacts;stats.state=depth?1:2;
     stats.weapon=pass->maskFrame==view.frame;stats.aim=unsigned(1000*view.aim);stats.motion=unsigned(1000*pass->motion);
     stats.w=d.Width;stats.h=d.Height;stats.frames++;if(retained)stats.history++;
 }

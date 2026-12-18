@@ -56,14 +56,14 @@ Local lighting in R4
 
 Link R4 World and call configure_lamp to control four point lights. Specify a position in metres relative to the R4 world, range, tint, power and night-only mode. Zero power disables a source. Night mode fades in around 18:00 and out around 06:00 on the profile clock. A stopped cycle uses Start Hour.
 
-configure_mist_volume drives a fifth light, a volumetric spotlight tinted by Sky Red, Green and Blue. Its volume needs shadows. R4 uses raster shadows even when DXR is selected in the profile. In GammaR4Gameplay use request_local_lights to receive the local_lights mask. Bits 0–3 correspond to the lamps and bit 4 to the spotlight. Active sources can still be occluded or outside the camera view.
+configure_mist_volume drives a fifth light, a volumetric spotlight tinted by Sky Red, Green and Blue. Its volume needs shadows. Local lamps use raster shadows even when DXR is selected in the profile. In GammaR4Gameplay use request_local_lights to receive the local_lights mask. Bits 0–3 correspond to the lamps and bit 4 to the spotlight. Active sources can still be occluded or outside the camera view.
 
 R4 air, smoke and dust
 ----------------------
 
 Embedded R4 selects the Horizon shader variants with ``-gamma_scatter``
 on startup. Launch the process with ``--gre-basic-r4`` for comparison.
-This path uses D3D11. Horizon DXR and upscalers are still separate.
+Enable Direct12 Compute on GammaR4World for ray tracing. Horizon upscalers are still separate.
 
 #. Select GammaR4World and choose «Блюпринт дыма и пыли…». Save the
    Gamma Air graph in the project. The graph starts the source on world_ready.
@@ -157,18 +157,59 @@ temporal filtering. request_horizon_state requests horizon_state,
 atmosphere_state and lens_state. The latter reports mask availability,
 aiming and motion from 0 to 1. The game screen has no status labels.
 
+Aiming and lighting with Gamma Optics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Attach Gamma Optics to GammaR4World. After world_ready the
+configure_render_path node sets HDR, reflections, DX12, sun shadows,
+ray reflections, diffuse bounce and fog visibility. For direct Inspector
+control select Horizon → Post Mode → Override. In Environment mode
+enable Direct12 Compute to follow the weather profile's DXR settings
+when Shadows is 2.
+
+* Enable HDR Lighting and Wet Reflections for regular play. With Direct12
+  Compute off, reflections run on D3D11.
+* Enable Direct12 Compute for hybrid rendering. R4 passes depth and
+  accumulated light to a D3D12 queue on the same adapter. The compute
+  pass needs contact shading, reflections or at least one ray effect.
+* For DXR 1.1 enable the desired Ray options. Ray Reflections also
+  requires Wet Reflections. configure_render_path rejects incompatible
+  requests. The lighting_path signal returns the applied flags in input order.
+* Enable the lens and use configure_aim_blur(65) for soft edges when
+  aiming. The centre retains regular depth of field. A weapon mask
+  excludes the viewmodel. Without the mask this filter is disabled.
+  Use 0 if a mod handles peripheral blur. The range is 0 to 100 percent.
+  A manual focus of 0.75 m requires a subject at that distance.
+  Use Auto for gameplay.
+
+lighting_report returns a mask, triangle count, acceleration structure
+build count, compute dispatch count and fallback code. Bits 7–13 follow
+the inputs of configure_render_path. Code 0 indicates normal operation,
+−2 missing DXR, −3 missing geometry, −4 incompatible buffers, −5 a busy
+slot and −6 a failed fallback. A system HRESULT is also possible.
+Raster rendering remains available if DX12 is unavailable.
+
 R4 limitations
 ~~~~~~~~~~~~~~
 
-This path uses R4 colour before the HUD and opaque depth. Transparent
-water may report the bottom depth. Grading works in linear space after
-decoding the LDR buffer. Lost HDR highlights cannot be recovered fully.
-Contact shading and colour transfer use half width and height.
+Opaque surfaces receive reflected light from the linear FP16 light
+buffer before tone mapping. HDR Lighting applies the Horizon curve.
+Sky and transparent surfaces use separate R4 passes. Rasterization and
+SDR output remain on D3D11. HDR10 output is pending.
+
+Wet film uses screen depth and sky colour with a fade from 16 to 32 m.
+Rays refine visibility. Off-screen colour is approximate. Transparent water
+keeps its own shader and may report bottom depth. DXR queries up to
+98,304 static collision triangles near the camera and rebuilds after 8 m.
+Dynamic characters are excluded. One diffuse ray estimates local bounce.
+Fog uses one or three sun visibility samples.
+Contact shading and colour transfer use half width and height before tone
+mapping. The display-space fallback runs only if that pass is unavailable.
 Temporal filtering accounts for camera motion. Object deformation vectors
 and Horizon projection jitter are pending. Without compatible depth only
 grade and glow are available. Use R4 without MSAA for the full path.
 An incompatible output buffer preserves the stock frame and reports
-failure to the graph. DX12, DXR and Horizon reconstruction remain separate.
+failure to the graph. Horizon reconstruction remains separate.
 
 Design references include
 `Infinity Ward on first-person weapons <https://developer.nvidia.com/gpugems/gpugems3/part-iv-image-effects/chapter-28-practical-post-process-depth-field>`_,

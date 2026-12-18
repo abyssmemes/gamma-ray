@@ -43,6 +43,8 @@ float3 rayAt(float2 uv){
     return float3(s,1);
 }
 // SHARED_CONTACT
+float3 contactRadiance(int2 p){return linearRGB(rawImage.Load(int3(p,0)).rgb);}
+#include "GammaContactR4.hlsl"
 // SHARED_OPTICS
 // SHARED_FILMIC
 
@@ -63,46 +65,7 @@ float4 contactPS(Sky input):SV_Target{
     float3 view=-normalize(ray);
     n*=rsqrt(max(dot(n,n),1e-16));
     if(dot(n,view)<0)n=-n;
-    float nv=max(.002,dot(n,view));
-    float pixelSize=2*upAxis.w/viewport.y;
-    float radius=.62;
-    float maxPixels=clamp(radius/(z*pixelSize),3,64);
-    float seed=frac(dot(float2(p),float2(.75487767,.56984029)));
-    float occluded=0,full=0;
-    float3 bounce=0;
-    int directions=quality>=3?4:quality>=1?3:2;
-    [loop] for(int i=0;i<directions;i++){
-        float angle=(i+seed)*(3.14159265/directions);
-        float2 axis=float2(cos(angle),sin(angle));
-        float3 along=float3(axis.x,-axis.y,0);
-        float3 tangent=normalize(along-view*dot(view,along));
-        float nt=dot(n,tangent),projected=sqrt(nv*nv+nt*nt);
-        full+=projected;
-        [unroll] for(int s=0;s<2;s++){
-            float signSide=s?1:-1,slope=nt*signSide;
-            float openCos=clamp(-slope/projected,-1,1),horizon=openCos;
-            int2 hit=p;
-            [unroll] for(int j=0;j<4;j++){
-                float f=j==0?0:(j-.52+.92*frac(3.17*seed+i*.37+s*.51))/3.;
-                int2 off=int2(round(axis*(signSide*(1.5+(maxPixels-1.5)*f*f))));
-                float other=depthAt(p+off);
-                float3 delta=ray*(other-z)+float3(off.x,-off.y,0)*(pixelSize*other);
-                float r2=dot(delta,delta);
-                if(r2>=radius*radius)continue;
-                float3 toward=delta*rsqrt(max(1e-9,r2));
-                float weight=smoothstep(.025,.16,dot(n,toward))*(1-smoothstep(.04,1,r2/(radius*radius)));
-                float candidate=lerp(openCos,dot(view,toward),weight);
-                if(candidate>horizon){horizon=candidate;hit=p+off;}
-            }
-            float loss=max(0,sideIntegral(nv,slope,openCos)-sideIntegral(nv,slope,horizon));
-            occluded+=loss;
-            if(optics.w>0&&range<16&&loss>0)
-                bounce+=loss*min(.48,linearRGB(rawImage.Load(int3(hit,0)).rgb));
-        }
-    }
-    float norm=rcp(max(.001,full));
-    return float4(bounce*(optics.w*norm*(1-smoothstep(9,16,range))),
-        1-.68*saturate(occluded*norm)*(1-smoothstep(16,32,range)));
+    return gammaContact(p,ray,z,n,2*upAxis.w/viewport.y,optics.w);
 }
 float4 contactAt(int2 p,float z){
     float4 total=0;float sum=0;
@@ -156,6 +119,22 @@ float4 bloomPS(Sky input):SV_Target{
 float4 finishPS(Sky input):SV_Target{
     int2 p=int2(input.clip.xy);
     float3 c=enabled(4)?lensPS(input).rgb:sceneColour.Load(int3(p,0)).rgb;
+    // Asymmetric falloff keeps a wide aiming area. The viewmodel is
+    // sampled at full resolution and never leaks onto a background tap.
+    float2 uvAim=input.clip.xy*viewport.zw;
+    float2 edge=(uvAim*2-1)*float2(1,.55);
+    float peripheral=eyeStep.w*smoothstep(.12,.97,focusMode.y)*smoothstep(.40,1.03,length(edge));
+    [branch]if(peripheral>.005&&focusMode.w>0&&weaponMask.Load(int3(p,0))<.5){
+        float radius=min(8,6*viewport.y/1440.)*sqrt(peripheral);
+        float3 sum=c*2;float weight=2;
+        [unroll]for(int k=0;k<12;k++){
+            float a=k*2.399963;
+            float2 t=uvAim+float2(cos(a),sin(a))*sqrt((k+.5)/12)*radius*viewport.zw;
+            if(weaponMask.Load(int3(limitPixel(int2(t*viewport.xy)),0))>.5)continue;
+            sum+=sceneColour.SampleLevel(frameFilter,t,0).rgb;weight++;
+        }
+        c=lerp(c,sum/weight,saturate(1.4*peripheral));
+    }
     if(enabled(2)){
         float2 uv=input.clip.xy*viewport.zw;
         float3 sum=0;

@@ -7,6 +7,42 @@ var last := []
 var reason := ""
 var updates := 0
 var sky := -1
+var active_light := 0
+var triangles := 0
+var light_error := 0
+var light_frames := 0
+func _light(mask: int, count: int, builds: int, frames: int, fallback: int):
+    active_light = mask
+    triangles = count
+    light_error = fallback
+    light_frames = frames
+    print("LIGHT ",mask," faces ",count," builds ",builds," frames ",frames," fallback ",fallback)
+
+func check_lighting() -> bool:
+    if world.configure_render_path(true,true,false,true,true,false,false) or world.configure_aim_blur(101):
+        return false
+    if not climate.configure_precipitation(0,0,100,100):
+        return false
+    if not world.configure_render_path(true,true,true,false,false,false,false):
+        return false
+    if not await wait_mask(31) or await sample("post-dx12")<=0:
+        return false
+    world.request_horizon_state()
+    await create_timer(.15).timeout
+    if active_light!=896 or light_error!=0 or light_frames<=0:
+        return false
+    var count := light_frames
+    if not world.configure_render_path(true,true,true,true,true,true,true):
+        return false
+    if not await wait_mask(31) or await sample("post-dxr")<=0:
+        return false
+    world.request_horizon_state()
+    await create_timer(.2).timeout
+    if active_light!=16256 or light_error!=0 or triangles<=0 or light_frames<=count:
+        return false
+    if not world.configure_render_path(true,true,false,false,false,false,false):
+        return false
+    return await wait_mask(31)
 var armed := false
 var aiming := 0.0
 var moving := 0.0
@@ -57,6 +93,9 @@ func check_lens() -> bool:
     await create_timer(.16).timeout
     var zoom := aiming
     await sample("post-aim")
+    if not world.configure_aim_blur(0) or not await wait_mask(31):
+        return false
+    await sample("post-aim-off")
     button.pressed = false
     world._input(button)
     world.set_player_input(false,false)
@@ -108,9 +147,18 @@ func sample(label: String) -> float:
     var image := root.get_texture().get_image()
     if image==null or image.is_empty() or image.save_png("res://"+label+".png")!=OK:
         return -1.0
+    if label.begins_with("post-aim"):
+        # Measure horizontal detail away from the minimap and ammo panel.
+        var detail := Vector2.ZERO
+        for y in range(220,485,2):
+            for x in range(18,162):
+                detail.x += absf(image.get_pixel(x,y).get_luminance()-image.get_pixel(x+1,y).get_luminance())
+                detail.y += absf(image.get_pixel(x+550,y).get_luminance()-image.get_pixel(x+551,y).get_luminance())
+        print(label," detail edge/centre ",detail)
+    # Keep sky out of the exposure test. Opaque HDR applies to geometry.
     var total := 0.0
-    for y in range(40,420,4):
-        for x in range(346,940,4):
+    for y in range(390,615,3):
+        for x in range(185,675,3):
             total += image.get_pixel(x,y).get_luminance()
     print(label," luma ",total)
     return total
@@ -161,6 +209,8 @@ func exercise() -> bool:
     world.use_environment_post(true)
     if not await wait_mask(31):
         return false
+    if OS.get_cmdline_user_args().has("dxr") and not await check_lighting():
+        return false
     return await check_lens()
 
 func run():
@@ -168,6 +218,7 @@ func run():
     world.filesystem=OS.get_cmdline_user_args()[0]
     world.take_input=false
     world.horizon_applied.connect(_applied)
+    world.lighting_report.connect(_light)
     world.horizon_failed.connect(func(msg): reason=msg)
     world.horizon_state.connect(_state)
     world.atmosphere_state.connect(_atmosphere)

@@ -43,6 +43,16 @@ const Profile = preload("res://addons/gamma_core/environment_preset.gd")
 @export var bloom := true
 @export var contact_shading := true
 @export var temporal_filter := true
+@export_range(0,100,1,"suffix:%") var aim_edge_blur := 65
+@export var hdr_lighting := true
+@export var wet_reflections := true
+@export var direct12_compute := false
+@export var ray_shadows := false
+@export var ray_reflections := false
+@export var ray_bounce := false
+@export var ray_fog := false
+signal lighting_path(hdr: bool, reflections: bool, dx12: bool, shadows: bool, mirrors: bool, bounce: bool, fog: bool)
+signal lighting_report(active_flags: int, triangles: int, rebuilds: int, dispatches: int, fallback: int)
 @export_enum("Off", "Auto", "Manual") var lens_mode := 1
 @export_enum("Gameplay", "Inspection", "Cinematic") var focus_style := 0
 signal lens_state(weapon_mask: bool, aiming: float, movement: float)
@@ -575,6 +585,30 @@ func use_environment_post(enabled: bool) -> void:
     _subject = null
     post_mode = 0 if enabled else 2
 
+func configure_aim_blur(percent: int) -> bool:
+    if percent<0 or percent>100:
+        return false
+    aim_edge_blur = percent
+    return true
+
+func configure_render_path(hdr: bool, reflections: bool, dx12: bool, shadows: bool, mirrors: bool, bounce: bool, fog: bool) -> bool:
+    if (not dx12 and (shadows or mirrors or bounce or fog)) or (mirrors and not reflections):
+        return false
+    if post_mode!=1:
+        if weather and Model.initialize() and Model.validate(Model.profile_values(weather)).is_empty():
+            var v := Model.profile_values(weather)
+            configure_horizon(v.Effects,true,v.Bloom>0,v.Contacts!=0,v.TAA!=0)
+            lens_mode = 1 if v.Autofocus else 0
+        post_mode = 1
+    hdr_lighting = hdr
+    wet_reflections = reflections
+    direct12_compute = dx12
+    ray_shadows = shadows
+    ray_reflections = mirrors
+    ray_bounce = bounce
+    ray_fog = fog
+    return true
+
 func request_horizon_state() -> bool:
     if not runtime or current.is_empty():
         return false
@@ -593,10 +627,23 @@ func _post_key() -> String:
             if post_mode==0:
                 quality = int(v.Effects)
                 mask = 1 | (2 if v.Bloom>0 else 0) | (4 if v.Autofocus else 0) | (8 if v.Contacts else 0) | (16 if v.TAA else 0)
+                if v.Reflections>0:
+                    mask |= 256
+                if hdr_lighting:
+                    mask |= 128
+                if direct12_compute:
+                    mask |= 512
+                    if v.Shadows==2:
+                        mask |= 1024 | (int(v.RayReflection!=0 and v.Reflections>0)<<11) | (int(v.RayGI!=0)<<12) | (int(v.RayFog!=0)<<13)
     if post_mode==1:
         mask = int(color_grading) | (int(bloom)<<1) | (int(lens_mode!=0)<<2) | (int(contact_shading)<<3) | (int(temporal_filter)<<4)
+        mask |= (int(hdr_lighting)<<7) | (int(wet_reflections)<<8)
+        if direct12_compute:
+            mask |= 512 | (int(ray_shadows)<<10) | (int(ray_reflections and wet_reflections)<<11) | (int(ray_bounce)<<12) | (int(ray_fog)<<13)
         if lens_mode==2:
             cm = roundi(focus_distance*100)
+    if mask&4:
+        mask |= aim_edge_blur<<16
     mask |= atmosphere
     if mask==0 or OS.get_cmdline_args().has("--gre-basic-r4") or OS.get_cmdline_user_args().has("--gre-basic-r4"):
         return "0,0,0,0"
@@ -632,7 +679,7 @@ func _post_reply(token: int, data: Dictionary):
         return
     _post_token = 0
     var fields := str(data.text).split("|")
-    if data.status or fields.size()!=12:
+    if data.status or fields.size()!=17:
         _post_waiting = 0
         horizon_failed.emit(str(data.text))
         return
@@ -649,6 +696,9 @@ func _post_reply(token: int, data: Dictionary):
     if _post_waiting and applied==_post_waiting:
         _post_waiting = 0
         horizon_applied.emit(applied,mask,size)
+    var active := fields[12].to_int()
+    lighting_report.emit(active,fields[13].to_int(),fields[14].to_int(),fields[15].to_int(),fields[16].to_int())
+    lighting_path.emit(bool(active&128),bool(active&256),bool(active&512),bool(active&1024),bool(active&2048),bool(active&4096),bool(active&8192))
     lens_state.emit(fields[9].to_int()!=0,fields[10].to_int()*.001,fields[11].to_int()*.001)
     var sky := fields[8].to_int()
     atmosphere_state.emit(bool(sky&1),bool(sky&2),bool(sky&4))

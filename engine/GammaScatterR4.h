@@ -88,6 +88,43 @@ inline bool inject(std::string& text){
         " color=LinearTosRGB(gammaLocalLight(SRGBToLinear(color),eye_position.xyz,worldRay,"
         " SRGBToLinear(max(L_ambient.rgb,fog_color.rgb))+.12*L_sun_color.rgb));\n"
         "}\n");
+    // Insert the light correction while the opaque surface is still linear.
+    const std::string encode="color = LinearTosRGB(color);";
+    const auto linear=text.find(encode);
+    if(linear!=std::string::npos&&text.find("I.pos2d")!=std::string::npos){
+        text.insert(linear,R"(
+#ifndef USE_MSAA
+        [branch]if(gammaSceneLight.x>0&&P.z>.45&&P.z<40&&!ao_debug()){
+            int2 gp=int2(I.pos2d.xy);
+            int2 gs=gp>>1;
+            float4 gd=0;
+            float gw=0;
+            [unroll] for(int gi=0;gi<4;gi++){
+                int2 gq=gs+int2(gi&1,gi>>1);
+                float4 tap=gammaSceneRadiance.Load(int3(gq,0));
+                float2 kernel=1-.5*abs(float2(gp-2*gq));
+                float z=s_position.Load(int3(gq*2,0)).z;
+                float weight=(1-smoothstep(.008,.052,abs(z/P.z-1)))*kernel.x*kernel.y*step(.001,tap.a);
+                gd+=tap*weight;gw+=weight;
+            }
+            if(gw>.001){
+                gd/=gw;
+                color=max(0,color-hdiffuse.rgb*(1-gd.a)+gd.rgb);
+            }
+        }
+#endif
+        )");
+    }
+    const auto tone=text.find(call);
+    text.insert(tone+sizeof(call)-1,R"(
+#ifndef USE_MSAA
+    [branch]if(gammaSceneGrade.w>0&&!ao_debug()){
+        float3 sceneLinear=max(0,SRGBToLinear(color))*max(0,tm_scale)*gammaSceneGrade.x;
+        o.low.rgb=LinearTosRGB(gammaSceneFilm(sceneLinear));
+        o.high.rgb=LinearTosRGB(sceneLinear)/def_hdr;
+    }
+#endif
+    )");
     text.insert(0,shader());
     return true;
 }

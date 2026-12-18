@@ -7,7 +7,8 @@ try {
         Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
     if(!$fxc){ throw 'Install Windows SDK with fxc.exe' }
     $dir='.build/axr/SourcesAXR/Layers/xrRenderPC_R4'
-    node --input-type=module -e "import {postR4Shaders} from './tools/horizon-shaders.mjs';import {writeFileSync} from 'node:fs';writeFileSync('$dir/GammaPostR4.hlsl',postR4Shaders())"
+    $null=New-Item -ItemType Directory -Force -Path $dir
+    node --input-type=module -e "import {postR4Shaders,lightR4Shaders} from './tools/horizon-shaders.mjs';import {writeFileSync} from 'node:fs';writeFileSync('$dir/GammaPostR4.hlsl',postR4Shaders());writeFileSync('$dir/GammaLightR4.generated.hlsl',lightR4Shaders())"
     if($LASTEXITCODE){throw 'Horizon shader assembly failed'}
     $all=[Text.StringBuilder]::new()
     foreach($entry in 'fullscreenVS','weaponPS','autofocusCS','contactPS','resolvePS','lensPrefilterPS','bloomPS','finishPS'){
@@ -23,6 +24,27 @@ try {
             $null=$all.AppendLine(($bytes[$i..$last] -join ',')+',')
         }
         $null=$all.AppendLine('};')
+    }
+    $dxc=Join-Path $fxc.DirectoryName 'dxc.exe'
+    $light="$dir/GammaLightR4.bytecode.h"
+    $parts=@()
+    foreach($name in 'lighting11','lighting12','lightingDXR'){
+        $path="$dir/$name.h"
+        if($name -eq 'lighting11'){
+            & $fxc.FullName /nologo /O3 /T cs_5_0 /E computeLight /Vn $name /Fh $path "$dir/GammaLightR4.generated.hlsl"
+        }elseif(Test-Path $dxc){
+            $defines=if($name -eq 'lightingDXR'){'-DGRE_RAY=1'}else{'-DGRE_COMPUTE=1'}
+            & $dxc $defines -T cs_6_5 -E computeLight -O3 -Qstrip_debug -Qstrip_reflect -Vn $name -Fh $path "$dir/GammaLightR4.generated.hlsl"
+        }else{
+            $parts+="static const unsigned char $name[]={0};"
+            continue
+        }
+        if($LASTEXITCODE){throw "R4 lighting compilation failed for $name"}
+        $parts+=[IO.File]::ReadAllText((Resolve-Path $path))
+    }
+    $text=$parts -join [Environment]::NewLine
+    if(!(Test-Path $light) -or [IO.File]::ReadAllText((Join-Path $PWD $light)) -cne $text){
+        [IO.File]::WriteAllText((Join-Path $PWD $light),$text)
     }
     $header="$PWD/$dir/GammaPostR4.bytecode.h"
     if(!(Test-Path $header) -or [IO.File]::ReadAllText($header) -cne $all.ToString()){

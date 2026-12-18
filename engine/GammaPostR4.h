@@ -6,13 +6,14 @@ struct View {
     Vec right,up,forward,eye,grade;
     float delta,bounce,aim;
     unsigned frame;
+    bool linearContact;
 };
 void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTargetView* back,
             ID3D11ShaderResourceView* positions, const View& camera);
 void markWeapon(ID3D11DeviceContext*,ID3D11DepthStencilView*,unsigned frame);
 void release();
 bool controlsDof();
-unsigned skyFlags();
+unsigned skyFlags(unsigned* quality=nullptr);
 void recordSky(unsigned state);
 struct SkyOptions {
     float cloudShade, ripples, falloff;

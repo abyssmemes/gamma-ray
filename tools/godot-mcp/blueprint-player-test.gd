@@ -9,6 +9,10 @@ func _ready():
     world.take_input = false
     world.filesystem = OS.get_cmdline_user_args()[0]
     var squad := stage.get_node("World/Rangers") as GammaR4Squad
+    world.aim_edge_blur = 8
+    world.hdr_lighting = false
+    var paths := []
+    world.lighting_report.connect(func(mask,_faces,_builds,_dispatches,_fallback): paths.append(mask))
     var optics := []
     world.horizon_applied.connect(func(_r,m,_size): optics.append(m))
     var bursts := []
@@ -31,8 +35,8 @@ func _ready():
     var follower := world.get_node("StalkerLink2") as GammaR4Object
     print("LINK TARGETS ",leader.tracked_id()," ",follower.tracked_id())
     ok = ok and leader.tracked_id()==squad.commander_id and leader.tracked_id()>0 and follower.tracked_id()>0 and follower.tracked_id()==world.get_node("Stalker2").spawned_id
-    print("OPTICS GRAPH ",optics," ",world.aperture_radius)
-    ok = ok and optics.has(31) and world.post_mode==1 and world.aperture_radius==14
+    print("OPTICS GRAPH ",optics," ",world.aperture_radius," ",world.aim_edge_blur," ",paths)
+    ok = ok and optics.has(31) and world.post_mode==1 and world.aperture_radius==14 and world.aim_edge_blur==65 and paths.has(384)
     world.shutdown()
     if ok:
         print("GRE PLAYER OK ",items)

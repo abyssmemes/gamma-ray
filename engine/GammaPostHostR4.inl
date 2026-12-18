@@ -1,5 +1,7 @@
 #include "../../xrEngine/GammaPlay.h"
 #include "GammaPostR4.h"
+#include "GammaLightR4.h"
+#include "../../xrEngine/IGame_Level.h"
 namespace GammaPostR4 {
 #include "../../xrEngine/GammaWeatherProfile.inl"
 SkyOptions environment(){
@@ -22,6 +24,72 @@ SkyOptions environment(){
     }
     return settings;
 }
+static unsigned localTriangles(void* owner,Vec eye,GammaLightR4::Vertex* out,unsigned limit){
+    CDB::COLLIDER region;
+    region.box_options(CDB::OPT_FULL_TEST);
+    Fvector centre,extent;
+    centre.set(eye.x,eye.y,eye.z);extent.set(36,28,36);
+    region.box_query(static_cast<CDB::MODEL*>(owner),centre,extent);
+    unsigned n=0;
+    for(int i=0;i<region.r_count()&&n<limit;i++){
+        const auto& face=region.r_begin()[i];
+        if(face.suppress_shadows)continue;
+        for(const auto& v:face.verts)*out++={v.x,v.y,v.z};
+        ++n;
+    }
+    return n;
+}
+static bool hdrThisFrame=false;
+static unsigned contactFrame=~0u;
+struct LightBinding {
+    ID3D11ShaderResourceView* saved=nullptr;
+    bool bound=false;
+    LightBinding(ID3D11ShaderResourceView* position,ID3D11ShaderResourceView* light){
+        hdrThisFrame=false;
+        contactFrame=~0u;
+        if(!GammaPlayActive||!g_pGameLevel||RImplementation.currentViewPort!=MAIN_VIEWPORT||
+           RImplementation.o.dx10_msaa||!strstr(Core.Params,"-gamma_scatter"))return;
+        auto& env=g_pGamePersistent->Environment();
+        const auto& e=*env.CurrentEnv;
+        const auto& p=Device.vCameraPosition;
+        const auto& f=Device.vCameraDirection;
+        const auto& u=Device.vCameraTop;
+        const auto& r=Device.vCameraRight;
+        auto sun=e.sun_dir;sun.normalize_safe();
+        unsigned quality=0;
+        const unsigned flags=skyFlags(&quality);
+        if(!RCache.get_c("gammaSceneGrade")||!RCache.get_c("gammaSceneLight")){
+            GammaLightR4::release();
+            return;
+        }
+        const auto& c=e.sun_color;
+        GammaLightR4::Params data={
+            {r.x,r.y,r.z,1.f/Device.mProject._11},{u.x,u.y,u.z,1.f/Device.mProject._22},
+            {f.x,f.y,f.z,0},{p.x,p.y,p.z,std::clamp(env.wetness_accum,0.f,1.f)},
+            {-sun.x,-sun.y,-sun.z,e.fog_density/std::max(10.f,e.fog_distance)},
+            {c.x,c.y,c.z,0},{e.hemi_color.x,e.hemi_color.y,e.hemi_color.z,0},
+            Device.dwWidth,Device.dwHeight,flags,quality};
+        int values[WeatherProfile::Count]{};
+        bool profile=GammaPlayActive->profile(GammaPlayActive->self,values,WeatherProfile::Count);
+        if(profile)data.light.w=.01f*values[WeatherProfile::Bounce];
+        auto* result=GammaLightR4::compute(HW.pDevice,HW.pContext,position,light,data,
+            {g_pGameLevel->ObjectSpace.GetStaticModel(),localTriangles});
+        HW.pContext->PSGetShaderResources(44,1,&saved);
+        HW.pContext->PSSetShaderResources(44,1,&result);
+        bound=true;
+        hdrThisFrame=(flags&GammaLightR4::Hdr)!=0;
+        if(result&&(flags&GammaLightR4::Contact))contactFrame=Device.dwFrame;
+        Vec grade={1,1,1,0};
+        if(hdrThisFrame&&(flags&1)&&profile){
+            grade.x=std::exp2(.01f*values[WeatherProfile::Exposure]);
+            grade.y=.01f*values[WeatherProfile::Contrast];
+            grade.z=.01f*values[WeatherProfile::Saturation];
+        }
+        RCache.set_c("gammaSceneGrade",grade.x,grade.y,grade.z,hdrThisFrame?1.f:0.f);
+        RCache.set_c("gammaSceneLight",result?1.f:0.f,float(data.w),float(data.h),0.f);
+    }
+    ~LightBinding(){if(bound){HW.pContext->PSSetShaderResources(44,1,&saved);if(saved)saved->Release();}}
+};
 static void combine(ID3D11ShaderResourceView* position){
     if(!GammaPlayActive||!g_pGameLevel||RImplementation.currentViewPort!=MAIN_VIEWPORT||
         !strstr(Core.Params,"-gamma_scatter")||Device.mProject._11<=0||Device.mProject._22<=0)return;
@@ -30,7 +98,7 @@ static void combine(ID3D11ShaderResourceView* position){
     const auto& u=Device.vCameraTop;
     const auto& r=Device.vCameraRight;
     View v={{r.x,r.y,r.z,1.f/Device.mProject._11},{u.x,u.y,u.z,1.f/Device.mProject._22},
-        {f.x,f.y,f.z,0},{p.x,p.y,p.z,0},{1,1,1,0},Device.fTimeDelta,0,0,Device.dwFrame};
+        {f.x,f.y,f.z,0},{p.x,p.y,p.z,0},{1,1,1,0},Device.fTimeDelta,0,0,Device.dwFrame,contactFrame==Device.dwFrame};
     if(g_pGamePersistent&&g_pGamePersistent->m_pGShaderConstants)
         v.aim=std::clamp(g_pGamePersistent->m_pGShaderConstants->hud_params.x,0.f,1.f);
     using W=WeatherProfile;
@@ -40,6 +108,7 @@ static void combine(ID3D11ShaderResourceView* position){
         v.grade={std::exp2(read(W::Exposure)),read(W::Contrast),read(W::Saturation),read(W::Bloom)};
         v.bounce=read(W::Bounce);
     }
+    if(hdrThisFrame)v.grade.x=v.grade.y=v.grade.z=1.f;
     render(HW.pDevice,HW.pContext,HW.pBaseRT,position,v);
 }
 }

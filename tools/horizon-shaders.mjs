@@ -3,7 +3,8 @@ import {pathToFileURL} from 'node:url';
 
 export function materialShader(name){
   const source=readFileSync('engine/'+name+'.hlsl','utf8');
-  return source.replace('#include "GammaCloudProjection.hlsl"',()=>
+  return source.replace('#include "GammaContactR4.hlsl"',()=>
+    readFileSync('engine/GammaContactR4.hlsl','utf8')).replace('#include "GammaCloudProjection.hlsl"',()=>
     readFileSync('engine/GammaCloudProjection.hlsl','utf8')).replace('#include "GammaSpecular.hlsl"',()=>
     readFileSync('engine/GammaSpecular.hlsl','utf8')).replace('#include "GammaWaterOptics.hlsl"',()=>
     readFileSync('engine/GammaWaterOptics.hlsl','utf8')).replace('#include "GammaMaterialFilter.hlsl"',()=>
@@ -38,7 +39,11 @@ export function volumeR4Shaders(){
   return Buffer.from('R"gr(\n'+materialShader('GammaVolumeR4')+'\n)gr"\n');
 }
 export function scatterR4Shaders(){
-  return Buffer.from('R"gr(\n'+materialShader('GammaScatterR4')+'\n)gr"\n');
+  const film=materialShader('GammaAir').match(/float3 filmic\(float3 c\)\{[\s\S]*?\n\}/);
+  if(!film)throw Error('Missing Horizon tone curve');
+  const shared='Texture2D<float4> gammaSceneRadiance:register(t44);\nfloat4 gammaSceneGrade,gammaSceneLight;\n'+
+    film[0].replace('filmic','gammaSceneFilm').replaceAll('grade.','gammaSceneGrade.');
+  return Buffer.from('R"gr(\n'+shared+'\n'+materialShader('GammaScatterR4')+'\n)gr"\n');
 }
 export function bridgeShaders(){
   return Buffer.from('R"gr(\n'+materialShader('GammaBridge')+'\n)gr"\n');
@@ -75,4 +80,11 @@ export function postR4Shaders(){
     .replace('// SHARED_OPTICS',()=>lens)
     .replace('// SHARED_FILMIC',()=>section('float3 filmic(', '// Film lens.'))
     .replace('// SHARED_CONTACT',()=>section('float sideIntegral(', 'ContactLight groundTruthAO(')));
+}
+
+export function lightR4Shaders(){
+  const h=materialShader('GammaAir');
+  const from=h.indexOf('float sideIntegral('),to=h.indexOf('ContactLight groundTruthAO(',from);
+  if(from<0||to<0)throw Error('Horizon contact integral missing');
+  return Buffer.from(materialShader('GammaLightR4').replace('// SHARED_CONTACT',()=>h.slice(from,to)));
 }
