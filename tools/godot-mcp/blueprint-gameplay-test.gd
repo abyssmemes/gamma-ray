@@ -87,6 +87,10 @@ func go():
         world.shutdown()
         quit(2)
         return
+    var rejected:bool=not world.runtime.advance_time(1441) and not world.runtime.set_time_factor(NAN)
+    rejected=rejected and not world.runtime.change_stalker_goodwill(marker.spawned_id,1001)
+    rejected=rejected and not world.runtime.set_simulation_policy(marker.spawned_id,false,false)
+    rejected=rejected and not world.runtime.configure_stalker(4294967297,true,true,true)
     var status := await check(game.request_player_status())
     var clock := await check(game.request_time())
     var money := await check(game.change_money(17))
@@ -102,12 +106,14 @@ func go():
         after = await check(game.change_stalker_goodwill(npc[0],10))
     var changed := await check(game.advance_time(5))
     var rate := await check(game.set_time_factor(2))
+    var elapsed:int=(60*(rate[0]-clock[0])+rate[1]-clock[1]+1440)%1440 if clock and rate else -1
+    print("NATIVE CLOCK ",clock," -> ",rate," elapsed ",elapsed," rejected ",rejected)
     var fog: bool = environment.configure_fog(100,50,1,50,0,100,100,100)
     var start := Time.get_ticks_msec()
     while absf(world.current.density-0.45)>0.003 and Time.get_ticks_msec()-start<3000:
         await process_frame
     print("FOG ",fog," ",world.current.density)
-    var passed: bool = status and status[5] and reward[0]==status[4] and clock and money==[status[4]+17] and item and inventory and inventory[1] and errors.has(bad) and before and after and after[2]==before[2]+10 and changed and rate and is_equal_approx(rate[2],2.0) and fog and absf(world.current.density-0.45)<0.003
+    var passed: bool = rejected and elapsed>=5 and elapsed<=6 and status and status[5] and reward[0]==status[4] and clock and money==[status[4]+17] and item and inventory and inventory[1] and errors.has(bad) and before and after and after[2]==before[2]+10 and changed and rate and is_equal_approx(rate[2],2.0) and fog and absf(world.current.density-0.45)<0.003
     var extra := await exercise_gameplay(marker.spawned_id,item[1],money[0])
     var effects := await exercise_renderer_and_weapon()
     var offline := await exercise_offline(marker.spawned_id)
@@ -122,7 +128,10 @@ func exercise_gameplay(id: int, item_id: int, balance: int) -> bool:
     var bag := await check(game.request_inventory(0,0))
     var details := await check(game.inspect_item(item_id))
     var policy := await check(game.set_simulation_policy(id,true,false))
+    var disabled:=await check(game.configure_stalker(id,false,false,false))
     var behavior := await check(game.configure_stalker(id,true,true,true))
+    print("NATIVE NPC ",disabled," -> ",behavior)
+    if disabled.slice(1,4)!=[false,false,false] or behavior.slice(1,4)!=[true,true,true]:return false
     var sale: int = game.trade_item(id,item_id,false,0)
     var duplicate: int = game.trade_item(id,item_id,false,0)
     var sell := await check(sale)
@@ -207,10 +216,13 @@ func exercise_offline(id: int) -> bool:
     var away := await wait_online_state(id,false)
     if not move_off or not away:
         return false
+    if world.runtime.set_stalker_travel(id,NAN,1.75) or world.runtime.set_stalker_standing(id,100001,65):return false
     var speed := await check(game.set_stalker_travel(id,1.25,1.75))
     var rank := await check(game.set_stalker_standing(id,500,65))
     var move_on := await check(game.set_simulation_policy(id,true,false))
+    if not move_on or move_on.slice(1,4)!=[false,true,false]:return false
     var back := await wait_online_state(id,true)
+    if not back or back[0]!=id or back[6]!=1.25 or back[7]!=1.75:return false
     var live := await check(game.inspect_stalker(id))
     print("ALIFE ROUNDTRIP ",original,away,speed,rank,move_on,back,live)
     var standing := await check(game.inspect_faction_relation("stalker","bandit"))

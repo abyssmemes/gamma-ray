@@ -119,7 +119,7 @@ On **GammaR4World**, choose **Motion Policy**. The default **Characters and rigs
 Native gameplay commands
 ------------------------
 
-**GammaR4Gameplay** queues player status, money, inventory pages, item condition, magazine contents, health, active weapon, firing, reloading and fire mode as native commands. Their existing token and signal interfaces are preserved. The FIFO also carries Lua and A-Life requests. Invalid operations return an error through **command_failed**. Trading, dialogue, factions, scripted AI and the remaining game rules still require xrGame or its script VM.
+**GammaR4Gameplay** queues player status, money, inventory pages, item condition, magazine contents, health, active weapon, firing, reloading and fire mode as native commands. The clock and stalker commands below share that queue. Their existing token and signal interfaces are preserved. The FIFO also carries Lua and A-Life requests. Invalid operations return an error through **command_failed**. Trading, dialogue, factions, scripted AI and the remaining game rules still require xrGame or its script VM.
 
 Impacts and joint failure
 -------------------------
@@ -146,3 +146,14 @@ Loading screen
 --------------
 
 Assign a Control to **Loading Screen** and optionally a Range to **Loading Bar** on GammaR4World. Place them in a CanvasLayer above the world. Leave both fields empty to omit the overlay. Graphs can use ``loading_started``, ``loading_progress(fraction)``, ``loading_finished``, ``is_loading()`` and ``load_fraction()``. The fraction runs from 0 to 1 and tracks stages. Several stages may complete in one tick. Wait for ``world_ready`` to access game objects. Closing the world early hides the screen without emitting a successful completion.
+
+Time and server-side A-Life objects
+-----------------------------------
+
+In a GammaR4Gameplay graph, connect the reply before sending the command. Match the token on the signal. A return value of zero indicates rejection before queuing.
+
+* **time_received** responds to ``request_time()``, ``advance_time(minutes)`` and ``set_time_factor(factor)``. Advancing by 0–1440 minutes updates A-Life and weather. The game clock accepts a factor of 0.1–100.
+* **npc_received** reports a live stalker after ``inspect_stalker(id)`` or ``change_stalker_goodwill(id, delta)``. Personal goodwill can change by ±1000 per command. Use ``configure_stalker(id, talk, trade, vision)`` with **npc_behavior** for dialogue, trading and vision.
+* For background simulation call ``set_simulation_policy(id, false, true)``. The **simulation_policy** response confirms the permissions. Poll ``inspect_server_stalker(id)`` until **server_stalker** reports offline. Switching can take several ticks.
+* Use ``set_stalker_travel(id, map_speed, level_speed)`` to set map and regional speeds from 0 to 30 m/s. Use ``set_stalker_standing(id, rank, total_goodwill)`` to set rank from 0 to 100000 and total goodwill towards the player from −1000 to 1000 including faction contributions. Both commands return **server_stalker**. A living stalker can be edited with its model unloaded.
+* Call ``set_simulation_policy(id, true, false)`` and wait for online status. Allow both states to restore automatic switching. Network IDs belong to the current session.

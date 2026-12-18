@@ -311,7 +311,7 @@ unsigned submit(Session* s,int id,const char* code) noexcept{
     return enqueue(s,id,code,strlen(code)+1);
 }
 unsigned submit_action(Session* s,const GammaPlay::Intent& intent) noexcept{
-    if(intent.id>=65535||!std::isfinite(intent.scalar))return 0;
+    if(intent.id>=65535||!std::isfinite(intent.scalar)||!std::isfinite(intent.secondary))return 0;
     return enqueue(s,GammaPlay::nativeRequest,&intent,sizeof(intent));
 }
 bool poll(Session* s,GammaPlay::Reply& reply) noexcept{

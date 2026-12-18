@@ -19,7 +19,12 @@ func run():
             ["GammaR4Runtime","drive_character"],["GammaR4Runtime","request_inventory"],["GammaR4Runtime","change_health"],
             ["GammaR4Runtime","weapon_details"],["GammaR4Runtime","item_details"],["GammaR4Runtime","fire_once"],
             ["GammaR4Runtime","set_impact_damage"],["GammaR4Runtime","take_motion_events"],["GammaR4Runtime","joint_load"],
-            ["GammaR4Runtime","configure_guide"],["GammaR4Runtime","set_joint_drive"]]:
+            ["GammaR4Runtime","configure_guide"],["GammaR4Runtime","set_joint_drive"],
+            ["GammaR4Runtime","request_time"],["GammaR4Runtime","advance_time"],["GammaR4Runtime","set_time_factor"],
+            ["GammaR4Runtime","inspect_stalker"],["GammaR4Runtime","change_stalker_goodwill"],
+            ["GammaR4Runtime","configure_stalker"],["GammaR4Runtime","set_simulation_policy"],
+            ["GammaR4Runtime","inspect_server_stalker"],["GammaR4Runtime","set_stalker_travel"],
+            ["GammaR4Runtime","set_stalker_standing"]]:
         if not ClassDB.class_has_method(native[0],native[1]):
             push_error("Missing world binding "+str(native))
             quit(2)

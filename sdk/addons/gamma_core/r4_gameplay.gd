@@ -35,7 +35,6 @@ const ACTOR := """
 local actor = level.object_by_id(0)
 if not actor or not actor:is_actor() then error('No active player') end
 """
-const CLOCK := "return level.get_time_hours()..'|'..level.get_time_minutes()..'|'..level.get_time_factor()"
 const NPC_RESULT := "return npc:character_community()..'|'..npc:goodwill(actor)..'|'..tostring(npc:alive())"
 
 func _ready():
@@ -74,13 +73,29 @@ func _request(action: String, code: String, key := "") -> int:
     _requests[token] = {"action":action,"key":key}
     return token
 
-func _native(action:String, id:int=0, amount:int=0, scalar:float=0.0) -> int:
+func _native(action:String, id:int=0, amount:int=0, scalar:float=0.0, secondary:float=0.0) -> int:
     if not is_instance_valid(world) or not world.runtime or world._resuming or world.current.is_empty():
         return _fail(action,"World is not ready")
     var token:=0
     var api: Object=world.runtime
     match action:
         "player": token=api.request_player_status()
+        "clock": token=api.request_time()
+        "advance": token=api.advance_time(amount)
+        "rate": token=api.set_time_factor(scalar)
+        "server_stalker": token=api.inspect_server_stalker(id)
+        "travel":
+            token=api.set_stalker_travel(id,scalar,secondary)
+            action="server_stalker"
+        "standing":
+            token=api.set_stalker_standing(id,amount,int(scalar))
+            action="server_stalker"
+        "npc": token=api.inspect_stalker(id)
+        "goodwill":
+            token=api.change_stalker_goodwill(id,amount)
+            action="npc"
+        "behavior": token=api.configure_stalker(id,bool(amount&1),bool(amount&2),bool(amount&4))
+        "policy": token=api.set_simulation_policy(id,bool(amount&1),bool(amount&2))
         "money": token=api.change_money(amount)
         "page": token=api.request_inventory(id,amount)
         "health": token=api.change_health(id,scalar)
@@ -120,17 +135,17 @@ func change_money(amount: int) -> int:
     return _native("money",0,amount)
 
 func request_time() -> int:
-    return _request("clock",CLOCK)
+    return _native("clock")
 
 func advance_time(minutes: int) -> int:
     if minutes<0 or minutes>1440:
         return _fail("advance","Expected 0 to 1440 minutes")
-    return _request("advance","level.change_game_time(%d,%d,%d) "%[minutes/1440,(minutes/60)%24,minutes%60]+CLOCK)
+    return _native("advance",0,minutes)
 
 func set_time_factor(factor: float) -> int:
     if not is_finite(factor) or factor<0.1 or factor>100:
         return _fail("rate","Invalid time factor")
-    return _request("rate","level.set_time_factor(%.5f) "%factor+CLOCK)
+    return _native("rate",0,0,factor)
 
 func inspect_stalker(id: int) -> int:
     return _stalker(id,0,false)
@@ -141,10 +156,7 @@ func change_stalker_goodwill(id: int, delta: int) -> int:
 func _stalker(id: int,delta: int,edit: bool) -> int:
     if id<=0 or id>=65535 or delta< -1000 or delta>1000:
         return _fail("npc","Invalid NPC or goodwill")
-    var code := ACTOR+"local npc=level.object_by_id(%d) if not npc or not npc:is_stalker() then error('Expected an online stalker') end "%id
-    if edit:
-        code += "if not npc:alive() then error('NPC is dead') end npc:change_goodwill(%d,actor) "%delta
-    return _request("npc",code+NPC_RESULT,str(id))
+    return _native("goodwill" if edit else "npc",id,delta)
 
 func _reply(token: int, response: Dictionary):
     if _confirmations.has(token):
@@ -375,26 +387,12 @@ func set_stalker_faction(id: int, community: String) -> int:
 func configure_stalker(id: int, talk: bool, trade: bool, vision: bool) -> int:
     if id<=0 or id>=65535:
         return _fail("behavior","Invalid stalker")
-    return _request("behavior",ACTOR+STALKER%id+"""
-if %s then npc:enable_talk() else npc:disable_talk() end
-if %s then npc:enable_trade() else npc:disable_trade() end
-npc:enable_vision(%s)
-local enemy=npc:best_enemy()
-return table.concat({tostring(npc:is_talk_enabled()),tostring(npc:is_trade_enabled()),tostring(npc:vision_enabled()),enemy and enemy:id() or -1,tostring(npc:see(actor))},'|')
-"""%[str(talk),str(trade),str(vision)],str(id))
+    return _native("behavior",id,int(talk)+2*int(trade)+4*int(vision))
 
 func set_simulation_policy(id: int, allow_online: bool, allow_offline: bool) -> int:
     if id<=0 or id>=65535 or not (allow_online or allow_offline):
         return _fail("policy","Expected an object and at least one permitted state")
-    return _request("policy","""
-local id,on,off=%d,%s,%s
-local sim=alife()
-local obj=sim:object(id)
-if not obj or obj.parent_id~=65535 then error('Unknown or attached A-Life object') end
-sim:set_switch_online(id,on)
-sim:set_switch_offline(id,off)
-return table.concat({tostring(obj.online),tostring(on),tostring(off)},'|')
-"""%[id,str(allow_online),str(allow_offline)],str(id))
+    return _native("policy",id,int(allow_online)+2*int(allow_offline))
 
 func change_health(id: int, amount: float) -> int:
     if id<0 or id>=65535 or not is_finite(amount) or amount< -1 or amount>1:
@@ -469,32 +467,20 @@ func inspect_active_weapon() -> int:
 
 ## Server-side calls work even without a live level object for this stalker.
 func inspect_server_stalker(id: int) -> int:
-    return _server_stalker(id,"")
+    if id<1 or id>=65535:return _fail("server_stalker","Invalid ID")
+    return _native("server_stalker",id)
 
 func set_stalker_travel(id: int, map_speed: float, level_speed: float) -> int:
     if not is_finite(map_speed) or not is_finite(level_speed) or map_speed<0 or level_speed<0 or map_speed>30 or level_speed>30:
         return _fail("server_stalker","Expected speeds from 0 to 30 m/s")
-    return _server_stalker(id,"npc:travel_speed(%.6f) npc:current_level_travel_speed(%.6f)"%[map_speed,level_speed])
+    if id<1 or id>=65535:return _fail("server_stalker","Invalid ID")
+    return _native("travel",id,0,map_speed,level_speed)
 
 func set_stalker_standing(id: int, rank: int, total_goodwill: int) -> int:
     if rank<0 or rank>100000 or total_goodwill< -1000 or total_goodwill>1000:
         return _fail("server_stalker","Invalid rank or goodwill")
-    return _server_stalker(id,"npc:set_rank(%d) npc:force_set_goodwill(%d,0)"%[rank,total_goodwill])
-
-func _server_stalker(id: int, change: String) -> int:
-    if id<1 or id>=65535:
-        return _fail("server_stalker","Invalid ID")
-    return _request("server_stalker","""
-local npc=alife():object(%d)
-if not npc then error('Unknown A-Life object') end
-local section=npc:section_name()
-local ini=system_ini()
-if not ini:line_exist(section,'class') or ini:r_string(section,'class')~='AI_STL_S' then error('Expected a server stalker') end
-local alive=npc:alive()
-"""%id+("if not alive then error('Dead stalker') end "+change if not change.is_empty() else "")+"""
-local terrain=npc:smart_terrain_id()
-return table.concat({tostring(npc.online),tostring(alive),npc:community(),npc:rank(),terrain==65535 and -1 or terrain,npc:travel_speed(),npc:current_level_travel_speed(),relation_registry.get_general_goodwill_between(npc.id,0)},'|')
-""",str(id))
+    if id<1 or id>=65535:return _fail("server_stalker","Invalid ID")
+    return _native("standing",id,rank,float(total_goodwill))
 
 func inspect_faction_relation(from_community: String, to_community: String) -> int:
     return _relation(from_community,to_community,0,false)

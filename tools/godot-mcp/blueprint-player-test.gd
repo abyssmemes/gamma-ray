@@ -101,6 +101,8 @@ func _ready():
         var resident:=stream.get_resident(id)
         ok=ok and resident!=null and resident.get_meta("alife_id")==id and shared.identify(resident)!=&""
     if ok:
+        ok=await check_simulation_commands(service,follower.tracked_id())
+    if ok:
         ok=await check_impact_graph(world,actor_physics)
     print("EXPORTED GUIDE ",carriage.position," progress ",world.load_fraction())
     ok=ok and absf(carriage.position.x-.3)<.02 and world.load_fraction()==1.0
@@ -162,3 +164,18 @@ func install_guide(world:GammaR4World) -> RigidBody3D:
     graph.set_script(load("res://guide-test.torch"))
     world.add_child(graph)
     return carriage
+
+func check_simulation_commands(service:GammaR4Gameplay,id:int) -> bool:
+    var received:Dictionary={}
+    service.time_received.connect(func(token,hour,minute,rate):received[token]=[hour,minute,rate])
+    service.server_stalker.connect(func(token,who,online,alive,team,rank,_terrain,map_speed,level_speed,standing):
+        received[token]=[who,online,alive,team,rank,map_speed,level_speed,standing])
+    var clock:=service.request_time()
+    var resident:=service.inspect_server_stalker(id)
+    if not clock or not resident or clock==resident:return false
+    for i in 90:
+        if received.has(clock) and received.has(resident):break
+        await get_tree().physics_frame
+    if not received.has(clock) or not received.has(resident):return false
+    print("EXPORTED CLOCK ",received[clock]," SERVER STALKER ",received[resident])
+    return received[clock][2]>0 and received[resident][0]==id and received[resident][2]
