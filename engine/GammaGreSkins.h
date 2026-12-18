@@ -81,8 +81,11 @@ public:
         links.push_back(link);
         return true;
     }
-    bool update(GammaNative12::World *world,const Transform3D &camera,float tangent,float aspect,float distance){
-        float palette[256*16],model[16];
+    bool update(GammaNative12::World *world,const Transform3D &camera,float tangent,float aspect,float distance,
+            const Transform3D *to_level=nullptr){
+        float palette[256*16],model[16],bounds[4]{};
+        Skeleton3D *previous=nullptr;
+        const Skin *last_skin=nullptr;
         const auto view=camera.inverse();
         for(const Link &link:links){
             auto *node=Object::cast_to<MeshInstance3D>(ObjectDB::get_instance(link.mesh));
@@ -90,25 +93,35 @@ public:
             bool show=node&&skeleton&&node->is_inside_world()&&skeleton->is_inside_world()&&
                     !node->is_queued_for_deletion()&&!skeleton->is_queued_for_deletion()&&node->is_visible_in_tree();
             if(show){
-                const Transform3D pose=node->get_global_transform_interpolated();
-                const Vector3 p=view.xform(pose.xform(link.center));
+                Transform3D pose=node->get_global_transform_interpolated();
+                // The game camera is evaluated later, inside the same tick.
+                // Convert the model once, keeping the local palette in GRE axes.
+                if(to_level)pose=(*to_level)*pose;
+                const Vector3 center=pose.xform(link.center);
+                const Vector3 p=view.xform(center);
                 const Vector3 scale=pose.basis.get_scale().abs();
                 const real_t r=link.radius*scale[scale.max_axis_index()];
                 const real_t depth=-p.z;
-                show=depth+r>0 && depth-r<distance && Math::abs(p.y)<(depth+r)*tangent+r &&
-                        Math::abs(p.x)<(depth+r)*tangent*aspect+r;
+                bounds[0]=center.x;bounds[1]=center.y;bounds[2]=center.z;bounds[3]=r;
+                // For shared frames R4 culls against the current game view.
+                show=to_level||(depth+r>0 && depth-r<distance && Math::abs(p.y)<(depth+r)*tangent+r &&
+                        Math::abs(p.x)<(depth+r)*tangent*aspect+r);
                 if(show){
                     if(!pose.is_finite()||node->get_skin()!=link.skin||link.skin->get_bind_count()!=link.joints.size())return false;
                     pack(model,pose);
-                    for(int j=0;j<link.joints.size();++j){
-                        if(link.joints[j]>=skeleton->get_bone_count())return false;
-                        const Transform3D bind=skeleton->get_bone_global_pose(link.joints[j])*link.skin->get_bind_pose(j);
-                        if(!bind.is_finite())return false;
-                        pack(palette+j*16,bind);
+                    if(previous!=skeleton||last_skin!=link.skin.ptr()){
+                        for(int j=0;j<link.joints.size();++j){
+                            if(link.joints[j]>=skeleton->get_bone_count())return false;
+                            const Transform3D bind=skeleton->get_bone_global_pose(link.joints[j])*link.skin->get_bind_pose(j);
+                            if(!bind.is_finite())return false;
+                            pack(palette+j*16,bind);
+                        }
+                        previous=skeleton;
+                        last_skin=link.skin.ptr();
                     }
                 }
             }
-            if(!GammaNative12::pose_skin(world,link.handle,show?model:nullptr,palette,link.joints.size()))return false;
+            if(!GammaNative12::pose_skin(world,link.handle,show?model:nullptr,palette,link.joints.size(),bounds))return false;
         }
         return true;
     }

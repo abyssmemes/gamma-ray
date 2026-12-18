@@ -46,11 +46,16 @@ struct Rigid { unsigned mesh; Vec bounds,model[4]; };
 // when the revision or the underlying D3D12 device changes.
 struct ScenePart {const Vertex* vertices;unsigned count,texture,kind;};
 struct SceneImage {const unsigned char* data;unsigned bytes;};
+// The host owns the bind mesh, current palette and world-space bounds.
+// Texture indices are relative to the scene, never to the game's library.
+struct SceneSkin { SkinDraw draw; Vec bounds; unsigned texture; };
 struct Scene {
     unsigned revision,partCount,imageCount;
     const ScenePart* parts;
     const SceneImage* images;
     const Rigid* poses;
+    const SceneSkin* skins;
+    unsigned skinCount;
 };
 struct View {
     Params camera;

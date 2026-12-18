@@ -202,7 +202,6 @@ func rebuild() -> bool:
         var item := node as MeshInstance3D
         if not item.is_visible_in_tree() or not item.mesh or item.mesh.get_surface_count()==0:
             continue
-        if item.skin and _shared:return _reject("shared_skin")
         if item.get_blend_shape_count() or item.global_basis.determinant()==0:
             return _reject("static_mesh_required")
         var moving:=_shared or _tracks(item)

@@ -37,7 +37,6 @@ struct CharacterPart {
     bool visible=false;
 };
 struct World {
-
     void* queue;
     std::vector<CharacterPart> skins;
     std::vector<Part> parts;
@@ -45,6 +44,7 @@ struct World {
     std::vector<Range> moving;
     std::vector<F::Rigid> poses;
     std::vector<F::ScenePart> partsView;
+    std::vector<F::SceneSkin> skinsView;
     std::vector<F::SceneImage> imagesView;
     F::Scene submission{};
     std::vector<std::vector<unsigned char>> images;
@@ -99,11 +99,26 @@ bool load_level(World* w,const unsigned char* file,unsigned fileSize,const unsig
 }
 World* begin_shared(){return new(std::nothrow) World{};}
 unsigned seal_shared(World* w){
-    if(!w||w->queue||w->sealed||w->parts.empty()||w->poses.size()!=w->parts.size())return 0;
+    if(!w||w->queue||w->sealed||(w->parts.empty()&&w->skins.empty())||w->poses.size()!=w->parts.size()||
+       w->images.size()+w->skins.size()>4096)return 0;
     static unsigned next=0;
     try{
         w->partsView.resize(w->parts.size());
-        w->imagesView.resize(w->images.size());
+        w->imagesView.resize(w->images.size()+w->skins.size());
+        w->skinsView.resize(w->skins.size());
+        // These spans stay valid until end_level_geometry. Only the model,
+        // palette and bounds may change between calls to GammaR4::step.
+        for(unsigned i=0;i<w->skins.size();++i){
+            const auto& part=w->skins[i];
+            const unsigned slot=unsigned(w->images.size())+i;
+            auto& view=w->skinsView[i];
+            view.texture=slot;
+            view.bounds.w=-1;
+            view.draw={0,part.vertices.data(),part.indices.data(),unsigned(part.vertices.size()),
+                       unsigned(part.indices.size()),part.model,part.palette.data(),
+                       unsigned(part.palette.size()/4),nullptr,false};
+            w->imagesView[slot]={part.pixels.data(),unsigned(part.pixels.size())};
+        }
         for(unsigned i=0;i<w->parts.size();++i){
             const auto& part=w->parts[i];
             if(w->poses[i].mesh!=i)return 0;
@@ -115,8 +130,9 @@ unsigned seal_shared(World* w){
         }
     }catch(...){return 0;}
     if(!++next)++next;
-    w->submission={next,unsigned(w->parts.size()),unsigned(w->images.size()),
-                   w->partsView.data(),w->imagesView.data(),w->poses.data()};
+    w->submission={next,unsigned(w->parts.size()),unsigned(w->imagesView.size()),
+                   w->partsView.data(),w->imagesView.data(),w->poses.data(),
+                   w->skinsView.data(),unsigned(w->skins.size())};
     w->sealed=true;
     return next;
 }
@@ -164,7 +180,7 @@ bool add(World* w,const float* stream,unsigned floats,const unsigned char* rgba,
 }
 int add_skin(World* w,const F::SkinVertex* vertices,unsigned count,const unsigned short* indices,unsigned length,
              const unsigned char* rgba,unsigned bytes,unsigned width,unsigned height,unsigned bones){
-    if(!w||current!=w||w->sealed||!vertices||!count||count>65536||!indices||!length||length%3||length>2000000||
+    if(!w||(w->queue&&current!=w)||w->sealed||!vertices||!count||count>65536||!indices||!length||length%3||length>2000000||
        !bones||bones>256||!rgba||!width||!height||width>4096||height>4096||bytes!=width*height*4||
        w->skins.size()>=2048||bytes>256u*1024*1024-w->bytes||count>6000000-w->points)return -1;
     try{
@@ -184,12 +200,14 @@ int add_skin(World* w,const F::SkinVertex* vertices,unsigned count,const unsigne
         return int(w->skins.size()-1);
     }catch(...){return -1;}
 }
-bool pose_skin(World* w,unsigned handle,const float* model,const float* palette,unsigned bones){
-    if(!w||current!=w||handle>=w->skins.size())return false;
+bool pose_skin(World* w,unsigned handle,const float* model,const float* palette,unsigned bones,const float* bounds){
+    if(!w||(w->queue&&current!=w)||handle>=w->skins.size()||(!w->queue&&!w->sealed))return false;
     auto& part=w->skins[handle];
     part.visible=false;
+    if(!w->queue)w->skinsView[handle].bounds.w=-1;
     if(!model)return true;
-    if(!palette||part.palette.size()!=4*bones)return false;
+    if(!palette||part.palette.size()!=4*bones||!bounds)return false;
+    if(!w->queue)memcpy(&w->skinsView[handle].bounds,bounds,sizeof(Vec));
     memcpy(part.model,model,sizeof(part.model));
     memcpy(part.palette.data(),palette,part.palette.size()*sizeof(Vec));
     part.visible=true;

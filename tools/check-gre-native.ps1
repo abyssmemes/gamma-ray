@@ -1,5 +1,6 @@
 #requires -Version 7.0
-param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry,[string]$StaticLevel,[string]$Textures,[string]$ArchiveRoot,[string]$ArchiveLevel,[switch]$LifeGraph,[switch]$Skeleton)
+param([string]$Exe,[string]$Mount,[switch]$Compatibility,[switch]$GeometryOnly,[switch]$ExportGeometry,[string]$StaticLevel,[string]$Textures,[string]$ArchiveRoot,[string]$ArchiveLevel,[switch]$LifeGraph,[switch]$Skeleton,[switch]$SharedSkin)
+if($SharedSkin -and ($Compatibility -or $LifeGraph -or $Skeleton -or $StaticLevel -or $ArchiveRoot -or $GeometryOnly -or $ExportGeometry)){throw 'SharedSkin requires the embedded D3D12 runtime'}
 if($Skeleton -and (!$ArchiveRoot -or $LifeGraph -or $StaticLevel -or $ArchiveLevel)){throw 'Specify only the archive root for the skeleton test'}
 if($LifeGraph -and (!$ArchiveRoot -or $StaticLevel -or $ArchiveLevel)){throw 'Specify only the archive root for the graph test'}
 if($ArchiveLevel -and ($StaticLevel -or !$ArchiveRoot -or $ArchiveLevel -notmatch '^[a-zA-Z_][a-zA-Z_0-9]*$')){throw 'Specify a DB root and a level identifier without a loose level'}
@@ -133,6 +134,12 @@ if($GeometryOnly){
     Invoke-GreNativeStage 'geometry' ($driver+' --resolution 640x360 --max-fps 60')
     if(!(Select-String -LiteralPath "$lab/geometry.log" -Pattern 'NATIVE GEOMETRY true')){throw 'Native geometry test failed'}
     Get-Content -LiteralPath "$lab/geometry.log" -Tail 10
+    return
+}
+if($SharedSkin){
+    Invoke-GreNativeStage 'shared-skin' ($driver+' --resolution 1280x720 --max-fps 60 --script "'+$root+'/tools/godot-mcp/blueprint-native-test.gd" -- "'+$Mount+'" shared-skin')
+    if(!(Select-String -LiteralPath "$lab/shared-skin.log" -Pattern 'NATIVE FRAME RESULT true')){throw 'Shared skinned scene failed'}
+    Get-Content -LiteralPath "$lab/shared-skin.log" -Tail 9
     return
 }
 Invoke-GreNativeStage 'native-world' ($driver+' --resolution 1280x720 --max-fps 60 --script "'+$root+'/tools/godot-mcp/blueprint-native-test.gd" -- "'+$Mount+'"')

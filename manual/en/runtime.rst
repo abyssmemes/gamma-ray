@@ -78,7 +78,7 @@ Only run trusted projects. On Start loads a local Lua file in preference to Star
 
 Use short, nonblocking scripts. The queue holds 32 requests. Up to four run per game tick. Each chunk accepts at most 8,191 UTF-8 bytes and returns one string, number, boolean or nil. Text is limited to 2,047 bytes. Script errors return a nonzero status. The VM is shared with the game.
 
-A session starts a new game and runs once per play process. Stop play before restarting. X-Ray audio is disabled. R4 requires D3D11 at startup. Native Level keeps color and depth on the GPU when sharing a D3D12 queue. Other paths transfer frames through CPU memory. See the shared world section for collision, impulses, A-Life queries and Lua events. Ordinary viewport meshes use depth compositing. To include rigid meshes in the R4 lighting and ray passes, use **GammaR4Geometry3D** with **Game World**. Client snapshots contain at most 4,096 objects. Editing spawn files and navigation graphs is outside this interface.
+A session starts a new game and runs once per play process. Stop play before restarting. X-Ray audio is disabled. R4 requires D3D11 at startup. Native Level keeps color and depth on the GPU when sharing a D3D12 queue. Other paths transfer frames through CPU memory. See the shared world section for collision, impulses, A-Life queries and Lua events. Ordinary viewport meshes use depth compositing. To include rigid and skinned meshes in the R4 lighting and ray passes, use **GammaR4Geometry3D** with **Game World**. Client snapshots contain at most 4,096 objects. Editing spawn files and navigation graphs is outside this interface.
 
 Build boundaries
 ----------------
@@ -185,9 +185,11 @@ Skeletal models and motion banks
 #. Use the Inspector's save-model action to create an editable binary scene in your project. The packed root contains the model and the clips loaded so far. **Clear preview** removes the generated instance. Packaging game content is a separate author decision.
 #. The **Gamma Animation** graph plays a named clip and bank on **model_ready**. Call **available_clips**, **select_clip** or **play_motion** to switch motion from other graphs. **load_section** resolves an inventory visual or the first-person variant with a shared database and settings.
 #. On **GammaWeapon** assign **Model**, **Motion Bank**, **Idle Clip**, **Shot Clip** and **Reload Clip**. Set **Reload Fraction** between 0 and 1 to commit ammunition at that position in the clip. Pausing or changing the playback speed affects the transfer. The default -1 retains the timer.
-#. For the standalone D3D12 path, load the model before rebuilding **GammaR4Geometry3D** and include it under **Source**. Meshes are uploaded once. The renderer reads the animated pose each frame. Rebuild after changing topology, materials or bindings.
+#. For D3D12, load the model before rebuilding **GammaR4Geometry3D** and include it under **Source**. Meshes are uploaded once. The renderer reads the animated pose each frame. Rebuild after changing topology, materials or bindings.
 
-The importer supports OGF v4 skeletons, up to four bone influences, local rest transforms, joint metadata, DDS albedo and OMF motion tables v3/v4. Generated joint metadata does not create a physical rig. The highest detail sliding window is selected. Full material reconstruction, layered animation and automatic distance LOD remain incomplete. The shared embedded xrGame submission currently accepts rigid GRE meshes only. Its own animated characters use the existing game renderer.
+The importer supports OGF v4 skeletons, up to four bone influences, local rest transforms, joint metadata, DDS albedo and OMF motion tables v3/v4. Generated joint metadata does not create a physical rig. The highest detail sliding window is selected. Full material reconstruction, layered animation and automatic distance LOD remain incomplete.
+
+For a shared frame, assign **Game World** on **GammaR4Geometry3D** and enable **Native Characters** on **GammaR4World**. The game camera selects animated meshes from both GRE and xrGame. In Gamma Optics, **configure_native_characters** controls distance (10–400 m) and ray visibility. Tracing also requires an active DXR path and shares a 24 m, 65,536 triangle budget. **native_skins** counts bone matrices per submitted surface. The standalone path uses a 120 m limit.
 
 Rendering GRE objects in a game level
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

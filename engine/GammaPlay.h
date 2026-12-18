@@ -3,7 +3,7 @@
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaFrame12 { struct Scene; }
 namespace GammaPlay {
-constexpr unsigned version=15, limit=4096;
+constexpr unsigned version=16, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};

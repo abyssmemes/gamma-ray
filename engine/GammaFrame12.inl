@@ -48,7 +48,15 @@ struct FrameDriver final:GammaLightR4::Device12 {
     static constexpr unsigned bankSize=4096;
     unsigned levelEnd=0;
     unsigned extra()const{return levelEnd;}
+    struct SkinMesh {
+        Resource vb,ib;
+        unsigned indices=0,vertices=0,slot=0;
+        UINT64 used=0;
+    };
     struct SceneBuffers {
+        // Like the image descriptor bank, these buffers live until the
+        // last submitted frame referencing this scene passes its fence.
+        std::vector<SkinMesh> skins;
         unsigned revision=0,bank=0;
         size_t firstVB=0,firstIB=0;
         std::vector<Resource> geometry,images;
@@ -361,11 +369,6 @@ struct FrameDriver final:GammaLightR4::Device12 {
         surfaces.push_back(image);lookup[mat.name]=mat.slot;
         if(!drawing&&uploadBytes>48ull*1024*1024)flushUpload(false);
     }
-    struct SkinMesh {
-        Resource vb,ib;
-        unsigned indices=0,vertices=0,slot=0;
-        UINT64 used=0;
-    };
     struct Instance {
         SkinMesh* shape;
         Vec model[4];
@@ -376,9 +379,9 @@ struct FrameDriver final:GammaLightR4::Device12 {
     std::vector<Instance> instances;
     std::vector<Vec> matrices;
     void (*skinReader)(const char*)=nullptr;
-    void skinPart(const SkinDraw& draw){
+    void skinPart(const SkinDraw& draw,SkinMesh* authored=nullptr){
         if(!draw.bones||draw.bones>256||draw.vertexCount>65536||draw.indexCount>2000000||instances.size()>=2048)return;
-        auto& shape=shapes[draw.key];
+        auto& shape=authored?*authored:shapes[draw.key];
         if(!shape.vb){
             shape.indices=draw.indexCount;
             shape.vertices=draw.vertexCount;
@@ -415,6 +418,26 @@ struct FrameDriver final:GammaLightR4::Device12 {
         if(view.gather&&(view.mode.hands||view.mode.characters)){
             skinReader=view.readSkin;
             view.gather(view.mode,this,[](void* self,const SkinDraw& d){static_cast<FrameDriver*>(self)->skinPart(d);});
+        }
+        if(view.authored&&view.authored->skinCount&&view.mode.characters){
+            const auto& source=*view.authored;
+            if(!out.submitted||out.submitted->skins.size()!=source.skinCount)throw E_INVALIDARG;
+            const auto& camera=view.camera;
+            const auto range=std::min(view.mode.distance,view.mode.actorDistance);
+            for(unsigned i=0;i<source.skinCount;++i){
+                const auto& part=source.skins[i];
+                const float r=part.bounds.w;
+                if(r<0)continue;
+                const auto dot=[&](Vec axis){
+                    return (part.bounds.x-camera.eye.x)*axis.x+(part.bounds.y-camera.eye.y)*axis.y+
+                           (part.bounds.z-camera.eye.z)*axis.z;
+                };
+                const float z=dot(camera.forward);
+                if(z+r<.07f||z-r>range||
+                   std::abs(dot(camera.right))>z*camera.right.w+r*(1+camera.right.w)||
+                   std::abs(dot(camera.up))>z*camera.up.w+r*(1+camera.up.w))continue;
+                skinPart(part.draw,&out.submitted->skins[i]);
+            }
         }
         drawing=false;
         out.transit.swap(staging);uploadBytes=0;
@@ -769,8 +792,10 @@ static void attach(const Scene* source){
     if(attachedRevision==(source?source->revision:0u))return;
     detach();
     if(!source)return;
-    if(!source->partCount||!source->imageCount||!source->parts||!source->images||!source->poses||
-       source->imageCount>4096||source->partCount>8192||library.size()+source->imageCount>=65534)throw E_INVALIDARG;
+    if((!source->partCount&&!source->skinCount)||!source->imageCount||!source->images||
+       (source->partCount&&(!source->parts||!source->poses))||(source->skinCount&&!source->skins)||
+       source->skinCount>2048||source->imageCount>4096||source->partCount>8192||
+       library.size()+source->imageCount>=65534)throw E_INVALIDARG;
     baseMeshes=unsigned(meshes.size());
     baseMaterials=unsigned(library.size());
     attachedRevision=source->revision;
@@ -841,11 +866,11 @@ void FrameDriver::updateSubmission(const Scene* next,Output& out){
     const unsigned firstSlot=extra()+6+bankSize*set->bank;
     unsigned maxCount=0;
     for(unsigned i=0;i<source.partCount;++i)maxCount=std::max(maxCount,source.parts[i].count);
-    if(!maxCount||maxCount>65535)throw E_INVALIDARG;
+    if((!maxCount&&source.partCount)||maxCount>65535)throw E_INVALIDARG;
     std::vector<unsigned short> sequential(maxCount);
     for(unsigned i=0;i<sequential.size();++i)sequential[i]=static_cast<unsigned short>(i);
     const unsigned ib=unsigned(ibs.size());
-    indices(ib,sequential.data(),unsigned(sequential.size()));
+    if(maxCount)indices(ib,sequential.data(),unsigned(sequential.size()));
     for(unsigned i=0;i<source.imageCount;++i){
         auto& mat=library[baseMaterials+i];
         mat.slot=0;
@@ -862,7 +887,16 @@ void FrameDriver::updateSubmission(const Scene* next,Output& out){
         vertices(m.vb,part.vertices,part.count);
     }
     set->geometry.assign(vbs.begin()+set->firstVB,vbs.end());
-    set->geometry.push_back(ibs[ib]);
+    if(maxCount)set->geometry.push_back(ibs[ib]);
+    set->skins.resize(source.skinCount);
+    for(unsigned i=0;i<source.skinCount;++i){
+        const auto& part=source.skins[i];
+        const auto& draw=part.draw;
+        if(!draw.vertices||!draw.indices||!draw.palette||!draw.model||!draw.bones||draw.bones>256||
+           !draw.vertexCount||draw.vertexCount>65536||!draw.indexCount||draw.indexCount%3||
+           draw.indexCount>2000000||part.texture>=source.imageCount)throw E_INVALIDARG;
+        set->skins[i].slot=library[baseMaterials+part.texture].slot;
+    }
     out.submitted=activeSet=set;
 }
 bool render(IDXGIAdapter* adapter,const View& input,GammaLightR4::Geometry geo){

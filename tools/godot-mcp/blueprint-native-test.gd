@@ -70,6 +70,11 @@ func exercise() -> bool:
     if not await wait_for_frame(true,true):return false
     print("NATIVE COLOR ",world.texture.get_class())
     if RenderingServer.get_current_rendering_driver_name()=="d3d12" and not world.texture is Texture2DRD:return false
+    if OS.get_cmdline_user_args().has("shared-skin"):
+        if not world.configure_native_characters(true,false,10,true):return false
+        var probe:=preload("res://shared-frame-test.gd")
+        if not await probe.check_skinned_submission(world):return false
+        return await probe.check_animated_actor(world)
     await snap("native-level")
     if not await check_characters():return false
     if active!=16256:return false

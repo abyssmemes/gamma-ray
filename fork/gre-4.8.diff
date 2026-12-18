@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..950ded4
+index 0000000..5d504ed
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,961 @@
+@@ -0,0 +1,962 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -358,7 +358,7 @@ index 0000000..950ded4
 +        return GammaNative12::add(geometry,vertices.ptr(),vertices.size(),rgba.ptr(),rgba.size(),size.x,size.y,kind);
 +    }
 +    bool add_skinned_geometry(MeshInstance3D *node,const Array &arrays,const PackedByteArray &rgba,Vector2i size){
-+        return geometry&&!session&&direct_thread()&&skins.add(geometry,node,arrays,rgba,size);
++        return geometry&&direct_thread()&&skins.add(geometry,node,arrays,rgba,size);
 +    }
 +    bool track_geometry(Node3D* node){
 +        if(!geometry||!direct_thread()||!node||!node->is_inside_world()||node->is_queued_for_deletion())return false;
@@ -378,6 +378,7 @@ index 0000000..950ded4
 +            // GRE looks along -Z. The game frame uses X-Ray's +Z.
 +            toLevel.basis[2]*=-1;
 +            toLevel.origin.z*=-1;
++            if(!skins.update(geometry,Transform3D(),0,0,0,&toLevel))return false;
 +        }
 +        for(const auto& link:moving){
 +            auto* node=Object::cast_to<Node3D>(ObjectDB::get_instance(link.node));

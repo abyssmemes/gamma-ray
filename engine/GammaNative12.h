@@ -24,7 +24,7 @@ bool add(World*,const float* stream,unsigned floats,const unsigned char* rgba,un
 int track(World*);
 int add_skin(World*,const GammaFrame12::SkinVertex*,unsigned,const unsigned short*,unsigned,
              const unsigned char* rgba,unsigned bytes,unsigned width,unsigned height,unsigned bones);
-bool pose_skin(World*,unsigned,const float* model,const float* palette,unsigned bones);
+bool pose_skin(World*,unsigned,const float* model,const float* palette,unsigned bones,const float* bounds);
 World* begin_shared();
 unsigned seal_shared(World*);
 const GammaFrame12::Scene* shared_scene(World*);

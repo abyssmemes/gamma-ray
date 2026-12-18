@@ -101,4 +101,123 @@ static func check(world:GammaR4World, check_depth:=false) -> bool:
     box.queue_free()
     var after:=await frame_id(world)
     print("SHARED REPLACEMENT ",replaced," frames ",before," -> ",after)
-    return after>before and restored and front.r>front.g+0.10 and front.r-front.g>away.r-away.g+0.08
+    if not (after>before and restored and front.r>front.g+0.10 and front.r-front.g>away.r-away.g+0.08):return false
+    return await check_skinned_submission(world)
+
+static func check_skinned_submission(world:GammaR4World) -> bool:
+    var layer:=GammaR4Geometry3D.new()
+    layer.game_world=world
+    layer.auto_start=false
+    var rig:=Skeleton3D.new()
+    rig.add_bone("root")
+    rig.add_bone("arm")
+    rig.set_bone_parent(1,0)
+    rig.reset_bone_poses()
+    var mesh:=ArrayMesh.new()
+    var source:=BoxMesh.new().get_mesh_arrays()
+    var joints:=PackedInt32Array()
+    var weights:=PackedFloat32Array()
+    for i in source[Mesh.ARRAY_VERTEX].size():
+        joints.append_array(PackedInt32Array([0,1,0,0]))
+        weights.append_array(PackedFloat32Array([.25,.75,0,0]))
+    source[Mesh.ARRAY_BONES]=joints
+    source[Mesh.ARRAY_WEIGHTS]=weights
+    mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,source)
+    var skin:=MeshInstance3D.new()
+    skin.mesh=mesh
+    skin.skin=rig.create_skin_from_rest_transforms()
+    skin.skeleton=NodePath("..")
+    skin.layers=3
+    var material:=StandardMaterial3D.new()
+    material.albedo_color=Color.RED
+    skin.material_override=material
+    rig.add_child(skin)
+    world.add_child(rig)
+    var eye:=world.eye_position()
+    var forward:=world.look_direction()
+    rig.global_position=eye+forward*2.3
+    layer.source=rig
+    world.add_child(layer)
+    layer.failed.connect(func(reason):print("SHARED SKIN FAILURE ",reason))
+    if not layer.rebuild():return false
+    var front:=await sample(world,"skin-shared")
+    if not layer.is_active() or skin.layers!=0:return false
+    rig.set_bone_pose_position(1,Vector3.UP*3.0)
+    var moved:=await sample(world,"skin-posed")
+    rig.set_bone_pose_position(1,Vector3.ZERO)
+    skin.hide()
+    var hidden:=await sample(world,"skin-hidden")
+    skin.show()
+    var restored:=await sample(world,"skin-restored")
+    print("SHARED SKIN front ",front," pose ",moved," hidden ",hidden," restored ",restored)
+    if front.r-front.g<.08 or restored.r-restored.g<.08:return false
+    if front.r-front.g<moved.r-moved.g+.07 or front.r-front.g<hidden.r-hidden.g+.07:return false
+    # Replace a skinned-only revision with a mix of rigid and skinned surfaces.
+    var fixed:=MeshInstance3D.new()
+    fixed.mesh=BoxMesh.new()
+    fixed.position=Vector3.UP*5.0
+    rig.add_child(fixed)
+    for i in 5:
+        material.albedo_color=Color.GREEN if i%2==0 else Color.BLUE
+        if not layer.rebuild():return false
+        for j in 90:
+            await world.get_tree().process_frame
+            if layer.is_active():break
+        if not layer.is_active() or fixed.layers!=0 or skin.layers!=0:return false
+    var replaced:=await sample(world,"skin-replaced")
+    rig.global_position=eye-forward*8.0
+    var behind:=await sample(world,"skin-behind")
+    print("SHARED SKIN replacement ",replaced," behind ",behind)
+    layer.stop()
+    var ok:=skin.layers==3 and fixed.layers==1 and replaced.g-replaced.r>.08 and replaced.g-replaced.r>behind.g-behind.r+.06
+    layer.queue_free()
+    rig.queue_free()
+    return ok
+
+static func skin_report(world:GammaR4World) -> Array:
+    var reports:=[]
+    var collect:=func(parts,hands,bones,triangles):reports.append([parts,hands,bones,triangles])
+    world.native_skins.connect(collect)
+    for i in 40:
+        world.request_horizon_state()
+        await world.get_tree().process_frame
+        if reports.size()>2:break
+    world.native_skins.disconnect(collect)
+    return [] if reports.is_empty() else reports.back()
+
+static func check_animated_actor(world:GammaR4World) -> bool:
+    var db:=GammaXRayDatabase.new()
+    if not db.mount(world.filesystem.get_base_dir()):return false
+    var settings:=GammaSettings.new()
+    if not settings.load_archive(db):return false
+    var model:=GammaSkeletalModel3D.new()
+    model.auto_start=false
+    world.add_child(model)
+    model.initial_clip="norm_walk_fwd_1"
+    if not model.load_section(db,settings,"actor"):return false
+    var layer:=GammaR4Geometry3D.new()
+    layer.game_world=world
+    layer.source=model
+    layer.auto_start=false
+    world.add_child(layer)
+    var eye:=world.eye_position()
+    var forward:=world.look_direction()
+    model.global_position=eye+forward*3.0-Vector3.UP
+    if not layer.rebuild():return false
+    for i in 12:await RenderingServer.frame_post_draw
+    if not layer.is_active():return false
+    var near:=await skin_report(world)
+    model.global_position=eye+forward*22.0-Vector3.UP
+    for i in 8:await RenderingServer.frame_post_draw
+    var far:=await skin_report(world)
+    model.global_position=eye+forward*3.0-Vector3.UP
+    for i in 8:await RenderingServer.frame_post_draw
+    var back:=await skin_report(world)
+    print("SHARED ACTOR near ",near," far ",far," back ",back)
+    layer.stop()
+    layer.queue_free()
+    model.queue_free()
+    if near.size()!=4 or far.size()!=4 or back.size()!=4:return false
+    for visible in [near,back]:
+        if visible[0]-far[0]!=2 or visible[2]-far[2]!=94 or visible[3]-far[3]!=6352:return false
+    return true

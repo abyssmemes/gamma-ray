@@ -236,6 +236,6 @@ WASD, Shift для ходьбы, X для спринта вперёд, Ctrl дл
 
 ### Скелетные модели
 
-В GammaSkeletalModel3D выберите Model File или сочетание Archive Root и Visual. Load model создаёт предпросмотр. Введите имя клипа и индекс Motion Bank, затем нажмите Load animation. Команда «Сохранить модель как сцену…» создаёт .scn с загруженными клипами. «Блюпринт анимации…» добавляет Gamma Animation. Автономный GammaR4Geometry3D передаёт кости в D3D12, если модель уже загружена при rebuild. Для первой загрузки из графа используйте сигнал model_ready.
+В GammaSkeletalModel3D выберите Model File или сочетание Archive Root и Visual. Load model создаёт предпросмотр. Введите имя клипа и индекс Motion Bank, затем нажмите Load animation. Команда «Сохранить модель как сцену…» создаёт .scn с загруженными клипами. «Блюпринт анимации…» добавляет Gamma Animation. GammaR4Geometry3D передаёт кости в D3D12 в автономном и общем кадре, если модель уже загружена при rebuild. Для первой загрузки из графа используйте сигнал model_ready. Для общего кадра назначьте Game World, включите Native Characters и задайте дальность в Gamma Optics. При смене позы повторно вызывать rebuild не нужно.
 
 В GammaWeapon назначьте Model и имена Idle Clip, Shot Clip и Reload Clip. Параметр Reload Fraction задаёт долю длительности анимации для передачи патронов. Значение −1 оставляет таймер.
