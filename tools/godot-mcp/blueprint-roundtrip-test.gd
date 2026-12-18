@@ -13,6 +13,12 @@ func run():
     var supply := world.get_node("Supply") as GammaR4Spawn
     var game := world.get_node("Gameplay") as GammaR4Gameplay
     var panel := world.get_node("Dialogue") as GammaDialogue
+    var squad := world.get_node("Rangers") as GammaR4Squad
+    var bursts := []
+    var emitter := world.get_node("Emitter") as GammaAirEmitter
+    emitter.emitted.connect(func(token): bursts.append(token))
+    var orders := []
+    squad.relation_changed.connect(func(id,stance): orders.append([id,stance]))
     var meds := []
     world.get_node("Gameplay2").item_given.connect(func(_token,section,id): meds.append([section,id]))
     var reward := []
@@ -45,7 +51,9 @@ func run():
         if meds:
             break
         await process_frame
-    print("DIALOGUE ",did_open," ",meds)
+    print("DIALOGUE ",did_open," ",meds," ",panel.next_line()," ",orders)
+    var remembered := panel.progress.encounter_count(panel.character_key,panel.topic)==1 and panel.next_line()==panel.follow_up[0]
+    var formed: bool = orders.size()==1 and squad.squad_id>0 and squad.members().size()>=2 and squad.route_target>0 and orders[0]==[squad.squad_id,"friend"]
     var zone := world.get_node("Trigger") as Area3D
     var r4_progress := world.get_node("Progress") as GammaProgress
     var r4_patrol := world.get_node("Patrol") as GammaDistrictPatrol
@@ -79,7 +87,8 @@ func run():
     stage.add_child(visitor)
     for i in 6:
         await physics_frame
-    var valid: bool = did_open and meds.size()==1 and meds[0][0]=="medkit" and not panel.is_open() and was_locked and unlocked and reward.size()==1 and alife.has([supply.spawned_id,"bandage"]) and marker.spawned_id>0 and world.sunlight==0.75 and world.fog_density==0.5
+    print("AIR GRAPH ",bursts)
+    var valid: bool = bursts.size()==1 and remembered and formed and did_open and meds.size()==1 and meds[0][0]=="medkit" and not panel.is_open() and was_locked and unlocked and reward.size()==1 and alife.has([supply.spawned_id,"bandage"]) and marker.spawned_id>0 and world.sunlight==0.75 and world.fog_density==0.5
     valid = valid and progress.patrol==patrol and patrol.closed==0 and progress.objective_state("outpost")==2 and progress.counter("supplies")==1 and weather.parameters().Rain==65 and weather.parameters().Leaves==70
     print("REOPEN ",reward," ",alife," NPC ",marker.spawned_id," gate ",patrol.closed," supplies ",progress.counter("supplies"))
     world.shutdown()

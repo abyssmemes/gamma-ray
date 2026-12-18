@@ -11,6 +11,9 @@ struct Frame {
 };
 #ifdef ENGINE_API
 ENGINE_API void frameV2(Frame& output);
+ENGINE_API bool emitAt(unsigned kind,const Fvector& position,float strength);
+ENGINE_API bool changeDoor(unsigned index,float openness,float speed);
+ENGINE_API bool layout(const char* bytes,unsigned size);
 ENGINE_API void torch(bool enabled);
 ENGINE_API bool hasTorch();
 ENGINE_API void contact(const Fvector& position,unsigned material,float strength);

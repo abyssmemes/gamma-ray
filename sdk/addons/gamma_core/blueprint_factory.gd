@@ -8,6 +8,9 @@ const R4 = preload("res://addons/gamma_core/r4_world.gd")
 const Spawn = preload("res://addons/gamma_core/r4_spawn.gd")
 const Binding = preload("res://addons/gamma_core/r4_object.gd")
 const Gameplay = preload("res://addons/gamma_core/r4_gameplay.gd")
+const Air = preload("res://addons/gamma_core/r4_air.gd")
+const Emitter = preload("res://addons/gamma_core/air_emitter.gd")
+const Squad = preload("res://addons/gamma_core/r4_squad.gd")
 const Dialogue = preload("res://addons/gamma_core/dialogue.gd")
 const Save = preload("res://addons/gamma_core/r4_save.gd")
 const Progress = preload("res://addons/gamma_core/progress.gd")
@@ -71,6 +74,14 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
             elif title=="Gamma Outpost":
                 content = content.replace('"../Weather"','".."')
                 names = {"Progress":"","Trigger":"","Patrol":""}
+        "Gamma Air":
+            if host.get_script()!=R4:
+                return null
+            names = {"Emitter":""}
+        "Gamma Rangers":
+            if host.get_script()!=R4:
+                return null
+            names = {"Rangers":""}
         "Gamma R4","Gamma Stalker","Gamma Dialogue":
             if host.get_script()!=R4:
                 return null
@@ -84,8 +95,16 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
         weather = Climate.Model.component(root)
         if weather and weather.get("r4_world")!=null and weather.get("r4_world")!=host:
             return null
+    var conversation_memory: Node
+    if names.has("Progress"):
+        for sibling in host.get_children():
+            if sibling.get_script()==Progress and sibling.get_meta(&"gre_conversation",false) and not sibling.get("patrol"):
+                conversation_memory = sibling
+                break
     for key in names:
         names[key] = str(host.get_path_to(weather)) if key=="Weather" and weather else _unique(host,key)
+        if key=="Progress" and conversation_memory:
+            names[key] = str(conversation_memory.name)
         content = content.replace('"../'+key+'"','"../'+names[key]+'"')
     var graph: Script = lang.make_blueprint(content,"Rules","Node")
     if not graph or ResourceSaver.save(graph,path)!=OK:
@@ -130,12 +149,16 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
         patrol.set_script(Patrol)
         patrol.set("gates_m",Vector2(80,160))
         patrol.set("closed",1)
-        var progress := Node.new()
-        progress.name = names.Progress
-        progress.set_script(Progress)
+        var progress: Node = conversation_memory
         _add(history,host,patrol,root)
-        _add(history,host,progress,root)
+        if not progress:
+            progress = Node.new()
+            progress.name = names.Progress
+            progress.set_script(Progress)
+            _add(history,host,progress,root)
         history.add_do_property(progress,"patrol",patrol)
+        if conversation_memory:
+            history.add_undo_property(progress,"patrol",progress.get("patrol"))
         _add(history,host,area,root)
         _add(history,area,collider,root)
         if host.get_script()==R4:
@@ -144,13 +167,53 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
             saves.set_script(Save)
             _add(history,host,saves,root)
             history.add_do_property(saves,"progress",progress)
+    elif title=="Gamma Air":
+        var air: Node
+        for sibling in host.get_children():
+            if sibling.get_script()==Air:
+                air = sibling
+                break
+        if not air:
+            air = Node.new()
+            air.name = _unique(host,"Air")
+            air.set_script(Air)
+            _add(history,host,air,root)
+        var emitter := Marker3D.new()
+        emitter.name = names.Emitter
+        emitter.position = Vector3(255.92,21.35,-547.25)
+        emitter.set_script(Emitter)
+        _add(history,host,emitter,root)
+        history.add_do_property(emitter,"air",air)
+    elif title=="Gamma Rangers":
+        var squad := Node.new()
+        squad.name = names.Rangers
+        squad.set_script(Squad)
+        squad.set("waypoints",PackedStringArray(["zat_sim_12","zat_sim_13"]))
+        squad.set("loop_route",true)
+        _add(history,host,squad,root)
     elif title in ["Gamma R4","Gamma Stalker","Gamma Dialogue"]:
         var stalker := title!="Gamma R4"
         if title=="Gamma Dialogue":
             var dialogue := CanvasLayer.new()
             dialogue.name = names.Dialogue
             dialogue.set_script(Dialogue)
+            var memory: Node
+            for sibling in host.get_children():
+                if sibling.get_script()==Progress:
+                    memory = sibling
+                    break
+            if not memory:
+                memory = Node.new()
+                memory.name = _unique(host,"Progress")
+                memory.set_script(Progress)
+                memory.set_meta(&"gre_conversation",true)
+                _add(history,host,memory,root)
+            dialogue.set("character_key",names.Stalker)
+            dialogue.set("topic","medkit")
+            dialogue.set("follow_up",PackedStringArray(["Аптечка пригодилась?","Передумал насчёт аптечки?"]))
+            dialogue.set("trust_changes",PackedInt32Array([1,0]))
             _add(history,host,dialogue,root)
+            history.add_do_property(dialogue,"progress",memory)
         var marker := _marker(stalker)
         if title=="Gamma Dialogue":
             marker.position = Vector3(255.4,20.01,-548.4)

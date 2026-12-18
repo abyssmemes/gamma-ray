@@ -11,6 +11,7 @@ static std::mutex guard;
 static Runtime world;
 static LocalAir::Snapshot pending;
 static bool active=false;
+static std::string customLayout,customLevel,currentLevel;
 static std::atomic<bool> playerTorch{false};
 void torch(bool enabled){playerTorch.store(enabled,std::memory_order_relaxed);}
 bool hasTorch(){return playerTorch.load(std::memory_order_relaxed);}
@@ -24,6 +25,7 @@ static void reset(){
     torch(false);
     GammaLightsR4::clear();
     world=Runtime{};active=false;gust=-1;
+    customLayout.clear();customLevel.clear();currentLevel.clear();
 }
 void loading(const void* data,unsigned bytes){
     std::lock_guard<std::mutex> lock(guard);
@@ -42,6 +44,34 @@ void frameV2(Frame& out){
     std::lock_guard<std::mutex> lock(guard);
     if(active)world.frame(out);else out={};
 }
+bool emitAt(unsigned kind,const Fvector& position,float strength){
+    std::lock_guard<std::mutex> lock(guard);
+    if(!active||kind>3||!std::isfinite(strength)||strength<=0||strength>(kind==3?12.f:1.f))return false;
+    const Vec p=point(position);
+    if(!world.nearby(p))return false;
+    const auto cause=kind==3?LocalAir::Cause::Pressure:LocalAir::Cause::Emission;
+    return world.air.emit({cause,p,kind==3?LocalAir::Dust:LocalAir::Kind(kind),strength},world.wet,world.rain);
+}
+bool changeDoor(unsigned index,float openness,float speed){
+    std::lock_guard<std::mutex> lock(guard);
+    if(!active||index>=world.air.doorCount||!(openness>=0&&openness<=1)||!(std::abs(speed)<=20))return false;
+    auto& door=world.air.doors[index];
+    door.open=openness;
+    door.speed=speed;
+    return true;
+}
+bool layout(const char* bytes,unsigned size){
+    std::lock_guard<std::mutex> lock(guard);
+    if(!active||!bytes||size>65536)return false;
+    const std::string data(bytes,size);
+    if(customLevel==currentLevel&&customLayout==data)return true;
+    Runtime next;
+    if(!next.configure(currentLevel,data))return false;
+    next.eye=world.eye;next.wind=world.wind;next.wet=world.wet;next.rain=world.rain;
+    world=std::move(next);
+    customLevel=currentLevel;customLayout=data;gust=-1;
+    return true;
+}
 void contact(const Fvector& p,unsigned id,float strength){
     std::lock_guard<std::mutex> lock(guard);
     if(active)world.contact(point(p),material(id),strength);
@@ -57,7 +87,9 @@ static void tick(IGame_Level& level){
         const auto name=level.name();
         if(!name.size())return;
         std::string profile;
-        if(auto* file=FS.r_open("$level$","gamma.air")){
+        currentLevel=*name;
+        if(customLevel==currentLevel)profile=customLayout;
+        else if(auto* file=FS.r_open("$level$","gamma.air")){
             if(file->length()<=65536)profile.assign((const char*)file->pointer(),file->length());
             else Msg("! Gamma: gamma.air too large");
             FS.r_close(file);
@@ -69,6 +101,7 @@ static void tick(IGame_Level& level){
         if(!pending.empty()&&!world.air.restore(pending,world.revision,0))
             Msg("! Gamma: ignored incompatible air state");
         pending.clear();active=true;
+        if(strstr(Core.Params,"-gamma_gre"))Msg("* GRE R4 scatter active: %u volumes, %u portals",world.air.count,world.air.doorCount);
         GammaLightsR4::open(level);
     }
     GammaLightsR4::update(Device.vCameraPosition);

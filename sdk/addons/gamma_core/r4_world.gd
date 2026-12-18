@@ -10,6 +10,8 @@ var _resume_owner: Node
 var _resuming := false
 var _restored_slot := -1
 var _markers: Array[WeakRef] = []
+var _squads: Array[WeakRef] = []
+var _air: Node
 var _trading := {}
 signal object_entered(id: int, section: String)
 signal object_left(id: int)
@@ -202,6 +204,8 @@ func _refresh():
         return
     var initial := current.is_empty()
     current = snapshot
+    if initial and is_instance_valid(_air) and not _air.rooms.is_empty():
+        _air.apply_layout()
     if initial and _resuming:
         if is_instance_valid(_resume_owner):
             _resume_owner._resume()
@@ -463,3 +467,11 @@ func _restore_markers(saved: Dictionary):
             var state = saved.get(str(get_path_to(marker)),[])
             if state is Array and state.size()==2 and state[0]==marker.section and state[1] is int and state[1]>=-1 and state[1]<65535:
                 marker._rebind(state[1])
+
+func _squad_nodes() -> Dictionary:
+    var nodes := {}
+    for ref in _squads:
+        var node = ref.get_ref()
+        if is_instance_valid(node) and node.is_inside_tree() and node.world==self:
+            nodes[str(get_path_to(node))] = node
+    return nodes

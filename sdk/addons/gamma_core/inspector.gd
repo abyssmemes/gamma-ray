@@ -25,8 +25,10 @@ func _graph_button(host: Node, label: String, title: String):
 func _parse_begin(object: Object):
     if object.get_script()==Blueprints.R4:
         if Blueprints.language():
+            _graph_button(object,"Блюпринт дыма и пыли…","Gamma Air")
             _graph_button(object,"Блюпринт встречи…","Gamma Stalker")
             _graph_button(object,"Блюпринт диалога…","Gamma Dialogue")
+            _graph_button(object,"Блюпринт отряда…","Gamma Rangers")
             _graph_button(object,"Блюпринт предмета…","Gamma R4")
             _graph_button(object,"Блюпринт блокпоста…","Gamma Outpost")
         return

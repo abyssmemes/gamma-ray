@@ -1,0 +1,62 @@
+[orchestration type="OScript" load_steps=7 format=4]
+
+[obj type="OScriptFunction" id="F0"]
+guid = "_GUID1_"
+method = {"name": &"_ready", "flags": 8}
+id = 0
+
+[obj type="OScriptGraph" id="G0"]
+graph_name = &"EventGraph"
+flags = 8
+nodes = Array[int]([0, 1, 2, 3, 4])
+functions = Array[int]([0])
+
+[obj type="OScriptNodeEvent" id="N0"]
+function_id = "_GUID1_"
+id = 0
+position = Vector2(40, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecOut", "dir": 1, "flags": 4}])
+
+[obj type="OScriptNodeSceneNode" id="N1"]
+node_path = NodePath("..")
+target_class_name = "GammaR4World"
+id = 1
+position = Vector2(250, 510)
+pin_data = Array[Dictionary]([{"pin_name": &"..", "type": 24, "dir": 1, "flags": 2050, "target_class": "GammaR4World"}])
+
+[obj type="OScriptNodeAwaitSignal" id="N2"]
+id = 2
+position = Vector2(250, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
+{"pin_name": &"target", "type": 24, "flags": 2, "target_class": "Object"},
+{"pin_name": &"signal_name", "type": 4, "flags": 2, "dv": "world_ready"},
+{"pin_name": &"ExecOut", "dir": 1, "flags": 4},
+{"pin_name": &"result", "dir": 1, "flags": 2, "usage": 131078}])
+
+[obj type="OScriptNodeSceneNode" id="N3"]
+node_path = NodePath("../Emitter")
+target_class_name = "GammaAirEmitter"
+id = 3
+position = Vector2(630, 510)
+pin_data = Array[Dictionary]([{"pin_name": &"../Emitter", "type": 24, "dir": 1, "flags": 2050, "target_class": "GammaAirEmitter"}])
+
+[obj type="OScriptNodeCallMemberFunction" id="N4"]
+function_name = &"start_emitting"
+target_class_name = "GammaAirEmitter"
+target_type = 24
+flags = 520
+method = {"name": &"start_emitting", "return": {"type": 1}, "args": []}
+chain = false
+id = 4
+position = Vector2(630, 160)
+pin_data = Array[Dictionary]([{"pin_name": &"ExecIn", "flags": 4},
+{"pin_name": &"ExecOut", "dir": 1, "flags": 4},
+{"pin_name": &"target", "type": 24, "flags": 2050, "label": "GammaAirEmitter", "target_class": "GammaAirEmitter"},
+{"pin_name": &"return_value", "type": 1, "dir": 1, "flags": 1026}])
+
+[resource]
+base_type = &"Node"
+functions = Array[OScriptFunction]([SubResource("F0")])
+connections = Array[int]([1,0,2,1, 0,0,2,0, 3,0,4,1, 2,0,4,0])
+nodes = Array[OScriptNode]([SubResource("N0"), SubResource("N1"), SubResource("N2"), SubResource("N3"), SubResource("N4")])
+graphs = Array[OScriptGraph]([SubResource("G0")])

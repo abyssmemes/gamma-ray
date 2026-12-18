@@ -8,6 +8,10 @@ func _ready():
     var panel := world.get_node("Dialogue") as GammaDialogue
     world.take_input = false
     world.filesystem = OS.get_cmdline_user_args()[0]
+    var squad := stage.get_node("World/Rangers") as GammaR4Squad
+    var bursts := []
+    var emitter := world.get_node("Emitter") as GammaAirEmitter
+    emitter.emitted.connect(func(token): bursts.append(token))
     var service := world.get_node("Gameplay2") as GammaR4Gameplay
     service.item_given.connect(func(_t,s,id): items.append([s,id]))
     add_child(stage)
@@ -15,9 +19,12 @@ func _ready():
     while Time.get_ticks_msec()-start<45000 and not panel.is_open():
         await get_tree().process_frame
     var ok := panel.choose(0)
-    while Time.get_ticks_msec()-start<50000 and items.is_empty():
+    while Time.get_ticks_msec()-start<50000 and (bursts.is_empty() or items.is_empty() or squad.is_busy() or squad.squad_id<1):
         await get_tree().process_frame
     ok = ok and not OS.has_feature("editor") and items.size()==1 and items[0][0]=="medkit" and items[0][1]>0
+    print("AIR GRAPH ",bursts)
+    ok = ok and bursts.size()==1 and squad.members().size()>=2 and squad.route_target>0 and panel.progress.last_choice(panel.character_key,panel.topic)==0
+    print("PLAYER RANGERS ",squad.squad_id," ",squad.members()," ",squad.route_target)
     world.shutdown()
     if ok:
         print("GRE PLAYER OK ",items)

@@ -2,6 +2,36 @@
 #include "alife_object_registry.h"
 #include "../xrScripts/luajit/lauxlib.h"
 #include "GammaPlayLights.inl"
+#include "../xrEngine/GammaAirApi.h"
+
+static int GammaPlayAir(lua_State* vm){
+    const int kind=luaL_checkint(vm,1);
+    bool ok=false;
+    if(kind>=0&&kind<=3){
+        Fvector p;
+        p.set(float(luaL_checknumber(vm,2)),float(luaL_checknumber(vm,3)),float(luaL_checknumber(vm,4)));
+        ok=_valid(p)&&GammaAirApi::emitAt(unsigned(kind),p,float(luaL_checknumber(vm,5)));
+    }else if(kind==4){
+        ok=GammaAirApi::changeDoor(unsigned(luaL_checkint(vm,2)),float(luaL_checknumber(vm,3)),float(luaL_checknumber(vm,4)));
+    }else if(kind==5){
+        size_t size=0;
+        const char* bytes=luaL_checklstring(vm,2,&size);
+        ok=size<=65536&&GammaAirApi::layout(bytes,unsigned(size));
+    }else if(kind==6)ok=true;
+    if(!ok)return luaL_error(vm,"Invalid or unavailable air effect");
+    GammaAirApi::Frame frame{};
+    GammaAirApi::frameV2(frame);
+    unsigned counts[3]={},mask=0;
+    for(unsigned i=0;i<frame.count;i++){
+        const auto medium=unsigned(frame.media[i].y);
+        if(medium<3)++counts[medium];
+        if(frame.media[i].w>=0&&frame.media[i].w<9)mask|=1u<<unsigned(frame.media[i].w);
+    }
+    char result[96];
+    sprintf_s(result,"%u|%u|%u|%u|%u|%u",counts[0],counts[1],counts[2],frame.rooms,unsigned(frame.walls.y),mask);
+    lua_pushstring(vm,result);
+    return 1;
+}
 #include "Actor.h"
 #include "xr_level_controller.h"
 
@@ -112,6 +142,7 @@ static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimul
         lua_register(vm,"gre_r4_lights",GammaPlayLights::status);
         lua_register(vm,"gre_weapon_action",GammaPlayWeapon);
         lua_register(vm,"gre_trace",GammaPlayTrace);
+        lua_register(vm,"gre_air",GammaPlayAir);
         lua_register(vm,"gre_capacity",GammaPlayCapacity);
         int rc=luaL_loadbuffer(vm,request.code,strlen(request.code),"@GRE");
         if(!rc)rc=lua_pcall(vm,0,1,0);

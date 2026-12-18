@@ -116,3 +116,20 @@ Resuming at startup
 Set Resume Slot on one WorldSave to a number from 0 through 99. The default −1 disables automatic loading. An absent file starts a fresh world. With a file present, GRE defers input and initial scene events until restore completes. A damaged pair raises resume_failed and closes the session.
 
 Connect initial objectives and rewards to world_ready. Connect continuation logic to world_restored on GammaR4World. Handle world_loaded on WorldSave for an in-session load. Resuming skips startup Lua and world_ready. GammaR4Spawn uses the relative scene path and section to restore its saved ID and emits restored. Renaming the marker or its parent breaks the association. Check the section before sending commands because IDs can be reused after an actor disappears.
+
+A-Life squads
+-------------
+
+On GammaR4World click **Блюпринт отряда…** and save the .torch file and scene. Gamma Rangers waits for world_ready, calls deploy on Rangers and sets a friendly stance after deployed. Leave Auto Deploy off when a graph handles creation. Turn it on for a standalone GammaR4Squad.
+
+* Section identifies a free ``simulation_`` section with class ON_OFF_S, a faction and npc_random. Story sections with story_id or target_smart are excluded. Start Terrain selects the starting smart terrain. The Zaton example uses zat_sim_14.
+* Waypoints accepts up to 24 terrain names. The example uses zat_sim_12 and zat_sim_13. Loop Route requires two or more points. Call order_move for a destination, order_route for a patrol and return_to_simulation to hand control back to A-Life. Names are checked before updating orders.
+* In status, route_target is the requested destination and assigned_target is the simulation decision. Priority actions can delay execution. The reach_target action means travelling. Use roster_changed and members to track membership. Set Poll Seconds to 0 for manual inspection through inspect_squad.
+* set_relation_to_player accepts friend, neutral or enemy and applies to current members. The graph owns the group it created. Keep the node path and Section stable across saves. After world_loaded wait for rebound. A mismatched section or a group with no member in common raises disbanded. There is no automatic respawn.
+
+Encounter memory
+----------------
+
+Set Progress, a persistent Character Key and Topic on GammaDialogue. The dialogue template wires these fields. Follow Up contains the next line for each previous answer index. Trust Changes specifies per-choice adjustments. Cancelling records no meeting. Use show_for on the next interaction to select the remembered line.
+
+For custom events call remember_encounter on GammaProgress. Read the number of meetings, last answer and trust score through encounter_count, last_choice and trust_score. Trust ranges from −1000 to 1000. forget_encounter clears a single topic. Up to 1024 character/topic pairs fit within the slot size limit. Use persistent character keys because network IDs can be reused. The designer decides how trust affects behaviour. To change A-Life goodwill, call GammaR4Gameplay explicitly.

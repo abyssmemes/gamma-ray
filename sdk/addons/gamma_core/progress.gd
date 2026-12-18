@@ -4,6 +4,8 @@ class_name GammaProgress
 ## One campaign per node. Slot data belongs to the project, not to an X-Ray save.
 @export var campaign := "main"
 @export var patrol: GammaDistrictPatrol
+signal encounter_recorded(character: String, topic: String, count: int, choice: int, trust: int)
+signal memory_removed(character: String, topic: String)
 signal flag_changed(key: String, value: bool)
 signal counter_changed(key: String, value: int)
 signal objective_updated(key: String, progress: int, goal: int)
@@ -15,6 +17,9 @@ signal checkpoint_failed(slot: int, reason: String)
 var _flags := {}
 var _counters := {}
 var _objectives := {}
+var _memory := {}
+var _entries := 0
+const MEMORY_LIMIT := 1024
 const LIMIT := 2147483647
 const MAX_BYTES := 1048576
 
@@ -114,7 +119,7 @@ func _snapshot() -> Dictionary:
     if is_instance_valid(patrol) and district.is_empty():
         return {}
     return {"version":1,"campaign":campaign,"flags":_flags.duplicate(),"counters":_counters.duplicate(),
-        "objectives":_objectives.duplicate(),"patrol":district,"closed":patrol.closed if is_instance_valid(patrol) else 0}
+        "objectives":_objectives.duplicate(),"memory":_memory.duplicate(true),"patrol":district,"closed":patrol.closed if is_instance_valid(patrol) else 0}
 
 func _write_slot(slot: int, snapshot: Dictionary, tag: String) -> bool:
     var path := _path(slot)
@@ -143,6 +148,8 @@ func _valid_data(data: Variant) -> bool:
     if not data is Dictionary or data.get("version")!=1 or data.get("campaign")!=campaign:
         return false
     if not data.get("patrol") is PackedByteArray or not data.get("closed") is int or data.closed<0 or data.closed>3:
+        return false
+    if _memory_count(data.get("memory",{}))<0:
         return false
     for group in ["flags","counters","objectives"]:
         if not data.get(group) is Dictionary:
@@ -195,6 +202,57 @@ func _restore(slot: int, saved: Dictionary) -> bool:
     _flags = saved.flags
     _counters = saved.counters
     _objectives = saved.objectives
+    _memory = saved.get("memory",{})
+    _entries = _memory_count(_memory)
     # No replay of completion or reward events on load.
     checkpoint_loaded.emit(slot)
     return true
+
+## Stable authored identities survive changes of the X-Ray network ID.
+## Each topic stores the meeting count, last answer and cumulative trust.
+func remember_encounter(character: String, topic: String, choice: int, trust_delta: int) -> bool:
+    if not _valid(character) or not _valid(topic) or choice< -1 or choice>65535 or trust_delta< -1000 or trust_delta>1000:
+        return false
+    var topics: Dictionary = _memory.get(character,{})
+    if not topics.has(topic):
+        if _entries>=MEMORY_LIMIT:
+            return false
+        _entries+=1
+    var old: Vector3i = topics.get(topic,Vector3i(0,-1,0))
+    var next := Vector3i(mini(LIMIT,old.x+1),choice,clampi(old.z+trust_delta,-1000,1000))
+    topics[topic] = next
+    _memory[character] = topics
+    encounter_recorded.emit(character,topic,next.x,next.y,next.z)
+    return true
+
+func encounter_count(character: String, topic: String) -> int:
+    return _memory.get(character,{}).get(topic,Vector3i.ZERO).x
+
+func last_choice(character: String, topic: String) -> int:
+    return _memory.get(character,{}).get(topic,Vector3i(0,-1,0)).y
+
+func trust_score(character: String, topic: String) -> int:
+    return _memory.get(character,{}).get(topic,Vector3i.ZERO).z
+
+func forget_encounter(character: String, topic: String) -> bool:
+    if not _memory.has(character) or not _memory[character].erase(topic):
+        return false
+    _entries-=1
+    if _memory[character].is_empty():
+        _memory.erase(character)
+    memory_removed.emit(character,topic)
+    return true
+
+func _memory_count(data: Variant) -> int:
+    if not data is Dictionary:
+        return -1
+    var count := 0
+    for key in data:
+        if not key is String or not _valid(key) or not data[key] is Dictionary or data[key].is_empty():
+            return -1
+        for topic in data[key]:
+            var row = data[key][topic]
+            count+=1
+            if count>MEMORY_LIMIT or not topic is String or not _valid(topic) or not row is Vector3i or row.x<1 or row.y< -1 or row.y>65535 or row.z< -1000 or row.z>1000:
+                return -1
+    return count

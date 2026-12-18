@@ -85,6 +85,13 @@ func _begin(slot: int, loading: bool) -> bool:
     if not world._placement_replies.is_empty() or world._placement_cursor<world._placements.size():
         operation_failed.emit(slot,"Wait for pending placements")
         return false
+    var squads := {}
+    var nodes := world._squad_nodes()
+    for path in nodes:
+        if nodes[path].is_busy():
+            operation_failed.emit(slot,"Wait for squad command")
+            return false
+        squads[path] = nodes[path]._snapshot()
     var old := progress._read_slot(slot)
     var prev: String = old.get("world_tag","")
     var prefix := "gre_"+(OS.get_user_data_dir()+"/"+progress.campaign).sha256_text().left(16)+"_%02d_"%slot
@@ -105,6 +112,7 @@ func _begin(slot: int, loading: bool) -> bool:
         _finish("Patrol not initialized")
         return false
     _snapshot.markers = world._marker_snapshot()
+    _snapshot.squads = squads
     _tag = ("1" if prev.begins_with("0") else "0")+Crypto.new().generate_random_bytes(8).hex_encode()
     _name = prefix+_tag.left(1)
     return _send("prepare",_resolve())
@@ -186,6 +194,11 @@ return 'queued'
                 var ok := progress._restore(_slot,_snapshot)
                 if ok and _snapshot.get("markers") is Dictionary:
                     world._restore_markers(_snapshot.markers)
+                if ok and _snapshot.get("squads") is Dictionary:
+                    var nodes := world._squad_nodes()
+                    for path in nodes:
+                        var entry = _snapshot.squads.get(path,{})
+                        nodes[path]._rebind(entry if entry is Dictionary else {})
                 _finish("" if ok else "Failed to restore checkpoint")
             elif response.text!="pending":
                 _finish("World and progress revisions differ")

@@ -7,6 +7,13 @@ class_name GammaDialogue
 @export_multiline var line := "Нужна аптечка?"
 @export var choices := PackedStringArray(["Да, спасибо.","Справлюсь сам."])
 @export var allow_cancel := true
+@export_group("Memory")
+@export var progress: GammaProgress
+@export var character_key := ""
+@export var topic := "hello"
+@export var follow_up := PackedStringArray()
+@export var trust_changes := PackedInt32Array()
+signal memory_failed(character: String, subject: String)
 signal opened
 signal selected(index: int, actor_id: int)
 signal accepted(actor_id: int)
@@ -38,7 +45,14 @@ func is_open() -> bool:
 func show_for(actor_id: int) -> bool:
     if actor_id>=0 and (not is_instance_valid(world) or not world.has_active_object(actor_id)):
         return false
-    return _open(actor_id,speaker,line,choices)
+    return _open(actor_id,speaker,next_line(),choices)
+
+func next_line() -> String:
+    if is_instance_valid(progress) and not character_key.is_empty():
+        var previous := progress.last_choice(character_key,topic)
+        if previous>=0 and previous<follow_up.size() and not follow_up[previous].strip_edges().is_empty():
+            return follow_up[previous]
+    return line
 
 func ask(who: String, text: String, answers: PackedStringArray) -> bool:
     return _open(-1,who,text,answers)
@@ -139,6 +153,10 @@ func choose(index: int) -> bool:
         return false
     var id := _actor
     _dismiss()
+    if is_instance_valid(progress) and not character_key.is_empty():
+        var delta := trust_changes[index] if index<trust_changes.size() else 0
+        if not progress.remember_encounter(character_key,topic,index,delta):
+            memory_failed.emit(character_key,topic)
     selected.emit(index,id)
     if index==0:
         accepted.emit(id)

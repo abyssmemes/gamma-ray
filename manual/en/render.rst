@@ -57,3 +57,41 @@ Local lighting in R4
 Link R4 World and call configure_lamp to control four point lights. Specify a position in metres relative to the R4 world, range, tint, power and night-only mode. Zero power disables a source. Night mode fades in around 18:00 and out around 06:00 on the profile clock. A stopped cycle uses Start Hour.
 
 configure_mist_volume drives a fifth light, a volumetric spotlight tinted by Sky Red, Green and Blue. Its volume needs shadows. R4 uses raster shadows even when DXR is selected in the profile. In GammaR4Gameplay use request_local_lights to receive the local_lights mask. Bits 0–3 correspond to the lamps and bit 4 to the spotlight. Active sources can still be occluded or outside the camera view.
+
+R4 air, smoke and dust
+----------------------
+
+Embedded R4 selects the Horizon shader variants with ``-gamma_scatter``
+on startup. Launch the process with ``--gre-basic-r4`` for comparison.
+This path uses D3D11. Horizon DXR and upscalers are still separate.
+
+#. Select GammaR4World and choose «Блюпринт дыма и пыли…». Save the
+   Gamma Air graph in the project. The graph starts the source on world_ready.
+#. Move the Emitter marker in 3D. Its initial position targets the Zaton
+   starting area. Choose Smoke, Dust, Sand or Pressure. Set Mass up to 1
+   or Impulse up to 12 for a pressure wave.
+#. Set Interval to zero for a single burst or specify a repeat period in
+   seconds. Enable Restart On Restore for a repeating source that should
+   restart on load. Use burst, start_emitting and stop_emitting in graphs.
+   Listen for emitted to confirm a burst or failed for an execution error.
+
+Use one GammaR4Air per world. In Rooms, define up to eight non-overlapping
+AABBs in metres local to GammaR4World. List zero-based outdoor room
+indices in Exposed Rooms. Add up to 12 GammaAirPortal resources. Opening
+is a rectangle on the shared wall with zero size along one axis.
+For two rooms spanning X=0 to X=4 and X=4 to X=8, an opening starting
+at (4, 0, 1) with size (0, 2, 1) must fit both faces. Positive Flow M S
+moves air from From Room to To Room.
+
+The layout in the inspector applies on startup. To edit it from a graph,
+use clear_layout, add_room, add_portal and apply_layout. Changing the
+layout resets local clouds. After layout_applied, use set_portal with
+the door index, openness from 0 to 1 and flow between −20 and 20 m/s
+to open a door without rebuilding the rooms.
+
+Pass global GRE positions to emit_smoke, emit_dust, emit_sand and
+pressure_wave. Local simulation covers 48 metres and up to 12 clouds.
+request_air returns a request token. The air_state signal reports the
+token, cloud counts per medium, volume count including the exterior,
+door count and occupied volume bit mask. Token 0 means rejection before
+submission. Keep the layout compatible when loading a saved world.
