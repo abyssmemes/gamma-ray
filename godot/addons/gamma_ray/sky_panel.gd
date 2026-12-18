@@ -283,6 +283,11 @@ func launch(interactive: bool):
     if not result.ok:
         Log.write(result.error)
         return
+    var geometry := preload("res://addons/gamma_ray/placements.gd").export_to(result.directory)
+    if not geometry.ok:
+        Log.write(geometry.error)
+        return
+    result.transforms = geometry.count
     var pid := OS.create_process(exe,["--studio-play" if interactive else "--studio-shot",result.directory])
     if pid<=0:
         Log.write("Ошибка запуска Horizon")
@@ -323,6 +328,9 @@ func show_frame(request: Dictionary):
     var image := Image.new()
     if not result is Dictionary or not result.get("weather") is Array or result.weather.size()!=96:
         Log.write("Нет отчёта Horizon")
+        return
+    if result.get("transforms",-1)!=request.transforms:
+        Log.write("GRX1 placement count mismatch")
         return
     for i in 96:
         if result.weather[i]!=request.values[Model.schema.weather[i][0]]:

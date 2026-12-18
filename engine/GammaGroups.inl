@@ -203,10 +203,27 @@ template<class Fn> void visit(const Region& group,int level,Fn fn){
     }
     if(level==0)for(UINT i=0;i<group.index.count[0];++i)fn(placements[group.first+i]);
 }
+// Optional per-placement transforms from the Godot editor. Consume them
+// before bounds, residency, shadow and DXR structures are constructed.
+#ifdef GAMMA_MARSH_DEMO
+std::wstring studioOverlay;
+UINT studioChanges=0;
+#endif
 void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,ID3D11Device* device,ID3D11Texture2D* depth){
     UINT sizes[2]{};
     check(fread(sizes,sizeof sizes,1,file)==1&&sizes[0]&&sizes[0]<=4096&&sizes[1]>=sizes[0]&&sizes[1]<=65536,"GRM3 counts");
     const UINT groups=sizes[0],items=sizes[1];
+#ifdef GAMMA_MARSH_DEMO
+    std::unique_ptr<FILE,decltype(&fclose)> overlay(nullptr,&fclose);
+    if(!studioOverlay.empty()){
+        FILE* input=nullptr;
+        check(!_wfopen_s(&input,studioOverlay.c_str(),L"rb"),"GRX1 file");
+        overlay.reset(input);
+        UINT head[4]{};
+        check(fread(head,sizeof head,1,input)==1&&head[0]==0x31585247&&head[1]==meshCount&&
+            head[2]==groups&&head[3]==items,"GRX1 header");
+    }
+#endif
     long long offset=16+(meshCount+groups)*sizeof(Entry)+items*sizeof(Placement);
     UINT totalRuns=0;
     for(UINT i=0;i<meshCount;++i){
@@ -254,6 +271,22 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
         }else check(e.key<4096,"GRM3 group key");
         check(!g.hasFar()||e.count[1]<meshCount,"GRM3 parent page");
         check(fread(&placements[used],sizeof(Placement),e.count[0],file)==e.count[0],"GRM3 placements");
+#ifdef GAMMA_MARSH_DEMO
+        if(overlay){
+            UINT group[2]{};
+            check(!paged&&!g.hasFar()&&fread(group,sizeof group,1,overlay.get())==1&&
+                group[0]==e.key&&group[1]==e.count[0],"GRX1 group");
+            for(UINT j=0;j<e.count[0];++j){
+                Placement changed{};
+                auto& source=placements[used+j];
+                check(fread(&changed,sizeof changed,1,overlay.get())==1&&changed.mesh==source.mesh,"GRX1 mesh");
+                if(memcmp(&changed,&source,sizeof(Placement))){
+                    source=changed;
+                    ++studioChanges;
+                }
+            }
+        }
+#endif
         used+=e.count[0];
         const float x=float(e.key%64)*256-8192,z=float(e.key/64)*256-8192;
         // Derive conservative streaming bounds from the actual transformations.
@@ -282,6 +315,9 @@ void readGroups(const wchar_t* path,FILE* file,UINT meshCount,long long length,I
         }
     }
     check(used==items,"GRM3 placement count");
+#ifdef GAMMA_MARSH_DEMO
+    if(overlay)check(fgetc(overlay.get())==EOF&&!ferror(overlay.get()),"GRX1 length");
+#endif
     if(paged){
         for(const auto& set:sets)check(set.page!=UINT_MAX,"unreferenced cluster page");
         using Feedback=GammaGeometry::Feedback;

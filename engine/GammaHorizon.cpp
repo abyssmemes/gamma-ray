@@ -2979,7 +2979,11 @@ static int run(bool probe,bool airTest,bool film){
             terrain=L"terrain/basin.grh";objects=L"scenes/marsh.grm";r.weather.path=L"environment.grw";
         }
 #ifdef GAMMA_MARSH_DEMO
-        if(studio)r.weather.path=studioDir+L"environment.grw";
+        if(studio){
+            r.weather.path=studioDir+L"environment.grw";
+            const auto transforms=studioDir+L"placements.grx";
+            if(GetFileAttributesW(transforms.c_str())!=INVALID_FILE_ATTRIBUTES)r.scene.studioOverlay=transforms;
+        }
 #endif
         for(int i=2;i<argc;++i){
             const wchar_t* ext=wcsrchr(args[i],L'.');
@@ -3024,7 +3028,7 @@ static int run(bool probe,bool airTest,bool film){
         for(int k=0;k<WeatherProfile::Count;++k)fprintf(report,"%s%d",k?",":"",r.weather.values[k]);
         fprintf(report,"],\"video\":[");
         for(int k=0;k<GammaVideo::Count;++k)fprintf(report,"%s%d",k?",":"",menu.current.v[k]);
-        fprintf(report,"]}");
+        fprintf(report,"],\"transforms\":%u}",r.scene.studioChanges);
         check(fclose(report)==0,"Cannot close studio results");
         return 0;
     }

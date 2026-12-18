@@ -7,7 +7,7 @@ $dir=(Join-Path $root (".build/g0-window-"+[Guid]::NewGuid().ToString('N').Subst
 $null=New-Item -ItemType Directory -Path "$dir/godot","$dir/worlds","$dir/.build/godot-bridge" -Force
 Copy-Item -LiteralPath godot/addons,godot/project.godot,godot/branding,godot/native -Destination "$dir/godot" -Recurse
 $null=New-Item -ItemType Directory -Path "$dir/godot/worlds" -Force
-Copy-Item -LiteralPath godot/worlds/yanov.tscn -Destination "$dir/godot/worlds"
+Copy-Item -LiteralPath godot/worlds/yanov.tscn,godot/worlds/marsh.scn -Destination "$dir/godot/worlds"
 Copy-Item -LiteralPath worlds/yanov.route -Destination "$dir/worlds"
 @'
 extends RefCounted
@@ -26,6 +26,9 @@ Set-Content -LiteralPath $panel -Value $source
 $model="$dir/godot/addons/gamma_ray/environment.gd"
 $src=(Get-Content -LiteralPath $model -Raw).Replace('res://../out/Gamma-Ray-Marsh/', 'res://../../../out/Gamma-Ray-Marsh/')
 Set-Content -LiteralPath $model -Value $src
+$geometry="$dir/godot/addons/gamma_ray/placements.gd"
+$data=(Get-Content -LiteralPath $geometry -Raw).Replace('res://../out/Gamma-Ray-Marsh/', 'res://../../../out/Gamma-Ray-Marsh/')
+Set-Content -LiteralPath $geometry -Value $data
 $test=Get-Content -Raw -LiteralPath tools/godot-mcp/sky-test.gd
 $code=(Get-Content -Raw -LiteralPath $plugin).Replace('    if capture_ui and launch_frames>72', "    exercise_environment()`n    if false and launch_frames>72")
 Set-Content -LiteralPath $plugin -Value ($code+"`n"+$test)

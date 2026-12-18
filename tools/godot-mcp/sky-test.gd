@@ -23,6 +23,19 @@ func exercise_environment():
         sky.switch_group(13)
         sky.controls.Shadows[0].item_selected.emit(2)
         assert(sky.info.values.Shadows==2)
+        var geo := preload("res://addons/gamma_ray/placements.gd")
+        var clean := geo.export_to(folder)
+        assert(clean.ok and clean.count==0,str(clean))
+        var scene := (load("res://worlds/marsh.scn") as PackedScene).instantiate()
+        var plant := scene.get_node("Cell_1823/Mesh_00_0000") as MeshInstance3D
+        plant.position.x += 0.15
+        plant.rotate_y(0.2)
+        plant.scale *= 1.05
+        var saved := PackedScene.new()
+        assert(saved.pack(scene)==OK)
+        scene.free()
+        assert(ResourceSaver.save(saved,"res://worlds/marsh.scn")==OK)
+        saved.take_over_path("res://worlds/marsh.scn")
         sky.capture.pressed.emit()
         assert(sky.job>0,"Horizon preview")
     if launch_frames>65 and sky.job<0 and sky.picture.texture and not has_meta("done"):
@@ -33,6 +46,8 @@ func exercise_environment():
         assert(sky.picture.get_parent().get_parent().get_child_count()==1)
         print("GPU ",sky.counters.backend," ",sky.counters.traced)
         assert(sky.rendered==sky.info.revision)
+        assert(sky.counters.transforms==1)
+        print("ONE GRX1 TRANSFORM APPLIED")
         assert(sky.counters.backend==12 and sky.counters.traced==28)
         var frame := EditorInterface.get_base_control().get_viewport().get_texture().get_image()
         frame.save_png(folder.path_join("studio.png"))
