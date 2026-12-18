@@ -2,6 +2,8 @@
 #include "scene/3d/physics/rigid_body_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
 #include "scene/resources/3d/box_shape_3d.h"
+#include "scene/resources/3d/sphere_shape_3d.h"
+#include "scene/resources/3d/cylinder_shape_3d.h"
 #include "GammaR4Session.h"
 
 // The native GRE physics space owns adopted bodies. No external pointers
@@ -14,7 +16,7 @@ class GammaBodyOwnership {
     HashMap<int,Binding> dynamic;
     static Vector3 read(const float* p){return Vector3(p[0],p[1],p[2]);}
     static void write(float* p,const Vector3& v){p[0]=v.x;p[1]=v.y;p[2]=v.z;}
-    static Transform3D pose(const GammaPlay::Dynamics& d){
+    template<typename Pose> static Transform3D pose(const Pose& d){
         Basis axes;
         for(int i=0;i<3;i++)axes.set_column(i,read(d.axis+i*3));
         return Transform3D(axes.orthonormalized(),read(d.origin));
@@ -57,6 +59,17 @@ public:
         GammaPlay::Dynamics d{};
         if(id<0||id>=65535||!GammaR4::transfer(session,id,GammaPlay::Inspect,d))return result;
         result["transform"]=pose(d);result["mass"]=d.mass;result["size"]=read(d.size);result["center"]=read(d.center);
+        result["center_of_mass"]=read(d.massCenter);
+        Array shapes;
+        for(unsigned i=0;i<d.shapeCount;++i){
+            const auto &part=d.shapes[i];
+            Dictionary component;
+            component["shape"]=part.kind==GammaPlay::Ball?"sphere":part.kind==GammaPlay::Cylinder?"cylinder":"box";
+            component["transform"]=pose(part);
+            component["size"]=read(part.size);
+            shapes.push_back(component);
+        }
+        result["shapes"]=shapes;
         result["linear_velocity"]=read(d.linear);result["angular_velocity"]=read(d.angular);
         return result;
     }
@@ -77,11 +90,27 @@ public:
         node->set_mass(d.mass);
         node->set_collision_layer(layer);
         node->set_collision_mask(mask);
-        auto *collider=memnew(CollisionShape3D);
-        Ref<BoxShape3D> box;
-        box.instantiate();box->set_size(read(d.size));
-        collider->set_shape(box);collider->set_position(read(d.center));
-        node->add_child(collider);
+        node->set_center_of_mass_mode(RigidBody3D::CENTER_OF_MASS_MODE_CUSTOM);
+        node->set_center_of_mass(read(d.massCenter));
+        for(unsigned i=0;i<d.shapeCount;++i){
+            const auto &part=d.shapes[i];
+            auto *collider=memnew(CollisionShape3D);
+            if(part.kind==GammaPlay::Ball){
+                Ref<SphereShape3D> ball;
+                ball.instantiate();ball->set_radius(part.size[0]*.5f);
+                collider->set_shape(ball);
+            }else if(part.kind==GammaPlay::Cylinder){
+                Ref<CylinderShape3D> cylinder;
+                cylinder.instantiate();cylinder->set_height(part.size[1]);cylinder->set_radius(part.size[0]*.5f);
+                collider->set_shape(cylinder);
+            }else{
+                Ref<BoxShape3D> box;
+                box.instantiate();box->set_size(read(part.size));
+                collider->set_shape(box);
+            }
+            collider->set_transform(pose(part));
+            node->add_child(collider);
+        }
         const auto instance=node->get_instance_id();
         root->add_child(node,false,Node::INTERNAL_MODE_BACK);
         node=Object::cast_to<RigidBody3D>(ObjectDB::get_instance(instance));

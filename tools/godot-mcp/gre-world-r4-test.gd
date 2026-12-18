@@ -264,6 +264,7 @@ func ownership_test() -> bool:
     if not snapshot or not snapshot.has_shell() or snapshot.is_actor():return false
     var body:=game.adopt_body(prop,128,256)
     if not body or game.get_body(prop)!=body or game.adopt_body(prop)!=null:return false
+    if not verify_shapes(body,info):return false
     var key:=StringName("Legacy/physics/%d"%prop)
     if world.get_entity(key)!=body or not game.runtime.physics_body(prop).is_empty():return false
     body.gravity_scale=0
@@ -303,9 +304,19 @@ func ownership_test() -> bool:
     if world.get_entity(key):return false
     var saved:=camera.global_position
     var candidates: Array[Vector3]=[]
+    var tested:Dictionary={}
     for id in game.objects:
         var candidate:=game.inspect_body(id)
-        if not candidate.is_empty():candidates.append(candidate.transform.origin)
+        if candidate.is_empty():continue
+        candidates.append(candidate.transform.origin)
+        var kind:String=candidate.shapes[0].shape
+        if candidate.shapes.size()>1:kind="compound"
+        if tested.has(kind):continue
+        var sample:=game.adopt_body(id,0,0)
+        if not sample or not verify_shapes(sample,candidate):return false
+        tested[kind]=sample.get_child_count()
+        if not game.release_body(id):return false
+    print("COLLIDERS ",tested)
     candidates.sort_custom(func(a,b):return a.distance_squared_to(saved)<b.distance_squared_to(saved))
     game.scene_body_limit=1
     for pos in candidates.slice(0,4):
@@ -326,3 +337,21 @@ func ownership_test() -> bool:
         await physics_frame
         if game.get_static_collision().gamma_collision_ready(saved):break
     return joined and left
+
+func verify_shapes(body:RigidBody3D,info:Dictionary) -> bool:
+    if not body.center_of_mass.is_equal_approx(info.center_of_mass):return false
+    if body.get_child_count()!=info.shapes.size() or not body.get_child_count():return false
+    for i in body.get_child_count():
+        var collider:=body.get_child(i) as CollisionShape3D
+        var expected:Dictionary=info.shapes[i]
+        if not collider or not collider.transform.is_equal_approx(expected.transform):return false
+        var shape:=collider.shape
+        match expected.shape:
+            "box":
+                if not shape is BoxShape3D or not shape.size.is_equal_approx(expected.size):return false
+            "sphere":
+                if not shape is SphereShape3D or not is_equal_approx(shape.radius*2,expected.size.x):return false
+            "cylinder":
+                if not shape is CylinderShape3D or not is_equal_approx(shape.radius*2,expected.size.x) or not is_equal_approx(shape.height,expected.size.y):return false
+            _:return false
+    return true

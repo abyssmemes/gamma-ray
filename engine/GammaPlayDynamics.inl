@@ -1,5 +1,6 @@
 // Authoritative, non-articulated dynamic props. The level owns the original
 // shell and visual. GRE owns integration and contacts while a token is valid.
+#include "../xrPhysics/Geometry.h"
 namespace GammaDynamics {
 struct Entry {
     CPhysicsShellHolder* holder;
@@ -27,6 +28,32 @@ static void pack(float* out,const Fvector& v,float sign=1.f){
 static void unpack(Fvector& v,const float* in,float sign=1.f){
     v.set(in[0]*sign,in[1]*sign,-in[2]*sign);
 }
+static bool components(CPhysicsElement* element,const Fmatrix& inverse,GammaPlay::Dynamics& state){
+    state.shapeCount=element->numberOfGeoms();
+    if(!state.shapeCount||state.shapeCount>32)return false;
+    Fvector center=element->mass_Center();
+    inverse.transform_tiny(center);
+    if(!_valid(center)||center.square_magnitude()>400.f)return false;
+    pack(state.massCenter,center);
+    for(unsigned i=0;i<state.shapeCount;++i){
+        auto* geometry=element->geometry(u16(i));
+        auto& dest=state.shapes[i];
+        if(dynamic_cast<CBoxGeom*>(geometry))dest.kind=GammaPlay::Cuboid;
+        else if(dynamic_cast<CSphereGeom*>(geometry))dest.kind=GammaPlay::Ball;
+        else if(dynamic_cast<CCylinderGeom*>(geometry))dest.kind=GammaPlay::Cylinder;
+        else return false;
+        Fmatrix form,local;
+        Fvector size;
+        geometry->get_Box(form,size);
+        local.mul_43(inverse,form);
+        if(!_valid(local)||!_valid(size)||size.x<.001f||size.y<.001f||size.z<.001f||
+           size.square_magnitude()>400.f||local.c.square_magnitude()>400.f)return false;
+        pack(dest.origin,local.c);
+        pack(dest.axis,local.i);pack(dest.axis+3,local.j);pack(dest.axis+6,local.k,-1);
+        dest.size[0]=size.x;dest.size[1]=size.y;dest.size[2]=size.z;
+    }
+    return true;
+}
 static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Dynamics* state){
     if(!g_pGameLevel||!state||id>=65535)return false;
     auto* o=smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(u16(id)));
@@ -52,6 +79,7 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Dynamics* 
         if(!_valid(pose)||!_valid(linear)||!_valid(angular)||!_valid(size)||!_valid(center)||
            size.x<.001f||size.y<.001f||size.z<.001f||size.square_magnitude()>400.f)return false;
         inv.invert(pose);inv.transform_tiny(center);
+        if(!components(shell->get_ElementByStoreOrder(0),inv,*state))return false;
         state->mass=shell->getMass();
         if(!(state->mass>0&&state->mass<1.e6f)||!_valid(center)||center.square_magnitude()>400.f)return false;
         pack(state->axis,pose.i);pack(state->axis+3,pose.j);pack(state->axis+6,pose.k,-1);

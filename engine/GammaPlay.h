@@ -2,7 +2,7 @@
 // The host and gameplay share a thread. Exchange values at the completed-frame
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaPlay {
-constexpr unsigned version=9, limit=4096;
+constexpr unsigned version=10, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -36,7 +36,15 @@ struct Entity {
     char section[64];
     unsigned total,first,count,contents[64];
 };
+enum ShapeKind : unsigned { Cuboid=1, Ball=2, Cylinder=3 };
+struct Primitive {
+    unsigned kind;
+    float axis[9],origin[3],size[3];
+};
 struct Dynamics {
+    unsigned shapeCount;
+    float massCenter[3];
+    Primitive shapes[32];
     unsigned token;
     float mass;
     float axis[9],origin[3],linear[3],angular[3],size[3],center[3];
