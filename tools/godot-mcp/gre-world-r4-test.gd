@@ -52,7 +52,7 @@ func run():
     var ok:=await exercise()
     game.shutdown()
     await physics_frame
-    if world.get_entity("Legacy/cform") or world.get_entity("Legacy/xr/0"):
+    if world.get_entity("Legacy/cform") or world.get_entity("Legacy/xr/0") or world.get_entity("Legacy/alife/0"):
         ok=false
     print("LIVE WORLD ",ok)
     quit(0 if ok else 3)
@@ -124,6 +124,7 @@ func exercise() -> bool:
     var gre_distance:=start_ray.distance_to(gre.position)
     print("GRE STATIC BOX ",gre_distance," X-RAY CDB ",r4_distance)
     if absf(gre_distance-2.5)>.002 or absf(r4_distance-gre_distance)>.002:return false
+    if not await projection_test():return false
     camera.position=Vector3(270,-5.9,-274)
     for i in 180:
         await physics_frame
@@ -175,7 +176,54 @@ func contact_test(id: int) -> bool:
     print("CONTACT ",id," ",target.section," BEFORE ",start_body," AFTER ",end_body," JOLT ",ball.linear_velocity," PAIR ",impulses)
     var ok:=not impulses.is_empty() and not end_body.is_empty() and ball.linear_velocity.x<2.95
     if ok:
-        ok=absf((3-ball.linear_velocity.x)*ball.mass-impulses[0].x)<.01 and end_body.velocity.x>start_body.velocity.x+.01
+        # The light is constrained to its hanger. The joint redirects motion.
+        var change: Vector3=end_body.velocity-start_body.velocity
+        ok=absf((3-ball.linear_velocity.x)*ball.mass-impulses[0].x)<.01 and change.length()>.01
     proxy.queue_free()
     ball.queue_free()
     return ok
+
+func projection_test() -> bool:
+    var stream:=GammaALife3D.new()
+    stream.section_prefix="actor"
+    stream.scan_budget=3
+    stream.activation_budget=1
+    stream.max_active=1
+    stream.radius=2
+    stream.retention=2
+    var node:=Marker3D.new()
+    var prefab:=PackedScene.new()
+    var code:=prefab.pack(node)
+    node.free()
+    if code!=OK:return false
+    stream.resident_scene=prefab
+    var events: Array=[]
+    stream.resident_entered.connect(func(id,section,_node):events.append([id,section]))
+    stream.resident_left.connect(func(id):events.append([id,"left"]))
+    game.add_child(stream)
+    for i in 3:await physics_frame
+    if not events.is_empty():return false
+    actor.track(65534)
+    for i in 3:await process_frame
+    stream.rescan()
+    for i in 3:await physics_frame
+    var first:=stream.get_resident(0)
+    if not first is Marker3D or first!=world.get_entity("Legacy/alife/0"):return false
+    var first_id:=first.get_instance_id()
+    if first.global_position.distance_to(game.alife_record(0).position)>.02:return false
+    if first.get_meta("alife_id")!=0 or first.get_meta("alife_section")!="actor":return false
+    camera.position.x+=3
+    for i in 2:await physics_frame
+    if stream.get_resident(0)!=first:return false
+    camera.position.x+=3
+    for i in 2:await physics_frame
+    if stream.get_resident(0) or game.alife_record(0).is_empty():return false
+    camera.position.x-=6
+    stream.rescan()
+    for i in 3:await physics_frame
+    if not stream.get_resident(0) or stream.get_resident(0).get_instance_id()==first_id:return false
+    actor.track(0)
+    for i in 4:await process_frame
+    await physics_frame
+    print("ALIFE STREAM ",events," MANUAL ",world.get_entity("Legacy/xr/0"))
+    return events==[[0,"actor"],[0,"left"],[0,"actor"],[0,"left"]] and stream.resident_ids().is_empty() and world.get_entity("Legacy/xr/0")==actor

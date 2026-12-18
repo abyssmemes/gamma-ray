@@ -46,7 +46,15 @@ func _ready():
     emitter.emitted.connect(func(token): bursts.append(token))
     var service := world.get_node("Gameplay2") as GammaR4Gameplay
     service.item_given.connect(func(_t,s,id): items.append([s,id]))
-    add_child(stage)
+    var shared:=GammaWorld3D.new()
+    var stream:=GammaALife3D.new()
+    stream.radius=1024
+    stream.max_active=3
+    stream.activation_budget=2
+    stream.scan_budget=256
+    world.add_child(stream)
+    shared.add_child(stage)
+    add_child(shared)
     var start := Time.get_ticks_msec()
     while Time.get_ticks_msec()-start<45000 and not panel.is_open():
         await get_tree().process_frame
@@ -82,7 +90,14 @@ func _ready():
         ok = ok and driver=="d3d12" and world.native_level and world.display_hdr and not native_frames.is_empty() and world.texture is Texture2DRD
     print("EXPORTED SIMULATION ",notices," ",live_ids)
     ok = ok and notices.has("simulation.ready") and live_ids.has(0)
+    var ids:=stream.resident_ids()
+    print("EXPORTED ALIFE ",ids)
+    ok=ok and not ids.is_empty() and ids.size()<=3
+    for id in ids:
+        var resident:=stream.get_resident(id)
+        ok=ok and resident!=null and resident.get_meta("alife_id")==id and shared.identify(resident)!=&""
     world.shutdown()
+    ok=ok and stream.resident_ids().is_empty()
     if ok:
         print("GRE PLAYER OK ",items)
     get_tree().quit(0 if ok else 3)

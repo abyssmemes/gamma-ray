@@ -80,3 +80,14 @@ In the GammaR4World inspector choose the simulation blueprint and save the Torch
 For dynamic contact set **GammaR4Object** to the ID of an active object with a physics shell. Set **Contact Mask** to a dedicated layer of RigidBody3D objects. Adjust sphere radius, height, restitution and maximum impulse. Exclude the passive trigger layer from collision with those bodies. Approaching bodies exchange opposite central impulses. Use the signal ``contact_impulse`` and the method ``physics_body(id, impulse)``. An empty result indicates an unavailable shell. The exchange handles one contact per node per tick and excludes friction, torque and shared joints.
 
 With Native Level on D3D12 and a shared rendering queue, GRE samples R4 color and depth on the GPU. Linear depth occupies the alpha channel of a separate scene texture. Compatibility modes and separate rendering threads use the CPU transfer path. Starting R4 still requires D3D11.
+
+A-Life residents in the scene tree
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Place **GammaALife3D** directly under **GammaR4World** inside **GammaWorld3D**. Choose a scene rooted at Node3D for **Resident Scene**. Leave it empty for a plain anchor. Attach sounds, interactions or visual scripts. Avoid adding a second mesh when R4 already draws the actor.
+
+**Section Prefix** matches the start of a section name. For example, ``actor`` selects the player. The pool projects online, unparented objects. Inventory items and offline residents stay in A-Life. A manually assigned GammaR4Object takes priority. Set the observer on GammaWorld3D. The fallback is the R4 camera.
+
+* **Radius** sets the activation range and **Retention** extends the eviction distance. If the pool is full, a candidate must be closer than the farthest active node by more than the retention margin.
+* **Scan Budget** controls server records inspected per tick. **Activation Budget** caps creation attempts and **Max Active** limits the pool. Active nodes update position every tick. Use ``rescan()`` to restart discovery.
+* Graphs can use ``resident_entered(id, section, node)``, ``resident_left(id)``, ``resident_ids()`` and ``get_resident(id)``. The metadata ``alife_id`` and ``alife_section`` are available before _ready. The world registry key looks like ``Legacy/alife/0``. Eviction releases the GRE instance and retains the resident in X-Ray simulation.
