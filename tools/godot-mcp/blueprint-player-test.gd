@@ -99,8 +99,35 @@ func _ready():
     for id in ids:
         var resident:=stream.get_resident(id)
         ok=ok and resident!=null and resident.get_meta("alife_id")==id and shared.identify(resident)!=&""
+    if ok:
+        ok=await check_impact_graph(world,actor_physics)
     world.shutdown()
     ok=ok and stream.resident_ids().is_empty()
     if ok:
         print("GRE PLAYER OK ",items)
     get_tree().quit(0 if ok else 3)
+
+# Only the exported Orchestrator graph changes the player's damage multiplier.
+# A failed connection or stripped graph keeps the second hit damaging.
+func check_impact_graph(world:GammaR4World,actor:CharacterBody3D) -> bool:
+    var graph:=Node.new()
+    graph.set_script(load("res://impact-test.torch"))
+    world.add_child(graph)
+    var impacts:Array=[]
+    world.character_impact.connect(func(id,speed,power,_point,_normal):
+        if id==0:impacts.append([speed,power]))
+    for trial in 2:
+        if not is_instance_valid(actor) or actor!=world.get_motion(0):return false
+        var before:=world.read_entity(0).health()
+        if not world.drive_character(0,Vector3.ZERO,true,4.0):return false
+        for tick in 7:await get_tree().physics_frame
+        impacts.clear()
+        actor.velocity=Vector3.DOWN*19.0
+        for tick in 25:await get_tree().physics_frame
+        var after:=world.read_entity(0).health()
+        print("EXPORTED IMPACT ",trial," hp ",before," -> ",after," events ",impacts)
+        if impacts.size()!=1 or impacts[0][0]<18.0:return false
+        if trial==0 and (impacts[0][1]<=0 or after>=before):return false
+        if trial==1 and (impacts[0][1]!=0 or after<before-.001):return false
+    graph.queue_free()
+    return true
