@@ -2,7 +2,7 @@
 extends RefCounted
 const Survey = preload("res://addons/gamma_ray/survey.gd")
 const Rules = preload("res://addons/gamma_ray/rules.gd")
-const Area = preload("res://addons/gamma_ray/area.gd")
+const Area = preload("res://addons/gamma_core/patrol_area.gd")
 
 static func vec(value: Variant) -> Variant:
     if not value is Array or value.size() != 3:

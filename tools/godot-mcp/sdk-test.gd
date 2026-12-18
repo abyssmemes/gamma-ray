@@ -3,7 +3,9 @@ func settle(n: int):
         await get_tree().process_frame
 
 func exercise():
-    await settle(32)
+    while not EditorInterface.get_edited_scene_root() or EditorInterface.get_resource_filesystem().is_scanning():
+        await settle(2)
+    await settle(20)
     var root := EditorInterface.get_edited_scene_root()
     assert(root and root.scene_file_path=="res://studio.tscn")
     EditorInterface.set_main_screen_editor("3D")
@@ -72,9 +74,9 @@ func exercise():
     if args.has("--test-package"):
         var world := preload("res://addons/gamma_core/horizon_world.gd").new()
         world.name = "GammaHorizonWorld"
-        world.geometry = args[1]
+        world.geometry = "" if args[1]=="-" else args[1]
         world.terrain = args[2]
-        world.position = Vector3(74,0,-780)
+        world.position = Vector3(0,-4,-80) if args[1]=="-" else Vector3(74,0,-780)
         root.add_child(world)
         world.owner = root
         form.change({},4)
@@ -97,6 +99,7 @@ func exercise():
             return
         var frame := EditorInterface.get_base_control().get_viewport().get_texture().get_image()
         frame.save_png(ProjectSettings.globalize_path("res://../horizon.png"))
+        var report_path: String = shading.destination.path_join("render.json")
         var pid: int = shading.pid
         shading.menu.select(shading.NATIVE)
         shading.menu.item_selected.emit(shading.NATIVE)
@@ -104,6 +107,8 @@ func exercise():
         while OS.is_process_running(pid) and Time.get_ticks_msec()<timeout:
             await settle(1)
         assert(not OS.is_process_running(pid))
-        print("PACKAGE OK")
+        var report = JSON.parse_string(FileAccess.get_file_as_string(report_path))
+        assert(report.terrainReads>0 and report.terrainRequests>=report.terrainReads)
+        print("PACKAGE OK ",report.terrainReads,"/",report.terrainRequests)
     print("SDK OK")
     get_tree().quit()

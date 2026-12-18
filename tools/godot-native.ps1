@@ -4,10 +4,15 @@ $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $build="$root/.build/godot-native"
 $exe="$root/.build/godot48-standard/Godot_v4.8-stable_win64_console.exe"
+$project=if($Sdk){"$root/sdk"}else{"$root/godot"}
+& "$root/tools/install-godot-addons.ps1" -Target $project
 $out="$root/sdk/native"
 if(!$Sdk){
     $out="$root/godot/native"
     # Keep the mod project self-contained. The SDK owns this generated addon.
+    $tasks="$root/godot/ai/tasks/gamma_ray"
+    $null=New-Item -ItemType Directory -Force -Path $tasks
+    Copy-Item -Path "$root/sdk/ai/tasks/gamma_ray/*.gd*" -Destination $tasks -Force
     $addon="$root/godot/addons/gamma_core"
     $null=New-Item -ItemType Directory -Force -Path $addon
     foreach($file in (Get-ChildItem -LiteralPath "$root/sdk/addons/gamma_core" -File)){

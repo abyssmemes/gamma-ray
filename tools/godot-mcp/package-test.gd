@@ -24,5 +24,17 @@ func run():
     assert(Model.inspect(host).values.LampPower==180)
     assert(rig._rig.get_node("Drizzle").emitting)
     assert(rig._rig.get_node("Lamp0").light_energy>0)
+    var patrol := load("res://examples/patrol/patrol.tscn") as PackedScene
+    var stage := patrol.instantiate()
+    root.add_child(stage)
+    var player := stage.get_node("Agent/BTPlayer")
+    await physics_frame
+    await physics_frame
+    print("Patrol board ",player.blackboard.get_vars_as_dict())
+    assert(player.blackboard.get_var("patrol_speed_percent")==60)
+    stage.get_node("Agent").position.x = 64.0
+    await physics_frame
+    await physics_frame
+    assert(player.blackboard.get_var("patrol_speed_percent")==100)
     print("EXAMPLES OK")
     quit()

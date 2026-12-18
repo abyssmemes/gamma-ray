@@ -15,7 +15,7 @@ $sdkDir="$PWD\.build\godot48-standard"
 $exe=Join-Path $sdkDir 'Godot_v4.8-stable_win64_console.exe'
 $exe=$exe.Replace('_console.exe','.exe')
 $folder="$dir\.build\godot-bridge"
-$process=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -ArgumentList @('--editor','--path',"`"$dir/godot`"",'--audio-driver','Dummy','--windowed','--resolution','1610x960','--max-fps','40','--quit-after','114','--log-file',"`"$folder/visual.log`"",'res://worlds/yanov.tscn','--','--gamma-home','--gamma-ui-check','--gamma-environment')
+$process=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -ArgumentList @('--editor','--path',"`"$dir/godot`"",'--audio-driver','Dummy','--windowed','--resolution','1610x960','--max-fps','40','--quit-after','550','--log-file',"`"$folder/visual.log`"",'res://worlds/yanov.tscn','--','--gamma-home','--gamma-ui-check','--gamma-environment')
 $null=$process.WaitForExit(95000)
 Write-Host $process.HasExited $process.ExitCode
 

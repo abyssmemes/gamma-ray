@@ -1,5 +1,10 @@
+var sky_steps := 0
+
 func exercise_environment():
-    if launch_frames==34:
+    if not sky_steps and (show_home or not sky.visible or not sky.ready_ui or EditorInterface.get_resource_filesystem().is_scanning()):
+        return
+    sky_steps += 1
+    if sky_steps==34:
         print("start sky test ",sky.info.get("revision","missing"))
         assert(sky.ready_ui and sky.visible)
         var root := EditorInterface.get_edited_scene_root()
@@ -38,8 +43,8 @@ func exercise_environment():
         saved.take_over_path("res://worlds/marsh.scn")
         sky.capture.pressed.emit()
         assert(sky.job>0,"Horizon preview")
-    if launch_frames>65 and sky.job<0 and sky.picture.texture and not has_meta("done"):
-        set_meta("done",launch_frames)
+    if sky_steps>65 and sky.job<0 and sky.picture.texture and not has_meta("done"):
+        set_meta("done",sky_steps)
         for label in sky.find_children("*","Label",true,false):
             if label is Label and label.is_visible_in_tree():
                 assert(label.get_parent().get_parent()==sky.panel,"Unexpected caption: "+label.text)
@@ -52,28 +57,28 @@ func exercise_environment():
         var frame := EditorInterface.get_base_control().get_viewport().get_texture().get_image()
         frame.save_png(folder.path_join("studio.png"))
         print("STUDIO CAPTURE OK")
-    if has_meta("done") and launch_frames==get_meta("done")+6:
+    if has_meta("done") and sky_steps==get_meta("done")+6:
         set_meta("mist",true)
         sky.switch_group(1)
-    if has_meta("done") and launch_frames==get_meta("done")+18:
+    if has_meta("done") and sky_steps==get_meta("done")+18:
         set_meta("end",true)
         var frame := EditorInterface.get_base_control().get_viewport().get_texture().get_image()
         frame.save_png(folder.path_join("fog.png"))
         sky.switch_group(2)
-    if has_meta("done") and launch_frames==get_meta("done")+32:
+    if has_meta("done") and sky_steps==get_meta("done")+32:
         var frame := EditorInterface.get_base_control().get_viewport().get_texture().get_image()
         frame.save_png(folder.path_join("particles.png"))
         print("ENVIRONMENT UI OK")
         var source = load("res://patrol_example.gd")
         EditorInterface.edit_script(source,1,0,true)
         EditorInterface.set_main_screen_editor("Script")
-    if has_meta("done") and launch_frames==get_meta("done")+48:
+    if has_meta("done") and sky_steps==get_meta("done")+48:
         var editor := EditorInterface.get_script_editor()
         var text := editor.get_current_editor().get_base_editor() as CodeEdit
         assert(text and editor.get_current_script().resource_path=="res://patrol_example.gd")
         text.text = text.text.replace("0.55","0.60")
         editor.save_all_scripts()
-    if has_meta("done") and launch_frames==get_meta("done")+68:
+    if has_meta("done") and sky_steps==get_meta("done")+68:
         var path := "res://patrol_example.gd"
         assert(FileAccess.get_file_as_string(path).contains("0.60"))
         var script = ResourceLoader.load(path,"Script",ResourceLoader.CACHE_MODE_IGNORE)
@@ -82,6 +87,6 @@ func exercise_environment():
         frame.save_png(folder.path_join("script.png"))
         print("SCRIPT EDIT + SAVE OK")
         get_tree().quit()
-    if launch_frames>90 and sky.job<=0 and not sky.picture.texture:
+    if sky_steps>90 and sky.job<=0 and not sky.picture.texture:
         push_error("Horizon preview")
         get_tree().quit(1)

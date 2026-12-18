@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 $root=$PWD.Path
 $dir=(Join-Path $root (".build/g0-window-"+[Guid]::NewGuid().ToString('N').Substring(0,8)))
 $null=New-Item -ItemType Directory -Path "$dir/godot","$dir/worlds","$dir/.build/godot-bridge" -Force
-Copy-Item -LiteralPath godot/addons,godot/worlds,godot/project.godot,godot/branding,godot/native -Destination "$dir/godot" -Recurse
+Copy-Item -LiteralPath godot/addons,godot/ai,godot/worlds,godot/project.godot,godot/branding,godot/native -Destination "$dir/godot" -Recurse
 Copy-Item -LiteralPath worlds/yanov.route -Destination "$dir/worlds"
 foreach($name in 'environment','placements'){
     $script="$dir/godot/addons/gamma_ray/$name.gd"

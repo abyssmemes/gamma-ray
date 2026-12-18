@@ -1,0 +1,9 @@
+[gd_resource type="BehaviorTree" format=3]
+
+[ext_resource type="Script" path="res://ai/tasks/gamma_ray/bt_gamma_patrol.gd" id="1_dkjn5"]
+
+[sub_resource type="BTAction" id="BTAction_5baf1"]
+script = ExtResource("1_dkjn5")
+
+[resource]
+root_task = SubResource("BTAction_5baf1")

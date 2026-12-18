@@ -2990,7 +2990,8 @@ static int run(bool probe,bool airTest,bool film){
             r.weather.path=studioDir+L"environment.grw";
             const auto transforms=studioDir+L"placements.grx";
             if(package){
-                objects=args[5];
+                objects=wcscmp(args[5],L"-")?args[5]:nullptr;
+                if(!objects)cam.forest=false;
                 terrain=args[6];
             }else if(GetFileAttributesW(transforms.c_str())!=INVALID_FILE_ATTRIBUTES)r.scene.studioOverlay=transforms;
         }
@@ -3042,7 +3043,8 @@ static int run(bool probe,bool airTest,bool film){
         for(int k=0;k<WeatherProfile::Count;++k)fprintf(report,"%s%d",k?",":"",r.weather.values[k]);
         fprintf(report,"],\"video\":[");
         for(int k=0;k<GammaVideo::Count;++k)fprintf(report,"%s%d",k?",":"",menu.current.v[k]);
-        fprintf(report,"],\"transforms\":%u}",r.scene.studioChanges);
+        const auto io=r.stream.source.ioCounts();
+        fprintf(report,"],\"transforms\":%u,\"terrainReads\":%u,\"terrainRequests\":%u}",r.scene.studioChanges,io[0],io[1]);
         check(fclose(report)==0,"Cannot close studio results");
         return 0;
     }

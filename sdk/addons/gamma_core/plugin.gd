@@ -4,7 +4,9 @@ extends EditorPlugin
 const Model = preload("res://addons/gamma_core/environment.gd")
 const Component = preload("res://addons/gamma_core/environment_node.gd")
 var inspector := preload("res://addons/gamma_core/inspector.gd").new()
+var gizmo := preload("res://addons/gamma_core/patrol_gizmo.gd").new()
 var add := Button.new()
+var baker := preload("res://addons/gamma_core/terrain_baker.gd").new()
 var shading: RefCounted
 var sdk := false
 var interval := 0.0
@@ -21,6 +23,9 @@ func _enter_tree():
         shading.setup()
         add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
     inspector.history = get_undo_redo()
+    inspector.bake_requested.connect(select_terrain)
+    inspector.export_requested.connect(export_patrol)
+    add_node_3d_gizmo_plugin(gizmo)
     add_inspector_plugin(inspector)
     add.text = "Окружение"
     add.flat = true
@@ -33,17 +38,21 @@ func _enter_tree():
 
 func _exit_tree():
     set_process(false)
+    baker.close()
     if shading:
         shading.stop()
         remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
         shading.menu.queue_free()
     remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU,add)
     add.queue_free()
+    remove_node_3d_gizmo_plugin(gizmo)
     remove_inspector_plugin(inspector)
 
 func _process(delta: float):
     if shading and DisplayServer.get_name()!="headless":
         shading.tick(EditorInterface.get_edited_scene_root(),shading.menu.get_parent().is_visible_in_tree())
+    if baker.worker.is_started() and not baker.worker.is_alive():
+        finish_bake()
     interval -= delta
     if interval>0:
         return
@@ -59,6 +68,75 @@ func _process(delta: float):
         if caption!=name_text:
             DisplayServer.window_set_title(name_text)
             caption = name_text
+
+func export_patrol():
+    var root := EditorInterface.get_edited_scene_root() as Node3D
+    if not root:
+        return
+    var frame := root.get_node_or_null("Survey") as Node3D
+    var result := preload("res://addons/gamma_core/patrol_blueprint.gd").compile(root,frame if frame else root)
+    if not result.ok:
+        baker.log_message(result.error)
+        return
+    var dialog := EditorFileDialog.new()
+    dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
+    dialog.access = EditorFileDialog.ACCESS_FILESYSTEM
+    dialog.add_filter("*.grbp","Gamma-Ray")
+    dialog.current_file = "patrol.grbp"
+    dialog.title = "Сохранить правила патруля"
+    add_child(dialog)
+    dialog.file_selected.connect(func(path: String):
+        var tmp := path+"."+str(OS.get_process_id())+".tmp"
+        var file := FileAccess.open(tmp,FileAccess.WRITE)
+        if file:
+            file.store_string(result.code)
+            file.flush()
+            var error := file.get_error()
+            file.close()
+            if error!=OK or DirAccess.rename_absolute(tmp,path)!=OK:
+                DirAccess.remove_absolute(tmp)
+                baker.log_message("Failed to publish GRBP1")
+        else:
+            baker.log_message("Failed to open GRBP1")
+        dialog.queue_free())
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_file_dialog()
+
+func select_terrain(world: Node3D):
+    if baker.worker.is_started():
+        return
+    if not world.terrain_source or not world.terrain_source.is_class("Terrain3D"):
+        baker.log_message("Assign a Terrain3D node to Terrain Source")
+        return
+    var dialog := EditorFileDialog.new()
+    dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
+    dialog.access = EditorFileDialog.ACCESS_FILESYSTEM
+    dialog.add_filter("*.grh","Gamma-Ray")
+    dialog.current_file = "terrain.grh"
+    dialog.title = "Сохранить рельеф"
+    add_child(dialog)
+    dialog.file_selected.connect(func(path: String):
+        if is_instance_valid(world) and world.is_inside_tree():
+            var error := baker.begin(world,world.terrain_source,path)
+            if error!=OK:
+                baker.log_message(error_string(error))
+        dialog.queue_free())
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_file_dialog()
+
+func finish_bake():
+    var result = baker.worker.wait_to_finish()
+    baker.log_message(JSON.stringify(result))
+    var world := baker.target
+    baker.target = null
+    if not result is Dictionary or result.has("error") or not is_instance_valid(world) or not world.is_inside_tree():
+        return
+    if world.terrain!=baker.path:
+        var history := get_undo_redo()
+        history.create_action("Gamma-Ray · рельеф",UndoRedo.MERGE_DISABLE,world)
+        history.add_do_property(world,"terrain",baker.path)
+        history.add_undo_property(world,"terrain",world.terrain)
+        history.commit_action()
 
 func add_environment():
     var root := EditorInterface.get_edited_scene_root()

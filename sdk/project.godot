@@ -10,7 +10,7 @@ config/icon="res://branding/gamma-ray.png"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/gamma_core/plugin.cfg")
+enabled=PackedStringArray("res://addons/gamma_core/plugin.cfg", "res://addons/phantom_camera/plugin.cfg", "res://addons/terrain_3d/plugin.cfg")
 
 [rendering]
 

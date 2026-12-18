@@ -18,17 +18,22 @@ func capture_view(label: String):
     assert(frame.save_png(folder.path_join(label+".png"))==OK)
     print(label," ",shading.frames)
 
+var view_steps := 0
+
 func check_viewport():
+    if not view_steps and (not in_3d or not is_instance_valid(world_view.active) or EditorInterface.get_resource_filesystem().is_scanning()):
+        return
+    view_steps += 1
     var scene := EditorInterface.get_edited_scene_root()
-    if launch_frames==40:
+    if view_steps==40:
         assert(in_3d and is_instance_valid(world_view.active))
         capture_view("Godot")
         choose_view(shading.UNSHADED)
-    if launch_frames==55:
+    if view_steps==55:
         assert(shading.viewport.debug_draw==Viewport.DEBUG_DRAW_UNSHADED)
         capture_view("Color")
         choose_view(shading.LIGHTING)
-    if launch_frames==70:
+    if view_steps==70:
         assert(shading.viewport.debug_draw==Viewport.DEBUG_DRAW_LIGHTING)
         capture_view("Clay")
         if OS.get_cmdline_user_args().has("--viewport-ray-test"):

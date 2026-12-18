@@ -2,8 +2,15 @@
 /out/
 /godot/.godot/
 /godot/addons/gamma_core/
+/godot/ai/tasks/gamma_ray/
 /sdk/.godot/
 /sdk/native/
+/sdk/addons/terrain_3d/
+/sdk/addons/limboai/
+/sdk/addons/phantom_camera/
+/godot/addons/terrain_3d/
+/godot/addons/limboai/
+/godot/addons/phantom_camera/
 /sdk/branding/
 /godot/branding/
 /godot/native/

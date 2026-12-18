@@ -1,0 +1,17 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://addons/gamma_core/patrol_area.gd" id="1"]
+[ext_resource type="BehaviorTree" path="res://examples/patrol/patrol.tres" id="2"]
+
+[node name="Patrol" type="Node3D"]
+
+[node name="Marsh" type="Node3D" parent="."]
+script = ExtResource("1")
+area_id = "marsh"
+size_m = Vector3(32, 10, 32)
+speed_percent = 60
+
+[node name="Agent" type="Node3D" parent="."]
+
+[node name="BTPlayer" type="BTPlayer" parent="Agent"]
+behavior_tree = ExtResource("2")

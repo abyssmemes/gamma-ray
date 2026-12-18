@@ -20,17 +20,68 @@ class HeightFile {
     struct Entry {unsigned tag=0;Block block;};
     std::unique_ptr<Entry[]> cache;
     unsigned capacity=0;
+    // GRH2 uses the same page IDs and halo as GRH1. Entry zero is flat ground,
+    // positive entries are 1-based offsets of float pages, shared by render and physics.
+    static constexpr unsigned divisions=extent/leaf;
+    static constexpr unsigned entries=(4*divisions*divisions-1)/3;
+    using Index=std::array<uint32_t,entries>;
+    using Heights=std::array<float,width*width>;
+    std::unique_ptr<Index> index;
+    void openSparse(uint32_t samples,uint32_t stride,uint32_t used,GammaMemory::Owner& budget){
+        const size_t bytes=16+sizeof(Index)+size_t(used)*sizeof(Heights);
+        if(samples!=extent/cell+1||stride!=width||used>entries||
+           fseek(file,0,SEEK_END)||ftell(file)!=long(bytes)||fseek(file,16,SEEK_SET))
+            throw std::runtime_error("Invalid GRH2 dimensions");
+        const GammaMemory::Amount cost{sizeof(Index),0};
+        if(!budget.ensure(cost))throw std::runtime_error("terrain index limit");
+        auto data=std::make_unique<Index>();
+        if(fread(data.get(),sizeof(Index),1,file)!=1)throw std::runtime_error("Invalid GRH2 index");
+        unsigned seen=0;
+        for(auto offset:*data)if(offset&&offset!=++seen)throw std::runtime_error("Invalid GRH2 page ID");
+        if(seen!=used||!budget.commit(cost))throw std::runtime_error("Invalid GRH2 page count");
+        index=std::move(data);
+    }
+    void sparse(Tile tile,Page& page,bool render){
+        const unsigned n=extent/tile.size;
+        const unsigned id=(n*n-1)/3+(tile.z+halfExtent)/tile.size*n+(tile.x+halfExtent)/tile.size;
+        const auto entry=(*index)[id];
+        Heights values;
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            if(render)++requests;
+            if(entry){
+                const long pos=long(16+sizeof(Index)+(entry-1)*sizeof(Heights));
+                if(fseek(file,pos,SEEK_SET)||fread(values.data(),sizeof(Heights),1,file)!=1)
+                    throw std::runtime_error("Invalid GRH2 height page");
+                if(render)++reads;
+            }
+        }
+        if(!entry){page={};return;}
+        const int step=tile.size/cells;
+        page.fill(tile,[&](int x,int z){
+            const float h=values[((z-tile.z)/step+2)*width+(x-tile.x)/step+2];
+            if(!std::isfinite(h)||std::abs(h)>10000)throw std::runtime_error("Invalid GRH2 height");
+            return h;
+        });
+    }
 public:
     static constexpr unsigned cacheLimit=128;
     unsigned reads=0,requests=0;
-    size_t cacheBytes()const{return capacity*sizeof(Entry);}
+    std::array<unsigned,2> ioCounts(){std::lock_guard<std::mutex> lock(guard);return {reads,requests};}
+    size_t cacheBytes()const{return capacity*sizeof(Entry)+(index?sizeof(Index):0);}
     ~HeightFile(){if(file)fclose(file);}
     void open(const wchar_t* path,GammaMemory::Owner& budget){
         if(!path)return;
         struct Header {char magic[4];unsigned samples;float scale,base;} h{};
         static_assert(sizeof(h)==16);
-        if(_wfopen_s(&file,path,L"rb")||fread(&h,sizeof h,1,file)!=1||
-           std::memcmp(h.magic,"GRH1",4)||h.samples<33||h.samples>8193||(h.samples-1)%cells||
+        if(_wfopen_s(&file,path,L"rb")||fread(&h,sizeof h,1,file)!=1)
+            throw std::runtime_error("Missing terrain header");
+        if(!std::memcmp(h.magic,"GRH2",4)){
+            uint32_t fields[4];
+            std::memcpy(fields,&h,16);
+            return openSparse(h.samples,fields[2],fields[3],budget);
+        }
+        if(std::memcmp(h.magic,"GRH1",4)||h.samples<33||h.samples>8193||(h.samples-1)%cells||
            !(h.scale>0&&h.base>=-10000&&h.base+65535.0*h.scale<=10000.01))
             throw std::runtime_error("Invalid GRH1 header");
         count=(h.samples-1)/cells;
@@ -49,12 +100,14 @@ public:
         }
     }
     void retire(GammaMemory::Owner& budget){
+        if(index){budget.release({sizeof(Index),0});index.reset();}
         if(!cache)return;
         cache.reset();
         budget.release({cacheBytes(),0});
         capacity=0;
     }
     void fill(Tile tile,Page& page,bool render=true){
+        if(index)return sparse(tile,page,render);
         if(!file){page.fill(tile,Range{});return;}
         const unsigned n=std::min(count,unsigned(extent/tile.size));
         const int size=extent/int(n),step=size/cells;

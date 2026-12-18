@@ -2,9 +2,7 @@
 extends EditorPlugin
 const Rules = preload("res://addons/gamma_ray/rules.gd")
 const Ops = preload("res://addons/gamma_ray/operations.gd")
-const Gizmo = preload("res://addons/gamma_ray/gizmo.gd")
-const Area = preload("res://addons/gamma_ray/area.gd")
-var gizmo := Gizmo.new()
+const Area = preload("res://addons/gamma_core/patrol_area.gd")
 var world_view := preload("res://addons/gamma_ray/world_view.gd").new()
 var in_3d := false
 var atmosphere := Button.new()
@@ -226,7 +224,6 @@ func _enter_tree():
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,atmosphere)
     shading.setup()
     add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU,shading.menu)
-    add_node_3d_gizmo_plugin(gizmo)
     main_screen_changed.connect(func(next: String): in_3d = next=="3D")
     dock.name = "Gamma-Ray"
     brand_header()
@@ -321,7 +318,6 @@ func _exit_tree():
     world_view.detach()
     if FileAccess.get_file_as_string(folder.path_join("editor.pid")).strip_edges()==channel:
         DirAccess.remove_absolute(folder.path_join("editor.pid"))
-    remove_node_3d_gizmo_plugin(gizmo)
     remove_dock(screen)
     screen.queue_free()
 
