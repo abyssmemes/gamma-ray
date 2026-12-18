@@ -54,6 +54,10 @@ network/connection/network_mode = 0
     & $exe --headless --path sdk --script "$PWD/tools/godot-mcp/editor-licenses.gd" --quit-after 10 -- "$stage/Licenses" *> "$dir-licenses.log"
     if($LASTEXITCODE -or !(Test-Path "$stage/Licenses/Godot-THIRDPARTY.txt") -or (Select-String -Path "$dir-licenses.log" -Pattern 'ERROR:')){throw 'Editor credits unavailable'}
     Copy-Item -LiteralPath $dir -Destination "$engine/Template" -Recurse
+    $templates="$engine/editor_data/export_templates/4.8.stable"
+    $null=New-Item -ItemType Directory -Path $templates -Force
+    if(!(Test-Path "$dir/addons/orchestrator/orchestrator.windows.64.release.dll")){throw 'Build GRE player and release Orchestrator with tools/build-gre-player.ps1'}
+    Copy-Item -LiteralPath "$PWD/.build/gre-source/bin/godot.windows.template_release.x86_64.exe" -Destination "$templates/windows_release_x86_64.exe"
     $candidate="$dir-gre.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($stage,$candidate,[IO.Compression.CompressionLevel]::Fastest,$false)
     $test="$dir Проверка GRE"

@@ -71,11 +71,11 @@ func check_creation() -> bool:
             if button.text.begins_with("Блюпринт "):
                 actions.append(button.text)
         print("ACTIONS ",host_name," ",actions)
-        if actions.size()!=(2 if host_name=="Weather" else 3):
+        if actions.size()!=(2 if host_name=="Weather" else 4):
             return false
     var h := get_undo_redo()
     var undo := h.get_history_undo_redo(h.get_object_history_id(root))
-    for entry in [["Weather","Gamma Outpost"],["Weather","Gamma Atmosphere"],["World","Gamma Stalker"],["World","Gamma R4"],["World","Gamma Outpost"]]:
+    for entry in [["Weather","Gamma Outpost"],["Weather","Gamma Atmosphere"],["World","Gamma Stalker"],["World","Gamma R4"],["World","Gamma Outpost"],["World","Gamma Dialogue"]]:
         var host := root.get_node(entry[0])
         var count := host.get_child_count()
         var file := "res://attempt_%d_"%OS.get_process_id()+str(entry[0])+"_"+str(entry[1]).to_snake_case()+".torch"
@@ -88,7 +88,7 @@ func check_creation() -> bool:
     EditorInterface.save_scene_as("res://author.tscn",false)
     var check_scene := ResourceLoader.load("res://author.tscn","",ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
     var restored := check_scene.instantiate()
-    var ok := restored.has_node("Weather/Trigger/Bounds") and restored.has_node("World/Stalker") and restored.has_node("World/Gameplay") and restored.has_node("World/Supply") and restored.has_node("World/PlayerLink")
+    var ok := restored.has_node("Weather/Trigger/Bounds") and restored.has_node("World/Stalker") and restored.has_node("World/Gameplay") and restored.has_node("World/Supply") and restored.has_node("World/PlayerLink") and restored.has_node("World/Dialogue") and restored.has_node("World/WorldSave")
     if ok:
         ok = restored.get_node("Weather/Progress").get("patrol")==restored.get_node("Weather/Patrol") and restored.get_node("World/Stalker").get("section")=="sim_default_stalker_1"
     restored.free()

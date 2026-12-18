@@ -53,7 +53,7 @@ Placing A-Life items
 
 Add **GammaR4Spawn** as a child of GammaR4World. Set Level Name and Section to names from the game configuration. To test on Zaton, use ``zaton``, ``bandage`` and local position (256.24, 20.01, -550.824). The marker and GammaR4Object follow translations and rotations of the world. Use unit scale.
 
-The marker creates one A-Life object per session. Supported sections include S_FOOD and AMMO_S with a visual, and AI_STL_S stalkers such as sim_default_stalker_1. The spawned signal means server registration. Wait for activated before changing the attitude of an online character. For event-driven placement, disable Auto Spawn and call spawn() after world_ready. The spawned signal carries the network ID. Assign it to object_id on a GammaR4Object to track the item. The failed signal reports errors. You can correct the marker and retry after failure.
+The marker creates one A-Life object per session. Supported sections include S_FOOD and AMMO_S with a visual, the firearms listed in r4_items.gd, and AI_STL_S stalkers such as sim_default_stalker_1. The spawned signal means server registration. Wait for activated before changing the attitude of an online character. For event-driven placement, disable Auto Spawn and call spawn() after world_ready. The spawned signal carries the network ID. Assign it to object_id on a GammaR4Object to track the item. The failed signal reports errors. You can correct the marker and retry after failure.
 
 The engine checks the navigation cell beneath the marker and maps it to the game graph through the cross table. The height must be between −0.35 and 3 m relative to the navigation plane. Snap To Ground sets the initial height to 12 cm above that plane. Use manual height for tables and shelves. The scene stores the marker. The item belongs to the running A-Life session. The all.spawn file stays unchanged.
 
@@ -83,4 +83,4 @@ A session starts a new game and runs once per play process. Stop play before res
 Build boundaries
 ----------------
 
-The Windows development build keeps the upstream OpenGL and Vulkan paths. Horizon selects D3D11 or D3D12 independently. Upstream export templates do not contain the GRE classes. The current package targets editing and local scene playback. See :doc:`build` before following upstream platform and export instructions.
+The Windows development build keeps the upstream OpenGL and Vulkan paths. Horizon selects D3D11 or D3D12 independently. Upstream export templates do not contain the GRE classes. The bundle includes the GRE Windows x64 release player. See :doc:`build` before following upstream platform and export instructions.

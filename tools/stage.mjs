@@ -60,7 +60,7 @@ function patch(name,edits) {
   let src=git('show',revision+':'+source).toString('latin1');
   if(name==='../xrGame/Level.cpp'){
     edits=[...edits,
-      [/CLevel::~CLevel\(\)\s*\{/,s=>s+'\n    extern void GammaReportRelease();GammaReportRelease();'+
+      [/CLevel::~CLevel\(\)\s*\{/,s=>s+'\n    extern void GammaPlayReleaseLights();GammaPlayReleaseLights();\n    extern void GammaPlayResetTrigger();GammaPlayResetTrigger();\n    extern void GammaReportRelease();GammaReportRelease();'+
         '\n    extern void GammaReportSounds();GammaReportSounds();'],
       [/#include "pch_script.h"/,s=>s+'\n#include "../xrEngine/GammaFrameProfile.h"'],
       [/void CLevel::ProcessGameEvents\s*\(\s*\)\s*\{/,s=>'#include "GammaSpawnStacks.inl"\n#include "../xrScripts/GammaBindTrace.h"\n'+s+
@@ -92,7 +92,7 @@ function patch(name,edits) {
   }
   put(name,Buffer.from(src,'latin1'));
 }
-for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayGame.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
+for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
 patch('../Layers/xrRender/dxRenderDeviceRender.cpp',[
   [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\n#endif'],
   [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(GammaPlayActive)GammaPlayPresent(HW.m_pSwapChain);\n        '+s]

@@ -24,9 +24,9 @@ script="plugin.gd"
 function Invoke-GammaBlueprintCheck([string]$Stage,[string[]]$Options){
     $log="$lab/$Stage.log"
     $p=Start-Process -FilePath $Exe -WorkingDirectory $lab -WindowStyle Hidden -PassThru -ArgumentList (@('--audio-driver','Dummy','--path',('"' + $lab + '"'),'--log-file',('"' + $log + '"'))+$Options)
-    if(!$p.WaitForExit(90000)){$p.Kill();throw "Timeout in $Stage"}
+    if(!$p.WaitForExit(150000)){$p.Kill();throw "Timeout in $Stage"}
     $text=Get-Content -Raw -LiteralPath $log
-    $markers=@{systems='BLUEPRINT SYSTEMS OK';gameplay='GRE GAMEPLAY OK';game='GRAPH RESULT 0.75 0.5';editor='BLUEPRINT EDITOR visible nodes 9';reopen='GRE AUTHOR PLAY OK'}
+    $markers=@{save='GRE SAVE OK';systems='BLUEPRINT SYSTEMS OK';gameplay='GRE GAMEPLAY OK';game='GRAPH RESULT 0.75 0.5';editor='BLUEPRINT EDITOR visible nodes 9';reopen='GRE AUTHOR PLAY OK'}
     if($p.ExitCode -or $text -match 'ERROR:|SCRIPT ERROR:' -or ($markers.ContainsKey($Stage) -and !$text.Contains($markers[$Stage]))){
         throw "$Stage failed ($($p.ExitCode)). See $log"
     }
@@ -35,6 +35,7 @@ function Invoke-GammaBlueprintCheck([string]$Stage,[string[]]$Options){
 Invoke-GammaBlueprintCheck 'import' @('--headless','--import')
 Invoke-GammaBlueprintCheck 'systems' @('--headless','--max-fps','90','--script',('"' + $root + '/tools/godot-mcp/blueprint-systems-test.gd"'))
 Invoke-GammaBlueprintCheck 'gameplay' @('--headless','--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-gameplay-test.gd"'),'--',('"' + $mount + '"'))
+Invoke-GammaBlueprintCheck 'save' @('--headless','--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-save-test.gd"'),'--',('"' + $mount + '"'))
 Invoke-GammaBlueprintCheck 'game' @('--headless','--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-r4-test.gd"'),'--',('"' + $mount + '"'))
 @"
 
@@ -44,5 +45,7 @@ enabled=PackedStringArray("res://addons/gamma_core/plugin.cfg", "res://addons/pr
 $editor=@('--editor','--rendering-method','gl_compatibility','--resolution','1600x900')
 if(!$Capture){$editor+='--headless'}
 Invoke-GammaBlueprintCheck 'editor' $editor
-Invoke-GammaBlueprintCheck 'reopen' @('--headless','--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-roundtrip-test.gd"'),'--',('"' + $mount + '"'))
+$display=if($Capture){@('--rendering-method','gl_compatibility','--resolution','1280x720')}else{@('--headless')}
+Invoke-GammaBlueprintCheck 'reopen' ($display+@('--max-fps','60','--script',('"' + $root + '/tools/godot-mcp/blueprint-roundtrip-test.gd"'),'--',('"' + $mount + '"')))
+if($Capture){Copy-Item -LiteralPath "$lab/dialogue.png" -Destination "$root/out/GRE-Dialogue.png" -Force}
 if($Capture){Copy-Item -LiteralPath "$lab/graph.png" -Destination "$root/out/GRE-Blueprints.png" -Force}

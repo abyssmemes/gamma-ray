@@ -105,11 +105,23 @@ func save_checkpoint(slot: int) -> bool:
     var path := _path(slot)
     if path.is_empty():
         return _error(slot,"Invalid campaign or slot")
+    if has_checkpoint(slot) and not _read_slot(slot).get("world_tag","").is_empty():
+        return _error(slot,"Use save_world for a paired checkpoint")
+    return _write_slot(slot,_snapshot(),"")
+
+func _snapshot() -> Dictionary:
     var district := patrol.snapshot_patrol() if is_instance_valid(patrol) else PackedByteArray()
     if is_instance_valid(patrol) and district.is_empty():
-        return _error(slot,"Patrol is not initialized")
-    var data := var_to_bytes({"version":1,"campaign":campaign,"flags":_flags,"counters":_counters,
-        "objectives":_objectives,"patrol":district,"closed":patrol.closed if is_instance_valid(patrol) else 0})
+        return {}
+    return {"version":1,"campaign":campaign,"flags":_flags.duplicate(),"counters":_counters.duplicate(),
+        "objectives":_objectives.duplicate(),"patrol":district,"closed":patrol.closed if is_instance_valid(patrol) else 0}
+
+func _write_slot(slot: int, snapshot: Dictionary, tag: String) -> bool:
+    var path := _path(slot)
+    if snapshot.is_empty() or path.is_empty() or snapshot.campaign!=campaign:
+        return _error(slot,"Invalid progress or patrol")
+    snapshot.world_tag = tag
+    var data := var_to_bytes(snapshot)
     if data.size()>MAX_BYTES:
         return _error(slot,"Checkpoint too large")
     var tmp := path+".tmp"
@@ -151,20 +163,29 @@ func _valid_data(data: Variant) -> bool:
                         return false
     return true
 
-func load_checkpoint(slot: int) -> bool:
+func _read_slot(slot: int) -> Dictionary:
     if not has_checkpoint(slot):
-        return _error(slot,"Missing checkpoint")
+        return {}
     var file := FileAccess.open(_path(slot),FileAccess.READ)
     if not file or file.get_length()<=32 or file.get_length()>MAX_BYTES+32:
-        return _error(slot,"Invalid size")
+        return {}
     var digest := file.get_buffer(32)
     var data := file.get_buffer(file.get_length()-32)
     file.close()
     if digest!=_checksum(data):
-        return _error(slot,"Damaged checkpoint")
+        return {}
     var saved = bytes_to_var(data)
-    if not _valid_data(saved):
-        return _error(slot,"Invalid checkpoint data")
+    if not _valid_data(saved) or not saved.get("world_tag","") is String:
+        return {}
+    return saved
+
+func load_checkpoint(slot: int) -> bool:
+    var saved := _read_slot(slot)
+    if saved.is_empty() or not saved.get("world_tag","").is_empty():
+        return _error(slot,"Invalid local checkpoint or paired world required")
+    return _restore(slot,saved)
+
+func _restore(slot: int, saved: Dictionary) -> bool:
     if is_instance_valid(patrol)==saved.patrol.is_empty():
         return _error(slot,"Different district configuration")
     if is_instance_valid(patrol):

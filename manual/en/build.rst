@@ -9,6 +9,7 @@ On Windows x64 install Git, PowerShell 7, Node.js and Visual Studio 2022 with C+
 .. code-block:: powershell
 
    ./tools/build-gre.ps1 -Jobs 6
+   ./tools/build-gre-player.ps1 -Jobs 6
    ./tools/godot.ps1 -Sdk
    ./tools/package-godot-sdk.ps1
 
@@ -25,7 +26,7 @@ Check a change
    ./tools/check-godot-sdk.ps1 -Portable -Terrain
    ./tools/check-xray-levels.ps1 -Levels "F:/data/levels"
 
-The last command expects local zaton, jupiter and pripyat directories containing level.cform. The modification viewport test uses additional local packages. GRE includes local R4 playback. Standalone game export templates are outside this bundle.
+The last command expects local zaton, jupiter and pripyat directories containing level.cform. The modification viewport test uses additional local packages. GRE includes local R4 playback. The bundle includes the Windows x64 release template and a separate Orchestrator player library.
 
 Modification tools
 ------------------
@@ -36,3 +37,12 @@ Building Orchestrator
 ---------------------
 
 Install Visual Studio CMake tools and Ninja. The build-gre.ps1 script compiles Orchestrator against the editor API. Use ``./tools/build-gre-orchestrator.ps1`` to rebuild the extension alone. The first build requires Git and network access. After preparing a local R4 mount with classic game data, run ``./tools/check-gre-blueprints.ps1 -Capture``. See :doc:`alife` for graph editing instructions.
+
+Exporting a Windows game
+------------------------
+
+Set a main scene. In **Project → Export** add Windows Desktop, select x86_64, and turn off debug export. Select all resources. Add ``*.torch`` to the include filter for graphs loaded by file name. Export to a separate directory outside the project. Keep the executable, PCK and extension libraries together. GRE supplies the template under Engine/editor_data/export_templates/4.8.stable.
+
+For GammaR4World enable **Gamma Ray → Include R4** to copy the GammaXR libraries. Leave Filesystem blank and write the full prepared fsgame.ltx path on one line in GammaXR/local.txt on the target computer. The exporter excludes the editor's local.txt and external game installation. Review your project files before shipping. Paths stored inside scenes travel with the PCK. Leave Include R4 off for a regular GRE game without X-Ray.
+
+Run ``./tools/check-gre-blueprints.ps1 -Capture`` followed by ``./tools/check-gre-player.ps1 -Lab <first test directory>``. The second check exports the saved graphs and runs the player outside the editor with local CoP data. Debug exports and other platforms remain unverified.

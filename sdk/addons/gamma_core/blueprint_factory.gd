@@ -8,6 +8,8 @@ const R4 = preload("res://addons/gamma_core/r4_world.gd")
 const Spawn = preload("res://addons/gamma_core/r4_spawn.gd")
 const Binding = preload("res://addons/gamma_core/r4_object.gd")
 const Gameplay = preload("res://addons/gamma_core/r4_gameplay.gd")
+const Dialogue = preload("res://addons/gamma_core/dialogue.gd")
+const Save = preload("res://addons/gamma_core/r4_save.gd")
 const Progress = preload("res://addons/gamma_core/progress.gd")
 const Patrol = preload("res://addons/gamma_core/district_patrol.gd")
 
@@ -69,10 +71,12 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
             elif title=="Gamma Outpost":
                 content = content.replace('"../Weather"','".."')
                 names = {"Progress":"","Trigger":"","Patrol":""}
-        "Gamma R4","Gamma Stalker":
+        "Gamma R4","Gamma Stalker","Gamma Dialogue":
             if host.get_script()!=R4:
                 return null
-            names = {"Stalker":"","Gameplay":""} if title=="Gamma Stalker" else {"Supply":""}
+            names = {"Stalker":"","Gameplay":""} if title!="Gamma R4" else {"Supply":""}
+            if title=="Gamma Dialogue":
+                names.Dialogue = ""
         _:
             return null
     var weather: Node
@@ -134,9 +138,22 @@ static func create(host: Node, title: String, path: String, history: EditorUndoR
         history.add_do_property(progress,"patrol",patrol)
         _add(history,host,area,root)
         _add(history,area,collider,root)
-    elif title in ["Gamma R4","Gamma Stalker"]:
-        var stalker := title=="Gamma Stalker"
+        if host.get_script()==R4:
+            var saves := Node.new()
+            saves.name = _unique(host,"WorldSave")
+            saves.set_script(Save)
+            _add(history,host,saves,root)
+            history.add_do_property(saves,"progress",progress)
+    elif title in ["Gamma R4","Gamma Stalker","Gamma Dialogue"]:
+        var stalker := title!="Gamma R4"
+        if title=="Gamma Dialogue":
+            var dialogue := CanvasLayer.new()
+            dialogue.name = names.Dialogue
+            dialogue.set_script(Dialogue)
+            _add(history,host,dialogue,root)
         var marker := _marker(stalker)
+        if title=="Gamma Dialogue":
+            marker.position = Vector3(255.4,20.01,-548.4)
         marker.name = names.Stalker if stalker else names.Supply
         _add(history,host,marker,root)
         if stalker:

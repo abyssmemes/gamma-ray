@@ -147,7 +147,7 @@ static func normalize(values: Dictionary, changes: Dictionary):
         else:
             values.Reflections = 2
 
-static func perform(root: Node, cmd: Dictionary, undo: EditorUndoRedoManager = null) -> Dictionary:
+static func perform(root: Node, cmd: Dictionary, undo: Object = null) -> Dictionary:
     var info := inspect(root)
     if not info.ok:
         return info

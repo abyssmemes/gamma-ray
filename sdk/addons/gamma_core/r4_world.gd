@@ -70,6 +70,7 @@ var objects := {}
 var _screen: TextureRect
 var _surface: MeshInstance3D
 var _last_profile := PackedByteArray()
+var _shadow_setting := -1
 var _weather_tick := 0.0
 var _elapsed := 0.0
 var _keys := PackedByteArray()
@@ -223,6 +224,11 @@ func _apply_weather():
         if not Model.validate(values).is_empty():
             return
         profile = Model.bytes(values,"weather")
+    var shadow_setting := 1
+    if weather and weather.parameters.has("Shadows"):
+        shadow_setting = int(weather.parameters.Shadows!=0)
+    if not current.is_empty() and shadow_setting!=_shadow_setting and execute_lua("return gre_r4_lights(%s)"%str(shadow_setting==1)):
+        _shadow_setting = shadow_setting
     if profile!=_last_profile and runtime.set_weather(profile):
         _last_profile = profile
 

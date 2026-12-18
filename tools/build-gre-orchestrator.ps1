@@ -1,10 +1,12 @@
 #requires -Version 7.0
-param([ValidateRange(1,64)][int]$Jobs=6)
+param([ValidateRange(1,64)][int]$Jobs=6,[switch]$Player)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $src=Join-Path $root '.build/gre-orch-src'
 $patch=Join-Path $root 'fork/orchestrator-gre.diff'
 $build=Join-Path $root '.build/orch-ninja48'
+$variant='editor'
+if($Player){$build+='-player';$variant='template_release'}
 $engine=Join-Path $root '.build/gre-source/bin/godot.windows.editor.x86_64.console.exe'
 $revision='33c6ed51d88e4cc5bdf309f216beac30093ab1f6'
 $bindings='507ed9d840c01a3c5b2a39af8bb4000bfac30bf5'
@@ -58,7 +60,7 @@ try{
     $env:CL="/bigobj $oldCL"
     $env:PYTHONUTF8=1
     $vc="$vs\VC\Auxiliary\Build\vcvars64.bat"
-    & $env:ComSpec /d /c "call `"$vc`" >nul && cmake -S `"$src`" -B `"$build`" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGODOTCPP_TARGET=editor -DGODOTCPP_API_VERSION=4.8 -DPython3_EXECUTABLE=`"$py\python.exe`" -DUSE_CCACHE=OFF && cmake --build `"$build`" --parallel $Jobs"
+    & $env:ComSpec /d /c "call `"$vc`" >nul && cmake -S `"$src`" -B `"$build`" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGODOTCPP_TARGET=$variant -DGODOTCPP_API_VERSION=4.8 -DPython3_EXECUTABLE=`"$py\python.exe`" -DUSE_CCACHE=OFF && cmake --build `"$build`" --parallel $Jobs"
     if($LASTEXITCODE){throw 'Orchestrator compilation failed'}
 }finally{
     $env:PATH=$oldPath

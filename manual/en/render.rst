@@ -50,3 +50,10 @@ Use lamp slots 1–4 and GRE local positions in metres. configure_display accept
 Read values with parameters, keys with parameter_names and bounds with parameter_limits. Pass a dictionary of changes to apply_parameters for validation using the inspector rules. save_profile and load_profile use slots 0–99 in ``user://gamma_profile_<slot>.json``.
 
 Assign GammaR4World to R4 World to forward supported sunlight, day cycle, cloud cover, wind, rain, mist and wetness settings. Selecting DXR or an upscaler in a Horizon profile does not enable it in R4.
+
+Local lighting in R4
+--------------------
+
+Link R4 World and call configure_lamp to control four point lights. Specify a position in metres relative to the R4 world, range, tint, power and night-only mode. Zero power disables a source. Night mode fades in around 18:00 and out around 06:00 on the profile clock. A stopped cycle uses Start Hour.
+
+configure_mist_volume drives a fifth light, a volumetric spotlight tinted by Sky Red, Green and Blue. Its volume needs shadows. R4 uses raster shadows even when DXR is selected in the profile. In GammaR4Gameplay use request_local_lights to receive the local_lights mask. Bits 0–3 correspond to the lamps and bit 4 to the spotlight. Active sources can still be occluded or outside the camera view.

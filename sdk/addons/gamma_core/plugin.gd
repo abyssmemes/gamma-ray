@@ -3,6 +3,7 @@ extends EditorPlugin
 
 const Model = preload("res://addons/gamma_core/environment.gd")
 const Component = preload("res://addons/gamma_core/environment_node.gd")
+var player_export := preload("res://addons/gamma_core/player_export.gd").new()
 var inspector := preload("res://addons/gamma_core/inspector.gd").new()
 var gizmo := preload("res://addons/gamma_core/patrol_gizmo.gd").new()
 var add := Button.new()
@@ -16,6 +17,7 @@ const NEW_PROJECT := "Новый проект Gamma Ray…"
 const OPEN_PROJECT := "Открыть проект Gamma Ray…"
 
 func _enter_tree():
+    add_export_plugin(player_export)
     sdk = not ProjectSettings.get_setting("gamma_ray/editor/custom_viewport",false)
     if not ProjectSettings.has_setting(Model.PROJECT):
         ProjectSettings.set_setting(Model.PROJECT,"")
@@ -47,6 +49,7 @@ func _enter_tree():
     set_process(true)
 
 func _exit_tree():
+    remove_export_plugin(player_export)
     set_process(false)
     if not launcher.is_empty():
         remove_tool_menu_item(NEW_PROJECT)

@@ -20,13 +20,8 @@ var _command := ""
 const CREATE := """
 local section, target = '%s', '%s'
 if level.name() ~= target then error('Wrong active level') end
-local ini = system_ini()
-if not ini:section_exist(section) or not ini:line_exist(section,'class') then error('Invalid section') end
-local cls = ini:r_string(section,'class')
-if cls ~= 'AI_STL_S' then
-    if cls ~= 'S_FOOD' and cls ~= 'AMMO_S' then error('Unsupported object class') end
-    if not ini:line_exist(section,'visual') then error('Missing visual') end
-end
+""" + preload("res://addons/gamma_core/r4_items.gd").VALIDATE + """
+if cls ~= 'AI_STL_S' then validate_item() end
 local x,y,z = %.8f,%.8f,%.8f
 local node,ground = gre_level_vertex(x,y,z)
 local graph = cross_table():vertex(node):game_vertex_id()

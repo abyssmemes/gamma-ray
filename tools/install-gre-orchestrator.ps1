@@ -18,6 +18,12 @@ foreach($name in 'editor','icons','scenes'){
     Copy-Item -LiteralPath "$plugin/$name" -Destination $dir -Recurse -Force
 }
 Copy-Item -LiteralPath "$src/extern/godot-cpp/LICENSE.md" -Destination "$dir/LICENSE-godot-cpp.md" -Force
+$release='orchestrator.windows.64.release.dll'
+$entry=''
+if(Test-Path -LiteralPath "$plugin/$release"){
+    Copy-Item -LiteralPath "$plugin/$release" -Destination $dir -Force
+    $entry='windows.release.x86_64 = "res://addons/orchestrator/'+$release+'"'
+}
 @"
 [configuration]
 entry_symbol = "extension_library_init"
@@ -26,4 +32,5 @@ reloadable = false
 
 [libraries]
 windows.debug.x86_64 = "res://addons/orchestrator/orchestrator.windows.64.editor.dll"
+$entry
 "@ | Set-Content -LiteralPath "$dir/orchestrator.gdextension" -Encoding ascii

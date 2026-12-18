@@ -1,6 +1,79 @@
 #include "../xrEngine/GammaPlay.h"
 #include "alife_object_registry.h"
 #include "../xrScripts/luajit/lauxlib.h"
+#include "GammaPlayLights.inl"
+#include "Actor.h"
+#include "xr_level_controller.h"
+
+#include "inventory.h"
+#include "Weapon.h"
+
+// Fire is consumed asynchronously by CWeaponMagazined. Release on the first
+// expenditure, weapon switch or timeout even when the graph has been removed.
+static struct GammaPlayTrigger {
+    bool pressed=false;
+    int rounds=0;
+    u32 tick=0;
+    u16 weapon=0;
+    void update(){
+        if(!pressed)return;
+        auto* actor=smart_cast<CActor*>(Level().CurrentControlEntity());
+        if(!actor){pressed=false;return;}
+        auto* item=smart_cast<CWeapon*>(actor->inventory().ActiveItem());
+        if(item&&item->ID()==weapon&&item->GetAmmoElapsed()>=rounds&&Device.dwTimeGlobal-tick<220u)return;
+        actor->IR_OnKeyboardRelease(kWPN_FIRE);
+        pressed=false;
+    }
+} gammaTrigger;
+void GammaPlayResetTrigger(){gammaTrigger.pressed=false;}
+
+static int GammaPlayCapacity(lua_State* vm){
+    const int id=luaL_checkint(vm,1);
+    if(id<1||id>=65535)return luaL_error(vm,"Invalid weapon ID");
+    auto* item=smart_cast<CWeapon*>(Level().Objects.net_Find(u16(id)));
+    if(!item)return luaL_error(vm,"No weapon");
+    lua_pushinteger(vm,item->GetAmmoMagSize());
+    return 1;
+}
+static int GammaPlayWeapon(lua_State* vm){
+    const int action=luaL_checkint(vm,1);
+    if(action<0||action>2)return luaL_error(vm,"Invalid weapon action");
+    CActor* actor=smart_cast<CActor*>(Level().CurrentControlEntity());
+    if(!actor||!actor->g_Alive()||actor->IsTalking())return luaL_error(vm,"No player control");
+    const int commands[]={kWPN_FIRE,kWPN_RELOAD,kWPN_FIREMODE_NEXT};
+    if(gammaTrigger.pressed)return luaL_error(vm,"Fire in progress");
+    if(action==0){
+        auto* item=smart_cast<CWeapon*>(actor->inventory().ActiveItem());
+        if(!item||item->GetAmmoElapsed()<=0)return luaL_error(vm,"No loaded firearm");
+        gammaTrigger.weapon=item->ID();
+        gammaTrigger.rounds=item->GetAmmoElapsed();
+        gammaTrigger.tick=Device.dwTimeGlobal;
+        gammaTrigger.pressed=true;
+    }
+    actor->IR_OnKeyboardPress(commands[action]);
+    if(action!=0)actor->IR_OnKeyboardRelease(commands[action]);
+    return 0;
+}
+// World-space ray segment in X-Ray metres, resolved by the actual game collision database.
+static int GammaPlayTrace(lua_State* vm){
+    Fvector origin,dir;
+    origin.set(float(luaL_checknumber(vm,1)),float(luaL_checknumber(vm,2)),float(luaL_checknumber(vm,3)));
+    dir.set(float(luaL_checknumber(vm,4)),float(luaL_checknumber(vm,5)),float(luaL_checknumber(vm,6)));
+    if(!_valid(origin)||!_valid(dir))return luaL_error(vm,"Invalid ray");
+    const float distance=dir.magnitude();
+    if(!(distance>=.001f&&distance<=5000.f)||origin.square_magnitude()>1.e12f)return luaL_error(vm,"Invalid trace extent");
+    dir.mul(1.f/distance);
+    const bool staticOnly=lua_toboolean(vm,7)!=0;
+    collide::rq_result hit;
+    const bool found=Level().ObjectSpace.RayPick(origin,dir,distance,staticOnly?collide::rqtStatic:collide::rqtBoth,hit,
+        lua_toboolean(vm,8)?Level().CurrentControlEntity():nullptr);
+    lua_pushboolean(vm,found);
+    lua_pushnumber(vm,found?hit.range:distance);
+    lua_pushinteger(vm,found&&hit.O?int(hit.O->ID()):-1);
+    lua_pushinteger(vm,found?int(hit.element):-1);
+    return 4;
+}
+
 // Safe graph lookup for authored markers. level.vertex_id assumes an in-bounds
 // position and can assert before Lua can handle a bad placement.
 static int GammaPlayVertex(lua_State* vm){
@@ -36,6 +109,10 @@ static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimul
     }else if(vm){
         const int top=lua_gettop(vm);
         lua_register(vm,"gre_level_vertex",GammaPlayVertex);
+        lua_register(vm,"gre_r4_lights",GammaPlayLights::status);
+        lua_register(vm,"gre_weapon_action",GammaPlayWeapon);
+        lua_register(vm,"gre_trace",GammaPlayTrace);
+        lua_register(vm,"gre_capacity",GammaPlayCapacity);
         int rc=luaL_loadbuffer(vm,request.code,strlen(request.code),"@GRE");
         if(!rc)rc=lua_pcall(vm,0,1,0);
         out.status=rc;
@@ -50,6 +127,8 @@ static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimul
 
 static void GammaPlayPublish(CLevel& level){
     if(!GammaPlayActive || !level.bReady || !level.game || Device.dwPrecacheFrame)return;
+    gammaTrigger.update();
+    GammaPlayLights::tick();
     GammaPlay::Command command{};
     for(unsigned n=0;n<4&&GammaPlayActive->next(GammaPlayActive->self,&command);++n)
         GammaPlayCommand(command,ai().get_alife(),ai().script_engine().lua());
