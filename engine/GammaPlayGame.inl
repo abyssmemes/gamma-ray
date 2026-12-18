@@ -173,8 +173,45 @@ static void GammaPlayCommand(const GammaPlay::Command& request,const CALifeSimul
     GammaPlayActive->reply(GammaPlayActive->self,&out);
 }
 
+// Only the X-Ray game thread accesses the live CDB. GRE consumes the
+// resulting bounded window on its own physics tick, in GRE coordinates.
+static void GammaPlayCollision(CLevel& level){
+    auto *host=GammaPlayActive;
+    GammaPlay::Window w{};
+    if(!host->requestWindow(host->self,&w))return;
+    auto *model=level.ObjectSpace.GetStaticModel();
+    if(!model){host->publishWindow(host->self,w,nullptr,GammaPlay::maxFaces+1);return;}
+    Fvector centre,extent;
+    centre.set(w.x*16.f+8,w.y*16.f+8,-w.z*16.f-8);
+    extent.set(24,24,24);
+    CDB::COLLIDER c;
+    c.box_options(CDB::OPT_FULL_TEST);
+    c.box_query(model,centre,extent);
+    unsigned count=0;
+    for(int i=0;i<c.r_count();++i){
+        const auto id=unsigned(c.r_begin()[i].id);
+        if(!host->firstAuthored || id<host->firstAuthored || id-host->firstAuthored>=host->authoredCount)++count;
+    }
+    if(count>GammaPlay::maxFaces){host->publishWindow(host->self,w,nullptr,count);return;}
+    xr_vector<GammaPlay::CollisionFace> faces;
+    faces.resize(count);
+    unsigned written=0;
+    for(int i=0;i<c.r_count();++i){
+        const auto &triangle=c.r_begin()[i];
+        const auto id=unsigned(triangle.id);
+        if(host->firstAuthored && id>=host->firstAuthored && id-host->firstAuthored<host->authoredCount)continue;
+        auto& dst=faces[written++];
+        dst.flags=unsigned(triangle.dummy);
+        for(unsigned j=0;j<3;++j){
+            const auto &p=triangle.verts[j?3-j:0];
+            dst.xyz[j*3]=p.x;dst.xyz[j*3+1]=p.y;dst.xyz[j*3+2]=-p.z;
+        }
+    }
+    host->publishWindow(host->self,w,faces.data(),count);
+}
 static void GammaPlayPublish(CLevel& level){
     if(!GammaPlayActive || !level.bReady || !level.game || Device.dwPrecacheFrame)return;
+    GammaPlayCollision(level);
     gammaTrigger.update();
     GammaPlayLights::tick();
     GammaPlay::Command command{};

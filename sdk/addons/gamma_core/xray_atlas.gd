@@ -24,6 +24,7 @@ var loaded := {}
 var unavailable := {}
 var _links: Array[Dictionary] = []
 var _last := Vector3.INF
+var _registry: GammaWorld3D
 var _retiring := {}
 
 static func _point(parts: PackedStringArray, i: int) -> Vector3:
@@ -118,6 +119,7 @@ static func matches_file(path: String, region: Dictionary) -> bool:
     return box.position.distance_to(region.bounds.position)<0.02 and box.end.distance_to(region.bounds.end)<0.02
 
 func _ready():
+    _registry = GammaWorld3D.find_world(self)
     var data := parse_layout(layout)
     if data.is_empty() or (not mounted_archives and levels_directory.is_empty()) or not ClassDB.class_exists("GammaXRayLevel"):
         set_physics_process(false)
@@ -168,9 +170,11 @@ func _mount(id: String, focus: Node3D):
     body.window_changed.connect(func(cell): region_window.emit(id,cell))
     loaded[id] = body
     add_child(body,false,Node.INTERNAL_MODE_BACK)
+    if is_instance_valid(_registry):
+        _registry.track_entity(StringName("%s/cform/%s"%[_registry.get_path_to(self),id]),body)
 
 func _physics_process(delta: float):
-    var focus := target if is_instance_valid(target) else get_viewport().get_camera_3d()
+    var focus := target if is_instance_valid(target) else (_registry.get_observer() if is_instance_valid(_registry) else get_viewport().get_camera_3d())
     if not focus or not focus.is_inside_tree():
         _last = Vector3.INF
         return

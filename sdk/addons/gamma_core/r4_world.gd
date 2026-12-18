@@ -4,6 +4,15 @@ class_name GammaR4World
 ## A single native X-Ray session inside the GRE game process.
 ## Use only trusted local projects. Lua runs in the live xrGame VM.
 signal world_ready
+signal collision_changed(cell: Vector3i, faces: int)
+signal collision_unavailable
+@export_enum("In GammaWorld3D", "Always", "Off") var static_collision := 0
+@export_flags_3d_physics var static_layer := 1
+## Freeze the static shapes under this node into the matching X-Ray level at startup.
+@export var shared_static_root: Node3D
+@export var shared_level := ""
+var _collision: GammaXRayCollision
+var _world_root: GammaWorld3D
 signal world_restored(slot: int)
 signal resume_failed(slot: int, reason: String)
 var _resume_owner: Node
@@ -156,7 +165,34 @@ const SCANS = {
     KEY_F10:68,KEY_F11:87,KEY_F12:88,KEY_UP:200,KEY_LEFT:203,KEY_RIGHT:205,KEY_DOWN:208
 }
 
+func _gather_shared(node: Node, triangles: PackedVector3Array) -> bool:
+    if node is CollisionShape3D and node.get_parent() is StaticBody3D and not node.disabled:
+        var transform_to_level: Transform3D = global_transform.affine_inverse()*node.global_transform
+        var vertices: PackedVector3Array
+        if node.shape is BoxShape3D:
+            var mesh := BoxMesh.new()
+            mesh.size=node.shape.size
+            vertices=mesh.get_faces()
+        elif node.shape is ConcavePolygonShape3D:
+            vertices=node.shape.get_faces()
+        else:
+            return false
+        if vertices.is_empty() or vertices.size()%3 or triangles.size()+vertices.size()>65536*3:
+            return false
+        # Godot uses clockwise front faces. Reflection in Z changes winding
+        # once more when X-Ray reads the points. Account for mirrored nodes.
+        var mirror := transform_to_level.basis.determinant()<0
+        for i in range(0,vertices.size(),3):
+            triangles.append(transform_to_level * vertices[i])
+            triangles.append(transform_to_level * vertices[i+(2 if mirror else 1)])
+            triangles.append(transform_to_level * vertices[i+(1 if mirror else 2)])
+    for child in node.get_children():
+        if not _gather_shared(child,triangles):
+            return false
+    return true
+
 func _ready():
+    _world_root=GammaWorld3D.find_world(self)
     _keys.resize(256)
     set_process(false)
     if filesystem.is_empty():
@@ -167,7 +203,17 @@ func _ready():
         push_error("Missing GRE R4 runtime or X-Ray filesystem configuration")
         return
     runtime = ClassDB.instantiate("GammaR4Runtime")
-    var error: int = runtime.start(ProjectSettings.globalize_path(filesystem))
+    var path := ProjectSettings.globalize_path(filesystem)
+    var error: int
+    if shared_static_root:
+        var triangles:=PackedVector3Array()
+        if shared_level.is_empty() or not shared_static_root.is_inside_tree() or not _gather_shared(shared_static_root,triangles) or triangles.is_empty():
+            push_error("Invalid shared level or static geometry")
+            runtime=null
+            return
+        error=runtime.start_shared(path,shared_level,triangles)
+    else:
+        error=runtime.start(path)
     if error:
         runtime = null
         push_error("R4 startup failed (%d)" % error)
@@ -447,7 +493,46 @@ func _process(delta: float):
         _elapsed = 0
         _refresh()
 
+func _drop_collision():
+    if is_instance_valid(_collision):
+        remove_child(_collision)
+        _collision.queue_free()
+    _collision=null
+
+func get_static_collision() -> GammaXRayCollision:
+    return _collision
+
+func configure_static_collision(mode: int, layer: int) -> bool:
+    if mode<0 or mode>2 or layer<0 or layer>0xffffffff:
+        return false
+    static_collision=mode
+    static_layer=layer
+    return true
+
+func _physics_process(_delta: float):
+    var enabled := static_collision==1 or (static_collision==0 and is_instance_valid(_world_root))
+    if not enabled or not runtime or current.is_empty() or _resuming:
+        _drop_collision()
+        return
+    if not is_instance_valid(_collision):
+        _collision=GammaXRayCollision.new()
+        if not _collision.attach_runtime(runtime):
+            _collision.free()
+            _collision=null
+            return
+        _collision.name="StaticGeometry"
+        _collision.collision_layer=static_layer
+        _collision.live_window_changed.connect(func(cell,faces):collision_changed.emit(cell,faces))
+        _collision.read_failed.connect(func():collision_unavailable.emit())
+        add_child(_collision,false,Node.INTERNAL_MODE_BACK)
+        if is_instance_valid(_world_root):
+            _world_root.track_entity(StringName("%s/cform"%_world_root.get_path_to(self)),_collision)
+    _collision.collision_layer=static_layer
+    var focus := _world_root.get_observer() if is_instance_valid(_world_root) else null
+    _collision.sync_runtime(focus.global_position if focus else to_global(_eye))
+
 func shutdown():
+    _drop_collision()
     _restore_output()
     set_process(false)
     if runtime:

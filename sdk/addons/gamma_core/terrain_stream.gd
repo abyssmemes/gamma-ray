@@ -14,6 +14,8 @@ signal region_failed(location: Vector2i)
 @export_enum("64:64","128:128","256:256","512:512","1024:1024","2048:2048") var region_size := 256
 @export_range(0.25,10,0.25,"suffix:m") var vertex_spacing := 2.0
 @export var target: Node3D
+var _shared_world: GammaWorld3D
+var _bound_focus: Node3D
 @export_group("Streaming")
 @export_range(1,5) var radius := 1
 @export_range(0,2) var lookahead := 1
@@ -87,9 +89,7 @@ func _ready():
         terrain.set_camera(camera)
     add_child(terrain,false,Node.INTERNAL_MODE_BACK)
     terrain.change_region_size(region_size)
-    if target:
-        terrain.set_collision_target(target)
-        terrain.set_clipmap_target(target)
+    _shared_world = GammaWorld3D.find_world(self)
     set_process(true)
 
 func capacity() -> int:
@@ -127,9 +127,14 @@ func _process(delta: float):
     _clock -= delta
     if _thread.is_alive() or (_clock>0 and not _thread.is_started()):
         return
-    var focus := target if is_instance_valid(target) else get_viewport().get_camera_3d()
+    var focus := target if is_instance_valid(target) else (_shared_world.get_observer() if is_instance_valid(_shared_world) else get_viewport().get_camera_3d())
     if not focus:
         return
+    if _bound_focus!=focus:
+        terrain.set_collision_target(focus)
+        terrain.set_clipmap_target(focus)
+        _bound_focus=focus
+        _tracking=false
     var p := Vector2(focus.global_position.x,focus.global_position.z)
     if not _tracking:
         _tracking = true

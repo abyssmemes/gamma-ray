@@ -27,8 +27,11 @@ var server := {}
 var _elapsed := 0.0
 var _token := 0
 var _id := -1
+var _registry: GammaWorld3D
+var _key: StringName
 
 func _ready():
+    _registry = GammaWorld3D.find_world(self)
     if not world:
         world = get_parent() as World
     if not world:
@@ -40,6 +43,7 @@ func _ready():
 
 func _reset():
     _disable_sensor()
+    _unregister()
     _token = 0
     _id = -1
     _elapsed = 0
@@ -77,6 +81,7 @@ func follow_commander(value: GammaR4Squad) -> bool:
 func _process(delta: float):
     if not is_instance_valid(world) or world.current.is_empty() or world._resuming:
         _disable_sensor()
+        _unregister()
         return
     var id := tracked_id()
     var expected := marker.section if source==1 and id>0 else ""
@@ -97,6 +102,12 @@ func _process(delta: float):
         _move_sensor(world.to_global(data.position))
     else:
         _disable_sensor()
+    if present and is_instance_valid(_registry) and _key==&"":
+        var key := StringName("%s/xr/%d"%[_registry.get_path_to(world),id])
+        if _registry.track_entity(key,self):
+            _key = key
+    elif not present:
+        _unregister()
     if online!=present:
         online = present
         _elapsed = 0
@@ -147,3 +158,8 @@ func _move_sensor(point: Vector3):
 func _disable_sensor():
     if is_instance_valid(_sensor):
         _sensor.collision_layer = 0
+
+func _unregister():
+    if is_instance_valid(_registry) and _key!=&"":
+        _registry.release_entity(_key,self)
+    _key = &""

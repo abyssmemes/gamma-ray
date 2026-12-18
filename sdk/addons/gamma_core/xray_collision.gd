@@ -15,13 +15,19 @@ var _reader: RefCounted
 var _worker := Thread.new()
 var _previous := Vector2i(2147483647,2147483647)
 var _shape: CollisionShape3D
+var _registry: GammaWorld3D
+var _live: RefCounted
+var _live_cell := Vector3i(2147483647,0,0)
+signal live_window_changed(cell: Vector3i, faces: int)
 
 func _ready():
-    if not ClassDB.class_exists("GammaXRayLevel") or (archive_id.is_empty() and not FileAccess.file_exists(level_file)):
+    _registry = GammaWorld3D.find_world(self)
+    if not _live and (not ClassDB.class_exists("GammaXRayLevel") or (archive_id.is_empty() and not FileAccess.file_exists(level_file))):
         set_physics_process(false)
         push_error("GammaXRayLevel requires GRE and a local CFORM file")
         return
-    _reader = ClassDB.instantiate("GammaXRayLevel")
+    if not _live:
+        _reader = ClassDB.instantiate("GammaXRayLevel")
     _shape = CollisionShape3D.new()
     add_child(_shape,false,Node.INTERNAL_MODE_BACK)
 
@@ -70,6 +76,11 @@ static func read_window(reader: RefCounted, path: String, cell: Vector2i, id: St
     var count := 0
     if not id.is_empty():
         count = reader.open_memory(_read_archive(id,bounds))
+    elif path.begins_with("res://"):
+        var file := FileAccess.open(path, FileAccess.READ)
+        if not file or file.get_length()<36 or file.get_length()>512*1024*1024:
+            return {}
+        count = reader.open_memory(file.get_buffer(file.get_length()))
     elif not path.is_empty():
         count = reader.open(path)
     if (not path.is_empty() or not id.is_empty()) and count<=0:
@@ -81,10 +92,52 @@ static func read_window(reader: RefCounted, path: String, cell: Vector2i, id: St
     data.count = count
     return data
 
-func _physics_process(_delta: float):
-    if _worker.is_alive():
+func _install_window(data: Dictionary):
+    var faces: PackedVector3Array = data.vertices
+    if faces.is_empty():
+        _shape.shape = null
+    else:
+        var collision := ConcavePolygonShape3D.new()
+        collision.backface_collision = true
+        collision.set_faces(faces)
+        _shape.shape = collision
+    attributes = data.flags
+
+func attach_runtime(source: RefCounted) -> bool:
+    if is_inside_tree() or not source or not source.has_method("collision_window"):
+        return false
+    _live = source
+    set_physics_process(false)
+    return true
+
+func sync_runtime(point: Vector3):
+    if not _live or not _shape or not point.is_finite():
         return
-    var focus := target if is_instance_valid(target) else get_viewport().get_camera_3d()
+    var cell := Vector3i((to_local(point)/16.0).floor())
+    if cell==_live_cell:
+        return
+    # Keep overlapping geometry during a normal crossing, never a stale
+    # collider from a previous location after a teleport.
+    if _shape.shape and not covers_point(point):
+        _shape.shape=null
+        attributes.clear()
+        _live_cell=Vector3i(2147483647,0,0)
+    var data: Dictionary = _live.collision_window(cell,true)
+    if data.is_empty() or data.cell!=cell:
+        return
+    _live_cell=cell
+    if data.has("overflow"):
+        _shape.shape=null
+        attributes.clear()
+        read_failed.emit()
+        return
+    _install_window(data)
+    live_window_changed.emit(cell,attributes.size())
+
+func _physics_process(_delta: float):
+    if _live or _worker.is_alive():
+        return
+    var focus := target if is_instance_valid(target) else (_registry.get_observer() if is_instance_valid(_registry) else get_viewport().get_camera_3d())
     if not focus or not focus.is_inside_tree():
         return
     var p := to_local(focus.global_position)
@@ -99,19 +152,13 @@ func _physics_process(_delta: float):
         if data.count:
             source_faces = data.count
         if cell==data.cell:
-            var faces: PackedVector3Array = data.vertices
-            if faces.is_empty():
-                _shape.shape = null
-            else:
-                var collision := ConcavePolygonShape3D.new()
-                collision.backface_collision = true
-                collision.set_faces(faces)
-                _shape.shape = collision
-            attributes = data.flags
+            _install_window(data)
             _previous = cell
             window_changed.emit(cell)
     if _previous!=cell:
-        var path := ProjectSettings.globalize_path(level_file) if not source_faces and archive_id.is_empty() else ""
+        var path := level_file if not source_faces and archive_id.is_empty() else ""
+        if path.begins_with("user://"):
+            path = ProjectSettings.globalize_path(path)
         var id := archive_id if not source_faces else ""
         if _worker.start(read_window.bind(_reader,path,cell,id,archive_bounds))!=OK:
             read_failed.emit()
@@ -122,12 +169,18 @@ func covers_point(world_point: Vector3) -> bool:
     if not _shape or not _shape.shape:
         return false
     var p := to_local(world_point)
+    if _live:
+        var offset := (p-(Vector3(_live_cell)*16.0+Vector3.ONE*8)).abs()
+        return offset.x<24.0 and offset.y<24.0 and offset.z<24.0
     return absi(floori(p.x/32)-_previous.x)<=1 and absi(floori(p.z/32)-_previous.y)<=1
 
 func can_retire() -> bool:
     return not _worker.is_alive()
 
 func _exit_tree():
+    if _live:
+        _live.collision_window(Vector3i.ZERO,false)
+        _live=null
     if _worker.is_started():
         _worker.wait_to_finish()
     _reader = null
@@ -137,3 +190,12 @@ func face_material(face_index: int) -> int:
 
 func face_sector(face_index: int) -> int:
     return (attributes[face_index]>>16)&0xffff if face_index>=0 and face_index<attributes.size() else -1
+
+func gamma_face_flags(face_index: int) -> int:
+    return (attributes[face_index]&0xffffffff) if face_index>=0 and face_index<attributes.size() else -1
+
+func gamma_collision_ready(point: Vector3) -> bool:
+    if _live:
+        return _live_cell==Vector3i((to_local(point)/16.0).floor())
+    var local:=to_local(point)
+    return absi(floori(local.x/32)-_previous.x)<=1 and absi(floori(local.z/32)-_previous.y)<=1

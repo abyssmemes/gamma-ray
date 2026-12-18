@@ -2,7 +2,10 @@
 // C ABI. Callbacks execute on the X-Ray thread. No Godot object, xrCore
 // allocation or pointer to frame data may escape its owning thread.
 namespace GammaPlay {
-constexpr unsigned version=4, limit=4096;
+constexpr unsigned version=6, limit=4096;
+constexpr unsigned maxFaces=65536;
+struct CollisionFace {float xyz[9];unsigned flags;};
+struct Window {int x,y,z;unsigned epoch;};
 struct Object { unsigned id; float x,y,z; char section[64]; };
 struct Camera { float x,y,z,dx,dy,dz,ux,uy,uz,lens; unsigned rgba16f; };
 struct Input { unsigned char keys[256]; unsigned buttons; int dx,dy,wheel; };
@@ -33,6 +36,14 @@ struct Host {
     void (*input)(void*,Input*);
     bool (*next)(void*,Command*);
     void (*reply)(void*,const Reply*);
+    bool (*requestWindow)(void*,Window*);
+    void (*publishWindow)(void*,Window,const CollisionFace*,unsigned);
+    // Immutable GRE scene snapshot, owned by the session until the R4 thread exits.
+    const CollisionFace* authored;
+    unsigned authoredCount;
+    char level[64];
+    // X-Ray thread only. Never import a second copy into GRE physics.
+    unsigned firstAuthored;
 };
 }
 #ifdef ENGINE_API

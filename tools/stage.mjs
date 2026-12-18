@@ -92,7 +92,7 @@ function patch(name,edits) {
   }
   put(name,Buffer.from(src,'latin1'));
 }
-for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
+for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayGeometry.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl'])put(file,readFileSync('engine/'+file));
 patch('../Layers/xrRender/dxRenderDeviceRender.cpp',[
   [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\nnamespace GammaFrame12 {bool submitted(unsigned);}\n#endif'],
   [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(!GammaPlayActive||!GammaFrame12::submitted(Device.dwFrame)){\n        if(GammaPlayActive)GammaPlayPresent(HW.m_pSwapChain);\n        '+s+'\n        }']
@@ -379,6 +379,8 @@ patch('xr_object_list.cpp',[
   [/ZoneScopedN\("net_Destroy\/Destroy"\);/,s=>s+'\n            '+partScope('Dispose')]
 ]);
 patch('IGame_Level.cpp',[...airWorld,
+  [/BOOL IGame_Level::Load\s*\(/,s=>'#include "GammaPlayGeometry.inl"\n'+s],
+  [/ObjectSpace\.Load\(build_callback, serialize_callback, deserialize_callback\);/,s=>'if(!GammaPlayBuildLevel(ObjectSpace))'+s],
   [/#include "stdafx.h"/i,s=>s+'\n#include "GammaFrameProfile.h"'],
   frameSection('objects',/Objects\.Update\s*\(false\);(?=\s*g_hud->OnFrame)/),
   frameSection('hud',/g_hud->OnFrame\s*\(\);/),

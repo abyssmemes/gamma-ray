@@ -48,6 +48,29 @@ struct Session {
         std::lock_guard<std::mutex> guard(s.control);
         s.replies[s.answered++%slots]=*response;
     }
+    std::mutex collisionMutex;
+    GammaPlay::Window wanted{};
+    bool terrain=false,queued=false,complete=false;
+    std::vector<GammaPlay::CollisionFace> authored;
+    std::vector<GammaPlay::CollisionFace> faces;
+    unsigned count=0;
+    static bool requestWindow(void *raw,GammaPlay::Window *window){
+        auto &s=*static_cast<Session*>(raw);
+        std::lock_guard<std::mutex> lock(s.collisionMutex);
+        if(!s.queued||!s.terrain)return false;
+        *window=s.wanted;s.queued=false;return true;
+    }
+    static void publishWindow(void *raw,GammaPlay::Window window,const GammaPlay::CollisionFace* data,unsigned n) noexcept{
+        auto &s=*static_cast<Session*>(raw);
+        std::lock_guard<std::mutex> lock(s.collisionMutex);
+        if(!s.terrain||s.wanted.epoch!=window.epoch)return;
+        try{
+            s.faces.clear();
+            if(n&&data&&n<=GammaPlay::maxFaces)s.faces.assign(data,data+n);
+            s.count=n;
+        }catch(...){s.count=GammaPlay::maxFaces+1;}
+        s.complete=true;
+    }
     GammaPlay::State last{};
     std::vector<unsigned char> rgba;
     std::vector<unsigned short> depth;
@@ -116,7 +139,11 @@ struct Session {
         }catch(...){s.quit=true;}
     }
 };
-Session* open(const wchar_t* dll,const char* fs,unsigned* error) noexcept{
+Session* open(const wchar_t* dll,const char* fs,unsigned* error,
+              const char* level,const GammaPlay::CollisionFace* faces,unsigned count) noexcept{
+    if(count && (!faces || count>GammaPlay::maxFaces || !level || !*level || strlen(level)>=64)){
+        *error=ERROR_INVALID_DATA;return nullptr;
+    }
     if(!fs||!fs[0]||strlen(fs)>220||strchr(fs,' ')||GetFileAttributesA(fs)==INVALID_FILE_ATTRIBUTES){
         *error=ERROR_BAD_PATHNAME;return nullptr;
     }
@@ -135,7 +162,13 @@ Session* open(const wchar_t* dll,const char* fs,unsigned* error) noexcept{
     if(!run){*error=ERROR_PROC_NOT_FOUND;FreeLibrary(module);claimed.clear();return nullptr;}
     auto s=std::unique_ptr<Session>(new(std::nothrow) Session);
     if(!s){*error=ERROR_OUTOFMEMORY;return nullptr;}
-    s->host={GammaPlay::version,s.get(),Session::stop,Session::requested,Session::push,Session::needsDepth,Session::readProfile,Session::publish,Session::apply,Session::readInput,Session::next,Session::reply};
+    s->host={GammaPlay::version,s.get(),Session::stop,Session::requested,Session::push,Session::needsDepth,Session::readProfile,Session::publish,Session::apply,Session::readInput,Session::next,Session::reply,Session::requestWindow,Session::publishWindow};
+    if(count){
+        try{s->authored.assign(faces,faces+count);}
+        catch(...){*error=ERROR_OUTOFMEMORY;claimed.clear();return nullptr;}
+        s->host.authored=s->authored.data();s->host.authoredCount=count;
+        strcpy_s(s->host.level,level);
+    }
     strcpy_s(s->fs,fs);s->run=run;
     s->thread=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,8*1024*1024,Session::entry,s.get(),0,nullptr));
     if(!s->thread){*error=ERROR_NOT_ENOUGH_MEMORY;return nullptr;}
@@ -197,6 +230,27 @@ bool profile(Session* s,const unsigned char* data,unsigned length) noexcept{
     memcpy(s->weather,data+4,sizeof(s->weather));
     s->hasWeather=true;
     return true;
+}
+void request_window(Session* s,int x,int y,int z,bool enabled) noexcept{
+    if(!s)return;
+    std::lock_guard<std::mutex> lock(s->collisionMutex);
+    if(s->terrain==enabled&&(!enabled||(s->wanted.x==x&&s->wanted.y==y&&s->wanted.z==z)))return;
+    s->wanted={x,y,z,s->wanted.epoch+1};
+    s->terrain=s->queued=enabled;s->complete=false;
+    if(!enabled)std::vector<GammaPlay::CollisionFace>().swap(s->faces);
+}
+bool read_window(Session* s,void* target,void(*receive)(void*,GammaPlay::Window,const GammaPlay::CollisionFace*,unsigned)) noexcept{
+    if(!s||!receive)return false;
+    std::vector<GammaPlay::CollisionFace> authored;
+    std::vector<GammaPlay::CollisionFace> faces;
+    GammaPlay::Window window{};unsigned count=0;
+    {
+        std::lock_guard<std::mutex> lock(s->collisionMutex);
+        if(!s->complete)return false;
+        s->complete=false;window=s->wanted;count=s->count;
+        faces.swap(s->faces);
+    }
+    receive(target,window,faces.data(),count);return true;
 }
 bool image(Session* s,unsigned* dimensions,unsigned char* pixels,unsigned capacity,GammaPlay::Camera* cam,unsigned char* z) noexcept{
     if(!s||!s->waiting)return false;

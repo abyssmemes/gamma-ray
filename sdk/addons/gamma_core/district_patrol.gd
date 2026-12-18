@@ -9,6 +9,9 @@ signal resident_left(id: int)
 signal gate_changed(index: int, locked: bool)
 signal resident_crossed(id: int, previous_region: int, region: int)
 signal patrol_restored
+signal resident_blocked(id: int, blocked: bool)
+var _blocked := {}
+var _world: GammaWorld3D
 var _last_regions := {}
 var _poll := 0.0
 var _speed := 1.0
@@ -26,6 +29,7 @@ var actors := {}
 var _remainder := 0.0
 
 func _ready():
+    _world = GammaWorld3D.find_world(self)
     if not initialize():
         push_error("Invalid district route, patrol areas, or incompatible engine")
         set_physics_process(false)
@@ -44,6 +48,8 @@ func initialize() -> bool:
     var next := ClassDB.instantiate("GammaDistrictSimulation") as RefCounted
     if not next.configure(curve.get_baked_points(),gates_m,code):
         return false
+    for id in actors.keys():
+        _retire(id)
     simulation = next
     _last_regions.clear()
     _poll = 0
@@ -52,7 +58,7 @@ func initialize() -> bool:
     return true
 
 func _physics_process(delta: float):
-    var focus := target if is_instance_valid(target) else get_viewport().get_camera_3d()
+    var focus := target if is_instance_valid(target) else (_world.get_observer() if is_instance_valid(_world) else get_viewport().get_camera_3d())
     var observer := 3
     var local := Vector3.INF
     if is_instance_valid(focus) and focus.is_inside_tree():
@@ -92,10 +98,7 @@ func update_actors(local: Vector3):
         if visible_here and is_instance_valid(atlas):
             visible_here = atlas.has_collision_window(to_global(p))
         if not visible_here:
-            if actors.erase(id):
-                if is_instance_valid(actor):
-                    actor.queue_free()
-                resident_left.emit(id)
+            _retire(id)
             continue
         if not is_instance_valid(actor):
             var instance := actor_scene.instantiate()
@@ -109,9 +112,39 @@ func update_actors(local: Vector3):
             actors[id] = actor
             actor.position = p
             add_child(actor,false,Node.INTERNAL_MODE_BACK)
+            if actor is CharacterBody3D and not simulation.bind_body(id,actor,self):
+                _retire(id)
+                push_error("Cannot attach the patrol character to this physics space")
+                continue
+            if is_instance_valid(_world) and not _world.track_entity(resident_key(id),actor):
+                _retire(id)
+                push_error("Duplicate patrol entity key")
+                continue
             resident_entered.emit(id,actor)
-        else:
+        elif not actor is CharacterBody3D:
             actor.position = p
+        var blocked: bool = simulation.is_blocked(id)
+        if blocked!=_blocked.get(id,false):
+            _blocked[id] = blocked
+            resident_blocked.emit(id,blocked)
+
+func resident_key(id: int) -> StringName:
+    return StringName("%s/%d"%[_world.get_path_to(self) if is_instance_valid(_world) else NodePath("."),id])
+
+func is_resident_blocked(id: int) -> bool:
+    return simulation!=null and simulation.is_blocked(id)
+
+func _retire(id: int):
+    var actor := actors.get(id) as Node3D
+    if not actors.erase(id):
+        return
+    simulation.unbind_body(id)
+    _blocked.erase(id)
+    if is_instance_valid(actor):
+        if is_instance_valid(_world):
+            _world.release_entity(resident_key(id),actor)
+        actor.queue_free()
+    resident_left.emit(id)
 
 func set_gate_locked(index: int, locked: bool) -> bool:
     if index<0 or index>1:
