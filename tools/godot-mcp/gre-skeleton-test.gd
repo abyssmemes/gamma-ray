@@ -15,6 +15,9 @@ func test() -> bool:
     var model:=GammaSkeletalModel3D.new()
     model.auto_start=false
     model.failed.connect(func(reason):print("MODEL FAILED ",reason))
+    var condition:=GammaActorCondition.new()
+    add_child(condition)
+    model.death_source=condition
     add_child(model)
     if not model.load_section(db,settings,"medkit") or model.get_skeleton().get_bone_count()!=1:return false
     if not model.load_section(db,settings,"wpn_ak74") or model.get_skeleton().get_bone_count()!=6:return false
@@ -75,7 +78,14 @@ func test() -> bool:
     if skeleton.get_bone_global_pose(head).origin.y-skeleton.get_bone_global_pose(pelvis).origin.y<.3:return false
     if not GammaSkeletonAsset.decode_model(PackedByteArray([4,1,0])).is_empty():return false
     if not GammaSkeletonAsset.decode_model(db.read_file("meshes/"+settings.get_text("actor","visual").replace("\\","/")).slice(0,255)).is_empty():return false
-    return await test_frame(model)
+    if not await test_frame(model):return false
+    var asset:=model.pack_model()
+    if not asset:return false
+    var path:=OS.get_cmdline_user_args()[1]
+    if ResourceSaver.save(asset,path)!=OK:return false
+    asset=ResourceLoader.load(path,"PackedScene",ResourceLoader.CACHE_MODE_IGNORE)
+    if not await test_physics(model,condition):return false
+    return test_graph(asset)
 
 func sample() -> Image:
     for i in 8:await RenderingServer.frame_post_draw
@@ -155,3 +165,96 @@ func test_weapon(model:GammaSkeletalModel3D,settings:GammaSettings) -> bool:
     var ok:bool=bag.get_item(id).rounds==30
     world.free()
     return ok
+
+func test_physics(model:GammaSkeletalModel3D,condition:GammaActorCondition) -> bool:
+    var ground:=StaticBody3D.new()
+    var floor_shape:=CollisionShape3D.new()
+    var box:=BoxShape3D.new()
+    box.size=Vector3(40,1,40)
+    floor_shape.shape=box
+    ground.add_child(floor_shape)
+    ground.position.y=-.5
+    add_child(ground)
+    model.position=Vector3(3,1,-2)
+    model.rotation.y=.7
+    var skeleton:=model.get_skeleton()
+    var index:=skeleton.find_bone("bip01_pelvis")
+    var original:=skeleton.get_bone_global_pose(index)
+    var start:=skeleton.global_transform*original
+    var events:=[]
+    model.ragdoll_changed.connect(func(value):events.append(value))
+    if condition.take_strike(1.0)<=0:return false
+    for i in 3:await get_tree().physics_frame
+    if not model.ragdoll_active() or model.get_player().active:return false
+    var pelvis:=model.bone_body("bip01_pelvis")
+    var calf:=model.bone_body("bip01_l_calf")
+    var knee:=model.bone_joint("bip01_l_calf") as Generic6DOFJoint3D
+    if not pelvis or not calf or not knee:return false
+    var parts:=0
+    var links:=0
+    var shapes:=0
+    for node in pelvis.get_parent().get_children():
+        if node is RigidBody3D:
+            parts+=1
+            shapes+=node.get_child_count()
+        if node is Joint3D:links+=1
+    var drift:=pelvis.global_position.distance_to(start.origin)
+    print("RIG parts ",parts," links ",links," shapes ",shapes," initial drift ",drift," knee ",knee.get_param_y(Generic6DOFJoint3D.PARAM_ANGULAR_LOWER_LIMIT))
+    if drift>.1 or parts!=11 or links!=10 or shapes!=21:return false
+    if knee.get_param_y(Generic6DOFJoint3D.PARAM_ANGULAR_LOWER_LIMIT)>-1.8:return false
+    if model.bone_body("bip01_l_foot")!=calf or model.bone_body("eye_left")!=null:return false
+    if not is_equal_approx(calf.mass,6.5):return false
+    var world:=GammaWorld3D.new()
+    add_child(world)
+    var hits:=[]
+    world.projectile_hit.connect(func(event):hits.append(GammaActorCondition.hit_bone(event)))
+    var skull:=model.bone_body("bip01_head")
+    var center:Vector3=skull.get_child(0).global_position
+    if world.launch_round(center+Vector3.UP*.35,PackedVector3Array([Vector3.DOWN*40]),{"mask":4,"range":1,"impulse":.2})<=0:return false
+    for i in 3:await get_tree().physics_frame
+    print("RIG projectile ",hits)
+    if hits!=["bip01_head"]:return false
+    world.free()
+    if not model.push_bone("bip01_pelvis",Vector3(14,0,0)):return false
+    for i in 115:await get_tree().physics_frame
+    await get_tree().process_frame
+    var pose:=skeleton.global_transform*skeleton.get_bone_global_pose(index)
+    var error:=pose.origin.distance_to(pelvis.global_position)
+    var spread:=0.0
+    for body in pelvis.get_parent().get_children():
+        if body is RigidBody3D:spread=maxf(spread,pelvis.global_position.distance_to(body.global_position))
+    print("RIG fall ",start.origin," -> ",pose.origin," spread ",spread," error ",error)
+    if not pose.is_finite() or error>.02 or pose.origin.y<-.05 or pose.origin.y>.95 or spread>1.5:return false
+    if not model.set_ragdoll(false) or is_instance_valid(pelvis) or not model.get_player().active:return false
+    if not skeleton.get_bone_global_pose(index).is_equal_approx(original) or events!=[true,false]:return false
+    if not model.set_ragdoll(true,Vector3.RIGHT):return false
+    if model.bone_body("bip01_pelvis").linear_velocity.x<.9:return false
+    model.clear_model()
+    return not model.ragdoll_active() and model.get_child_count()==1
+
+func test_graph(asset:PackedScene) -> bool:
+    var host:=CharacterBody3D.new()
+    host.collision_layer=19
+    add_child(host)
+    var actor:=GammaSkeletalModel3D.new()
+    actor.auto_start=false
+    actor.load_textures=false
+    host.add_child(actor)
+    var graph:=Node.new()
+    graph.set_script(load("res://fall.torch"))
+    actor.add_child(graph)
+    actor.packed_model=asset
+    if not actor.load_model() or not actor.ragdoll_active():return false
+    if not actor.available_clips().has("norm_walk_fwd_1") or actor.motion_references().size()!=4:return false
+    var pelvis:=actor.bone_body("bip01_pelvis")
+    if not pelvis or actor.pack_model() or host.collision_layer!=0:return false
+    print("RIG GRAPH ",pelvis.linear_velocity," parent layer ",host.collision_layer)
+    if not pelvis.linear_velocity.is_equal_approx(Vector3.RIGHT*1.5):return false
+    if not actor.set_ragdoll(false) or host.collision_layer!=19:return false
+    if not actor.get_player().is_playing() or not actor.get_player().active:return false
+    if not actor.set_ragdoll(true):return false
+    host.remove_child(actor)
+    if host.collision_layer!=19 or actor.ragdoll_active():return false
+    actor.free()
+    host.free()
+    return true

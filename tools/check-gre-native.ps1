@@ -108,7 +108,7 @@ if($GeometryOnly){
     }
     if($Skeleton){
         $db=(Resolve-Path -LiteralPath $ArchiveRoot).Path
-        Invoke-GreNativeStage 'skeleton' ($driver+' --resolution 640x360 --fixed-fps 60 -- "'+$db+'"')
+        Invoke-GreNativeStage 'skeleton' ($driver+' --resolution 640x360 --fixed-fps 60 -- "'+$db+'" "'+$lab+'/actor.scn"')
         if(!(Select-String -LiteralPath "$lab/skeleton.log" -Pattern 'GRE SKELETON true')){throw 'Skeleton playback failed'}
         Get-Content -LiteralPath "$lab/skeleton.log" -Tail 9
         return

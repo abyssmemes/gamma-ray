@@ -187,7 +187,13 @@ Skeletal models and motion banks
 #. On **GammaWeapon** assign **Model**, **Motion Bank**, **Idle Clip**, **Shot Clip** and **Reload Clip**. Set **Reload Fraction** between 0 and 1 to commit ammunition at that position in the clip. Pausing or changing the playback speed affects the transfer. The default -1 retains the timer.
 #. For D3D12, load the model before rebuilding **GammaR4Geometry3D** and include it under **Source**. Meshes are uploaded once. The renderer reads the animated pose each frame. Rebuild after changing topology, materials or bindings.
 
-The importer supports OGF v4 skeletons, up to four bone influences, local rest transforms, joint metadata, DDS albedo and OMF motion tables v3/v4. Generated joint metadata does not create a physical rig. The highest detail sliding window is selected. Full material reconstruction, layered animation and automatic distance LOD remain incomplete.
+The importer supports OGF v4 skeletons, up to four bone influences, local rest transforms, joint metadata, DDS albedo and OMF motion tables v3/v4. The highest detail sliding window is selected. Full material reconstruction, layered animation and automatic distance LOD remain incomplete.
+
+Assign a saved scene to **Packed Model** or call **load_packed**. This source takes priority over loose files and archives. Only clips included at save time are available. Each instance owns its animation playback settings. Stop physics before saving.
+
+For a physical fall use Jolt Physics and a model at unit scale. Choose **Ragdoll Layer** and **Ragdoll Mask** for the scene. Assign **Death Source** to a **GammaActorCondition** before entering the tree to start on death, or enable **set_ragdoll** in Gamma Animation and choose a world velocity in metres per second. The current pose becomes the starting pose. The direct parent character's collision layer is temporarily cleared when **Replace Character Layer** is enabled.
+
+Use **bone_body**, **bone_joint** and **push_bone** with OGF bone names. Rigid sections share a body and preserve separate hit shapes. Shapes marked **sfNoPhysics** are skipped. **set_ragdoll(false)** restores the previous local pose and playback state. Listen to **ragdoll_changed** for explicit mode changes. The solver uses hard limits. Source spring response, joint fracture and blending back into a get-up motion are still pending.
 
 For a shared frame, assign **Game World** on **GammaR4Geometry3D** and enable **Native Characters** on **GammaR4World**. The game camera selects animated meshes from both GRE and xrGame. In Gamma Optics, **configure_native_characters** controls distance (10–400 m) and ray visibility. Tracing also requires an active DXR path and shares a 24 m, 65,536 triangle budget. **native_skins** counts bone matrices per submitted surface. The standalone path uses a 120 m limit.
 
