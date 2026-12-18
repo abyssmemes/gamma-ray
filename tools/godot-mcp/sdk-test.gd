@@ -20,6 +20,27 @@ func exercise():
             picker[0].hide()
             picker[0].canceled.emit()
             await settle(3)
+        var stream := preload("res://addons/gamma_core/terrain_stream.gd").new()
+        root.add_child(stream)
+        stream.owner = root
+        EditorInterface.inspect_object(stream)
+        await settle(6)
+        assert(not stream.terrain)
+        var picked := false
+        for button: Button in EditorInterface.get_inspector().find_children("*","Button",true,false):
+            if button.text=="Настроить по региону Terrain3D…" and button.is_visible_in_tree():
+                button.pressed.emit()
+                await settle(4)
+                var chooser := button.find_children("*","EditorFileDialog",true,false)
+                assert(chooser.size()==1 and chooser[0].visible)
+                chooser[0].hide()
+                chooser[0].canceled.emit()
+                picked = true
+                break
+        assert(picked)
+        EditorInterface.inspect_object(root)
+        stream.queue_free()
+        await settle(4)
         print("GRE PROJECTS OK")
     EditorInterface.set_main_screen_editor("3D")
     add.pressed.emit()

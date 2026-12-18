@@ -10,7 +10,7 @@ try{
         '--script',"`"$PWD/tools/godot-mcp/terrain-test.gd`"",'--quit-after','700','--',"`"$dir/pair.grh`"")
     if(!$process.WaitForExit(45000)){throw 'Terrain3D test timed out'}
     Get-Content "$dir/terrain-test.log" -First 14
-    if($process.ExitCode -or (Select-String -Path "$dir/terrain-test.log" -Pattern 'ERROR:') -or !(Select-String -Path "$dir/terrain-test.log" -Pattern 'TERRAIN OK') -or !(Select-String -Path "$dir/terrain-test.log" -Pattern 'LIMBO PATROL OK')){throw 'Terrain3D integration failed'}
+    if($process.ExitCode -or (Select-String -Path "$dir/terrain-test.log" -Pattern 'ERROR:') -or !(Select-String -Path "$dir/terrain-test.log" -Pattern 'TERRAIN OK') -or !(Select-String -Path "$dir/terrain-test.log" -Pattern 'LIMBO PATROL OK') -or !(Select-String -Path "$dir/terrain-test.log" -Pattern 'REGION STREAM OK')){throw 'Terrain3D integration failed'}
     $locator=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vs=& $locator -products '*' -version '[17.0,18.0)' -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     $vc=Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'

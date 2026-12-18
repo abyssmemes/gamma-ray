@@ -180,4 +180,84 @@ func exercise():
     print("LIMBO PATROL OK")
     world.scale = Vector3(2,1,1)
     assert(baker.snapshot(world,terrain).has("error"))
+    await stream_test(terrain,camera,area,path)
     quit()
+
+func stream_test(source: Node3D,camera: Camera3D,area: Node3D,path: String):
+    var stream := preload("res://addons/gamma_core/terrain_stream.gd").new()
+    stream.regions = path.get_base_dir().path_join("test-regions-"+str(OS.get_process_id()))
+    assert(DirAccess.make_dir_recursive_absolute(stream.regions)==OK)
+    stream.region_size = 128
+    stream.vertex_spacing = 2.0
+    stream.target = camera
+    stream.max_regions = 4
+    stream.batch_size = 2
+    var files := {}
+    for x in range(-4,5):
+        var loc := Vector2i(x,0)
+        var region = ClassDB.instantiate("Terrain3DRegion")
+        region.set_region_size(stream.region_size)
+        region.set_vertex_spacing(stream.vertex_spacing)
+        region.set_location(loc)
+        var heights := Image.create(128,128,false,Image.FORMAT_RF)
+        heights.fill(Color(x+6.0,0,0))
+        region.set_height_map(heights)
+        region.set_control_map(source.data.get_region(Vector2i.ZERO).get_control_map().duplicate())
+        region.set_color_map(source.data.get_region(Vector2i.ZERO).get_active_color_map().duplicate())
+        var file := stream.file_for(loc)
+        assert(ResourceSaver.save(region,file)==OK)
+        files[file] = FileAccess.get_sha256(file)
+    var settings := stream.source_settings(stream.file_for(Vector2i(-1,0)))
+    assert(settings.region_size==128 and settings.vertex_spacing==2.0 and settings.regions.simplify_path()==stream.regions.simplify_path())
+    # The authoring fixture overlaps the stream in world space.
+    source.queue_free()
+    await process_frame
+    await physics_frame
+    var events := []
+    stream.region_loaded.connect(func(loc): events.append(loc))
+    camera.position = Vector3(-384,20,64)
+    root.add_child(stream)
+    assert(stream.catalog.size()==9)
+    assert(stream.wanted(Vector2i(-2,0),Vector2i.RIGHT).has(Vector2i(0,0)))
+    assert(stream.wanted(Vector2i(-2,0),Vector2i.LEFT).has(Vector2i(-4,0)))
+    area.terrain_source = stream
+    area.region = Vector2i(4,0)
+    assert(area.region_box().position.x==1152)
+    # Complete an abandoned request after a turn. No stale tile may be published.
+    stream._process(0.2)
+    assert(stream._thread.is_started())
+    camera.position.x = 896
+    for i in 90:
+        await process_frame
+        if stream.loaded.has(Vector2i(3,0)):
+            break
+    assert(stream.loaded.has(Vector2i(3,0)) and not events.has(Vector2i(-2,0)))
+    for x in [-2,0,3,-3]:
+        camera.position = Vector3(x*256+128,20,64)
+        var id := Vector2i(x,0)
+        for i in 90:
+            await process_frame
+            if stream.loaded.has(id) and not stream._thread.is_started():
+                break
+        assert(stream.loaded.has(id))
+        assert(stream.loaded.size()<=4)
+        assert(stream.terrain.data.get_regions_all().size()==stream.loaded.size())
+        assert(stream.terrain.data.get_height(camera.position)==x+6)
+        assert(stream.terrain.data_directory.is_empty())
+        await physics_frame
+        await physics_frame
+        var ray := PhysicsRayQueryParameters3D.create(camera.position,camera.position-Vector3.UP*19)
+        var hit := camera.get_world_3d().direct_space_state.intersect_ray(ray)
+        assert(not hit.is_empty() and hit.collider==stream.terrain and absf(hit.position.y-(x+6))<0.05,str(hit))
+    assert(events.size()>4 and not stream.loaded.has(Vector2i(3,0)))
+    camera.position.x = 3000
+    for i in 90:
+        await process_frame
+        if stream.loaded.is_empty():
+            break
+    assert(stream.loaded.is_empty() and stream.terrain.data.get_regions_all().is_empty())
+    for file in files:
+        assert(FileAccess.get_sha256(file)==files[file])
+    print("REGION STREAM OK ",events.size()," loads, ",stream.loaded.size()," resident")
+    stream.queue_free()
+    await process_frame

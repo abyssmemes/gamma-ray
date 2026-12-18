@@ -17,10 +17,15 @@ class_name GammaPatrolArea
 @export var terrain_source: Node3D
 @export var region := Vector2i.ZERO
 
+const Stream = preload("res://addons/gamma_core/terrain_stream.gd")
+
 func region_box() -> Dictionary:
-    if not terrain_source or not terrain_source.is_class("Terrain3D") or not terrain_source.data:
+    if not terrain_source or not terrain_source.global_basis.is_equal_approx(Basis.IDENTITY):
         return {}
-    if not terrain_source.data.has_region(region) or not terrain_source.global_basis.is_equal_approx(Basis.IDENTITY):
+    if terrain_source is Stream:
+        if not terrain_source.has_region(region):
+            return {}
+    elif not terrain_source.is_class("Terrain3D") or not terrain_source.data or not terrain_source.data.has_region(region):
         return {}
     var span := float(terrain_source.region_size)*float(terrain_source.vertex_spacing)
     var center := terrain_source.global_position+Vector3((region.x+0.5)*span,0,(region.y+0.5)*span)

@@ -1,6 +1,7 @@
 @tool
 extends EditorInspectorPlugin
 
+const Stream = preload("res://addons/gamma_core/terrain_stream.gd")
 const Area = preload("res://addons/gamma_core/patrol_area.gd")
 const World = preload("res://addons/gamma_core/horizon_world.gd")
 signal bake_requested(world: Node3D)
@@ -11,9 +12,15 @@ const Form = preload("res://addons/gamma_core/profile_panel.gd")
 var history: EditorUndoRedoManager
 
 func _can_handle(object: Object) -> bool:
-    return object is Component or object is Profile or object is World or object is Area
+    return object is Stream or object is Component or object is Profile or object is World or object is Area
 
 func _parse_begin(object: Object):
+    if object is Stream:
+        var pick := Button.new()
+        pick.text = "Настроить по региону Terrain3D…"
+        pick.pressed.connect(func(): choose_region(object,pick))
+        add_custom_control(pick)
+        return
     if object is Area:
         var fit := Button.new()
         fit.text = "По границам региона"
@@ -34,6 +41,29 @@ func _parse_begin(object: Object):
     form.target = object
     form.history = history
     add_custom_control(form)
+
+func choose_region(stream: Stream, parent: Button):
+    var dialog := EditorFileDialog.new()
+    dialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
+    dialog.access = EditorFileDialog.ACCESS_RESOURCES
+    dialog.title = "Выберите регион Terrain3D"
+    dialog.add_filter("terrain3d*.res","Terrain3D")
+    parent.add_child(dialog)
+    dialog.file_selected.connect(func(path: String):
+        dialog.queue_free()
+        if not is_instance_valid(stream):
+            return
+        var values := stream.source_settings(path)
+        if values.is_empty():
+            push_error("Expected Terrain3D region")
+            return
+        history.create_action("Gamma Ray · каталог регионов",UndoRedo.MERGE_DISABLE,stream)
+        for prop in values:
+            history.add_do_property(stream,prop,values[prop])
+            history.add_undo_property(stream,prop,stream.get(prop))
+        history.commit_action())
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_file_dialog()
 
 func fit_region(area: Node3D):
     var box: Dictionary = area.region_box()
