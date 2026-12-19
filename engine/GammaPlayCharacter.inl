@@ -21,11 +21,26 @@ struct Loan {
     Fvector target;
     bool relocating=false;
     Fvector impulse{0,0,0};
+    void* space=nullptr;
+    GammaPlay::FitCapsule fit=nullptr;
+    unsigned originalBox=0;
+    int stance=-1;
+    bool returning=false;
 };
 static xr_map<unsigned,Loan> actors;
+static Loan* managed(CPHMovementControl* m){
+    if(!GammaPlayActive||!m)return nullptr;
+    for(auto& item:actors)if(item.second.control==m&&!item.second.returning)return &item.second;
+    return nullptr;
+}
 static void restore(Loan& loan){
     auto* support=loan.object->character_physics_support();
     if(!support||support->get_movement()!=loan.control||!loan.control->CharacterExist())return;
+    loan.returning=true;
+    if(loan.originalBox!=loan.control->BoxID()){
+        loan.control->ActivateBox(loan.control->BoxID());
+        loan.control->SetPosition(loan.object->Position());
+    }
     loan.control->CollisionEnable(TRUE);
     loan.control->EnableCharacter();
 }
@@ -63,6 +78,12 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     auto* living=smart_cast<CEntityAlive*>(o);
     if(!living||!living->g_Alive()||!m||!m->CharacterExist()||o->H_Parent()||o->getDestroy())return false;
     if(start&&it!=actors.end())return false;
+    if(mode==GammaPlay::RequestStance){
+        if(id!=0||state->stance < -1||state->stance>2||!it->second.fit)return false;
+        it->second.stance=state->stance;
+        return true;
+    }
+    state->stance=int(m->BoxID());
     if(mode==GammaPlay::Relocate){
         Fvector p;
         GammaDynamics::unpack(p,state->position);
@@ -99,6 +120,7 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
         state->token=GammaDynamics::generation;
         Loan loan={o,m,state->token,{},false,Device.dwFrame,state->minimum,state->maximum,false};
         loan.desired.set(0,0,0);
+        loan.space=state->space;loan.fit=state->fit;loan.originalBox=m->BoxID();
         actors[id]=loan;
     }else{
         Fvector p,v;
@@ -140,6 +162,26 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     m->CollisionEnable(FALSE);
     return true;
 }
+}
+bool GammaMotionOwns(CPHMovementControl* movement){return GammaMotion::managed(movement)!=nullptr;}
+int GammaActorStance(CPHMovementControl* movement){
+    const auto* loan=GammaMotion::managed(movement);
+    return loan?loan->stance:-1;
+}
+// -1 delegates unmanaged movement to xrGame. A rejected shape must never
+// fall through to the legacy substep solver or change the animation state.
+int GammaMotionResize(CPHMovementControl* movement,unsigned id){
+    const auto* loan=GammaMotion::managed(movement);
+    if(!loan)return -1;
+    if(id>3||!loan->fit)return 0;
+    if(movement->BoxID()==id)return 1;
+    const Fbox& box=movement->Boxes()[id];
+    Fvector center,size;
+    box.getcenter(center);box.getsize(size);
+    if(!_valid(center)||!_valid(size)||size.x<=0||size.y<=0||size.z<=0)return 0;
+    float c[3],dimensions[3]={size.x,size.y,size.z};
+    GammaDynamics::pack(c,center);
+    return loan->fit(loan->space,loan->object->ID(),loan->token,id,c,dimensions)?1:0;
 }
 // A managed character only receives the gameplay impulse through Jolt.
 // Leave the original ODE branch intact for characters outside the GRE space.

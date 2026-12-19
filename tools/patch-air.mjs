@@ -20,6 +20,8 @@ export function patchAir(patch,r4){
       '                GammaAirApi::contact(m_object->Position(),m_object->material().last_material_idx(),.07f*m_step_info.params.step[i].power);\n            '+s]
   ]);
   patch('../xrGame/Actor_Movement.cpp',[airHeader,
+    ...['ValidateMState','CheckControls'].map(name=>[new RegExp('void CActor::g_cl_'+name+'\\([^\\{]+\\{'),s=>s+
+      '\n    extern int GammaActorStance(CPHMovementControl*);\n    const int pose=GammaActorStance(character_physics_support()->get_movement());\n    if(pose==0)mstate_wf&=~mcCrouch;\n    else if(pose>0){\n        mstate_wf|=mcCrouch;\n        if(pose==2)mstate_wf|=mcAccel;else mstate_wf&=~mcAccel;\n    }']),
     [/#include "actor.h"/,s=>s+'\n#include "material_manager.h"'],
     [/this->callback\(GameObject::eOnActorLand\)/,s=>
       'if(strstr(Core.Params,"-gamma_scatter"))GammaAirApi::contact(Position(),material().last_material_idx(),\n'+

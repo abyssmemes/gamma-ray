@@ -35,6 +35,11 @@ signal collision_unavailable
 @export_enum("Manual", "Player", "Characters", "Characters and rigs") var motion_policy := 3
 ## Initial step limit for each newly adopted character. Zero disables assisted stepping.
 @export_range(0.0,0.6,0.01,"suffix:m") var character_step_height:=0.32
+## Override the player's requested stance. Standing requires overhead clearance.
+@export_enum("Input:-1","Stand:0","Crouch:1","Low crouch:2") var player_stance_override:int=-1
+signal player_stance_changed(stance:int)
+var _last_stance:=-1
+var _sent_stance:=-1
 @export_range(1,64,1) var motion_limit := 12
 @export_range(1.0,12.0,0.5,"suffix:m") var motion_radius := 10.0
 @export_flags_3d_physics var motion_layer := 4
@@ -679,6 +684,10 @@ func _adopt_motion(id: int, rig: bool, layer: int, mask: int) -> Node3D:
     if body and not rig and not set_step_height(id,character_step_height):
         runtime.release_motion(id)
         return null
+    if body and id==0 and not rig:
+        _sent_stance=-1
+        _last_stance=-1
+        _sync_stance()
     if body and is_instance_valid(_world_root):
         var key:=StringName("%s/motion/%d"%[_world_root.get_path_to(self),id])
         if not _world_root.track_entity(key,body):
@@ -715,6 +724,21 @@ func drive_character(id: int, velocity: Vector3, jump: bool=false, jump_speed: f
 ## Apply a world-space impulse in newton-seconds on the next Jolt tick.
 func apply_character_impulse(id:int, impulse:Vector3) -> bool:
     return runtime!=null and not _resuming and runtime.apply_character_impulse(id,impulse)
+
+func player_stance() -> int:
+    return runtime.player_stance() if runtime and not _resuming else -1
+
+## Hold a posture until the next command. Pass -1 to restore input control.
+func set_player_stance(stance:int) -> bool:
+    if stance < -1 or stance>2 or not runtime or _resuming:return false
+    if not runtime.set_player_stance(stance):return false
+    player_stance_override=stance
+    _sent_stance=stance
+    return true
+
+func _sync_stance():
+    if _sent_stance!=player_stance_override and player_stance()>=0:
+        set_player_stance(player_stance_override)
 
 ## Queue a change in world coordinates for a GRE-controlled capsule.
 ## Await relocation_resolved for the overlap test and the actual result.
@@ -784,6 +808,7 @@ func _physics_process(delta: float):
     if runtime and delta>0:
         if _last_cover!=ground_cover_distance and runtime.set_ground_cover_distance(ground_cover_distance):
             _last_cover=ground_cover_distance
+        _sync_stance()
         last_step=runtime.step(delta)
         if not runtime.active():
             shutdown()
@@ -800,6 +825,11 @@ func _physics_process(delta: float):
             _update_loading()
             if not runtime:return
         if not last_step.is_empty() and last_step.ready and not _resuming:
+            var stance:=player_stance()
+            if stance!=_last_stance:
+                _last_stance=stance
+                if stance>=0:player_stance_changed.emit(stance)
+                if not runtime or _resuming:return
             for event in runtime.take_motion_events():
                 if event.has("destination"):
                     relocation_resolved.emit(event.id,event.destination,event.accepted)

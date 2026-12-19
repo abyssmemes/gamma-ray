@@ -57,6 +57,8 @@ Relocating a character controlled by Jolt
 
 Only the destination is tested. Load the surface ahead of time. When managing collision manually, make sure the floor is present. For a character controlled by GRE, Lua calls to ``set_actor_position`` and ``set_npc_position`` queue translation for the next physics tick. A simultaneous graph request takes precedence.
 
+For a player controlled by Jolt, **Player Stance Override** on **GammaR4World** can follow input (-1) or hold standing (0), crouching (1) or low crouching (2). The graph method **set_player_stance** requests a posture. Read **player_stance** or connect **player_stance_changed** for the actual posture. A result of -1 from **player_stance** means there is no active player capsule. A low ceiling can delay standing. The existing movement rules still decide when the player may crouch. Jolt checks the proposed capsule against the character's collision mask and excludes the character itself.
+
 Use **apply_character_impulse** on **GammaR4World** with an ID and a world-space impulse in newton-seconds. On **GammaR4Object** supply just the vector. For example, an upward impulse of 160 N·s gives an 80 kg actor an extra 2 m/s before gravity. Calls accumulate until the next physics tick. An accepted relocation clears pending impulses. The velocity change is limited to 90 m/s per tick.
 
 In Lua, **gre_character_impulse(id, x, y, z)** uses GRE axes relative to the level root. For a managed capsule it routes through the same xrGame function as external gameplay impacts. The graph and Lua entry points reject zero, invalid vectors and inputs above 10,000 N·s. They require a character under GRE control.

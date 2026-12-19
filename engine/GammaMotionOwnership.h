@@ -20,6 +20,7 @@ class GammaMotionOwnership {
         Vector3 input;
         bool commanded=false,relocating=false,placed=false;
         Vector3 destination,impulse;
+        int applied_stance=-1;
         GammaCharacterBody3D::ContactState contact;
         Vector2 load;
         GammaCharacterBody3D::StepSupport support;
@@ -28,6 +29,7 @@ class GammaMotionOwnership {
         ObjectID parts[32],joints[32];
     };
     HashMap<int,Link> active;
+    Ref<CapsuleShape3D> clearance;
     Array events;
     template<class T> static T *lookup(ObjectID id){
         return Object::cast_to<T>(ObjectDB::get_instance(id));
@@ -36,7 +38,53 @@ class GammaMotionOwnership {
         return n&&n->is_inside_world()&&!n->is_queued_for_deletion()&&n->get_world_3d()==root->get_world_3d()&&
             B::valid_pose(n->get_global_transform());
     }
-    static bool prepare(CharacterBody3D* body,const Link& l){
+    // Called synchronously by xrGame on the GRE game fiber. Do not mutate
+    // scene resources or run user callbacks until control returns to GRE.
+    static bool fit_capsule(void* space,unsigned id,unsigned token,unsigned stance,const float* center,const float* size){
+        if(!space||!Thread::is_main_thread()||!Engine::get_singleton()->is_in_physics_frame())return false;
+        auto* owner=static_cast<GammaMotionOwnership*>(space);
+        Link* l=owner->active.getptr(int(id));
+        if(!l||l->rig||l->control.token!=token)return false;
+        auto* body=lookup<CharacterBody3D>(l->node);
+        auto* root=lookup<Node3D>(l->root);
+        if(!root||!usable(body,root)||body->get_parent()!=root)return false;
+        const Vector3 c=B::read(center),s=B::read(size),old=B::read(l->control.size),base=B::read(l->control.center);
+        const real_t r=MIN(s.y,MAX(s.x,s.z))*.5f;
+        const real_t prior=MIN(old.y,MAX(old.x,old.z))*.5f;
+        if(!c.is_finite()||!s.is_finite()||r<.005f||s.y>32||r>8)return false;
+        const real_t top=c.y+s.y*.5f,foot=c.y-s.y*.5f;
+        const real_t old_top=base.y+old.y*.5f,old_foot=base.y-old.y*.5f;
+        // For a vertical extension of equal radius only the sweep of the
+        // old upper hemisphere can hit something new. Ignore floor contact.
+        const bool column=Math::is_equal_approx(r,prior)&&Math::is_equal_approx(c.x,base.x)&&
+            Math::is_equal_approx(c.z,base.z)&&foot>=old_foot-.001f;
+        if(!column||top>old_top+.0001f){
+            auto* server=PhysicsServer3D::get_singleton();
+            auto* state=server->space_get_direct_state(server->body_get_space(body->get_rid()));
+            if(!state)return false;
+            auto& capsule=owner->clearance;
+            if(capsule.is_null())capsule.instantiate();
+            const real_t bottom=column?MAX(foot,old_top-2*r):foot;
+            const real_t height=MAX(2*r,top-bottom);
+            capsule->set_radius(r);capsule->set_height(height);
+            PS3DT::ShapeParameters query;
+            query.transform=body->get_global_transform();
+            query.transform.origin=query.transform.xform(Vector3(c.x,top-height*.5f,c.z));
+            query.shape_rid=capsule->get_rid();
+            query.collision_mask=body->get_collision_mask();
+            query.exclude.insert(body->get_rid());
+            List<RID> exceptions;
+            server->body_get_collision_exceptions(body->get_rid(),&exceptions);
+            for(const RID& rid:exceptions)query.exclude.insert(rid);
+            PS3DT::ShapeResult hit;
+            if(state->intersect_shape(query,&hit,1)>0)return false;
+        }
+        B::write(l->control.center,c);
+        B::write(l->control.size,s);
+        l->control.stance=int(stance);
+        return true;
+    }
+    static bool prepare(CharacterBody3D* body,Link& l){
         auto *collider=lookup<CollisionShape3D>(l.shape);
         if(!collider||collider->get_parent()!=body||collider->is_queued_for_deletion())return false;
         Ref<CapsuleShape3D> capsule=collider->get_shape();
@@ -48,6 +96,8 @@ class GammaMotionOwnership {
             capsule->set_height(size.y);
         }
         collider->set_position(B::read(l.control.center));
+        // Publish only after the real shape has been committed on the host.
+        l.applied_stance=l.control.stance;
         return true;
     }
     static bool relocate(GammaR4::Session* session,int id,Link& l,Node3D* root,
@@ -374,6 +424,7 @@ public:
             }
         }else{
             auto& c=l.control;
+            c.space=this;c.fit=fit_capsule;
             if(!GammaR4::controller(session,id,GammaPlay::Acquire,c))return nullptr;
             auto *body=memnew(CharacterBody3D);
             l.node=body->get_instance_id();
@@ -397,6 +448,18 @@ public:
         if(!node||node->get_parent()!=root){discard(session,id,l,true);return nullptr;}
         active.insert(id,l);
         return node;
+    }
+    int player_stance() const{
+        const auto* l=active.getptr(0);
+        return l&&!l->rig?l->applied_stance:-1;
+    }
+    bool set_player_stance(GammaR4::Session* session,int stance){
+        if(!Thread::is_main_thread()||stance < -1||stance>2)return false;
+        const auto* l=active.getptr(0);
+        if(!l||l->rig)return false;
+        auto request=l->control;
+        request.stance=stance;
+        return GammaR4::controller(session,0,GammaPlay::RequestStance,request);
     }
     bool apply_impulse(int id,const Vector3& impulse){
         if(!Thread::is_main_thread()||!impulse.is_finite()||impulse.is_zero_approx())return false;

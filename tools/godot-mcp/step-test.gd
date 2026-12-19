@@ -26,6 +26,7 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
     var old_mask:=body.collision_mask
     body.collision_mask=32
     body.velocity=Vector3.ZERO
+    if not await check_stance(world,body,capsule,ceiling,actor):return false
     for phase in 3:
         if phase==1:
             if actor:
@@ -122,3 +123,51 @@ static func check_impulse(world:GammaR4World,body:CharacterBody3D,actor:GammaR4O
             return absf(speed-prior-1.84)<.08 and body.velocity.y<speed
         prior=speed
     return false
+
+static func check_stance(world:GammaR4World,body:CharacterBody3D,capsule:CapsuleShape3D,ceiling:CollisionShape3D,actor:GammaR4Object) -> bool:
+    if world.set_player_stance(-2) or world.set_player_stance(3):return false
+    var changes:=[]
+    var heights:=[]
+    var callback:=func(pose:int):
+        changes.append(pose)
+        heights.append(capsule.height)
+    world.player_stance_changed.connect(callback)
+    var standing:=capsule.height
+    var high:=ceiling.position
+    var origin:=body.global_position
+    if actor:
+        if not world.set_player_stance(2):return false
+    else:
+        var graph:=Node.new()
+        graph.set_script(load("res://stance-test.torch"))
+        world.add_child(graph)
+        graph.queue_free()
+    for i in 15:
+        world.drive_character(0,Vector3.ZERO)
+        await world.get_tree().physics_frame
+    var low:=capsule.height
+    print("STANCE low ",world.player_stance()," ",standing," -> ",low," ",changes)
+    if world.player_stance()!=2 or low>=standing-.05:return false
+    if not world.set_player_stance(1):return false
+    for i in 10:
+        world.drive_character(0,Vector3.ZERO)
+        await world.get_tree().physics_frame
+    var medium:=capsule.height
+    print("STANCE crouch ",world.player_stance()," ",medium)
+    if world.player_stance()!=1 or medium<=low or medium>=standing:return false
+    ceiling.position=Vector3.UP*((standing+medium)*.5+.1)
+    await world.get_tree().physics_frame
+    if not world.set_player_stance(0):return false
+    for i in 10:
+        world.drive_character(0,Vector3.ZERO)
+        await world.get_tree().physics_frame
+    print("STANCE blocked ",world.player_stance()," ",capsule.height)
+    if world.player_stance()!=1 or not is_equal_approx(capsule.height,medium):return false
+    ceiling.position=high
+    for i in 12:
+        world.drive_character(0,Vector3.ZERO)
+        await world.get_tree().physics_frame
+    print("STANCE clear ",world.player_stance()," ",capsule.height," ",changes," shift ",body.global_position-origin)
+    world.player_stance_changed.disconnect(callback)
+    if changes!=[2,1,0] or heights!=[low,medium,standing]:return false
+    return world.player_stance()==0 and is_equal_approx(standing,capsule.height) and world.set_player_stance(-1) and body.global_position.distance_to(origin)<.08

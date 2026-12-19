@@ -3,7 +3,7 @@
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaFrame12 { struct Scene; }
 namespace GammaPlay {
-constexpr unsigned version=19, limit=4096;
+constexpr unsigned version=20, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -50,7 +50,11 @@ struct Dynamics {
     float mass;
     float axis[9],origin[3],linear[3],angular[3],size[3],center[3];
 };
+using FitCapsule=bool(*)(void*,unsigned,unsigned,unsigned,const float*,const float*);
 struct Controller {
+    void* space;
+    FitCapsule fit;
+    int stance;
     unsigned token,grounded,jump;
     float mass,minimum,maximum,impact,normal[3],hitPower,damageScale;
     float position[3],velocity[3],desired[3],center[3],size[3],kick[3];
@@ -67,7 +71,7 @@ struct Rig {
     Dynamics parts[32];
     Articulation links[32];
 };
-enum Ownership : unsigned { Inspect, Acquire, Commit, Return, Cancel, ReadRelocation, Relocate };
+enum Ownership : unsigned { Inspect, Acquire, Commit, Return, Cancel, ReadRelocation, Relocate, RequestStance };
 struct Host {
     unsigned abi;
     void* self;

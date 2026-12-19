@@ -407,7 +407,15 @@ patch('../xrPhysics/PHShellSplitter.h',[
     '    return false;',
     '}',s].join('\n')]
 ]);
+patch('../xrGame/PHMovementDynamicActivate.cpp',[
+  [/bool CPHMovementControl:: ActivateBoxDynamic[^\{]+\{/,s=>s+
+    '\n    extern int GammaMotionResize(CPHMovementControl*,unsigned);\n    const int fit=GammaMotionResize(this,id);\n    if(fit>=0){\n        if(fit){m_dwCurBox=id;aabb.set(boxes[id]);trying_times[id]=u32(-1);}\n        return fit!=0;\n    }']
+]);
 const motionHooks=[
+  [/void\s+CPHMovementControl::EnableCharacter\s*\(\s*\)\s*\{/,s=>s+
+    '\n        extern bool GammaMotionOwns(CPHMovementControl*);\n        if(GammaMotionOwns(this))return;'],
+  [/void\s+CPHMovementControl::CollisionEnable\s*\(BOOL enable\)\s*\{/,s=>s+
+    '\n        extern bool GammaMotionOwns(CPHMovementControl*);\n        if(enable&&GammaMotionOwns(this))return;'],
   [/void CPHMovementControl::ApplyImpulse\([^}]+?if\(fis_zero\(P\)\)\s*return;/,s=>s+
     '\n    extern bool GammaMotionImpulse(CPHMovementControl*,const Fvector&,float);\n    if(GammaMotionImpulse(this,dir,P))return;'],
   [/Fvector previous_position \{ vPosition \};/,s=>gammaDrive('Fvector().mul(vAccel,0.1f)','jump')+s],
