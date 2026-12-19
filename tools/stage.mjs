@@ -970,6 +970,13 @@ patch('../Layers/xrRender/xr_effgamma.cpp',[
   [/CHK_DX \(HW\.m_pSwapChain->GetContainingOutput/,s=>'if(!HW.m_pSwapChain)return;\n        '+s]
 ]);
 patch('../Layers/xrRenderDX10/dx10HW.cpp',[
+  // GRE draws its own UI. Legacy scripts still use the ImGui context, but
+  // the embedded game has no reason to allocate a second UI renderer.
+  [/ImGui_ImplDX11_Init\(pDevice, pContext\);/,s=>'if(!GammaPlayActive)'+s+'\n    else Msg("* GRE UI: renderer backend=%s",io.BackendRendererUserData?"unexpected":"none");'],
+  [/ImGui_ImplDX11_Shutdown\(\);/,s=>'if(!GammaPlayActive)'+s+'\n    else Msg("* GRE UI: shutdown backend=%s",ImGui::GetIO().BackendRendererUserData?"unexpected":"none");'],
+  ...['InvalidateDeviceObjects','CreateDeviceObjects'].map(name=>[
+    new RegExp('ImGui_ImplDX11_'+name+'\\(\\);'),s=>'if(!GammaPlayActive)'+s]),
+
   [/#include "..\/xrRender\/HW.h"/,s=>s+'\n#include "../../xrEngine/GammaDeviceR4.inl"'],
   [/R =  D3D11CreateDeviceAndSwapChain\([^;]+;/,()=> 'R=GammaRasterDevice(m_DriverType,createDeviceFlags,pFeatureLevels,3,&sd,&m_pSwapChain,&pDevice,&FeatureLevel,&pContext);'],
   [/if \(!m_ChainDesc.Windowed\) m_pSwapChain/,()=> 'if (m_pSwapChain && !m_ChainDesc.Windowed) m_pSwapChain'],
@@ -1052,6 +1059,9 @@ patch('xr_ioc_cmd.cpp',[
   [/("rs_fps_limit",\s*&fps_limit,\s*10\.f,\s*)900\.f/,s=>s.replace('900.f','144.f')]
 ]);
 patch('device.cpp',[
+  [/if \(g_appLoaded\)\s*\{\s*ImGui::Render\(\);/,s=>s.replace('g_appLoaded','g_appLoaded && !GammaPlayActive')],
+  [/if\(g_current_renderer == 4\)\s*ImGui_ImplDX11_NewFrame\(\);/,s=>
+    'if(GammaPlayActive){\n        if(!io.Fonts->IsBuilt())io.Fonts->Build();\n    }else '+s],
   // Precache advances exactly once per submitted view. Keep the original
   // sound, light and resource cleanup, independent of the swap chain.
   [/void CRenderDevice::End\s*\(void\)\s*\{[\s\S]*?(?=g_bRendering\s*=\s*FALSE;)/,s=>{

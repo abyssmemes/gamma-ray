@@ -88,6 +88,11 @@ function Confirm-GreLevelResidency([datetime]$since,[bool]$restore){
         Where-Object LastWriteTimeUtc -ge $since |
         Where-Object {Select-String -LiteralPath $_.FullName -SimpleMatch 'GRE Frame12: decoded' -Quiet})
     if($logs.Count -ne 1){throw "Expected a single fresh level log, found $($logs.Count)"}
+    $ui=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE UI: ' | ForEach-Object Line)
+    if(!($ui -match 'renderer backend=none') -or !($ui -match 'shutdown backend=none') -or ($ui -match 'backend=unexpected')){
+        throw 'Unexpected embedded ImGui renderer state'
+    }
+    $ui | Set-Content -LiteralPath "$lab/ui-backend.log"
     $lines=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE R4 residency |\[Loading (VB|IB)\]' | ForEach-Object Line)
     $lines | Where-Object {$_ -match 'GRE R4 residency '} | Tee-Object -FilePath "$lab/residency.log"
     if(!$lines.Count -or $lines[0] -notmatch 'residency native sectors=([1-9]\d*) visuals=0 vb=0 ib=0 shaders=0 details=0'){
