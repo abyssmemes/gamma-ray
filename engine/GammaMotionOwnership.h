@@ -3,6 +3,7 @@
 #include "core/config/engine.h"
 #include "GammaCharacterBody3D.h"
 #include "scene/resources/3d/capsule_shape_3d.h"
+#include "scene/3d/physics/kinematic_collision_3d.h"
 #include "scene/3d/physics/joints/pin_joint_3d.h"
 #include "scene/3d/physics/joints/hinge_joint_3d.h"
 #include "scene/3d/physics/joints/generic_6dof_joint_3d.h"
@@ -84,6 +85,26 @@ class GammaMotionOwnership {
         l->control.stance=int(stance);
         return true;
     }
+    // A path preview is a non-mutating sweep in the same space. No solver
+    // substeps, enabling the dormant body, or changing the actual velocity.
+    static bool sweep_capsule(void* space,unsigned id,unsigned token,const float* target,float* result){
+        if(!space||!Thread::is_main_thread()||!Engine::get_singleton()->is_in_physics_frame())return false;
+        auto* l=static_cast<GammaMotionOwnership*>(space)->active.getptr(int(id));
+        if(!l||l->rig||l->control.token!=token)return false;
+        auto* root=lookup<Node3D>(l->root);
+        auto* body=lookup<CharacterBody3D>(l->node);
+        if(!root||!usable(body,root)||body->get_parent()!=root)return false;
+        const Transform3D pose=body->get_global_transform();
+        const Vector3 delta=root->to_global(B::read(target))-pose.origin;
+        if(!delta.is_finite()||delta.length_squared()>64.f)return false;
+        Ref<KinematicCollision3D> hit;
+        hit.instantiate();
+        const bool blocked=body->test_move(pose,delta,hit,body->get_safe_margin());
+        const Vector3 endpoint=pose.origin+(blocked?hit->get_travel():delta);
+        if(!endpoint.is_finite())return false;
+        B::write(result,root->to_local(endpoint));
+        return true;
+    }
     static bool prepare(CharacterBody3D* body,Link& l){
         auto *collider=lookup<CollisionShape3D>(l.shape);
         if(!collider||collider->get_parent()!=body||collider->is_queued_for_deletion())return false;
@@ -101,19 +122,19 @@ class GammaMotionOwnership {
         return true;
     }
     static bool relocate(GammaR4::Session* session,int id,Link& l,Node3D* root,
-            CharacterBody3D* body,const Vector3& destination){
+            CharacterBody3D* body,const Vector3& destination,const Vector3& velocity){
         auto target=body->get_global_transform();
         target.origin=destination;
         auto next=l.control;
         B::write(next.position,root->to_local(destination));
         if(!destination.is_finite()||body->test_move(target,Vector3(),{},.001f,true))return false;
+        B::write(next.velocity,velocity);
         if(!GammaR4::controller(session,id,GammaPlay::Relocate,next))return false;
-        B::write(next.velocity,Vector3());
         B::write(next.desired,Vector3());
         next.grounded=next.jump=0;next.hitPower=next.impact=0;
         l.control=next;
         l.commanded=false;l.support={};l.contact={};l.placed=true;l.impulse=Vector3();
-        body->set_velocity(Vector3());
+        body->set_velocity(root->get_global_basis().xform(velocity));
         body->set_global_transform(target);
         body->reset_physics_interpolation();
         return true;
@@ -140,6 +161,7 @@ class GammaMotionOwnership {
             c.impact=GammaCharacterBody3D::resolve_contacts(body,l.contact,incoming,c.mass);
             if(c.impact>0)B::write(c.normal,inverse.basis.xform(l.contact.normal));
             c.grounded=body->is_on_floor()||l.support.active();
+            B::write(c.floorNormal,body->is_on_floor()?inverse.basis.xform(body->get_floor_normal()):Vector3(0,1,0));
         }
         if(!body->get_velocity().is_finite())return false;
         B::write(c.position,inverse.xform(body->get_global_position()));
@@ -424,7 +446,7 @@ public:
             }
         }else{
             auto& c=l.control;
-            c.space=this;c.fit=fit_capsule;
+            c.space=this;c.fit=fit_capsule;c.sweep=sweep_capsule;
             if(!GammaR4::controller(session,id,GammaPlay::Acquire,c))return nullptr;
             auto *body=memnew(CharacterBody3D);
             l.node=body->get_instance_id();
@@ -448,6 +470,21 @@ public:
         if(!node||node->get_parent()!=root){discard(session,id,l,true);return nullptr;}
         active.insert(id,l);
         return node;
+    }
+    Dictionary sweep_character(int id,const Vector3& destination){
+        Dictionary out;
+        if(!Thread::is_main_thread()||!destination.is_finite())return out;
+        const auto* l=active.getptr(id);
+        if(!l||l->rig)return out;
+        auto* root=lookup<Node3D>(l->root);
+        if(!root||!root->is_inside_world())return out;
+        float goal[3],reached[3];
+        B::write(goal,root->to_local(destination));
+        if(!sweep_capsule(this,id,l->control.token,goal,reached))return out;
+        const Vector3 point=root->to_global(B::read(reached));
+        out["position"]=point;
+        out["clear"]=point.distance_squared_to(destination)<=.002f*.002f;
+        return out;
     }
     int player_stance() const{
         const auto* l=active.getptr(0);
@@ -505,18 +542,23 @@ public:
                 requested.token=l->control.token;
                 const bool scripted=GammaR4::controller(session,id,GammaPlay::ReadRelocation,requested);
                 if(valid)l->impulse+=root->get_global_basis().xform(B::read(requested.kick));
+                auto* body=lookup<CharacterBody3D>(l->node);
+                const Vector3 velocity=requested.overrideVelocity?B::read(requested.velocity):Vector3();
                 if(scripted||l->relocating){
                     // A graph request queued after the previous game tick takes precedence.
                     const Vector3 target=l->relocating?l->destination:
                         (valid?root->to_global(B::read(requested.position)):Vector3());
+                    const bool graph=l->relocating;
                     l->relocating=false;
-                    auto* body=lookup<CharacterBody3D>(l->node);
                     const bool accepted=valid&&usable(body,root)&&body->get_parent()==root&&prepare(body,*l)&&
-                        relocate(session,id,*l,root,body,target);
+                        relocate(session,id,*l,root,body,target,graph?Vector3():velocity);
                     Dictionary event;
                     event["id"]=id;event["destination"]=target;event["accepted"]=accepted;
                     events.push_back(event);
                     if(accepted)continue;
+                }else if(requested.overrideVelocity&&valid&&usable(body,root)&&velocity.is_finite()){
+                    body->set_velocity(root->get_global_basis().xform(velocity));
+                    if(velocity.y>0)l->support={};
                 }
             }
             bool ok=valid&&

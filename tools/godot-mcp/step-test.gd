@@ -27,6 +27,7 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
     body.collision_mask=32
     body.velocity=Vector3.ZERO
     if not await check_stance(world,body,capsule,ceiling,actor):return false
+    if not check_sweep(world,body,actor):return false
     for phase in 3:
         if phase==1:
             if actor:
@@ -110,6 +111,7 @@ static func check_impulse(world:GammaR4World,body:CharacterBody3D,actor:GammaR4O
     await world.get_tree().physics_frame
     var second:=body.velocity.y
     print("JOLT IMPULSE 320 Ns ",first," -> ",second)
+    if not check_snapshot(world,body):return false
     # The CoP fixture uses an 80 kg actor at 60 Hz.
     if absf(first-3.84)>.08 or second>=first or first-second>.25:return false
     if not world.execute_lua("return gre_character_impulse(0,0,160,0)"):return false
@@ -171,3 +173,28 @@ static func check_stance(world:GammaR4World,body:CharacterBody3D,capsule:Capsule
     world.player_stance_changed.disconnect(callback)
     if changes!=[2,1,0] or heights!=[low,medium,standing]:return false
     return world.player_stance()==0 and is_equal_approx(standing,capsule.height) and world.set_player_stance(-1) and body.global_position.distance_to(origin)<.08
+
+static func check_sweep(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object) -> bool:
+    var start:=body.global_position
+    var speed:=body.velocity
+    if not world.sweep_character(0,start+Vector3.UP*10.0).is_empty():return false
+    if not world.sweep_character(0,Vector3.INF).is_empty():return false
+    var left:=start+Vector3.LEFT
+    var free:=actor.sweep_character(left) if actor else world.sweep_character(0,left)
+    var right:=world.sweep_character(0,start+Vector3.RIGHT*2)
+    print("JOLT SWEEP ",free," ",right," from ",start)
+    if not free.get("clear",false) or left.distance_to(free.position)>.003:return false
+    if right.get("clear",true) or not is_instance_valid(body):return false
+    var dx:float=right.position.x-start.x
+    return dx>.4 and dx<.9 and body.global_position==start and body.velocity==speed
+
+static func check_snapshot(world:GammaR4World,body:CharacterBody3D) -> bool:
+    var snapshot:=world.invoke_lua("return string.format('%.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f',gre_character_state(0))")
+    if snapshot.get("status",-1)!=0:return false
+    var v:=String(snapshot.text).split_floats(" ")
+    if v.size()!=12:return false
+    var p:=world.to_global(Vector3(v[0],v[1],v[2]))
+    var velocity:=world.global_basis*Vector3(v[3],v[4],v[5])
+    var previous:=world.to_global(Vector3(v[6],v[7],v[8]))
+    print("JOLT SNAPSHOT ",p," previous ",previous," velocity ",velocity," body ",body.global_position," ",body.velocity)
+    return p.distance_to(body.global_position)<.001 and velocity.distance_to(body.velocity)<.001 and previous.distance_to(p-body.get_position_delta())<.002

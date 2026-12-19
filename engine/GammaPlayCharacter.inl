@@ -2,6 +2,7 @@
 #include "PHMovementControl.h"
 #include "Hit.h"
 #include "detail_path_manager.h"
+#include "../xrServerEntities/PHSynchronize.h"
 #include "../xrPhysics/PHJointDestroyInfo.h"
 #include "../xrPhysics/PHShellSplitter.h"
 #include "../xrPhysics/console_vars.h"
@@ -9,6 +10,28 @@
 // Actor input and AI path following still produce intent. The GRE character
 // owns displacement, gravity and contacts until the loan is returned.
 namespace GammaMotion {
+// xrGame snapshots use object-space feet, not the centre of a physics body.
+// Keep a stable sync item for the lifetime of this actor's ownership token.
+struct Snapshot final:CPHSynchronize {
+    SPHNetState current{};
+    Fvector target{0,0,0},velocity{0,0,0},floor{0,1,0};
+    bool relocating=false,setVelocity=false;
+    void publish(const Fvector& p,const Fvector& v,bool reset){
+        current.previous_position=reset?p:current.position;
+        current.position=p;current.linear_vel=v;current.enabled=true;
+        current.quaternion.identity();current.previous_quaternion.identity();
+        current.force.set(0,0,0);current.torque.set(0,0,0);current.angular_vel.set(0,0,0);
+    }
+    void get_State(SPHNetState& out) override{out=current;}
+    void set_State(const SPHNetState& in) override{
+        if(!_valid(in.position)||!_valid(in.linear_vel)||in.linear_vel.square_magnitude()>1.e5f||
+           !Level().ObjectSpace.GetBoundingVolume().contains(in.position))return;
+        target=in.position;velocity=in.linear_vel;
+        relocating=true;setVelocity=true;
+    }
+    void cv2obj_Xfrom(const Fquaternion&,const Fvector&,Fmatrix&) override{}
+    void cv2bone_Xfrom(const Fquaternion&,const Fvector&,Fmatrix&) override{}
+};
 struct Loan {
     CPhysicsShellHolder* object;
     CPHMovementControl* control;
@@ -18,8 +41,8 @@ struct Loan {
     unsigned last;
     float minimum,maximum;
     bool blocked;
-    Fvector target;
-    bool relocating=false;
+    Snapshot sync;
+    bool (*sweep)(void*,unsigned,unsigned,const float*,float*)=nullptr;
     Fvector impulse{0,0,0};
     void* space=nullptr;
     GammaPlay::FitCapsule fit=nullptr;
@@ -37,10 +60,9 @@ static void restore(Loan& loan){
     auto* support=loan.object->character_physics_support();
     if(!support||support->get_movement()!=loan.control||!loan.control->CharacterExist())return;
     loan.returning=true;
-    if(loan.originalBox!=loan.control->BoxID()){
-        loan.control->ActivateBox(loan.control->BoxID());
-        loan.control->SetPosition(loan.object->Position());
-    }
+    if(loan.originalBox!=loan.control->BoxID())loan.control->ActivateBox(loan.control->BoxID());
+    loan.control->SetPosition(loan.sync.current.position);
+    loan.control->SetVelocity(loan.sync.current.linear_vel);
     loan.control->CollisionEnable(TRUE);
     loan.control->EnableCharacter();
 }
@@ -60,9 +82,13 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
         // a position change, and are consumed exactly once for this token.
         GammaDynamics::pack(state->kick,it->second.impulse);
         it->second.impulse.set(0,0,0);
-        if(!it->second.relocating)return false;
-        GammaDynamics::pack(state->position,it->second.target);
-        it->second.relocating=false;
+        auto& sync=it->second.sync;
+        state->overrideVelocity=sync.setVelocity;
+        if(sync.setVelocity)GammaDynamics::pack(state->velocity,sync.velocity);
+        sync.setVelocity=false;
+        if(!sync.relocating)return false;
+        GammaDynamics::pack(state->position,sync.target);
+        sync.relocating=false;
         return true;
     }
     auto* o=smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(u16(id)));
@@ -87,18 +113,19 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     if(mode==GammaPlay::Relocate){
         Fvector p;
         GammaDynamics::unpack(p,state->position);
-        if(!_valid(p)||!Level().ObjectSpace.GetBoundingVolume().contains(p))return false;
+        Fvector speed;GammaDynamics::unpack(speed,state->velocity);
+        if(!_valid(p)||!_valid(speed)||speed.square_magnitude()>1.e5f||!Level().ObjectSpace.GetBoundingVolume().contains(p))return false;
         auto& loan=it->second;
         if(auto* monster=smart_cast<CCustomMonster*>(o)){
             monster->get_movement().detail().make_inactual();
             if(monster->animation_movement_controlled())monster->destroy_anim_mov_ctrl();
         }
-        loan.relocating=false;
+        loan.sync.relocating=false;
         loan.desired.set(0,0,0);loan.jump=false;loan.last=Device.dwFrame;
         o->Position().set(p);
-        m->SetPosition(p);m->SetVelocity(0,0,0);
-        m->SetEnvironment(2,int(m->Environment()));
-        m->DisableCharacter();m->CollisionEnable(FALSE);
+        loan.sync.publish(p,speed,true);
+        loan.sync.floor.set(0,1,0);
+        m->GammaPublishPose(p,speed,false,0);
         return true;
     }
     Fvector center,size;
@@ -121,6 +148,9 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
         Loan loan={o,m,state->token,{},false,Device.dwFrame,state->minimum,state->maximum,false};
         loan.desired.set(0,0,0);
         loan.space=state->space;loan.fit=state->fit;loan.originalBox=m->BoxID();
+        loan.sweep=state->sweep;
+        loan.sync.publish(o->Position(),m->GetVelocity(),true);
+        m->DisableCharacter();m->CollisionEnable(FALSE);
         actors[id]=loan;
     }else{
         Fvector p,v;
@@ -153,17 +183,70 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
             hit.Write_Packet(packet);
             o->u_EventSend(packet);
         }
-        m->SetPosition(p);m->SetVelocity(v);
-        m->SetEnvironment(state->grounded?0:2,int(m->Environment()));
+        loan.sync.publish(p,v,false);
+        GammaDynamics::unpack(loan.sync.floor,state->floorNormal);
+        if(!state->grounded||!_valid(loan.sync.floor)||loan.sync.floor.square_magnitude()<.5f)
+            loan.sync.floor.set(0,1,0);
+        m->GammaPublishPose(p,v,state->grounded!=0,state->impact);
         o->Position().set(p);
         if(mode==GammaPlay::Return){restore(loan);actors.erase(it);return true;}
     }
-    m->DisableCharacter();
-    m->CollisionEnable(FALSE);
     return true;
 }
 }
 bool GammaMotionOwns(CPHMovementControl* movement){return GammaMotion::managed(movement)!=nullptr;}
+CPHSynchronize* GammaMotionSync(CPHMovementControl* m){
+    auto* l=GammaMotion::managed(m);
+    return l?&l->sync:nullptr;
+}
+bool GammaMotionFloor(CPHMovementControl* m,Fvector& normal){
+    auto* l=GammaMotion::managed(m);if(!l)return false;
+    normal=l->sync.floor;return true;
+}
+bool GammaMotionVelocity(CPHMovementControl* m,const Fvector& velocity){
+    auto* l=GammaMotion::managed(m);if(!l)return false;
+    if(_valid(velocity)&&velocity.square_magnitude()<=1.e5f){
+        l->sync.velocity=velocity;l->sync.setVelocity=true;
+    }
+    return true;
+}
+bool GammaMotionPosition(CPHMovementControl* m,const Fvector& p){
+    auto* l=GammaMotion::managed(m);if(!l)return false;
+    if(_valid(p)&&Level().ObjectSpace.GetBoundingVolume().contains(p)){
+        l->sync.target=p;l->sync.relocating=true;
+    }
+    return true;
+}
+bool GammaMotionSteer(CPHMovementControl* m,const Fvector& velocity,Fvector& position){
+    auto* l=GammaMotion::managed(m);if(!l)return false;
+    if(_valid(velocity))l->desired=velocity;
+    l->last=Device.dwFrame;
+    position=l->sync.current.position;
+    return true;
+}
+bool GammaMotionSweep(CPHMovementControl* m,const Fvector& target,Fvector& result){
+    auto* l=GammaMotion::managed(m);if(!l)return false;
+    float to[3],out[3];
+    GammaDynamics::pack(to,target);
+    if(l->sweep&&l->sweep(l->space,l->object->ID(),l->token,to,out))
+        GammaDynamics::unpack(result,out);
+    else result=l->sync.current.position;
+    return true;
+}
+static int GammaCharacterState(lua_State* vm){
+    const int id=luaL_checkint(vm,1);
+    auto it=GammaMotion::actors.find(unsigned(id));
+    if(it==GammaMotion::actors.end())return 0;
+    auto* m=it->second.control;
+    auto* source=m->GetSyncItem();
+    if(!source||source!=&it->second.sync)return 0;
+    SPHNetState value{};source->get_State(value);
+    Fvector normal;m->GroundNormal(normal);
+    for(auto v:{value.position,value.linear_vel,value.previous_position,normal}){
+        lua_pushnumber(vm,v.x);lua_pushnumber(vm,v.y);lua_pushnumber(vm,-v.z);
+    }
+    return 12;
+}
 int GammaActorStance(CPHMovementControl* movement){
     const auto* loan=GammaMotion::managed(movement);
     return loan?loan->stance:-1;
@@ -229,7 +312,7 @@ bool GammaMotionReposition(CPHMovementControl* m,const Fmatrix& transform){
         if(!_valid(transform)||!Level().ObjectSpace.GetBoundingVolume().contains(transform.c))return true;
         auto& pose=loan.object->XFORM();
         pose.i=transform.i;pose.j=transform.j;pose.k=transform.k;
-        loan.target=transform.c;loan.relocating=true;
+        loan.sync.target=transform.c;loan.sync.relocating=true;loan.sync.setVelocity=false;
         return true;
     }
     return false;

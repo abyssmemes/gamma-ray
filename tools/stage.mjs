@@ -411,7 +411,40 @@ patch('../xrGame/PHMovementDynamicActivate.cpp',[
   [/bool CPHMovementControl:: ActivateBoxDynamic[^\{]+\{/,s=>s+
     '\n    extern int GammaMotionResize(CPHMovementControl*,unsigned);\n    const int fit=GammaMotionResize(this,id);\n    if(fit>=0){\n        if(fit){m_dwCurBox=id;aabb.set(boxes[id]);trying_times[id]=u32(-1);}\n        return fit!=0;\n    }']
 ]);
+patch('../xrGame/PHMovementControl.h',[
+  [/void\s+AllocateCharacterObject\s*\(CharacterType type\)/,s=>
+    'void GammaPublishPose(const Fvector& p,const Fvector& v,bool grounded,float speed){\n'+
+    '        vPosition=p;vVelocity=v;fActualVelocity=v.magnitude();fContactSpeed=speed;\n'+
+    '        SetEnvironment(grounded?0:2,int(Environment()));\n    }\n    '+s]
+]);
+patch('../xrGame/movement_manager_physic.cpp',[
+  [/if\s*\(!movement_control->PhysicsOnlyMode\(\)\)\s*movement_control->SetCharacterVelocity\(velocity\);[\s\S]*?movement_control->DisableCharacter\(\);\s*movement_control->b_exect_position\s*=\s*true;\s*\}/,s=>
+    'extern bool GammaMotionSteer(CPHMovementControl*,const Fvector&,Fvector&);\n'+
+    '    if(!GammaMotionSteer(movement_control,velocity,dest_position)){\n    '+s+'\n    }']
+]);
 const motionHooks=[
+  [/#include "phmovementcontrol.h"/,s=>s+'\n'+[
+    'bool GammaMotionOwns(CPHMovementControl*);',
+    'CPHSynchronize* GammaMotionSync(CPHMovementControl*);',
+    'bool GammaMotionFloor(CPHMovementControl*,Fvector&);',
+    'bool GammaMotionVelocity(CPHMovementControl*,const Fvector&);',
+    'bool GammaMotionPosition(CPHMovementControl*,const Fvector&);',
+    'bool GammaMotionSweep(CPHMovementControl*,const Fvector&,Fvector&);'
+  ].join('\n')],
+  [/CPHSynchronize\*\s*CPHMovementControl::GetSyncItem\(\)\s*\{/,s=>s+'\n    if(auto* state=GammaMotionSync(this))return state;'],
+  [/void\s+CPHMovementControl::GroundNormal\(Fvector & norm\)\s*\{/,s=>s+'\n    if(GammaMotionFloor(this,norm))return;'],
+  ...[['GetCharacterPosition','P','vPosition'],['GetDeathPosition','pos','vPosition'],['InterpolatePosition','P','vPosition'],
+      ['GetCharacterVelocity','velocity','vVelocity'],['GetSmoothedVelocity','v','vVelocity']].map(([name,out,field])=>
+    [new RegExp('void\\s+CPHMovementControl::\\s*'+name+'\\s*\\([^\\{]+\\{'),s=>s+'\n        if(GammaMotionOwns(this)){'+out+'='+field+';return;}']),
+  [/void\s+CPHMovementControl::SetPosition\(const Fvector &P\)\s*\{/,s=>s+'\n    if(GammaMotionPosition(this,P))return;'],
+  [/void\s+CPHMovementControl::SetCharacterVelocity\s*\(const Fvector& v\)\s*\{/,s=>s+'\n        if(GammaMotionVelocity(this,v))return;'],
+  [/void CPHMovementControl::JumpV\(const Fvector &jump_velocity\)\s*\{/,s=>s+'\n    if(GammaMotionVelocity(this,jump_velocity))return;'],
+  [/void CPHMovementControl::VirtualMoveTo\([^{]+\{/,s=>s+'\n    if(GammaMotionSweep(this,in_pos,out_pos))return;'],
+  [/m_character->IPosition\(new_position\);/,s=>'if(GammaMotionOwns(this))new_position=vPosition;else '+s],
+  [/m_character->SetMaximumVelocity\(speed\);/,s=>'if(!GammaMotionOwns(this))'+s],
+  [/bool\s+CPHMovementControl::\s*TryPosition\s*\(Fvector& pos\)\s*\{/,s=>s+'\n    Fvector reached;\n    if(GammaMotionSweep(this,pos,reached))return reached.similar(pos,.002f)&&GammaMotionPosition(this,reached);'],
+  [/void\s+CPHMovementControl::ActivateBox\s*\(DWORD id, BOOL Check[^{]*\{/,s=>s+
+    '\n    extern int GammaMotionResize(CPHMovementControl*,unsigned);\n    const int fit=GammaMotionResize(this,id);\n    if(fit>=0){if(fit){m_dwCurBox=id;aabb.set(boxes[id]);}return;}'],
   [/void\s+CPHMovementControl::EnableCharacter\s*\(\s*\)\s*\{/,s=>s+
     '\n        extern bool GammaMotionOwns(CPHMovementControl*);\n        if(GammaMotionOwns(this))return;'],
   [/void\s+CPHMovementControl::CollisionEnable\s*\(BOOL enable\)\s*\{/,s=>s+

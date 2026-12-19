@@ -721,6 +721,13 @@ func drive_character(id: int, velocity: Vector3, jump: bool=false, jump_speed: f
     velocity.y=0
     return runtime.drive_character(id,velocity,jump,jump_speed)
 
+## Preview the current capsule path in a physics tick. Empty if unavailable.
+## The result has "position" in world coordinates and a "clear" flag.
+func sweep_character(id:int, destination:Vector3) -> Dictionary:
+    if not runtime or _resuming or not destination.is_finite():return {}
+    if _managed_motion.has(id) and (not is_instance_valid(_collision) or not _covers_body(destination,3.0)):return {}
+    return runtime.sweep_character(id,destination)
+
 ## Apply a world-space impulse in newton-seconds on the next Jolt tick.
 func apply_character_impulse(id:int, impulse:Vector3) -> bool:
     return runtime!=null and not _resuming and runtime.apply_character_impulse(id,impulse)

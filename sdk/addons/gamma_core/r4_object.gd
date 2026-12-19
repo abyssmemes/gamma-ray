@@ -187,6 +187,10 @@ func rig_joint(index:int) -> Joint3D:
 func drive_joint(index:int, axis:int, speed:float, effort:float) -> bool:
     return is_instance_valid(world) and _id==tracked_id() and world.drive_joint(_id,index,axis,speed,effort)
 
+func sweep_character(destination:Vector3) -> Dictionary:
+    if not is_instance_valid(world) or _id!=tracked_id():return {}
+    return world.sweep_character(_id,destination)
+
 func apply_character_impulse(impulse:Vector3) -> bool:
     return is_instance_valid(world) and _id==tracked_id() and world.apply_character_impulse(_id,impulse)
 

@@ -433,7 +433,15 @@ func motion_test() -> bool:
     print("XR INPUT ",body.global_position.distance_to(input_start))
     if body.global_position.distance_to(input_start)<.15:return false
     if not await preload("res://step-test.gd").check(game,body,actor):return false
+    var end_position:=body.global_position
+    var end_velocity:=body.velocity
     if not actor.release_motion() or game.get_motion(0) or game.release_motion(0):return false
+    var returned:=game.inspect_motion(0)
+    if returned.is_empty():return false
+    print("JOLT HANDOFF ",end_position.distance_to(returned.position)," ",end_velocity.distance_to(returned.velocity))
+    if end_position.distance_to(returned.position)>.001 or end_velocity.distance_to(returned.velocity)>.001:return false
+    var expired:=game.invoke_lua("return gre_character_state(0)==nil and 'released' or 'stale'")
+    if expired.get("text","")!="released":return false
     await physics_frame
     await physics_frame
     if world.get_entity("Legacy/motion/0"):return false
