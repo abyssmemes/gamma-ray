@@ -1,6 +1,7 @@
 extends RefCounted
 
 static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=null) -> bool:
+    if world.invoke_lua("return gre_character_backend(0)").get("text","")!="jolt":return false
     var collider:=body.get_child(0) as CollisionShape3D
     var capsule:=collider.shape as CapsuleShape3D
     if not capsule or world.set_step_height(0,-0.01) or world.set_step_height(0,0.61) or world.set_step_height(0,NAN):return false
@@ -189,6 +190,9 @@ static func check_sweep(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Obj
     return dx>.4 and dx<.9 and body.global_position==start and body.velocity==speed
 
 static func check_snapshot(world:GammaR4World,body:CharacterBody3D) -> bool:
+    var backend:=world.invoke_lua("return gre_character_backend(0)").get("text","") as String
+    print("PLAYER BODY ",backend)
+    if backend!="jolt":return false
     var snapshot:=world.invoke_lua("return string.format('%.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f',gre_character_state(0))")
     if snapshot.get("status",-1)!=0:return false
     var v:=String(snapshot.text).split_floats(" ")

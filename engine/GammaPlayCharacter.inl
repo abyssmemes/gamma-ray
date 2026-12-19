@@ -1,5 +1,7 @@
 #include "CharacterPhysicsSupport.h"
 #include "PHMovementControl.h"
+#include "../xrPhysics/PHCharacter.h"
+extern "C" __declspec(dllimport) bool GammaPhysicsCanDetach();
 #include "Hit.h"
 #include "detail_path_manager.h"
 #include "../xrServerEntities/PHSynchronize.h"
@@ -46,21 +48,24 @@ struct Loan {
     Fvector impulse{0,0,0};
     void* space=nullptr;
     GammaPlay::FitCapsule fit=nullptr;
-    unsigned originalBox=0;
     int stance=-1;
     bool returning=false;
 };
 static xr_map<unsigned,Loan> actors;
-static Loan* managed(CPHMovementControl* m){
+static Loan* managed(const CPHMovementControl* m){
     if(!GammaPlayActive||!m)return nullptr;
     for(auto& item:actors)if(item.second.control==m&&!item.second.returning)return &item.second;
     return nullptr;
 }
 static void restore(Loan& loan){
     auto* support=loan.object->character_physics_support();
-    if(!support||support->get_movement()!=loan.control||!loan.control->CharacterExist())return;
+    auto* living=smart_cast<CEntityAlive*>(loan.object);
+    if(!support||support->get_movement()!=loan.control||!living||!living->g_Alive()||
+       loan.object->getDestroy()||!loan.control->PHCharacter())return;
+    // The active stance is already reflected in aabb. Recreate only on a
+    // live handback. Despawn and ragdoll activation retire the token directly.
     loan.returning=true;
-    if(loan.originalBox!=loan.control->BoxID())loan.control->ActivateBox(loan.control->BoxID());
+    loan.control->CreateCharacter();
     loan.control->SetPosition(loan.sync.current.position);
     loan.control->SetVelocity(loan.sync.current.linear_vel);
     loan.control->CollisionEnable(TRUE);
@@ -68,10 +73,7 @@ static void restore(Loan& loan){
 }
 static void forget(CPhysicsShellHolder* object){
     auto it=actors.find(object->ID());
-    if(it!=actors.end()&&it->second.object==object){
-        restore(it->second);
-        actors.erase(it);
-    }
+    if(it!=actors.end()&&it->second.object==object)actors.erase(it);
 }
 static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller* state){
     if(!g_pGameLevel||!state||id>=65535)return false;
@@ -103,7 +105,8 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     if(mode==GammaPlay::Cancel){restore(it->second);actors.erase(it);return true;}
     auto* living=smart_cast<CEntityAlive*>(o);
     if(!living||!living->g_Alive()||!m||!m->CharacterExist()||o->H_Parent()||o->getDestroy())return false;
-    if(start&&it!=actors.end())return false;
+    if(start&&(it!=actors.end()||m->PHCapture()||!m->PHCharacter()->get_body()||
+               m->PHCharacter()->IsFreezed()||!GammaPhysicsCanDetach()))return false;
     if(mode==GammaPlay::RequestStance){
         if(id!=0||state->stance < -1||state->stance>2||!it->second.fit)return false;
         it->second.stance=state->stance;
@@ -147,10 +150,12 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
         state->token=GammaDynamics::generation;
         Loan loan={o,m,state->token,{},false,Device.dwFrame,state->minimum,state->maximum,false};
         loan.desired.set(0,0,0);
-        loan.space=state->space;loan.fit=state->fit;loan.originalBox=m->BoxID();
+        loan.space=state->space;loan.fit=state->fit;
         loan.sweep=state->sweep;
         loan.sync.publish(o->Position(),m->GetVelocity(),true);
-        m->DisableCharacter();m->CollisionEnable(FALSE);
+        // Keep the configuration object, but release its collision space,
+        // restrictors, spatial registration and body before the first Jolt step.
+        m->PHCharacter()->Destroy();
         actors[id]=loan;
     }else{
         Fvector p,v;
@@ -194,7 +199,11 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     return true;
 }
 }
-bool GammaMotionOwns(CPHMovementControl* movement){return GammaMotion::managed(movement)!=nullptr;}
+void GammaMotionRetire(CPHMovementControl* m){
+    auto* loan=GammaMotion::managed(m);
+    if(loan)GammaMotion::actors.erase(unsigned(loan->object->ID()));
+}
+bool GammaMotionOwns(const CPHMovementControl* movement){return GammaMotion::managed(movement)!=nullptr;}
 CPHSynchronize* GammaMotionSync(CPHMovementControl* m){
     auto* l=GammaMotion::managed(m);
     return l?&l->sync:nullptr;
@@ -232,6 +241,22 @@ bool GammaMotionSweep(CPHMovementControl* m,const Fvector& target,Fvector& resul
         GammaDynamics::unpack(result,out);
     else result=l->sync.current.position;
     return true;
+}
+static int GammaCharacterBackend(lua_State* vm){
+    const int id=luaL_checkint(vm,1);
+    if(!g_pGameLevel||id<0||id>=65535)return 0;
+    auto* o=smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(u16(id)));
+    auto* support=o?o->character_physics_support():nullptr;
+    auto* m=support?support->get_movement():nullptr;
+    auto* ch=m?m->PHCharacter():nullptr;
+    if(!ch)return 0;
+    const bool active=GammaMotionOwns(m);
+    const bool body=ch->get_body()!=nullptr;
+    if(body!=ch->b_exist||(active&&body))lua_pushliteral(vm,"conflict");
+    else if(active)lua_pushliteral(vm,"jolt");
+    else if(body)lua_pushliteral(vm,"ode");
+    else return 0;
+    return 1;
 }
 static int GammaCharacterState(lua_State* vm){
     const int id=luaL_checkint(vm,1);

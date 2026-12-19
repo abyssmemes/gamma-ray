@@ -424,13 +424,28 @@ patch('../xrGame/movement_manager_physic.cpp',[
 ]);
 const motionHooks=[
   [/#include "phmovementcontrol.h"/,s=>s+'\n'+[
-    'bool GammaMotionOwns(CPHMovementControl*);',
+    'bool GammaMotionOwns(const CPHMovementControl*);',
+    'void GammaMotionRetire(CPHMovementControl*);',
     'CPHSynchronize* GammaMotionSync(CPHMovementControl*);',
     'bool GammaMotionFloor(CPHMovementControl*,Fvector&);',
     'bool GammaMotionVelocity(CPHMovementControl*,const Fvector&);',
     'bool GammaMotionPosition(CPHMovementControl*,const Fvector&);',
     'bool GammaMotionSweep(CPHMovementControl*,const Fvector&,Fvector&);'
   ].join('\n')],
+  // CharacterExist describes a live gameplay controller. ODE-only methods
+  // must continue to test b_exist or skip the owned character explicitly.
+  [/return \( m_character && m_character->b_exist \);/,()=> 'return m_character && (m_character->b_exist || GammaMotionOwns(this));'],
+  [/if\(!CharacterExist\(\)\)\s*return 0;\s*return m_character;/,()=> 'return (m_character && m_character->b_exist) ? m_character : nullptr;'],
+  [/if\(!m_character->b_exist\)\s*return;/,()=> 'if(!m_character->b_exist&&!GammaMotionOwns(this))return;'],
+  [/return m_character->IsEnabled\(\)\|\|/,()=> 'return GammaMotionOwns(this)||m_character->IsEnabled()||'],
+  [/return m_character->FootRadius\(\);/,s=>'return GammaMotionOwns(this)?0.5f*_min(aabb.x2-aabb.x1,aabb.z2-aabb.z1):m_character->FootRadius();'],
+  [/m_character->GetDesiredPosition\(dpos\);/,s=>'if(GammaMotionOwns(this))dpos=vPosition;else '+s],
+  [/m_character->SetWheelContactCallback\(callback\);/,s=>'if(m_character->b_exist)'+s],
+  ...['CreateCharacter','DisableCharacter','Freeze','UnFreeze','PHCaptureObject','DestroyCharacter','DeleteCharacterObject'].flatMap(name=>
+    (name=='PHCaptureObject'?['CPHCaptureBoneCallback','u16']:['']).map(arg=>[
+      new RegExp('void\\s+CPHMovementControl::\\s*'+name+'\\s*\\([^\\{]*'+arg+'[^\\{]*\\{'),
+      s=>s+'\n    '+(['DestroyCharacter','DeleteCharacterObject'].includes(name)?'GammaMotionRetire(this);':'if(GammaMotionOwns(this))return;')
+    ])),
   [/CPHSynchronize\*\s*CPHMovementControl::GetSyncItem\(\)\s*\{/,s=>s+'\n    if(auto* state=GammaMotionSync(this))return state;'],
   [/void\s+CPHMovementControl::GroundNormal\(Fvector & norm\)\s*\{/,s=>s+'\n    if(GammaMotionFloor(this,norm))return;'],
   ...[['GetCharacterPosition','P','vPosition'],['GetDeathPosition','pos','vPosition'],['InterpolatePosition','P','vPosition'],
@@ -446,9 +461,9 @@ const motionHooks=[
   [/void\s+CPHMovementControl::ActivateBox\s*\(DWORD id, BOOL Check[^{]*\{/,s=>s+
     '\n    extern int GammaMotionResize(CPHMovementControl*,unsigned);\n    const int fit=GammaMotionResize(this,id);\n    if(fit>=0){if(fit){m_dwCurBox=id;aabb.set(boxes[id]);}return;}'],
   [/void\s+CPHMovementControl::EnableCharacter\s*\(\s*\)\s*\{/,s=>s+
-    '\n        extern bool GammaMotionOwns(CPHMovementControl*);\n        if(GammaMotionOwns(this))return;'],
+    '\n        extern bool GammaMotionOwns(const CPHMovementControl*);\n        if(GammaMotionOwns(this))return;'],
   [/void\s+CPHMovementControl::CollisionEnable\s*\(BOOL enable\)\s*\{/,s=>s+
-    '\n        extern bool GammaMotionOwns(CPHMovementControl*);\n        if(enable&&GammaMotionOwns(this))return;'],
+    '\n        extern bool GammaMotionOwns(const CPHMovementControl*);\n        if(enable&&GammaMotionOwns(this))return;'],
   [/void CPHMovementControl::ApplyImpulse\([^}]+?if\(fis_zero\(P\)\)\s*return;/,s=>s+
     '\n    extern bool GammaMotionImpulse(CPHMovementControl*,const Fvector&,float);\n    if(GammaMotionImpulse(this,dir,P))return;'],
   [/Fvector previous_position \{ vPosition \};/,s=>gammaDrive('Fvector().mul(vAccel,0.1f)','jump')+s],
@@ -524,6 +539,9 @@ patch('../xrCDB/xr_area_raypick.cpp',[
     ()=>'for(int i=0;i<3;i++)cache->verts[i]=R->verts[i];']
 ]);
 patch('../xrPhysics/PHSimpleCharacter.cpp',[
+  [/Fvector pos;GetPosition\( pos \);pos.y \+= material_pick_upset;/,()=>
+    'Fvector pos;\n    if(!b_exist&&PhysicsRefObject())pos=PhysicsRefObject()->ObjectPosition();\n'+
+    '    else GetPosition(pos);\n    pos.y+=material_pick_upset;'],
   [/#include "CalculateTriangle.h"/,s=>s+'\n#include "../xrCDB/GammaSpatial.h"'],
   [/CalculateInitTriangle\( inl_ph_world\(\)\.ObjectSpace\(\)\.GetStaticTris\(\)\+tri_id,[^\n]+\n\s*Fvector\* verts=inl_ph_world\(\)\.ObjectSpace\(\)\.GetStaticVerts\(\);/,()=>
     'auto face=GammaSpatial::resolve(inl_ph_world().ObjectSpace().GetStaticModel(),tri_id);\n'+
@@ -995,6 +1013,9 @@ patch('../3rd party/ode/ode/src/quickstep.cpp',[
     'if(gammaReplayStep)std::shuffle(order,order+m,gammaSolver);\n            else '+s]
 ]);
 patch('../xrPhysics/PHWorld.cpp',[
+  [/bool CPHWorld::IsFreezed\(\)/,s=>
+    'extern "C" __declspec(dllexport) bool GammaPhysicsCanDetach(){\n'+
+    '    return ph_world&&!ph_world->Processing()&&!ph_world->IsFreezed();\n}\n'+s],
   [/#include "stdafx.h"/,s=>s+'\n#include "../xrEngine/GammaReplayClock.h"\n'+
     'extern "C" __declspec(dllimport) void dGammaReplayStep(unsigned seed);'],
   [/void CPHWorld::Step\(\)/,s=>'#include "GammaPhysicsDetail.inl"\n'+s],

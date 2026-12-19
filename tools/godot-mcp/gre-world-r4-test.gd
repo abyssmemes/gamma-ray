@@ -390,6 +390,7 @@ func motion_test() -> bool:
     var impacts:Array=[]
     game.character_impact.connect(func(id,speed,power,point,normal):
         if id==0:impacts.append([speed,power,point,normal]))
+    if game.invoke_lua("return gre_character_backend(0)").get("text","")!="ode":return false
     var body:=actor.adopt_character(4,8|32)
     if not body or game.adopt_character(0) or game.get_motion(0)!=body:return false
     var start:=body.global_position
@@ -440,7 +441,7 @@ func motion_test() -> bool:
     if returned.is_empty():return false
     print("JOLT HANDOFF ",end_position.distance_to(returned.position)," ",end_velocity.distance_to(returned.velocity))
     if end_position.distance_to(returned.position)>.001 or end_velocity.distance_to(returned.velocity)>.001:return false
-    var expired:=game.invoke_lua("return gre_character_state(0)==nil and 'released' or 'stale'")
+    var expired:=game.invoke_lua("return gre_character_backend(0)=='ode' and gre_character_state(0)==nil and 'released' or 'stale'")
     if expired.get("text","")!="released":return false
     await physics_frame
     await physics_frame
@@ -464,6 +465,7 @@ func motion_test() -> bool:
             if entity and entity.alive() and (entity.is_stalker() or entity.is_monster()):
                 var walker:=game.adopt_character(id,4,8)
                 if walker:
+                    if game.invoke_lua("return gre_character_backend(%d)"%id).get("text","")!="jolt":return false
                     var origin:=walker.global_position
                     for j in 5:
                         if not game.drive_character(id,Vector3.RIGHT):return false
@@ -483,6 +485,8 @@ func motion_test() -> bool:
                     print("NPC RELOCATION ",id," ",placed)
                     if placed.size()!=1 or not placed[0][0] or destination.distance_to(placed[0][1])>.01:return false
                     if game.get_motion(id)!=walker or not game.release_motion(id):return false
+                    if game.invoke_lua("return gre_character_backend(%d)"%id).get("text","")!="ode":return false
+                    print("NPC BODY HANDOFF ",id," jolt -> ode")
                     npc=true
         var rig:=game.inspect_motion(id,true)
         if rig.is_empty():continue
