@@ -339,11 +339,9 @@ static func check_grip(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Obje
     # Release the manually adopted body. A second grab must create its own
     # Jolt body and return it on drop, preserving external ownership above.
     prop.global_position=world.eye_position()+world.look_direction()*1.5-prop.global_basis*prop.center_of_mass
-    if not world.release_body(id):return false
-    await world.get_tree().physics_frame
-    if not world.grab_body(id):return false
+    if not world.release_body(id) or not world.grab_body(id):return false
     for i in 3:await world.get_tree().physics_frame
-    print("GRIP AUTO ",world.held_body()," events ",traces)
+    print("GRIP AUTO ",world.held_body()," temporary ",world._grip_created," events ",traces)
     if world.held_body()!=id or not world.drop_body() or world.get_body(id)!=null or traces!=[id,-id,id,-id]:return false
     world.body_grabbed.disconnect(begin)
     world.body_dropped.disconnect(end)

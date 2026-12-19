@@ -1024,9 +1024,10 @@ func _physics_process(delta: float):
     _collision.sync_runtime(eye)
     if motion_policy or not _managed_motion.is_empty():
         _update_motion(eye)
-    if scene_body_limit or not _local_bodies.is_empty():
-        _update_local_bodies(eye,delta)
+    # Give an explicit grab priority over the rotating proximity scan.
     if runtime and not _resuming:_sync_grip(delta)
+    if runtime and not _resuming and (scene_body_limit or not _local_bodies.is_empty()):
+        _update_local_bodies(eye,delta)
 
 func configure_motion(policy:int, limit:int, radius:float, layer:int, mask:int) -> bool:
     if policy<0 or policy>3 or limit<1 or limit>64 or not is_finite(radius) or radius<1 or radius>12:
