@@ -56,8 +56,43 @@ static struct GammaOpticsBinder : public R_constant_setup {
   ]);
   // Extract the original format selection once. Both eager and deferred
   // allocation must use the same MSAA, mixed depth and FP16 decisions.
+  patch(r4+'r4_rendertarget.h',[
+    [/CRenderTarget\s*\(\);(?=\s*~CRenderTarget)/,s=>
+      'void GammaCreatePost(u32 samples);\n    unsigned GammaPostSurfaces();\n    '+s]
+  ]);
+  // Keep the original format, viewport, bloom switch and mip dimensions of
+  // each pass. Only the time of allocation changes in an embedded world.
+  const post=[];
+  const postBlocks=[
+    /rt_dof\.create[^;]+;/,
+    /rt_smaa_edgetex\.create[^;]+;\s*rt_smaa_blendtex\.create[^;]+;/,
+    /rt_sunshafts_0\.create[^;]+;\s*rt_sunshafts_1\.create[^;]+;/,
+    /\/\/ RT Blur\s+rt_blur_h_2\.create[\s\S]*?rt_ssfx_bloom_tmp4_2\.create[^;]+;[^\n]*\n\s*\}/
+  ];
+  function postFunctions(){
+    const source=post.join('\n');
+    const fields=Array.from(new Set([...source.matchAll(/\b(rt_\w+)\.create/g)].map(m=>m[1])));
+    if(fields.length<30)throw Error('Incomplete R4 post-processing allocation');
+    return [
+      'void CRenderTarget::GammaCreatePost(u32 SampleCount){',
+      '    auto vp_params_main_secondary=rt_Generic_0->creationParams;',
+      '    const u32 w=vp_params_main_secondary[0].w,h=vp_params_main_secondary[0].h;',
+      source,
+      '}',
+      'unsigned CRenderTarget::GammaPostSurfaces(){',
+      '    std::set<ID3DTexture2D*> textures;',
+      '    auto add=[&](ref_rt& r){if(r&&r->pSurface)textures.insert(r->pSurface);};',
+      fields.map(name=>'    add('+name+');').join('\n'),
+      '    return unsigned(textures.size());',
+      '}',''
+    ].join('\n');
+  }
   let allocateGBuffer;
   patch(r4+'r4_rendertarget.cpp',[
+    ...postBlocks.map((block,i)=>[block,s=>{
+      post.push(s);
+      return i===postBlocks.length-1?'if(!deferTargets)GammaCreatePost(SampleCount);':'';
+    }]),
     [/rt_Position\.create\(r2_RT_P,[\s\S]*?(?=\/\/ generic\(LDR\) RTs)/,s=>{
       allocateGBuffer=s.replace(/\brt_(\w+)\.create/g,'target.rt_$1.create');
       return 'if(!deferTargets)GammaLevelResidency::createGBuffer(*this,vp_params_main_secondary,SampleCount);\n        ';
@@ -65,7 +100,7 @@ static struct GammaOpticsBinder : public R_constant_setup {
     [/rt_smap_depth\.create\(r2_RT_smap_depth,[^\n]+;/,s=>'if(!deferTargets)'+s],
     [/rt_smap_depth_minmax\.create\(r2_RT_smap_depth_minmax,[^\n]+;/,s=>'if(!deferTargets)'+s],
     [/CRenderTarget::CRenderTarget\s*\(\s*\)\s*\{/,s=>
-      '#include "../../xrEngine/GammaPlay.h"\nnamespace GammaLevelResidency {\n'+
+      '#include "../../xrEngine/GammaPlay.h"\n#include <set>\n'+postFunctions()+'namespace GammaLevelResidency {\n'+
       'static void createGBuffer(CRenderTarget& target,xr_vector<RtCreationParams>& vp_params_main_secondary,u32 SampleCount){\n'+
       allocateGBuffer+'\n}\n}\n#include "GammaTargetsR4.inl"\n'+s+
       '\n    const bool deferTargets=GammaLevelResidency::hasNativeQueue();'],

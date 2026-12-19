@@ -12,7 +12,7 @@ static void reportTargets(CRenderTarget& t,const char* phase){
     unsigned gb=present(t.rt_Position)+present(t.rt_Normal)+present(t.rt_Color)+
                 present(t.rt_Accumulator)+present(t.rt_Accumulator_temp)+present(t.rt_MSAADepth);
     unsigned sm=present(t.rt_smap_depth)+present(t.rt_smap_depth_minmax);
-    Msg("* GRE targets: %s gbuffer=%u shadows=%u",phase,gb,sm);
+    Msg("* GRE targets: %s gbuffer=%u shadows=%u post=%u",phase,gb,sm,t.GammaPostSurfaces());
 }
 
 bool ensureTargets(CRenderTarget& t){
@@ -23,7 +23,9 @@ bool ensureTargets(CRenderTarget& t){
     // already refer to the weapon scope when the first fallback is requested.
     auto views=t.rt_Generic_0->creationParams;
     const auto& options=RImplementation.o;
-    createGBuffer(t,views,options.dx10_msaa?options.dx10_msaa_samples:1);
+    const u32 samples=options.dx10_msaa?options.dx10_msaa_samples:1;
+    createGBuffer(t,views,samples);
+    t.GammaCreatePost(samples);
     if(options.HW_smap){
         const u32 side=options.smapsize;
         t.rt_smap_depth.create(r2_RT_smap_depth,RtCreationParams(side,side,MAIN_VIEWPORT),

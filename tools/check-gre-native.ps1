@@ -95,12 +95,12 @@ function Confirm-GreLevelResidency([datetime]$since,[bool]$restore){
     $ui | Set-Content -LiteralPath "$lab/ui-backend.log"
     $targets=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE targets: ' | ForEach-Object Line)
     $targets | Set-Content -LiteralPath "$lab/targets.log"
-    if(!($targets -match 'boot gbuffer=0 shadows=0')){throw 'Legacy world targets allocated on startup'}
+    if(!($targets -match 'boot gbuffer=0 shadows=0 post=0')){throw 'Legacy world targets allocated on startup'}
     if($restore){
-        if(@($targets -match 'compatibility gbuffer=[3-6] shadows=[12]').Count -ne 1){
-            throw 'Expected a single G-buffer and shadow restoration'
+        if(@($targets -match 'compatibility gbuffer=[3-6] shadows=[12] post=[1-9]\d+').Count -ne 1){
+            throw 'Expected a single G-buffer, shadow and post-processing restoration'
         }
-    }elseif(($targets -match 'compatibility') -or !($targets -match 'end gbuffer=0 shadows=0')){
+    }elseif(($targets -match 'compatibility') -or !($targets -match 'end gbuffer=0 shadows=0 post=0')){
         throw 'Unexpected compatibility targets on the native path'
     }
     $batches=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE textures: |CResourceManager::DeferredUpload .*START|t-report - base:' | ForEach-Object Line)

@@ -257,7 +257,7 @@ When loading a single supported level on the shared queue, GRE reads the sector 
 
 For skinned models loaded on this path, GRE retains CPU geometry for hit detection and skeleton animation. The first switch to compatibility restores pending shader bindings with the original skinning mode. Each visible part then creates its legacy vertex and index buffers on first use. Instances of the same registered part can share the buffers. Models already loaded before the level keep their resources.
 
-When GRE provides a D3D12 queue, R4 delays allocation of its legacy G-buffer and shadow maps until the first compatibility world pass or a legacy 3D preview request. Once allocated, these resources remain available until the render target owner is recreated or destroyed. Shared menu and presentation targets are still created at startup.
+When GRE provides a D3D12 queue, R4 delays allocation of its legacy G-buffer and shadow maps until the first compatibility world pass or a legacy 3D preview request. R4 also defers its depth of field, SMAA, sun shafts, blur, bloom and SSFX surfaces until that point. Native Horizon effects use their own D3D12 resources. Once allocated, these resources remain available until the render target owner is recreated or destroyed. Shared menu and presentation targets are still created at startup.
 
 In Native Level mode the engine defers the legacy R4 texture batch alongside geometry. An individual texture can still load on first use. On the first switch to compatibility rendering the remaining batch runs before geometry restoration. This switch can cause a hitch. Unloading the level without switching cancels the pending batch.
 
