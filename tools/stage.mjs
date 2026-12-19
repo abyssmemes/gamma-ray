@@ -114,6 +114,9 @@ patch('../Layers/xrRenderDX10/dx10SH_Texture.cpp',[
     '    if(!flags.bLoaded&&!pSurface&&cName.size()&&cName.c_str()[0]!=\'$\'&&GammaLevelResidency::deferred())Load();\n#endif']
 ]);
 patch('../Layers/xrRender/dxRenderDeviceRender.cpp',[
+  [/void dxRenderDeviceRender::Clear\(\)\s*\{\s*#ifdef USE_DX11/,s=>s+'\n    if(!RCache.get_ZB())return;'],
+  [/void dxRenderDeviceRender::ClearTarget\(\)\s*\{\s*#ifdef USE_DX11/,s=>s+'\n    if(!RCache.get_RT())return;'],
+  [/if \(psDeviceFlags.test\(rsClearBB\)\)/,s=>s.replace('if (','if (RCache.get_RT() && ')],
   [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\nnamespace GammaFrame12 {bool submitted(unsigned);}\n#endif'],
   [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(!GammaPlayActive||!GammaFrame12::submitted(Device.dwFrame)){\n        if(GammaPlayActive){GammaPlayPresent();HW.pContext->Flush();}\n        else '+s+'\n        }']
 ]);
@@ -522,6 +525,24 @@ put('GammaDoorSurvey.inl',readFileSync('engine/GammaDoorSurvey.inl'));
 put('GammaTransit.inl',readFileSync('engine/GammaTransit.inl'));
 put('GammaZoneTour.inl',readFileSync('engine/GammaZoneTour.inl'));
 patch('../Layers/xrRender/r__screenshot.cpp',[
+  [/#ifdef USE_DX11\s*void CRender::ScreenshotImpl/,s=>'namespace GammaFrame12 {bool savePreview(unsigned,unsigned*);}\n'+s],
+  [/auto VP = HW.viewPortsRTZB.find\(MAIN_VIEWPORT\);/,s=>[
+    '#if defined(R_R4) && RENDER == R_R4',
+    '    if(mode==IRender_interface::SM_FOR_GAMESAVE&&name&&save_screenshot_size>0&&save_screenshot_size<=2048){',
+    '        const unsigned side=save_screenshot_size,blocks=(side+3)/4;',
+    '        xr_vector<unsigned> dds(32+blocks*blocks*2);',
+    '        if(GammaFrame12::savePreview(side,dds.data())){',
+    '            if(auto* file=FS.w_open(name)){',
+    '                file->w(dds.data(),u32(dds.size()*sizeof(unsigned)));FS.w_close(file);',
+    '                Msg("* GRE save preview: D3D12 BC1 %ux%u",side,side);',
+    '            }else Msg("! GRE save preview: write failed");',
+    '            return;',
+    '        }',
+    '    }',
+    '#endif',
+    '    '+s,
+    '    if(VP==HW.viewPortsRTZB.end()||!VP->second.baseRT){Msg("! R4 capture requested without a rendered view");return;}'
+  ].join('\n')],
   [/ID3DTexture2D\*\s*pTex = Target->t_ss_async;\s*HW\.pContext->CopyResource/,s=>
     '#if defined(R_R4) && RENDER == R_R4\n            Target->GammaEnsureTargets();\n#endif\n            '+s],
   [/ID3DTexture2D\*\s*pTex = Target->t_ss_async;\s*D3D_MAPPED_TEXTURE2D/,s=>s.replace(';',';\n    if(!pTex)return;')],
@@ -777,7 +798,7 @@ put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
 put(r4+'GammaWaterR4.inc',waterR4Shaders());
 put(r4+'GammaSurfaceR4.inc',surfaceR4Shaders());
 put(r4+'GammaCloudsR4.inc',cloudsR4Shaders());
-for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaDevice12.inl','GammaLighting12.h','GammaLevel12.h','GammaDetail12.h','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl','GammaLevelResidency.inl','GammaTargetsR4.inl','GammaAuxiliaryR4.inl','GammaSkinSource.inl'])
+for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaDevice12.inl','GammaLighting12.h','GammaLevel12.h','GammaDetail12.h','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaSave12.inl','GammaFrameSource.inl','GammaLevelResidency.inl','GammaTargetsR4.inl','GammaAuxiliaryR4.inl','GammaSkinSource.inl'])
   put(r4+file,readFileSync('engine/'+file));
 for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
   put(r4+file,readFileSync('engine/'+file));
@@ -1016,7 +1037,20 @@ patch('x_ray.cpp',[
 patch('../Layers/xrRender/xr_effgamma.cpp',[
   [/CHK_DX \(HW\.m_pSwapChain->GetContainingOutput/,s=>'if(!HW.m_pSwapChain)return;\n        '+s]
 ]);
+patch('../Layers/xrRender/HW.h',[
+  [/void\s+UpdateViews\(\);/,s=>s+'\n    void GammaCreateViews();']
+]);
+patch('../Layers/xrRenderDX10/dx10R_Backend_Runtime.h',[
+  [/if \(dsFlags != 0\)(?=\s*HW.pContext->ClearDepthStencilView)/,()=> 'if (dsFlags != 0 && RCache.get_ZB())']
+]);
 patch('../Layers/xrRenderDX10/dx10HW.cpp',[
+  [/void CHW::UpdateViews\(\)\s*\{[\s\S]*?viewPortsRTZB\.insert\(std::make_pair\(SECONDARY_WEAPON_SCOPE, HWViewPortRTZB\(\)\)\);/,s=>
+    s.replace('HRESULT R;','')+
+    '\n    storedVP=MAIN_VIEWPORT;\n    pBaseRT=nullptr; pBaseZB=nullptr;\n'+
+    '    void* queue=nullptr;\n    auto* host=GammaPlayActive;\n'+
+    '    if(host&&host->surface&&host->surface(host->self,&queue,nullptr,nullptr,0,nullptr)&&queue)return;\n'+
+    '    GammaCreateViews();\n}\n\nvoid CHW::GammaCreateViews(){\n'+
+    '    DXGI_SWAP_CHAIN_DESC &sd=m_ChainDesc;\n    HRESULT R;\n    storedVP=MAIN_VIEWPORT;'],
   // GRE draws its own UI. Legacy scripts still use the ImGui context, but
   // the embedded game has no reason to allocate a second UI renderer.
   [/ImGui_ImplDX11_Init\(pDevice, pContext\);/,s=>'if(!GammaPlayActive)'+s+'\n    else Msg("* GRE UI: renderer backend=%s",io.BackendRendererUserData?"unexpected":"none");'],

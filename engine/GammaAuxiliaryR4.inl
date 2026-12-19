@@ -6,7 +6,13 @@ static void reportAux(CRender& renderer,const char* phase){
     if(!GammaPlayActive)return;
     unsigned events=0;
     for(auto* query:renderer.q_sync_point)events+=query!=nullptr;
-    Msg("* GRE auxiliary: %s events=%u fluid=%u",phase,events,unsigned(FluidManager.GammaReady()));
+    unsigned colors=0,depths=0;
+    for(const auto& vp:HW.viewPortsRTZB){
+        colors+=vp.second.baseRT!=nullptr;
+        depths+=vp.second.baseZB!=nullptr;
+    }
+    Msg("* GRE auxiliary: %s events=%u fluid=%u colorViews=%u depthViews=%u",phase,events,
+        unsigned(FluidManager.GammaReady()),colors,depths);
 }
 
 void ensureEvents(CRender& renderer){

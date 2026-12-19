@@ -359,6 +359,7 @@ ID3D11ShaderResourceView* compute(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3
 }
 
 #include "GammaFrame12.inl"
+#include "GammaSave12.inl"
 
 HRESULT GammaRasterOnHost(void* raw,ID3D11Device** device,ID3D11DeviceContext** context,D3D_FEATURE_LEVEL* level){
     static HMODULE module=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);

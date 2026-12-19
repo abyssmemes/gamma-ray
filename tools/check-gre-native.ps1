@@ -97,13 +97,36 @@ function Confirm-GreLevelResidency([datetime]$since,[bool]$restore){
     $targets | Set-Content -LiteralPath "$lab/targets.log"
     $aux=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE auxiliary: ' | ForEach-Object Line)
     $aux | Set-Content -LiteralPath "$lab/auxiliary.log"
-    if(!$aux.Count -or $aux[0] -notmatch 'boot events=0 fluid=0$'){throw 'Legacy GPU events or fluid allocated at boot'}
+    $previews=@(Get-ChildItem -LiteralPath "$root/.build/gre-cop/mfs_userdata/savedgames" -File -Filter '*.dds' |
+        Where-Object {$_.LastWriteTimeUtc -ge $since})
+    $captures=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE save preview: D3D12 BC1 ' | ForEach-Object Line)
+    if($previews.Count -or $captures.Count){
+        if(!$previews.Count -or !$captures.Count){throw 'Native autosave preview missing'}
+        foreach($file in $previews){
+            $bytes=[IO.File]::ReadAllBytes($file.FullName)
+            $side=[BitConverter]::ToUInt32($bytes,12)
+            $blocks=[Math]::Ceiling($side/4.0)
+            if(!$side -or $side -gt 2048 -or [BitConverter]::ToUInt32($bytes,16) -ne $side -or
+                [Text.Encoding]::ASCII.GetString($bytes,0,4) -ne 'DDS ' -or
+                [Text.Encoding]::ASCII.GetString($bytes,84,4) -ne 'DXT1' -or $bytes.Length -ne (128+8*$blocks*$blocks)){
+                throw 'Invalid native save thumbnail'
+            }
+            $tile=[BitConverter]::ToUInt64($bytes,128)
+            $different=$false
+            for($i=136;$i -lt $bytes.Length;$i+=8){
+                if($tile -ne [BitConverter]::ToUInt64($bytes,$i)){$different=$true;break}
+            }
+            if(!$different){throw 'Uniform native save thumbnail'}
+        }
+        $captures | Set-Content -LiteralPath "$lab/save-preview.log"
+    }
+    if(!$aux.Count -or $aux[0] -notmatch 'boot events=0 fluid=0 colorViews=0 depthViews=0$'){throw 'Legacy GPU events or fluid allocated at boot'}
     if($restore){
-        if(@($aux -match 'sync events=[1-9]').Count -ne 1 -or $aux[-1] -notmatch 'end events=[1-9]'){
+        if(@($aux -match 'sync events=[1-9]').Count -ne 1 -or $aux[-1] -notmatch 'end events=[1-9]\d* fluid=[01] colorViews=2 depthViews=2$'){
             throw 'Expected a single GPU event pool for the compatibility world'
         }
         if(@($aux -match 'volume events=').Count -gt 1){throw 'Duplicate fluid initialization'}
-    }elseif($aux.Count -ne 2 -or $aux[-1] -notmatch 'end events=0 fluid=0$'){
+    }elseif($aux.Count -ne 2 -or $aux[-1] -notmatch 'end events=0 fluid=0 colorViews=0 depthViews=0$'){
         throw 'Unexpected GPU events or fluid resources in native mode'
     }
     if(!($targets -match 'boot gbuffer=0 shadows=0 post=0 ready=0 generic=0 capture=0')){throw 'Legacy world targets allocated on startup'}

@@ -23,7 +23,17 @@ bool CRenderTarget::GammaEnsureTargets(){
     if(gammaReady)return true;
     if(gammaBuilding)return false;
     gammaBuilding=true;
+    // The first fallback can occur after the native frame's Clear was skipped.
+    if(!HW.pBaseRT){
+        HW.GammaCreateViews();
+        HW.SwitchVP(RImplementation.currentViewPort);
+        const float clear[4]={};
+        HW.pContext->ClearRenderTargetView(HW.pBaseRT,clear);
+        HW.pContext->ClearDepthStencilView(HW.pBaseZB,D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1.f,0);
+    }
     GammaBuildTargets(gammaSamples);
+    if(GammaPlayActive)
+        u_setrt(Device.dwWidth,Device.dwHeight,HW.pBaseRT,nullptr,nullptr,HW.pBaseZB);
     gammaReady=true;
     gammaBuilding=false;
     if(GammaPlayActive){
