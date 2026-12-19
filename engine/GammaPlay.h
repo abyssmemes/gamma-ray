@@ -3,7 +3,7 @@
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaFrame12 { struct Scene; }
 namespace GammaPlay {
-constexpr unsigned version=22, limit=4096;
+constexpr unsigned version=23, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -55,7 +55,7 @@ struct Controller {
     void* space;
     FitCapsule fit;
     bool (*sweep)(void*,unsigned,unsigned,const float*,float*);
-    unsigned overrideVelocity;
+    unsigned overrideVelocity,ignoreGravity;
     float floorNormal[3];
     int floorMaterial; // Runtime GMLib index, -1 without a mapped contact.
     int stance;
@@ -75,7 +75,7 @@ struct Rig {
     Dynamics parts[32];
     Articulation links[32];
 };
-enum Ownership : unsigned { Inspect, Acquire, Commit, Return, Cancel, ReadRelocation, Relocate, RequestStance };
+enum Ownership : unsigned { Inspect, Acquire, Commit, Return, Cancel, ReadRelocation, Relocate, RequestStance, Gravity };
 struct Host {
     unsigned abi;
     void* self;

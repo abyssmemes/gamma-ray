@@ -67,6 +67,7 @@ static void restore(Loan& loan){
     // live handback. Despawn and ragdoll activation retire the token directly.
     loan.returning=true;
     loan.control->CreateCharacter();
+    loan.control->SetApplyGravity(loan.control->GammaUsesGravity());
     loan.control->SetPosition(loan.sync.current.position);
     loan.control->SetVelocity(loan.sync.current.linear_vel);
     loan.control->CollisionEnable(TRUE);
@@ -86,6 +87,7 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
         GammaDynamics::pack(state->kick,it->second.impulse);
         it->second.impulse.set(0,0,0);
         auto& sync=it->second.sync;
+        state->ignoreGravity=!it->second.control->GammaUsesGravity();
         state->overrideVelocity=sync.setVelocity;
         if(sync.setVelocity)GammaDynamics::pack(state->velocity,sync.velocity);
         sync.setVelocity=false;
@@ -108,6 +110,10 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     if(!living||!living->g_Alive()||!m||!m->CharacterExist()||o->H_Parent()||o->getDestroy())return false;
     if(start&&(it!=actors.end()||m->PHCapture()||!m->PHCharacter()->get_body()||
                m->PHCharacter()->IsFreezed()||!GammaPhysicsCanDetach()))return false;
+    if(mode==GammaPlay::Gravity){
+        m->SetApplyGravity(!state->ignoreGravity);
+        return true;
+    }
     if(mode==GammaPlay::RequestStance){
         if(id!=0||state->stance < -1||state->stance>2||!it->second.fit)return false;
         it->second.stance=state->stance;
@@ -115,6 +121,7 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     }
     state->stance=int(m->BoxID());
     if(start)state->floorMaterial=-1;
+    state->ignoreGravity=!m->GammaUsesGravity();
     if(mode==GammaPlay::Relocate){
         Fvector p;
         GammaDynamics::unpack(p,state->position);
@@ -269,6 +276,17 @@ static int GammaCharacterBackend(lua_State* vm){
     else if(active)lua_pushliteral(vm,"jolt");
     else if(body)lua_pushliteral(vm,"ode");
     else return 0;
+    return 1;
+}
+static int GammaCharacterGravity(lua_State* vm){
+    const auto it=GammaMotion::actors.find(unsigned(luaL_checkint(vm,1)));
+    if(it==GammaMotion::actors.end())return 0;
+    auto* m=it->second.control;
+    if(lua_gettop(vm)>1){
+        luaL_checktype(vm,2,LUA_TBOOLEAN);
+        m->SetApplyGravity(lua_toboolean(vm,2));
+    }
+    lua_pushboolean(vm,m->GammaUsesGravity());
     return 1;
 }
 static int GammaFloorMaterial(lua_State* vm){

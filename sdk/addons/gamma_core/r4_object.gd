@@ -187,6 +187,13 @@ func rig_joint(index:int) -> Joint3D:
 func drive_joint(index:int, axis:int, speed:float, effort:float) -> bool:
     return is_instance_valid(world) and _id==tracked_id() and world.drive_joint(_id,index,axis,speed,effort)
 
+func set_character_gravity(enabled:bool) -> bool:
+    return is_instance_valid(world) and _id==tracked_id() and world.set_character_gravity(_id,enabled)
+
+func character_gravity() -> int:
+    if not is_instance_valid(world) or _id!=tracked_id():return -1
+    return world.character_gravity(_id)
+
 func floor_material() -> int:
     if not is_instance_valid(world) or _id!=tracked_id():return -1
     return world.floor_material(_id)

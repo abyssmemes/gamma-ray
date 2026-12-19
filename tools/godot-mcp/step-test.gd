@@ -66,6 +66,7 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
     if world.set_step_material(16384,platform) or world.set_step_material(-2,platform):return false
     if not world.set_step_material(-1,platform) or platform.has_meta(&"gamma_step_material"):return false
     if not await check_relocation(world,body,origin,actor):return false
+    if not await check_gravity(world,body,actor):return false
     if not await check_impulse(world,body,actor):return false
     body.collision_mask=old_mask
     body.global_position=origin
@@ -114,6 +115,46 @@ static func check_relocation(world:GammaR4World,body:CharacterBody3D,origin:Vect
     world.relocation_resolved.disconnect(callback)
     print("JOLT RELOCATION script ",answers)
     return answers.size()==3 and answers[2][0] and target.distance_to(answers[2][2])<.01 and world.get_motion(0)==body
+
+static func check_gravity(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object) -> bool:
+    if world.set_character_gravity(-1,false) or world.character_gravity(65535)!=-1:return false
+    if world.character_gravity(0)!=1:return false
+    if actor:
+        if not actor.set_character_gravity(false) or actor.character_gravity()!=0:return false
+    else:
+        var graph:=Node.new()
+        graph.set_script(load("res://gravity-test.torch"))
+        world.add_child(graph)
+        graph.queue_free()
+    if world.character_gravity(0)!=0:return false
+    if world.invoke_lua("return gre_character_gravity(0) and 'on' or 'off'").get("text","")!="off":return false
+    var free:=GammaCharacterBody3D.new()
+    var shape:=CollisionShape3D.new()
+    shape.shape=SphereShape3D.new()
+    free.add_child(shape)
+    free.collision_layer=0
+    free.collision_mask=0
+    world.add_child(free)
+    if not free.gravity_enabled:return false
+    free.gravity_enabled=false
+    free.velocity=Vector3.UP*.6
+    body.velocity=free.velocity
+    var y:=body.global_position.y
+    for i in 6:
+        if not free.advance_motion(Vector3.ZERO,0,0,0):return false
+        await world.get_tree().physics_frame
+        if absf(body.velocity.y-.6)>.005 or absf(body.velocity.y-free.velocity.y)>.005:return false
+    var rise:=body.global_position.y-y
+    if absf(rise-.06)>.005:return false
+    if world.invoke_lua("return gre_character_gravity(0,true) and 'on' or 'off'").get("text","")!="on":return false
+    free.gravity_enabled=true
+    if not free.advance_motion(Vector3.ZERO,0,0,0):return false
+    var standalone:=free.velocity.y
+    free.queue_free()
+    await world.get_tree().physics_frame
+    print("JOLT GRAVITY rise ",rise," restored ",body.velocity.y," standalone ",standalone)
+    if absf(standalone-body.velocity.y)>.005:return false
+    return world.character_gravity(0)==1 and absf(body.velocity.y-.4367)<.01
 
 static func check_impulse(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object) -> bool:
     if world.apply_character_impulse(0,Vector3.INF) or world.apply_character_impulse(0,Vector3.ZERO):return false

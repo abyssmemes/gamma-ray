@@ -78,6 +78,7 @@ private:
     StepSupport support;
     uint64_t last_tick = UINT64_MAX;
     Vector3 incoming_velocity;
+    bool gravity_enabled=true;
 
     // Probe only after a grounded wall contact. The ordinary movement sweep
     // still owns the horizontal displacement, gravity and the landing.
@@ -124,6 +125,9 @@ protected:
         ClassDB::bind_method(D_METHOD("advance_motion", "target_velocity", "acceleration", "jump_speed", "step_height"),
                 &GammaCharacterBody3D::advance_motion);
         ClassDB::bind_method(D_METHOD("set_push_mass", "kg"), &GammaCharacterBody3D::set_push_mass);
+        ClassDB::bind_method(D_METHOD("is_gravity_enabled"), &GammaCharacterBody3D::is_gravity_enabled);
+        ClassDB::bind_method(D_METHOD("set_gravity_enabled","enabled"), &GammaCharacterBody3D::set_gravity_enabled);
+        ADD_PROPERTY(PropertyInfo(Variant::BOOL,"gravity_enabled"),"set_gravity_enabled","is_gravity_enabled");
         ClassDB::bind_method(D_METHOD("get_push_mass"), &GammaCharacterBody3D::get_push_mass);
         ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "push_mass", PROPERTY_HINT_RANGE, "0,1000,0.1,suffix:kg"),"set_push_mass","get_push_mass");
         ADD_SIGNAL(MethodInfo("contact_started", PropertyInfo(Variant::FLOAT, "speed"),
@@ -134,7 +138,7 @@ protected:
 
 public:
     static Vector3 move_body(CharacterBody3D *body, const Vector3 &feet, const Vector3 &target,
-            const Vector3 &up, real_t dt, real_t acceleration, real_t jump, real_t step, bool grounded, StepSupport &tread, Vector3 delta_velocity = Vector3()) {
+            const Vector3 &up, real_t dt, real_t acceleration, real_t jump, real_t step, bool grounded, StepSupport &tread, Vector3 delta_velocity = Vector3(), bool apply_gravity = true) {
         const Vector3 before = body->get_velocity();
         Vector3 v = before.slide(up).move_toward(target.slide(up), acceleration * dt);
         if (grounded && jump > 0) {
@@ -142,7 +146,7 @@ public:
         } else {
             const real_t vertical = before.dot(up);
             if (!grounded || vertical > 0) v += up * vertical;
-            v += body->get_gravity() * dt;
+            if (apply_gravity) v += body->get_gravity() * dt;
         }
         // Apply impacts after steering so an idle input cannot cancel a small
         // impulse before the first sweep. A launch breaks stair support.
@@ -160,6 +164,8 @@ public:
         return v;
     }
 
+    bool is_gravity_enabled() const { return gravity_enabled; }
+    void set_gravity_enabled(bool value) { gravity_enabled=value; }
     real_t get_push_mass() const { return push_mass; }
     void set_push_mass(real_t kg) { if (Math::is_finite(kg) && kg >= 0) push_mass = kg; }
     bool is_supported() const { return is_on_floor() || support.active(); }
@@ -171,7 +177,7 @@ public:
                 !Math::is_finite(step) || acceleration < 0 || jump < 0 || step < 0) return false;
         last_tick = engine->get_physics_frames();
         incoming_velocity = move_body(this, get_global_position(), target, get(SNAME("up_direction")),
-                get_physics_process_delta_time(), acceleration, jump, step, is_supported(), support);
+                get_physics_process_delta_time(), acceleration, jump, step, is_supported(), support, Vector3(), gravity_enabled);
         const real_t speed = resolve_contacts(this, contact, incoming_velocity, push_mass);
         if (speed > 0) emit_signal(SNAME("contact_started"), speed, contact.point, contact.normal);
         return true;

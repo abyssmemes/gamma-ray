@@ -734,6 +734,14 @@ func sweep_character(id:int, destination:Vector3) -> Dictionary:
 func apply_character_impulse(id:int, impulse:Vector3) -> bool:
     return runtime!=null and not _resuming and runtime.apply_character_impulse(id,impulse)
 
+## Toggle the gravity contribution for one managed character. Momentum is preserved.
+func set_character_gravity(id:int, enabled:bool) -> bool:
+    return runtime!=null and not _resuming and id>=0 and id<65535 and runtime.set_character_gravity(id,enabled)
+
+## Returns 1 when gravity is enabled, 0 when disabled, -1 without a managed character.
+func character_gravity(id:int) -> int:
+    return runtime.character_gravity(id) if runtime and not _resuming and id>=0 and id<65535 else -1
+
 ## Set a fallback for a GRE physics body without mapped faces. -1 clears the override.
 func set_step_material(index:int, surface:PhysicsBody3D) -> bool:
     if index< -1 or index>0x3fff or not is_instance_valid(surface) or surface.is_queued_for_deletion():return false

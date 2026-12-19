@@ -417,6 +417,7 @@ patch('../xrGame/PHMovementDynamicActivate.cpp',[
 ]);
 patch('../xrGame/PHMovementControl.h',[
   [/void\s+AllocateCharacterObject\s*\(CharacterType type\)/,s=>
+    'bool GammaUsesGravity()const{return bIsAffectedByGravity!=FALSE;}\n    '+
     'void GammaPublishPose(const Fvector& p,const Fvector& v,bool grounded,float speed){\n'+
     '        vPosition=p;vVelocity=v;fActualVelocity=v.magnitude();fContactSpeed=speed;\n'+
     '        SetEnvironment(grounded?0:2,int(Environment()));\n    }\n    '+s]

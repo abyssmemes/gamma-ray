@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..dbcbb80
+index 0000000..37b08f7
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,996 @@
+@@ -0,0 +1,1000 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -303,6 +303,8 @@ index 0000000..dbcbb80
 +        ClassDB::bind_method(D_METHOD("get_motion","id"),&GammaR4Runtime::get_motion);
 +        ClassDB::bind_method(D_METHOD("sweep_character","id","destination"),&GammaR4Runtime::sweep_character);
 +        ClassDB::bind_method(D_METHOD("set_player_stance","stance"),&GammaR4Runtime::set_player_stance);
++        ClassDB::bind_method(D_METHOD("set_character_gravity","id","enabled"),&GammaR4Runtime::set_character_gravity);
++        ClassDB::bind_method(D_METHOD("character_gravity","id"),&GammaR4Runtime::character_gravity);
 +        ClassDB::bind_method(D_METHOD("floor_material","id"),&GammaR4Runtime::floor_material);
 +        ClassDB::bind_method(D_METHOD("player_stance"),&GammaR4Runtime::player_stance);
 +        ClassDB::bind_method(D_METHOD("apply_character_impulse","id","impulse"),&GammaR4Runtime::apply_character_impulse);
@@ -616,6 +618,8 @@ index 0000000..dbcbb80
 +    }
 +    Node3D *get_motion(int id) const{return locomotion.get(id);}
 +    Dictionary sweep_character(int id,Vector3 destination){return locomotion.sweep_character(id,destination);}
++    int character_gravity(int id)const{return locomotion.character_gravity(id);}
++    bool set_character_gravity(int id,bool enabled){return locomotion.set_character_gravity(session,id,enabled);}
 +    int floor_material(int id)const{return locomotion.floor_material(id);}
 +    int player_stance()const{return locomotion.player_stance();}
 +    bool set_player_stance(int stance){return locomotion.set_player_stance(session,stance);}

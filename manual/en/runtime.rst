@@ -71,6 +71,10 @@ In a graph, use **GammaR4World.floor_material(id)** or **GammaR4Object.floor_mat
 
 On a live level the CFORM triangle material takes precedence. For other surfaces in GRE, add an integer **gamma_step_material** metadata entry to the physics body or call **set_step_material(index, surface)** in a graph. Pass −1 to clear the entry. Use an index from the loaded xrGame material table. Indices are specific to that table and are validated on contact. For a mapped support, the engine updates the material used by xrGame to select the footstep sound pair. Lua **gre_floor_material(id)** returns that index or no values if there is no match.
 
+For a standalone **GammaCharacterBody3D**, set **gravity_enabled** in the inspector or a graph. For a managed xrGame character, call **GammaR4World.set_character_gravity(id, enabled)** or **GammaR4Object.set_character_gravity(enabled)**. Query **character_gravity** with the character ID on the world or without arguments on the object. A result of 1 allows gravity, 0 disables it and −1 means the character is unavailable.
+
+In Lua, **gre_character_gravity(id)** returns a boolean. Pass **true** or **false** as the second argument to change the setting. Gameplay zones can override it during the next update. Disabling gravity preserves airborne velocity. Collisions and impulses still affect movement.
+
 Use **apply_character_impulse** on **GammaR4World** with an ID and a world-space impulse in newton-seconds. On **GammaR4Object** supply just the vector. For example, an upward impulse of 160 N·s gives an 80 kg actor an extra 2 m/s before gravity. Calls accumulate until the next physics tick. An accepted relocation clears pending impulses. The velocity change is limited to 90 m/s per tick.
 
 In Lua, **gre_character_impulse(id, x, y, z)** uses GRE axes relative to the level root. For a managed capsule it routes through the same xrGame function as external gameplay impacts. The graph and Lua entry points reject zero, invalid vectors and inputs above 10,000 N·s. They require a character under GRE control.

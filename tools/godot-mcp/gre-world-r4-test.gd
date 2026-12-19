@@ -443,6 +443,7 @@ func motion_test() -> bool:
     var end_velocity:=body.velocity
     if not actor.release_motion() or game.get_motion(0) or game.release_motion(0):return false
     if game.floor_material(0)!=-1 or actor.floor_material()!=-1:return false
+    if game.character_gravity(0)!=-1 or actor.set_character_gravity(false):return false
     var returned:=game.inspect_motion(0)
     if returned.is_empty():return false
     print("JOLT HANDOFF ",end_position.distance_to(returned.position)," ",end_velocity.distance_to(returned.velocity))

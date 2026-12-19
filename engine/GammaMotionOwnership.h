@@ -192,7 +192,7 @@ class GammaMotionOwnership {
             const Vector3 dv=(l.impulse/MAX(c.mass,.01f)).limit_length(90.f);
             l.impulse=Vector3();
             const Vector3 incoming=GammaCharacterBody3D::move_body(body,feet,target,up,dt,
-                    grounded?38.f:9.f,jump?l.jump_speed:0,l.step_height,grounded,l.support,dv);
+                    grounded?38.f:9.f,jump?l.jump_speed:0,l.step_height,grounded,l.support,dv,!c.ignoreGravity);
             c.hitPower=0;
             c.impact=GammaCharacterBody3D::resolve_contacts(body,l.contact,incoming,c.mass);
             if(c.impact>0)B::write(c.normal,inverse.basis.xform(l.contact.normal));
@@ -524,6 +524,20 @@ public:
         out["clear"]=point.distance_squared_to(destination)<=.002f*.002f;
         return out;
     }
+    int character_gravity(int id) const{
+        const auto* l=active.getptr(id);
+        return l&&!l->rig?int(!l->control.ignoreGravity):-1;
+    }
+    bool set_character_gravity(GammaR4::Session* session,int id,bool enabled){
+        if(!Thread::is_main_thread())return false;
+        auto* l=active.getptr(id);
+        if(!l||l->rig)return false;
+        auto state=l->control;
+        state.ignoreGravity=!enabled;
+        if(!GammaR4::controller(session,id,GammaPlay::Gravity,state))return false;
+        l->control.ignoreGravity=state.ignoreGravity;
+        return true;
+    }
     int floor_material(int id) const{
         const auto* l=active.getptr(id);
         return l&&!l->rig?l->control.floorMaterial:-1;
@@ -584,6 +598,7 @@ public:
                 GammaPlay::Controller requested{};
                 requested.token=l->control.token;
                 const bool scripted=GammaR4::controller(session,id,GammaPlay::ReadRelocation,requested);
+                l->control.ignoreGravity=requested.ignoreGravity;
                 if(valid)l->impulse+=root->get_global_basis().xform(B::read(requested.kick));
                 auto* body=lookup<CharacterBody3D>(l->node);
                 const Vector3 velocity=requested.overrideVelocity?B::read(requested.velocity):Vector3();
