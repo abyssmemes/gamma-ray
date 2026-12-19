@@ -20,6 +20,7 @@ struct Loan {
     bool blocked;
     Fvector target;
     bool relocating=false;
+    Fvector impulse{0,0,0};
 };
 static xr_map<unsigned,Loan> actors;
 static void restore(Loan& loan){
@@ -39,7 +40,12 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     if(!g_pGameLevel||!state||id>=65535)return false;
     if(mode==GammaPlay::ReadRelocation){
         auto it=actors.find(id);
-        if(it==actors.end()||it->second.token!=state->token||!it->second.relocating)return false;
+        if(it==actors.end()||it->second.token!=state->token)return false;
+        // The controller polls once before movement. Impulses do not require
+        // a position change, and are consumed exactly once for this token.
+        GammaDynamics::pack(state->kick,it->second.impulse);
+        it->second.impulse.set(0,0,0);
+        if(!it->second.relocating)return false;
         GammaDynamics::pack(state->position,it->second.target);
         it->second.relocating=false;
         return true;
@@ -134,6 +140,42 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     m->CollisionEnable(FALSE);
     return true;
 }
+}
+// A managed character only receives the gameplay impulse through Jolt.
+// Leave the original ODE branch intact for characters outside the GRE space.
+bool GammaMotionImpulse(CPHMovementControl* movement,const Fvector& direction,float magnitude){
+    if(!GammaPlayActive)return false;
+    for(auto& item:GammaMotion::actors){
+        auto& loan=item.second;
+        if(loan.control!=movement)continue;
+        if(!_valid(direction)||!_valid(magnitude))return true;
+        Fvector sum;
+        sum.mad(loan.impulse,direction,magnitude);
+        if(_valid(sum)&&sum.square_magnitude()<=10000.f*10000.f)loan.impulse=sum;
+        return true;
+    }
+    return false;
+}
+static int GammaCharacterImpulse(lua_State* vm){
+    const int id=luaL_checkint(vm,1);
+    Fvector impulse;
+    impulse.set(float(luaL_checknumber(vm,2)),float(luaL_checknumber(vm,3)),-float(luaL_checknumber(vm,4)));
+    auto it=GammaMotion::actors.find(unsigned(id));
+    bool ok=id>=0&&id<65535&&it!=GammaMotion::actors.end()&&_valid(impulse);
+    if(ok){
+        auto& loan=it->second;
+        Fvector sum;
+        sum.add(loan.impulse,impulse);
+        const float power=impulse.magnitude();
+        ok=power>EPS_S&&power<=10000.f&&sum.square_magnitude()<=10000.f*10000.f&&
+            loan.control->CharacterExist()&&!loan.object->getDestroy();
+        if(ok){
+            impulse.mul(1.f/power);
+            loan.control->ApplyImpulse(impulse,power);
+        }
+    }
+    lua_pushboolean(vm,ok);
+    return 1;
 }
 // Scripted ForceTransform must not wake the ODE proxy while GRE owns the
 // character. Keep the requested orientation, test translation on the next

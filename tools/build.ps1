@@ -4,6 +4,7 @@ param(
     [ValidateRange(1,16)][int]$Jobs=3,
     [Parameter(ParameterSetName='Engine')][switch]$EngineOnly,
     [Parameter(ParameterSetName='Renderer')][switch]$RendererOnly,
+    [Parameter(ParameterSetName='GameObjects')][switch]$GameObjectsOnly,
     [switch]$SkipProbe
 )
 $ErrorActionPreference='Stop'
@@ -18,7 +19,7 @@ try {
     $toolset=(Get-Content -Raw "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt").Trim()
     node tools/stage.mjs
     if ($LASTEXITCODE){throw 'AXR preparation failed'}
-    if(!$EngineOnly){& "$PSScriptRoot/build-r4-post.ps1"}
+    if(!$EngineOnly -and !$GameObjectsOnly){& "$PSScriptRoot/build-r4-post.ps1"}
     function Get-GammaDependency([string]$Uri,[string]$Digest,[string]$Target,[string]$Check) {
         if(Test-Path -LiteralPath "$Target/$Check"){return}
         $file=Join-Path '.build' ([IO.Path]::GetFileName($Uri))
@@ -51,6 +52,16 @@ try {
     }
     $id='Microsoft.DXSDK.D3DX.9.29.952.8'
     Get-GammaDependency 'https://api.nuget.org/v3-flatcontainer/microsoft.dxsdk.d3dx/9.29.952.8/microsoft.dxsdk.d3dx.9.29.952.8.nupkg' 'EAD0906AE8A26C18A7525DA7490127A2110F7C58F18293738283E30E97C6EA4B' ".build/axr/SourcesAXR/packages/$id" 'build/native/Microsoft.DXSDK.D3DX.targets'
+    if($GameObjectsOnly){
+        # Incremental GRE changes to existing xrGame sources. Keep the last
+        # complete link manifest for link-gre-xray.ps1 -Only xrGame.
+        if(!(Test-Path '.build/axr/OutputDirectory/Intermediate/Release/xrGame/xrGame.tlog/link.command.1.tlog')){
+            throw 'Build the full Release target once before using GameObjectsOnly'
+        }
+        & $ms .build/axr/SourcesAXR/xrGame/xrGame.vcxproj /t:ClCompile "/p:SolutionDir=$PWD\.build\axr\SourcesAXR\" /p:BuildProjectReferences=false /nr:false /p:Configuration=Release /p:Platform=x64 "/p:CL_MPCount=$Jobs" /nologo /clp:ErrorsOnly /fl '/flp:logfile=.build/axr.log;verbosity=normal;encoding=UTF-8'
+        if($LASTEXITCODE){throw "MSBuild exited with $LASTEXITCODE"}
+        return
+    }
     . "$PSScriptRoot/ray-query.ps1"
     Build-GammaRayQuery '.build/axr/SourcesAXR/xrEngine'
     $target=if($EngineOnly){'xrEngine'}elseif($RendererOnly){'xrRender_R4'}else{'xrGame;xrRender_R4;xrParticles'}

@@ -43,6 +43,7 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
         if phase<2 and (delta.x>.90 or delta.y>.10):return false
         if phase==2 and (delta.x<1.25 or absf(delta.y-.30)>.03 or not body.is_on_floor()):return false
     if not await check_relocation(world,body,origin,actor):return false
+    if not await check_impulse(world,body,actor):return false
     body.collision_mask=old_mask
     body.global_position=origin
     body.velocity=Vector3.ZERO
@@ -90,3 +91,34 @@ static func check_relocation(world:GammaR4World,body:CharacterBody3D,origin:Vect
     world.relocation_resolved.disconnect(callback)
     print("JOLT RELOCATION script ",answers)
     return answers.size()==3 and answers[2][0] and target.distance_to(answers[2][2])<.01 and world.get_motion(0)==body
+
+static func check_impulse(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object) -> bool:
+    if world.apply_character_impulse(0,Vector3.INF) or world.apply_character_impulse(0,Vector3.ZERO):return false
+    if world.apply_character_impulse(0,Vector3(0,10001,0)) or world.apply_character_impulse(-1,Vector3.UP):return false
+    body.velocity=Vector3.ZERO
+    if actor:
+        if not actor.apply_character_impulse(Vector3.UP*160):return false
+    else:
+        var graph:=Node.new()
+        graph.set_script(load("res://impulse-test.torch"))
+        world.add_child(graph)
+        graph.queue_free()
+    if not world.apply_character_impulse(0,Vector3.UP*160):return false
+    await world.get_tree().physics_frame
+    var first:=body.velocity.y
+    await world.get_tree().physics_frame
+    var second:=body.velocity.y
+    print("JOLT IMPULSE 320 Ns ",first," -> ",second)
+    # The CoP fixture uses an 80 kg actor at 60 Hz.
+    if absf(first-3.84)>.08 or second>=first or first-second>.25:return false
+    if not world.execute_lua("return gre_character_impulse(0,0,160,0)"):return false
+    var prior:=second
+    for i in 12:
+        await world.get_tree().physics_frame
+        var speed:=body.velocity.y
+        if speed>prior+1:
+            print("JOLT XR IMPULSE 160 Ns ",prior," -> ",speed)
+            await world.get_tree().physics_frame
+            return absf(speed-prior-1.84)<.08 and body.velocity.y<speed
+        prior=speed
+    return false

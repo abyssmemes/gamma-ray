@@ -19,7 +19,7 @@ class GammaMotionOwnership {
         GammaPlay::Controller control{};
         Vector3 input;
         bool commanded=false,relocating=false,placed=false;
-        Vector3 destination;
+        Vector3 destination,impulse;
         GammaCharacterBody3D::ContactState contact;
         Vector2 load;
         GammaCharacterBody3D::StepSupport support;
@@ -62,7 +62,7 @@ class GammaMotionOwnership {
         B::write(next.desired,Vector3());
         next.grounded=next.jump=0;next.hitPower=next.impact=0;
         l.control=next;
-        l.commanded=false;l.support={};l.contact={};l.placed=true;
+        l.commanded=false;l.support={};l.contact={};l.placed=true;l.impulse=Vector3();
         body->set_velocity(Vector3());
         body->set_global_transform(target);
         body->reset_physics_interpolation();
@@ -82,8 +82,10 @@ class GammaMotionOwnership {
             const bool jump=l.commanded?l.input.y>0:c.jump!=0;
             l.commanded=false;
             const Vector3 feet=body->get_global_transform().xform(B::read(c.center))-up*(c.size[1]*.5f);
+            const Vector3 dv=(l.impulse/MAX(c.mass,.01f)).limit_length(90.f);
+            l.impulse=Vector3();
             const Vector3 incoming=GammaCharacterBody3D::move_body(body,feet,target,up,dt,
-                    grounded?38.f:9.f,jump?l.jump_speed:0,l.step_height,grounded,l.support);
+                    grounded?38.f:9.f,jump?l.jump_speed:0,l.step_height,grounded,l.support,dv);
             c.hitPower=0;
             c.impact=GammaCharacterBody3D::resolve_contacts(body,l.contact,incoming,c.mass);
             if(c.impact>0)B::write(c.normal,inverse.basis.xform(l.contact.normal));
@@ -396,6 +398,14 @@ public:
         active.insert(id,l);
         return node;
     }
+    bool apply_impulse(int id,const Vector3& impulse){
+        if(!Thread::is_main_thread()||!impulse.is_finite()||impulse.is_zero_approx())return false;
+        auto* l=active.getptr(id);
+        if(!l||l->rig||l->relocating||!(l->control.mass>0)||
+            impulse.length_squared()>1.e8f||(l->impulse+impulse).length_squared()>1.e8f)return false;
+        l->impulse+=impulse;
+        return true;
+    }
     bool request_relocation(int id,const Vector3& destination){
         if(!Thread::is_main_thread()||!destination.is_finite())return false;
         auto* l=active.getptr(id);
@@ -431,6 +441,7 @@ public:
                 GammaPlay::Controller requested{};
                 requested.token=l->control.token;
                 const bool scripted=GammaR4::controller(session,id,GammaPlay::ReadRelocation,requested);
+                if(valid)l->impulse+=root->get_global_basis().xform(B::read(requested.kick));
                 if(scripted||l->relocating){
                     // A graph request queued after the previous game tick takes precedence.
                     const Vector3 target=l->relocating?l->destination:

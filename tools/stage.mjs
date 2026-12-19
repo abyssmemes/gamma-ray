@@ -408,6 +408,8 @@ patch('../xrPhysics/PHShellSplitter.h',[
     '}',s].join('\n')]
 ]);
 const motionHooks=[
+  [/void CPHMovementControl::ApplyImpulse\([^}]+?if\(fis_zero\(P\)\)\s*return;/,s=>s+
+    '\n    extern bool GammaMotionImpulse(CPHMovementControl*,const Fvector&,float);\n    if(GammaMotionImpulse(this,dir,P))return;'],
   [/Fvector previous_position \{ vPosition \};/,s=>gammaDrive('Fvector().mul(vAccel,0.1f)','jump')+s],
   [/m_character->SetAcceleration\(dir\);/,s=>gammaDrive('Fvector().mul(dir,speed)','0.f')+s]
 ];

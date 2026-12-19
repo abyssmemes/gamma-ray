@@ -134,7 +134,7 @@ protected:
 
 public:
     static Vector3 move_body(CharacterBody3D *body, const Vector3 &feet, const Vector3 &target,
-            const Vector3 &up, real_t dt, real_t acceleration, real_t jump, real_t step, bool grounded, StepSupport &tread) {
+            const Vector3 &up, real_t dt, real_t acceleration, real_t jump, real_t step, bool grounded, StepSupport &tread, Vector3 delta_velocity = Vector3()) {
         const Vector3 before = body->get_velocity();
         Vector3 v = before.slide(up).move_toward(target.slide(up), acceleration * dt);
         if (grounded && jump > 0) {
@@ -143,6 +143,13 @@ public:
             const real_t vertical = before.dot(up);
             if (!grounded || vertical > 0) v += up * vertical;
             v += body->get_gravity() * dt;
+        }
+        // Apply impacts after steering so an idle input cannot cancel a small
+        // impulse before the first sweep. A launch breaks stair support.
+        v += delta_velocity;
+        if (delta_velocity.dot(up) > 0) {
+            tread = {};
+            step = 0;
         }
         if (tread.active() && (step <= 0 || jump > 0 || !tread.follows(body, feet, up, v))) tread = {};
         if (!tread.active()) step_up(tread, body, feet, step, v, up, dt);

@@ -712,6 +712,10 @@ func drive_character(id: int, velocity: Vector3, jump: bool=false, jump_speed: f
     velocity.y=0
     return runtime.drive_character(id,velocity,jump,jump_speed)
 
+## Apply a world-space impulse in newton-seconds on the next Jolt tick.
+func apply_character_impulse(id:int, impulse:Vector3) -> bool:
+    return runtime!=null and not _resuming and runtime.apply_character_impulse(id,impulse)
+
 ## Queue a change in world coordinates for a GRE-controlled capsule.
 ## Await relocation_resolved for the overlap test and the actual result.
 func request_relocation(id:int, destination:Vector3) -> bool:

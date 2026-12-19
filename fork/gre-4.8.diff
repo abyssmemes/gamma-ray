@@ -106,10 +106,10 @@ index 0000000..d22f945
 +    pass
 diff --git a/modules/gamma_ray/register_types.cpp b/modules/gamma_ray/register_types.cpp
 new file mode 100644
-index 0000000..6681334
+index 0000000..be2dcc2
 --- /dev/null
 +++ b/modules/gamma_ray/register_types.cpp
-@@ -0,0 +1,986 @@
+@@ -0,0 +1,988 @@
 +#include "register_types.h"
 +#include "core/object/class_db.h"
 +#include "core/object/ref_counted.h"
@@ -301,6 +301,7 @@ index 0000000..6681334
 +        ClassDB::bind_method(D_METHOD("inspect_motion","id","rig"),&GammaR4Runtime::inspect_motion);
 +        ClassDB::bind_method(D_METHOD("adopt_motion","id","root","rig","layer","mask"),&GammaR4Runtime::adopt_motion);
 +        ClassDB::bind_method(D_METHOD("get_motion","id"),&GammaR4Runtime::get_motion);
++        ClassDB::bind_method(D_METHOD("apply_character_impulse","id","impulse"),&GammaR4Runtime::apply_character_impulse);
 +        ClassDB::bind_method(D_METHOD("request_relocation","id","destination"),&GammaR4Runtime::request_relocation);
 +        ClassDB::bind_method(D_METHOD("drive_character","id","velocity","jump","jump_speed"),&GammaR4Runtime::drive_character);
 +        ClassDB::bind_method(D_METHOD("release_motion","id"),&GammaR4Runtime::release_motion);
@@ -610,6 +611,7 @@ index 0000000..6681334
 +        return locomotion.take(session,id,root,rig,layer,mask);
 +    }
 +    Node3D *get_motion(int id) const{return locomotion.get(id);}
++    bool apply_character_impulse(int id,Vector3 impulse){return locomotion.apply_impulse(id,impulse);}
 +    bool request_relocation(int id,Vector3 destination){return locomotion.request_relocation(id,destination);}
 +    bool drive_character(int id,Vector3 v,bool jump,float jump_speed){return locomotion.command(id,v,jump,jump_speed);}
 +    bool release_motion(int id){return locomotion.release(session,id);}

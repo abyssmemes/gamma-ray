@@ -57,6 +57,10 @@ Relocating a character controlled by Jolt
 
 Only the destination is tested. Load the surface ahead of time. When managing collision manually, make sure the floor is present. For a character controlled by GRE, Lua calls to ``set_actor_position`` and ``set_npc_position`` queue translation for the next physics tick. A simultaneous graph request takes precedence.
 
+Use **apply_character_impulse** on **GammaR4World** with an ID and a world-space impulse in newton-seconds. On **GammaR4Object** supply just the vector. For example, an upward impulse of 160 N·s gives an 80 kg actor an extra 2 m/s before gravity. Calls accumulate until the next physics tick. An accepted relocation clears pending impulses. The velocity change is limited to 90 m/s per tick.
+
+In Lua, **gre_character_impulse(id, x, y, z)** uses GRE axes relative to the level root. For a managed capsule it routes through the same xrGame function as external gameplay impacts. The graph and Lua entry points reject zero, invalid vectors and inputs above 10,000 N·s. They require a character under GRE control.
+
 Placing A-Life items
 --------------------
 
