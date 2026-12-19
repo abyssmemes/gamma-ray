@@ -8,6 +8,15 @@ static Builder build;
 struct Material { std::string shader,textures; };
 static std::vector<Material> materials;
 static bool pending=false;
+static bool textureBatch=false,restoringTextures=false;
+
+// Preserve the resource manager's ownership rules. A second load, an unload,
+// or a released material must never leave us holding raw texture pointers.
+bool deferTextureBatch(){
+    if(!pending||restoringTextures)return false;
+    textureBatch=true;
+    return true;
+}
 
 void openProfile(){
     if(GammaPlayActive)GammaPlayActive->horizon=GammaPostR4::GammaHorizonOptionsV1;
@@ -21,6 +30,8 @@ static void reset(bool closing=true){
     if(closing)GammaFrame12::reportSkins("end",true);
     build={};
     pending=false;
+    textureBatch=false;
+    restoringTextures=false;
     materials.clear();
 }
 
@@ -91,6 +102,15 @@ bool ensure(CRender& r){
     // the user selects compatibility or native rendering cannot draw.
     auto* file=FS.r_open("$level$","level");
     if(!file){Msg("! GRE R4: cannot reopen level for compatibility rendering");return false;}
+    if(textureBatch){
+        // Flush before constructing the compatibility hierarchy so this batch
+        // cannot eagerly upload all of the freshly created level materials.
+        restoringTextures=true;
+        dxRenderDeviceRender::Instance().Resources->DeferredUpload();
+        restoringTextures=false;
+        textureBatch=false;
+        Msg("* GRE textures: compatibility batch restored");
+    }
     for(unsigned id=1;id<materials.size();++id)requestMaterial(r,id);
     build(file,true);
     FS.r_close(file);

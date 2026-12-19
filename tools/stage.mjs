@@ -93,6 +93,26 @@ function patch(name,edits) {
   put(name,Buffer.from(src,'latin1'));
 }
 for(const file of ['GammaPlay.h','GammaPlayEngine.inl','GammaPlayStep.inl','GammaPlayDynamics.inl','GammaPlayCharacter.inl','GammaPlayAction.h','GammaPlayAction.inl','GammaPlayEntity.inl','GammaPlayGeometry.inl','GammaPlayGame.inl','GammaPlayLights.inl','GammaPlayInput.inl','GammaPlayR4.inl','GammaDeviceR4.inl'])put(file,readFileSync('engine/'+file));
+patch('../Layers/xrRender/ResourceManager.cpp',[
+  [/void CResourceManager::DeferredUpload\(\)\s*\{\s*if \(!RDEVICE.b_is_Ready\) return;/,s=>
+    '#if defined(R_R4) && RENDER == R_R4\nnamespace GammaLevelResidency { bool deferTextureBatch(); }\n#endif\n'+s+
+    '\n#if defined(R_R4) && RENDER == R_R4\n'+
+    '    if(GammaLevelResidency::deferTextureBatch()){\n'+
+    '        unsigned files=0;\n'+
+    '        for(const auto& item:m_textures){\n'+
+    '            if(!item.second->flags.bLoaded&&!item.second->pSurface&&item.first[0]!=\'$\')++files;\n'+
+    '        }\n'+
+    '        Msg("* GRE textures: native registered=%u deferred=%u",unsigned(m_textures.size()),files);\n'+
+    '        return;\n    }\n#endif']
+]);
+// The normal shader binding already calls apply_load. Support direct surface
+// reads during the native interval without allocating unrelated resources.
+patch('../Layers/xrRenderDX10/dx10SH_Texture.cpp',[
+  [/ID3DBaseTexture\*\s*CTexture::surface_get\s*\(\)\s*\{\s*if \(!this\)\s*return nullptr;/,s=>
+    '#if defined(R_R4) && RENDER == R_R4\nnamespace GammaLevelResidency { bool deferred(); }\n#endif\n'+s+
+    '\n#if defined(R_R4) && RENDER == R_R4\n'+
+    '    if(!flags.bLoaded&&!pSurface&&cName.size()&&cName.c_str()[0]!=\'$\'&&GammaLevelResidency::deferred())Load();\n#endif']
+]);
 patch('../Layers/xrRender/dxRenderDeviceRender.cpp',[
   [/#include "dxRenderDeviceRender.h"/,s=>s+'\n#ifdef USE_DX11\n#include "../../xrEngine/GammaPlayR4.inl"\nnamespace GammaFrame12 {bool submitted(unsigned);}\n#endif'],
   [/HW\.m_pSwapChain->Present\(bUseVSync \? 1 : 0, 0\);/,s=>'if(!GammaPlayActive||!GammaFrame12::submitted(Device.dwFrame)){\n        if(GammaPlayActive){GammaPlayPresent();HW.pContext->Flush();}\n        else '+s+'\n        }']

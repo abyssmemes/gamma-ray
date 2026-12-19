@@ -93,6 +93,14 @@ function Confirm-GreLevelResidency([datetime]$since,[bool]$restore){
         throw 'Unexpected embedded ImGui renderer state'
     }
     $ui | Set-Content -LiteralPath "$lab/ui-backend.log"
+    $batches=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE textures: |CResourceManager::DeferredUpload .*START|t-report - base:' | ForEach-Object Line)
+    $batches | Set-Content -LiteralPath "$lab/texture-batches.log"
+    if(!($batches -match 'native registered=\d+ deferred=[1-9]\d*')){throw 'Missing deferred texture batch'}
+    $starts=@($batches -match 'DeferredUpload .*START')
+    $flushes=@($batches -match 'compatibility batch restored')
+    if($starts.Count -ne [int]$restore -or $flushes.Count -ne [int]$restore){
+        throw 'Unexpected compatibility texture batch count'
+    }
     $lines=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE R4 residency |\[Loading (VB|IB)\]' | ForEach-Object Line)
     $lines | Where-Object {$_ -match 'GRE R4 residency '} | Tee-Object -FilePath "$lab/residency.log"
     if(!$lines.Count -or $lines[0] -notmatch 'residency native sectors=([1-9]\d*) visuals=0 vb=0 ib=0 shaders=0 details=0'){

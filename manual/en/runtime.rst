@@ -257,6 +257,8 @@ When loading a single supported level on the shared queue, GRE reads the sector 
 
 For skinned models loaded on this path, GRE retains CPU geometry for hit detection and skeleton animation. The first switch to compatibility restores pending shader bindings with the original skinning mode. Each visible part then creates its legacy vertex and index buffers on first use. Instances of the same registered part can share the buffers. Models already loaded before the level keep their resources.
 
+In Native Level mode the engine defers the legacy R4 texture batch alongside geometry. An individual texture can still load on first use. On the first switch to compatibility rendering the remaining batch runs before geometry restoration. This switch can cause a hitch. Unloading the level without switching cancels the pending batch.
+
 GRE draws the project interface in the embedded game. Legacy ImGui calls retain a CPU context and font atlas. Embedded R4 skips the ImGui font upload to the GPU, the D3D11 draw calls for those windows and their device reset handling. The old ImGui debug windows are hidden in GRE. Game menus can still use the compatibility renderer.
 
 The original device setup, resource loader, menu and secondary viewport still require the compatibility renderer. When available, D3D11On12 submits these passes on the GRE queue. GRE alone presents the viewport. With no shared queue the embedded compatibility renderer uses an offscreen D3D11 target. Standalone X-Ray retains its swap chain. The editor, player and R4 module have no direct D3D11 import, but starting xrGame still loads the D3D11 runtime dynamically. The log records whether the native queue was accepted.
