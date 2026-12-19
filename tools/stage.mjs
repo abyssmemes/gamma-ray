@@ -522,6 +522,9 @@ put('GammaDoorSurvey.inl',readFileSync('engine/GammaDoorSurvey.inl'));
 put('GammaTransit.inl',readFileSync('engine/GammaTransit.inl'));
 put('GammaZoneTour.inl',readFileSync('engine/GammaZoneTour.inl'));
 patch('../Layers/xrRender/r__screenshot.cpp',[
+  [/ID3DTexture2D\*\s*pTex = Target->t_ss_async;\s*HW\.pContext->CopyResource/,s=>
+    '#if defined(R_R4) && RENDER == R_R4\n            Target->GammaEnsureTargets();\n#endif\n            '+s],
+  [/ID3DTexture2D\*\s*pTex = Target->t_ss_async;\s*D3D_MAPPED_TEXTURE2D/,s=>s.replace(';',';\n    if(!pTex)return;')],
   [/ID3DBlob\* saved = 0;\s*CHK_DX\(D3DX11SaveTextureToMemory\(HW.pContext, pSrcTexture, D3DX11_IFF_JPG/,s=>
     'if(name&&strstr(Core.Params,"-gamma_zone_tour")&&!strncmp(name,"gr-zone-",8)&&strlen(name)==16&&strspn(name+8,"0123456789")==4&&!strcmp(name+12,".jpg"))xr_sprintf(buf,sizeof(buf),"%s",name);\n                    '+s]
 ]);
@@ -854,6 +857,9 @@ patch(r4+'r4_rendertarget_accum_spot.cpp',[
     '\n        }']
 ]);
 patch(r4+'r4_R_render.cpp',[
+  [/void CRender::render_menu\s*\(\)\s*\{/,s=>s+'\n    if(!Target->GammaEnsureTargets())return;'],
+  [/void CRender::RenderToTarget\(RRT target\)\s*\{/,s=>s+'\n    if(!Target->GammaEnsureTargets())return;'],
+  [/void CRender::AfterWorldRender\(\)\s*\{/,s=>s+'\n    if((currentViewPort==SECONDARY_WEAPON_SCOPE||debugSecondVP)&&!Target->GammaEnsureTargets())return;'],
   // The inventory preview can be requested before the first world pass.
   [/void CRender::Render3DStatic\(\)\s*\{/,s=>s+'\n    if(!GammaLevelResidency::ensureTargets(*Target))return;'],
   [/Debug\.fatal\(DEBUG_INFO, "None or wrong Target specified: %i", target\);\s*break;/,s=>s.replace('break;','return;')],

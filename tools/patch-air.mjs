@@ -33,7 +33,21 @@ export function patchAir(patch,r4){
   ]);
   // The initial radius is 8 m. Applying the active-light dead band
   // to an unregistered lamp or an omni face quantises authoring data.
+  patch('../Layers/xrRender/light.h',[
+    [/ref_shader\s+s_spot;/,s=>s+'\n#if RENDER==R_R4\n    shared_str gammaProjection;\n#endif']
+  ]);
   patch('../Layers/xrRender/light.cpp',[
+    // A projector can be spawned before a single compatibility pass. Store
+    // its texture on the light, then resolve it before copying omni faces.
+    [/void light::set_texture\s*\(LPCSTR name\)\s*\{\s*if \(\(0==name\)/,s=>s.replace('{',
+      '{\n#if RENDER==R_R4\n'+
+      '    gammaProjection=nullptr;\n'+
+      '    if(name&&name[0]&&(!RImplementation.Target||!RImplementation.Target->GammaReady())){\n'+
+      '        gammaProjection=name;\n        return;\n    }\n#endif\n')],
+    [/void\s+light::export_to\s*\(light_Package& package\)\s*\{/,s=>s+
+      '\n#if RENDER==R_R4\n'+
+      '    if(gammaProjection.size()&&RImplementation.Target&&RImplementation.Target->GammaReady()){\n'+
+      '        shared_str texture=gammaProjection;\n        set_texture(texture.c_str());\n    }\n#endif\n'],
     [/_max\s*\(range\*0\.1f,EPS_L\);/,s=>
       '(!flags.bActive&&(flags.type==POINT||flags.type==OMNIPART))?EPS_L:'+s]
   ]);
@@ -54,58 +68,48 @@ static struct GammaOpticsBinder : public R_constant_setup {
   patch(r4+'xrRender_R4.vcxproj',[
     [/<ClCompile Include="r4\.cpp" \/>/,s=>s+'\n    <ClCompile Include="GammaLightR4.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>\n    <ClCompile Include="GammaPostR4.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>\n    <ClCompile Include="GammaCloudsR4.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>']
   ]);
-  // Extract the original format selection once. Both eager and deferred
-  // allocation must use the same MSAA, mixed depth and FP16 decisions.
+  // Keep the original R4 resource creation sequence intact. The controller
+  // and CPU post-process parameters are valid even without a raster pass.
   patch(r4+'r4_rendertarget.h',[
-    [/CRenderTarget\s*\(\);(?=\s*~CRenderTarget)/,s=>
-      'void GammaCreatePost(u32 samples);\n    unsigned GammaPostSurfaces();\n    '+s]
+    [/CRenderTarget\s*\(\);(?=\s*~CRenderTarget)/,s=>[
+      'private:',
+      '    bool gammaReady=false,gammaBuilding=false;',
+      '    u32 gammaWidth=0,gammaHeight=0,gammaSamples=1;',
+      '    void GammaBuildTargets(u32 SampleCount);',
+      'public:',
+      '    bool GammaEnsureTargets();',
+      '    bool GammaReady() const{return gammaReady;}',
+      '    unsigned GammaPostSurfaces();',s].join('\n')]
   ]);
-  // Keep the original format, viewport, bloom switch and mip dimensions of
-  // each pass. Only the time of allocation changes in an embedded world.
-  const post=[];
-  const postBlocks=[
-    /rt_dof\.create[^;]+;/,
-    /rt_smaa_edgetex\.create[^;]+;\s*rt_smaa_blendtex\.create[^;]+;/,
-    /rt_sunshafts_0\.create[^;]+;\s*rt_sunshafts_1\.create[^;]+;/,
-    /\/\/ RT Blur\s+rt_blur_h_2\.create[\s\S]*?rt_ssfx_bloom_tmp4_2\.create[^;]+;[^\n]*\n\s*\}/
-  ];
-  function postFunctions(){
-    const source=post.join('\n');
-    const fields=Array.from(new Set([...source.matchAll(/\b(rt_\w+)\.create/g)].map(m=>m[1])));
-    if(fields.length<30)throw Error('Incomplete R4 post-processing allocation');
-    return [
-      'void CRenderTarget::GammaCreatePost(u32 SampleCount){',
-      '    auto vp_params_main_secondary=rt_Generic_0->creationParams;',
-      '    const u32 w=vp_params_main_secondary[0].w,h=vp_params_main_secondary[0].h;',
-      source,
-      '}',
-      'unsigned CRenderTarget::GammaPostSurfaces(){',
-      '    std::set<ID3DTexture2D*> textures;',
-      '    auto add=[&](ref_rt& r){if(r&&r->pSurface)textures.insert(r->pSurface);};',
-      fields.map(name=>'    add('+name+');').join('\n'),
-      '    return unsigned(textures.size());',
-      '}',''
-    ].join('\n');
-  }
-  let allocateGBuffer;
   patch(r4+'r4_rendertarget.cpp',[
-    ...postBlocks.map((block,i)=>[block,s=>{
-      post.push(s);
-      return i===postBlocks.length-1?'if(!deferTargets)GammaCreatePost(SampleCount);':'';
-    }]),
-    [/rt_Position\.create\(r2_RT_P,[\s\S]*?(?=\/\/ generic\(LDR\) RTs)/,s=>{
-      allocateGBuffer=s.replace(/\brt_(\w+)\.create/g,'target.rt_$1.create');
-      return 'if(!deferTargets)GammaLevelResidency::createGBuffer(*this,vp_params_main_secondary,SampleCount);\n        ';
+    [/CRenderTarget::CRenderTarget\s*\(\s*\)\s*\{[\s\S]*?(?=CRenderTarget::~CRenderTarget)/,s=>{
+      const split=s.indexOf('dxRenderDeviceRender::Instance().Resources->Evict');
+      if(split<0)throw Error('Missing resource creation boundary');
+      const fields=[...new Set([...s.matchAll(/\b(rt_(?:ssfx\w*|blur\w*|smaa\w*|dof|sunshafts\w*|pp_bloom|flares))\.create/g)].map(m=>m[1]))];
+      if(fields.length<30)throw Error('Incomplete R4 post-processing allocation');
+      return [
+        '#include "../../xrEngine/GammaPlay.h"',
+        '#include <set>',
+        '#include "GammaTargetsR4.inl"',
+        'unsigned CRenderTarget::GammaPostSurfaces(){',
+        '    std::set<ID3DTexture2D*> textures;',
+        '    auto add=[&](ref_rt& r){if(r&&r->pSurface)textures.insert(r->pSurface);};',
+        fields.map(name=>'    add('+name+');').join('\n'),
+        '    return unsigned(textures.size());',
+        '}',
+        s.slice(0,split),
+        '    dwWidth=gammaWidth=Device.dwWidth;',
+        '    dwHeight=gammaHeight=Device.dwHeight;',
+        '    gammaSamples=SampleCount;',
+        '    t_ss_async=nullptr;',
+        '    if(GammaLevelResidency::hasNativeQueue())GammaLevelResidency::reportTargets(*this,"boot");',
+        '    else GammaEnsureTargets();',
+        '}',
+        'void CRenderTarget::GammaBuildTargets(u32 SampleCount){',
+        s.slice(split).replace(/\bDevice\.dwWidth\b/g,'gammaWidth').replace(/\bDevice\.dwHeight\b/g,'gammaHeight')
+      ].join('\n');
     }],
-    [/rt_smap_depth\.create\(r2_RT_smap_depth,[^\n]+;/,s=>'if(!deferTargets)'+s],
-    [/rt_smap_depth_minmax\.create\(r2_RT_smap_depth_minmax,[^\n]+;/,s=>'if(!deferTargets)'+s],
-    [/CRenderTarget::CRenderTarget\s*\(\s*\)\s*\{/,s=>
-      '#include "../../xrEngine/GammaPlay.h"\n#include <set>\n'+postFunctions()+'namespace GammaLevelResidency {\n'+
-      'static void createGBuffer(CRenderTarget& target,xr_vector<RtCreationParams>& vp_params_main_secondary,u32 SampleCount){\n'+
-      allocateGBuffer+'\n}\n}\n#include "GammaTargetsR4.inl"\n'+s+
-      '\n    const bool deferTargets=GammaLevelResidency::hasNativeQueue();'],
-    [/(\}\s*)(?=CRenderTarget::~CRenderTarget)/,s=>'    if(deferTargets)GammaLevelResidency::reportTargets(*this,"boot");\n'+s],
-    [/CRenderTarget::~CRenderTarget\s*\(\s*\)\s*\{/,s=>s+'\n    if(GammaPlayActive)GammaLevelResidency::reportTargets(*this,"end");\n    extern void GammaReleaseVolume();GammaReleaseVolume();\n    extern void GammaReleasePost();GammaReleasePost();']
+    [/CRenderTarget::~CRenderTarget\s*\(\s*\)\s*\{/,s=>s+'\n    if(GammaPlayActive)GammaLevelResidency::reportTargets(*this,"end");\n    extern void GammaReleaseVolume();GammaReleaseVolume();\n    extern void GammaReleasePost();GammaReleasePost();\n    if(!gammaReady)return;']
   ]);
   patch(r4+'r4_rendertarget_accum_direct.cpp',[
     [/#include "..\/..\/xrEngine\/environment.h"/,s=>s+'\n#include "GammaVolumeHostR4.inl"'],
@@ -122,6 +126,7 @@ static struct GammaOpticsBinder : public R_constant_setup {
     }]
   ]);
   patch(r4+'r4_rendertarget_phase_combine.cpp',[
+    [/if \(RImplementation\.m_bMakeAsyncSS\)\s*\{/,s=>s+'\n        if(!GammaEnsureTargets())return;'],
     [/hr = HW\.m_pSwapChain->GetBuffer\([^;]+;\s*HW\.pContext->CopyResource\( t_ss_async, pBuffer \);/,()=> 'extern HRESULT GammaBackBuffer(ID3D11Texture2D**);\n        hr=GammaBackBuffer(&pBuffer);\n        if(SUCCEEDED(hr)){HW.pContext->CopyResource(t_ss_async,pBuffer);pBuffer->Release();}'],
     [/#include "..\/..\/xrEngine\/environment.h"/,s=>s+'\n#include "GammaAirBindR4.inl"\n#include "GammaPostHostR4.inl"\nvoid GammaReleasePost(){GammaPostR4::release();GammaLightR4::release();}'],
     [/if \(ps_r2_ls_flags\.test\(R2FLAG_DOF\)\)\s*phase_dof\(\);/,()=> 'if (!gammaLens && ps_r2_ls_flags.test(R2FLAG_DOF)) phase_dof();'],
