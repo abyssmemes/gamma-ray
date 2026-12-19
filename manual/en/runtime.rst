@@ -259,6 +259,8 @@ For skinned models loaded on this path, GRE retains CPU geometry for hit detecti
 
 With a shared D3D12 queue, R4 frame parameters are available at startup. **CRenderTarget** creates its GPU resources on the first request for legacy rendering. This can be a switch to compatibility mode, legacy menus, an item preview, a secondary view or use of the screenshot buffer. The resources include the G-buffer, shadow maps, shared frame surfaces, post-processing shaders and textures for SMAA, blur, depth of field, sun shafts, bloom and SSFX. Once allocated, the resources stay available until the owner is recreated or destroyed. Horizon uses its own D3D12 resources. The compatibility device and R4 base target are still created at startup.
 
+GRE synchronizes native frames on the D3D12 queue. R4 creates legacy event queries on the first compatibility world pass for the main view. With legacy fluid simulation enabled, R4 creates its simulation grid when loading the first volume from a version 3 **level.fog_vol** file. Horizon volumetric lighting operates independently of this grid.
+
 In Native Level mode the engine defers the legacy R4 texture batch alongside geometry. An individual texture can still load on first use. On the first switch to compatibility rendering the remaining batch runs before geometry restoration. This switch can cause a hitch. Unloading the level without switching cancels the pending batch.
 
 GRE draws the project interface in the embedded game. Legacy ImGui calls retain a CPU context and font atlas. Embedded R4 skips the ImGui font upload to the GPU, the D3D11 draw calls for those windows and their device reset handling. The old ImGui debug windows are hidden in GRE. Game menus can still use the compatibility renderer.

@@ -95,6 +95,17 @@ function Confirm-GreLevelResidency([datetime]$since,[bool]$restore){
     $ui | Set-Content -LiteralPath "$lab/ui-backend.log"
     $targets=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE targets: ' | ForEach-Object Line)
     $targets | Set-Content -LiteralPath "$lab/targets.log"
+    $aux=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE auxiliary: ' | ForEach-Object Line)
+    $aux | Set-Content -LiteralPath "$lab/auxiliary.log"
+    if(!$aux.Count -or $aux[0] -notmatch 'boot events=0 fluid=0$'){throw 'Legacy GPU events or fluid allocated at boot'}
+    if($restore){
+        if(@($aux -match 'sync events=[1-9]').Count -ne 1 -or $aux[-1] -notmatch 'end events=[1-9]'){
+            throw 'Expected a single GPU event pool for the compatibility world'
+        }
+        if(@($aux -match 'volume events=').Count -gt 1){throw 'Duplicate fluid initialization'}
+    }elseif($aux.Count -ne 2 -or $aux[-1] -notmatch 'end events=0 fluid=0$'){
+        throw 'Unexpected GPU events or fluid resources in native mode'
+    }
     if(!($targets -match 'boot gbuffer=0 shadows=0 post=0 ready=0 generic=0 capture=0')){throw 'Legacy world targets allocated on startup'}
     if($restore){
         if(@($targets -match 'compatibility gbuffer=[3-6] shadows=[12] post=[1-9]\d+ ready=1 generic=1 capture=1').Count -ne 1){

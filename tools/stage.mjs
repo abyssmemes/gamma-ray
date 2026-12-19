@@ -683,7 +683,20 @@ patch('../Layers/xrRender/FVisual.cpp',[
     '\n#if defined(R_R4) && RENDER == R_R4\n            if((dwFlags&VLOAD_NOVERTICES)&&GammaFrame12::deferSkin())return;\n#endif\n            //BOOL')],
   [/Fvisual::~Fvisual\(\)\s*\{/,s=>'#if defined(R_R4) && RENDER == R_R4\nnamespace GammaFrame12 {void forgetPart(Fvisual*);bool deferSkin();}\n#endif\n'+s+'\n#if defined(R_R4) && RENDER == R_R4\n    GammaFrame12::forgetPart(this);\n#endif']
 ]);
+patch('../Layers/xrRenderDX10/3DFluid/dx103DFluidManager.h',[
+  [/void SetScreenSize\(int width, int height\)/,s=>'bool GammaReady() const { return m_bInited; }\n    '+s]
+]);
 patch(r4+'r4.cpp',[
+  [/CRender RImplementation;/,s=>s+'\n#include "GammaAuxiliaryR4.inl"'],
+  [/D3D_QUERY_DESC\s+qdesc;[^{}]*?::PortalTraverser\.initialize\(\);[^{}]*?FluidManager\.SetScreenSize\(Device\.dwWidth, Device\.dwHeight\);/,()=>
+    'ZeroMemory(q_sync_point,sizeof(q_sync_point));\n'+
+    '    if(Target->GammaReady())GammaLevelResidency::ensureEvents(*this);\n'+
+    '    ::PortalTraverser.initialize();\n'+
+    '    if(Target->GammaReady())GammaLevelResidency::ensureFluid();\n'+
+    '    GammaLevelResidency::reportAux(*this,"boot");'],
+  [/(void CRender::reset_end\(\)\s*\{)\s*D3D_QUERY_DESC\s+qdesc;[\s\S]*?(Target\s*=\s*xr_new<CRenderTarget>\s*\(\);)/,
+    s=>s.replace(/D3D_QUERY_DESC[\s\S]*?(?=Target\s*=)/,'')+'\n    if(Target->GammaReady())GammaLevelResidency::ensureEvents(*this);'],
+  [/FluidManager\.Destroy\(\);/,s=>'GammaLevelResidency::reportAux(*this,"end");\n    '+s],
   [/#include "stdafx.h"/,s=>s+'\nclass CRender; namespace GammaLevelResidency { void openProfile(); void closeProfile(); bool deferred(); void requestMaterial(CRender&,unsigned); }'],
   [/void\s+CRender::create\s*\(\)\s*\{/,s=>s+'\n    GammaLevelResidency::openProfile();'],
   [/void\s+CRender::destroy\s*\(\)\s*\{/,s=>s+'\n    GammaLevelResidency::closeProfile();'],
@@ -764,7 +777,7 @@ put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
 put(r4+'GammaWaterR4.inc',waterR4Shaders());
 put(r4+'GammaSurfaceR4.inc',surfaceR4Shaders());
 put(r4+'GammaCloudsR4.inc',cloudsR4Shaders());
-for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaDevice12.inl','GammaLighting12.h','GammaLevel12.h','GammaDetail12.h','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl','GammaLevelResidency.inl','GammaTargetsR4.inl','GammaSkinSource.inl'])
+for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaDevice12.inl','GammaLighting12.h','GammaLevel12.h','GammaDetail12.h','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl','GammaLevelResidency.inl','GammaTargetsR4.inl','GammaAuxiliaryR4.inl','GammaSkinSource.inl'])
   put(r4+file,readFileSync('engine/'+file));
 for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
   put(r4+file,readFileSync('engine/'+file));
@@ -778,6 +791,8 @@ patch('../Layers/xrRenderDX10/dx10ResourceManager_Scripting.cpp',[
   [/void\s+CResourceManager::LS_Unload\s*\(\)/,s=>'#include "GammaShaderVm.inl"\n'+s]
 ]);
 patch(r4+'r4_loader.cpp',[
+  [/#include "\.\.\/xrRenderDX10\/3DFluid\/dx103DFluidVolume.h"/,s=>s+'\nnamespace GammaLevelResidency {void ensureFluid();}'],
+  [/(if\(version == 3\)\s*\{\s*u32 cnt = F->r_u32\(\);)(?=\s*for[^{]*\{\s*dx103DFluidVolume)/,s=>s+'\n            if(cnt)GammaLevelResidency::ensureFluid();'],
   [/void CRender::level_Load\(IReader\* fs\)/,s=>'#include "../xrRender/dxRainRender.h"\n'+s],
   [/R_ASSERT\s*\(!b_loaded\);/,s=>s+'\n    GammaFrame12::beginLevel();\n    if(GammaPlayActive){\n        GammaPlayActive->horizon=GammaPostR4::GammaHorizonOptionsV1;\n        GammaPlayActive->drawLevel12=GammaFrame12::prepareLevel(fs)?GammaFrame12::drawLevel12:nullptr;\n    }\n    GammaLevelResidency::begin();\n    dxRainRender::startLevel();'],
   [/Shaders\.clear_and_free\s*\(\);/,s=>s+'\n    extern void GammaCollectShaderTemps(); GammaCollectShaderTemps();'],
@@ -857,6 +872,7 @@ patch(r4+'r4_rendertarget_accum_spot.cpp',[
     '\n        }']
 ]);
 patch(r4+'r4_R_render.cpp',[
+  [/\/\/ Sync point\s*Device\.Statistic->RenderDUMP_Wait_S\.Begin\s*\(\);\s*if \(currentViewPort == MAIN_VIEWPORT\)\s*\{/,s=>s+'\n        GammaLevelResidency::ensureEvents(*this);'],
   [/void CRender::render_menu\s*\(\)\s*\{/,s=>s+'\n    if(!Target->GammaEnsureTargets())return;'],
   [/void CRender::RenderToTarget\(RRT target\)\s*\{/,s=>s+'\n    if(!Target->GammaEnsureTargets())return;'],
   [/void CRender::AfterWorldRender\(\)\s*\{/,s=>s+'\n    if((currentViewPort==SECONDARY_WEAPON_SCOPE||debugSecondVP)&&!Target->GammaEnsureTargets())return;'],
@@ -867,7 +883,7 @@ patch(r4+'r4_R_render.cpp',[
   [/HW\.pContext->CopySubresourceRegion\(res2, 0, 0, 0, 0, res, 0, &sourceRegion\);/,s=>s+'\n        res2->Release();'],
   [/HW\.m_pSwapChain->GetBuffer\(0, __uuidof\(ID3D11Texture2D\), \(LPVOID\*\)&pBuffer\);/,()=> 'extern HRESULT GammaBackBuffer(ID3D11Texture2D**);\n    if(FAILED(GammaBackBuffer(&pBuffer)))return;'],
   [/\/\/ Configure\s*\n\s*RImplementation\.o\.distortion/,s=>'if(GammaFrame12::renderWorld()){g_r=0;return;}\n    if(!GammaLevelResidency::ensureTargets(*Target)||!GammaLevelResidency::ensure(*this)){g_r=0;return;}\n    '+s],
-  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaFrame12 {bool renderWorld();}\nclass CRender; class CRenderTarget; namespace GammaLevelResidency {bool ensure(CRender&);bool ensureTargets(CRenderTarget&);}'],
+  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaFrame12 {bool renderWorld();}\nclass CRender; class CRenderTarget; namespace GammaLevelResidency {void ensureEvents(CRender&);bool ensure(CRender&);bool ensureTargets(CRenderTarget&);}'],
   [/#include "..\/..\/xrEngine\/customhud.h"/,s=>s+'\n#include "GammaPostR4.h"'],
   [/void\s+CRender::Render\s*\(\s*\)[\s\S]+/,s=>{
     let count=0;
