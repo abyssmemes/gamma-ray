@@ -94,6 +94,21 @@ function Confirm-GreLevelResidency([datetime]$since,[bool]$restore){
         throw "D3D11 level resources were allocated during native startup. See $($logs[0].Name)"
     }
     $sectors=$Matches[1]
+    $skins=@(Select-String -LiteralPath $logs[0].FullName -Pattern 'GRE skin (materials|buffers) ' | ForEach-Object Line)
+    $skins | Tee-Object -FilePath "$lab/residency.log" -Append
+    $phase=if($restore){'native'}else{'end'}
+    if(!($skins -match "buffers $phase deferred=[1-9]\d* restored=0 reused=0") -or
+       !($skins -match "materials $phase pending=[1-9]\d*")){
+        throw 'Missing deferred skin data or premature D3D11 skin restoration'
+    }
+    if($restore){
+        if(@($skins -match 'materials restored=[1-9]\d*').Count -ne 1 -or
+           !($skins -match 'buffers end deferred=[1-9]\d* restored=[1-9]\d*')){
+            throw 'Expected a single shader restoration and at least one visible compatibility skin'
+        }
+    }elseif($skins -match '(materials restored=|buffers .* restored=[1-9])'){
+        throw 'Unexpected skin restoration on the native path'
+    }
     if(!$restore){
         if($lines.Count -ne 1){throw 'Unexpected D3D11 geometry on the native path'}
         return

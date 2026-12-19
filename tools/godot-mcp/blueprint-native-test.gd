@@ -94,6 +94,19 @@ func exercise() -> bool:
     if RenderingServer.get_current_rendering_driver_name()=="d3d12":
         if not world.configure_native_characters(true,false,90,false):return false
         if not await preload("res://shared-frame-test.gd").check(world,true):return false
+        # Switch while the player and nearby characters are in the same view.
+        for offset in [-1.5,1.5]:
+            var extra:=GammaR4Spawn.new()
+            extra.section="sim_default_stalker_1"
+            extra.position=Vector3(256.238+offset,20.01,-555.2)
+            world.add_child(extra)
+        if not world.configure_native_characters(true,true,90,false):return false
+        await create_timer(1.35).timeout
+        if not await wait_for_frame(true,true) or skins[0]==0 or skins[1]==0:return false
+        await snap("native-skins-before-restore")
+        if not world.configure_native_frame(false,true,520,1) or not await wait_for_frame(false,true):return false
+        await snap("native-skins-restored")
+        if not world.configure_native_frame(true,true,520,1) or not await wait_for_frame(true,true):return false
         world.configure_native_characters(false,false,90)
         draw.clear()
     var move := """if level.name()~="zaton" then return false end
@@ -183,6 +196,7 @@ return true"""
     world.scene_camera=null
     climate.queue_free()
     world.change_weather(null)
+    if not world.configure_native_characters(true,true,90,false):return false
     world.configure_native_frame(false,true,520,1)
     if not await wait_for_frame(false,true):return false
     if not await preload("res://shared-frame-test.gd").check_dispatch(world,false):return false

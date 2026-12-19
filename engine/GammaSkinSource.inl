@@ -5,19 +5,42 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include "../xrRender/FVisual.h"
+namespace GammaLevelResidency {bool deferred();}
 namespace GammaFrame12 {
 namespace {
+// Keep one compatibility buffer pair per OGF, shared across the model pool.
+// Restoring a clone first must also work if its source has never been drawn.
+struct LegacyMesh final:IRender_Mesh {
+    ~LegacyMesh() override{
+        HW.stats_manager.decrement_stats_vb(p_rm_Vertices);
+        HW.stats_manager.decrement_stats_ib(p_rm_Indices);
+    }
+};
+void copyBuffers(IRender_Mesh& to,const IRender_Mesh& from){
+    VERIFY(!to.p_rm_Vertices&&!to.p_rm_Indices);
+    to.p_rm_Vertices=from.p_rm_Vertices;to.p_rm_Vertices->AddRef();
+    to.p_rm_Indices=from.p_rm_Indices;to.p_rm_Indices->AddRef();
+    to.rm_geom=from.rm_geom;
+}
 struct Part {
+    std::unique_ptr<LegacyMesh> compatibility;
     unsigned long long key=0;
     std::vector<SkinVertex> vertices;
     std::vector<unsigned short> indices;
     std::string texture;
     unsigned maxJoint=0;
 };
+struct SkinMaterial {
+    std::string shader,textures;
+    int weights;
+};
 struct Registry {
+    std::unordered_map<dxRender_Visual*,std::shared_ptr<SkinMaterial>> pending;
     std::mutex lock;
     std::unordered_map<const void*,std::shared_ptr<Part>> parts;
     unsigned long long next=0;
+    unsigned deferred=0,restored=0,reused=0;
 };
 Registry& registry(){static Registry r;return r;}
 struct Collector {
@@ -55,6 +78,62 @@ template<class T> bool readBind(Part& part,IReader* data,unsigned count,unsigned
     return true;
 }
 }
+// Keep the resolved shader name after visual overrides, and the exact
+// skinning permutation. The native path reads albedo from the OGF itself.
+bool deferSkinMaterial(dxRender_Visual* visual,const char* shader,const char* textures,int weights){
+    if(!GammaLevelResidency::deferred()||weights<0||weights>4||visual->shader)return false;
+    auto& r=registry();std::lock_guard<std::mutex> guard(r.lock);
+    r.pending[visual]=std::make_shared<SkinMaterial>(SkinMaterial{shader,textures,weights});
+    return true;
+}
+void restoreSkinMaterials(){
+    if(!GammaPlayActive)return;
+    auto& r=registry();std::lock_guard<std::mutex> guard(r.lock);
+    if(r.pending.empty())return;
+    const auto saved=RImplementation.m_skinning;
+    unsigned restored=0;
+    for(auto& entry:r.pending){
+        if(entry.first->shader)continue;
+        const auto& m=*entry.second;
+        RImplementation.shader_option_skinning(m.weights);
+        entry.first->shader.create(m.shader.c_str(),m.textures.c_str());
+        ++restored;
+    }
+    RImplementation.shader_option_skinning(saved);
+    Msg("* GRE skin materials restored=%u",restored);
+    r.pending.clear();
+}
+bool deferSkin(){
+    if(!GammaLevelResidency::deferred())return false;
+    auto& r=registry();std::lock_guard<std::mutex> guard(r.lock);
+    ++r.deferred;
+    return true;
+}
+bool shareSkin(Fvisual& visual,bool save){
+    auto& r=registry();std::lock_guard<std::mutex> guard(r.lock);
+    const auto found=r.parts.find(&visual);
+    if(save)++r.restored;
+    if(found==r.parts.end())return false;
+    auto& mesh=found->second->compatibility;
+    if(save){
+        if(!mesh){
+            mesh=std::make_unique<LegacyMesh>();
+            copyBuffers(*mesh,visual);
+        }
+    }else if(mesh){
+        copyBuffers(visual,*mesh);
+        ++r.reused;
+        return true;
+    }
+    return false;
+}
+void reportSkins(const char* stage,bool reset){
+    auto& r=registry();std::lock_guard<std::mutex> guard(r.lock);
+    if(!r.pending.empty())Msg("* GRE skin materials %s pending=%u",stage,unsigned(r.pending.size()));
+    if(r.deferred||r.restored||r.reused)
+        Msg("* GRE skin buffers %s deferred=%u restored=%u reused=%u",stage,r.deferred,r.restored,r.reused);
+    if(reset)r.deferred=r.restored=r.reused=0;
+}
 void registerPart(const void* visual,IReader* data,unsigned offset,unsigned length){
     if(!GammaPlayActive||!data||!length)return;
     unsigned bytes=data->find_chunk(OGF_INDICES);
@@ -84,15 +163,18 @@ void registerPart(const void* visual,IReader* data,unsigned offset,unsigned leng
     auto& r=registry();std::lock_guard<std::mutex> guard(r.lock);
     part->key=++r.next;r.parts[visual]=part;
 }
-void clonePart(const void* target,const void* source){
+void clonePart(Fvisual* target,Fvisual* source){
     if(!GammaPlayActive)return;
     auto& r=registry();std::lock_guard<std::mutex> guard(r.lock);
+    auto mat=r.pending.find(source);
+    if(mat!=r.pending.end()){auto ref=mat->second;r.pending[target]=ref;}
     auto it=r.parts.find(source);
     if(it!=r.parts.end()){auto ref=it->second;r.parts[target]=ref;}
 }
-void forgetPart(const void* visual){
+void forgetPart(Fvisual* visual){
     if(!GammaPlayActive)return;
     auto& r=registry();std::lock_guard<std::mutex> guard(r.lock);
+    r.pending.erase(visual);
     r.parts.erase(visual);
 }
 bool captureVisual(IRenderVisual* visual,const Fmatrix* transform,BOOL hud,BOOL invisible){

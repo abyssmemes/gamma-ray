@@ -17,7 +17,8 @@ void closeProfile(){
 }
 bool deferred(){return pending;}
 
-static void reset(){
+static void reset(bool closing=true){
+    if(closing)GammaFrame12::reportSkins("end",true);
     build={};
     pending=false;
     materials.clear();
@@ -79,8 +80,13 @@ static void report(CRender& r,const char* step){
 }
 
 bool ensure(CRender& r){
-    if(!pending)return true;
+    if(!pending){
+        // A cached pool entry can survive a level change.
+        GammaFrame12::restoreSkinMaterials();
+        return true;
+    }
     if(!build)return false;
+    GammaFrame12::reportSkins("native",false);
     // The original level reader belonged to the load step. Reopen only if
     // the user selects compatibility or native rendering cannot draw.
     auto* file=FS.r_open("$level$","level");
@@ -89,7 +95,8 @@ bool ensure(CRender& r){
     build(file,true);
     FS.r_close(file);
     // The builder attaches all roots before adding fog volumes.
-    reset();
+    GammaFrame12::restoreSkinMaterials();
+    reset(false);
     report(r,"restored");
     return true;
 }

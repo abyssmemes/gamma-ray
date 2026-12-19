@@ -543,14 +543,46 @@ patch('../Layers/xrRender/DetailManager.cpp',[
   [/dtFS->r_chunk_safe\s*\(0,&dtH,sizeof\(dtH\)\);/,s=>s+'\n    dtH.offs_z-=int(shift/dm_slot_size);']
 ]);
 patch('../Layers/xrRender/FSkinned.cpp',[
-  [/#include "SkeletonX.h"/,s=>s+'\n#if defined(R_R4) && RENDER == R_R4\nnamespace GammaFrame12 {void registerPart(const void*,IReader*,unsigned,unsigned);void clonePart(const void*,const void*);}\n#endif'],
+  ...['PM','ST'].map(kind=>[new RegExp('void CSkeletonX_'+kind+'::Render\\s*\\(float LOD\\)\\s*\\{'),
+    s=>s+'\n#if defined(R_R4) && RENDER == R_R4\n    if(!p_rm_Vertices)_Load_hw(*this,nullptr);\n#endif']),
+  [/void CSkeletonX_ext::_Load_hw\s*\(Fvisual& V, void \*\s*_verts_\)\s*\{[\s\S]*?\n\}(?=\s*#else\s*\/\/\s*USE_DX11\s+void CSkeletonX_ext::_Load_hw)/,s=>{
+    const backup=/Vertices[1234]W\.create\s*\([^;]+;/g;
+    if(s.match(backup)?.length!==4)throw Error('Unexpected skin vertex backup');
+    return s.replace(backup,m=>m+'\n                if(!V.p_rm_Indices)return;')
+      .replace('{','{\n#if defined(R_R4) && RENDER == R_R4\n'+
+        '    const bool restore=_verts_==nullptr;\n'+
+        '    if(restore){\n'+
+        '        if(GammaFrame12::shareSkin(V,false))return;\n'+
+        '        switch(RenderMode){\n'+
+        '        case RM_SINGLE:case RM_SKINNING_1B:_verts_=*Vertices1W;break;\n'+
+        '        case RM_SKINNING_2B:_verts_=*Vertices2W;break;\n'+
+        '        case RM_SKINNING_3B:_verts_=*Vertices3W;break;\n'+
+        '        case RM_SKINNING_4B:_verts_=*Vertices4W;break;\n'+
+        '        }\n'+
+        '        R_ASSERT(_verts_ && *m_Indices && V.iCount==m_Indices.size());\n'+
+        '        if(!V.p_rm_Indices){\n'+
+        '            R_CHK(dx10BufferUtils::CreateIndexBuffer(&V.p_rm_Indices,*m_Indices,V.iCount*2));\n'+
+        '            HW.stats_manager.increment_stats_ib(V.p_rm_Indices);\n'+
+        '        }\n'+
+        '    }\n#endif')
+      .replace(/\n\}$/, '\n#if defined(R_R4) && RENDER == R_R4\n    if(restore)GammaFrame12::shareSkin(V,true);\n#endif\n}');
+  }],
+  [/#include "SkeletonX.h"/,s=>s+'\n#if defined(R_R4) && RENDER == R_R4\nclass Fvisual; namespace GammaFrame12 {void registerPart(const void*,IReader*,unsigned,unsigned);void clonePart(Fvisual*,Fvisual*);bool shareSkin(Fvisual&,bool);}\n#endif'],
   ...['PM','ST'].map(kind=>[new RegExp('void CSkeletonX_'+kind+'::Load\\([^}]+?_Load_hw\\s*\\(\\*this,_verts_\\);'),
     s=>s+'\n#if defined(R_R4) && RENDER == R_R4\n    '+(kind==='PM'?'if(nSWI.count)GammaFrame12::registerPart(this,data,nSWI.sw[0].offset,nSWI.sw[0].num_tris*3);':'GammaFrame12::registerPart(this,data,0,dwPrimitives*3);')+'\n#endif']),
   ...['PM','ST'].map(kind=>[new RegExp('void CSkeletonX_'+kind+'::Copy\\s*\\([^}]+?_Copy\\s*\\(\\(CSkeletonX\\*\\)X\\);'),
     s=>s+'\n#if defined(R_R4) && RENDER == R_R4\n    GammaFrame12::clonePart(this,X);\n#endif'])
 ]);
+patch('../Layers/xrRender/FBasicVisual.cpp',[
+  [/void dxRender_Visual::Load\(const char\* N, IReader\* data, u32\)/,s=>
+    '#if defined(R_R4) && RENDER == R_R4\nnamespace GammaFrame12 {bool deferSkinMaterial(dxRender_Visual*,const char*,const char*,int);}\n#endif\n'+s.replace('u32)','u32 flags)')],
+  [/shader\.create\(fnS, fnT\);/,s=>
+    '#if defined(R_R4) && RENDER == R_R4\n        if((flags&VLOAD_NOVERTICES)&&GammaFrame12::deferSkinMaterial(this,fnS,fnT,RImplementation.m_skinning))return;\n#endif\n        '+s]
+]);
 patch('../Layers/xrRender/FVisual.cpp',[
-  [/Fvisual::~Fvisual\(\)\s*\{/,s=>'#if defined(R_R4) && RENDER == R_R4\nnamespace GammaFrame12 {void forgetPart(const void*);}\n#endif\n'+s+'\n#if defined(R_R4) && RENDER == R_R4\n    GammaFrame12::forgetPart(this);\n#endif']
+  [/dwPrimitives\s*=\s*iCount\/3;\s*#ifdef USE_DX11\s*\/\/BOOL/,s=>s.replace('//BOOL',
+    '\n#if defined(R_R4) && RENDER == R_R4\n            if((dwFlags&VLOAD_NOVERTICES)&&GammaFrame12::deferSkin())return;\n#endif\n            //BOOL')],
+  [/Fvisual::~Fvisual\(\)\s*\{/,s=>'#if defined(R_R4) && RENDER == R_R4\nnamespace GammaFrame12 {void forgetPart(Fvisual*);bool deferSkin();}\n#endif\n'+s+'\n#if defined(R_R4) && RENDER == R_R4\n    GammaFrame12::forgetPart(this);\n#endif']
 ]);
 patch(r4+'r4.cpp',[
   [/#include "stdafx.h"/,s=>s+'\nclass CRender; namespace GammaLevelResidency { void openProfile(); void closeProfile(); bool deferred(); void requestMaterial(CRender&,unsigned); }'],
