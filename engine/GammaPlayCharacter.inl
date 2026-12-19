@@ -1,6 +1,7 @@
 #include "CharacterPhysicsSupport.h"
 #include "PHMovementControl.h"
 #include "../xrPhysics/PHCharacter.h"
+#include "../xrPhysics/IPHCapture.h"
 extern "C" __declspec(dllimport) bool GammaPhysicsCanDetach();
 #include "Hit.h"
 #include "detail_path_manager.h"
@@ -34,6 +35,27 @@ struct Snapshot final:CPHSynchronize {
     void cv2obj_Xfrom(const Fquaternion&,const Fvector&,Fmatrix&) override{}
     void cv2bone_Xfrom(const Fquaternion&,const Fvector&,Fmatrix&) override{}
 };
+// Borrowed by xrGame input code through PHCapture(). The physics constraint
+// belongs to the GRE space, so the old capture factory never owns this object.
+struct Grip final:IPHCapture {
+    CPhysicsShellHolder* target=nullptr;
+    int id=-1;
+    bool Failed() override{return !target;}
+    void Release() override{target=nullptr;id=-1;}
+    void RemoveConnection(IPhysicsShellHolder* o) override{if(o==target)Release();}
+    bool take(CPhysicsShellHolder* o){
+        if(!o||target||o->getDestroy()||o->H_Parent()||o->character_physics_support())return false;
+        auto* shell=o->PPhysicsShell();
+        if(!shell||!shell->isActive()||!shell->isFullActive()||shell->PPhysicsShellAnimator()||
+           shell->get_ElementsNumber()!=1||shell->get_JointsNumber()!=0||
+           shell->get_ElementByStoreOrder(0)->isFixed())return false;
+        target=o;id=int(o->ID());return true;
+    }
+    int poll(){
+        if(target&&(Level().Objects.net_Find(u16(id))!=target||target->getDestroy()||target->H_Parent()))Release();
+        return id;
+    }
+};
 struct Loan {
     CPhysicsShellHolder* object;
     CPHMovementControl* control;
@@ -44,6 +66,7 @@ struct Loan {
     float minimum,maximum;
     bool blocked;
     Snapshot sync;
+    Grip grip;
     bool (*sweep)(void*,unsigned,unsigned,const float*,float*)=nullptr;
     Fvector impulse{0,0,0};
     void* space=nullptr;
@@ -110,6 +133,18 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     if(!living||!living->g_Alive()||!m||!m->CharacterExist()||o->H_Parent()||o->getDestroy())return false;
     if(start&&(it!=actors.end()||m->PHCapture()||!m->PHCharacter()->get_body()||
                m->PHCharacter()->IsFreezed()||!GammaPhysicsCanDetach()))return false;
+    if(mode==GammaPlay::Grip){
+        if(id!=0||state->grabTarget< -1||state->grabTarget>=65535||state->grabTarget==0)return false;
+        auto& grip=it->second.grip;
+        if(state->grabTarget<0)m->PHReleaseObject();
+        else{
+            auto* target=smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(u16(state->grabTarget)));
+            if(!target||grip.poll()>=0)return false;
+            m->PHCaptureObject(target,u16(0));
+        }
+        return grip.poll()==state->grabTarget;
+    }
+    state->grabTarget=start?-1:it->second.grip.poll();
     if(mode==GammaPlay::Gravity){
         m->SetApplyGravity(!state->ignoreGravity);
         return true;
@@ -214,6 +249,16 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     }
     return true;
 }
+}
+IPHCapture* GammaMotionGrip(CPHMovementControl* m){
+    auto* loan=GammaMotion::managed(m);
+    return loan&&loan->grip.poll()>=0?&loan->grip:nullptr;
+}
+bool GammaMotionGrab(CPHMovementControl* m,CPhysicsShellHolder* target){
+    auto* loan=GammaMotion::managed(m);
+    if(!loan)return false;
+    if(loan->object->ID()==0)loan->grip.take(target);
+    return true;
 }
 bool GammaMotionHasFloor(const CPHMovementControl* m){
     const auto* loan=GammaMotion::managed(m);

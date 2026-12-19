@@ -25,6 +25,7 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
         part.position=entry[1]
         platform.add_child(part)
         ceiling=part
+    if not await check_grip(world,body,actor):return false
     var old_mask:=body.collision_mask
     body.collision_mask=32
     body.velocity=Vector3.ZERO
@@ -263,3 +264,93 @@ static func check_snapshot(world:GammaR4World,body:CharacterBody3D) -> bool:
     var previous:=world.to_global(Vector3(v[6],v[7],v[8]))
     print("JOLT SNAPSHOT ",p," previous ",previous," velocity ",velocity," body ",body.global_position," ",body.velocity)
     return p.distance_to(body.global_position)<.001 and velocity.distance_to(body.velocity)<.001 and previous.distance_to(p-body.get_position_delta())<.002
+
+static func check_grip(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object) -> bool:
+    if world.grab_body(0) or world.grab_body(65535) or world.drop_body():return false
+    var id:=-1
+    var info:Dictionary
+    for key in world.objects:
+        info=world.inspect_body(key)
+        if not info.is_empty() and info.mass>0.2 and info.mass<=10 and info.size.length()<1.6 and info.center.length()<.5:
+            id=key
+            break
+    if id<0:return false
+    var prop:=world.adopt_body(id,128,0)
+    if not prop:return false
+    prop.gravity_scale=0
+    var eye:=world.eye_position()
+    var dir:=world.look_direction()
+    print("GRIP START ",id," ",eye," ",dir," player ",body.global_position," mass ",prop.mass)
+    var target:=eye+dir*world.grab_hold_distance
+    prop.global_position=eye+dir*2.0-prop.global_basis*prop.center_of_mass
+    prop.linear_velocity=Vector3.ZERO
+    prop.angular_velocity=Vector3.ZERO
+    var traces:=[]
+    var begin:=func(key:int,_prop:RigidBody3D):traces.append(key)
+    var end:=func(key:int):traces.append(-key)
+    world.body_grabbed.connect(begin)
+    world.body_dropped.connect(end)
+    var prior:=prop.to_global(prop.center_of_mass).distance_to(target)
+    if not world.grab_body(id) or world.grab_body(id):return false
+    for i in 22:
+        await world.get_tree().physics_frame
+        if world.held_body()!=id:return false
+    var moving:=world.eye_position()+world.look_direction()*world.grab_hold_distance
+    var after:=prop.to_global(prop.center_of_mass).distance_to(moving)
+    print("JOLT GRIP ",id," error ",prior," -> ",after," target shift ",moving.distance_to(target)," events ",traces)
+    if after>=prior*.7:return false
+    if actor:
+        if not world.drop_body():return false
+    else:
+        var graph:=Node.new()
+        graph.set_script(load("res://release-test.torch"))
+        world.add_child(graph)
+        graph.queue_free()
+    if world.held_body()!=-1 or world.drop_body() or traces!=[id,-id] or world.get_body(id)!=prop:return false
+    var barrier:=StaticBody3D.new()
+    var wall:=CollisionShape3D.new()
+    var sphere:=SphereShape3D.new()
+    sphere.radius=.20
+    wall.shape=sphere
+    barrier.add_child(wall)
+    barrier.collision_layer=world.static_layer
+    barrier.collision_mask=0
+    world.add_child(barrier)
+    barrier.global_position=eye+dir*.65
+    prop.global_position=eye+dir*1.8-prop.global_basis*prop.center_of_mass
+    prop.linear_velocity=Vector3.ZERO
+    await world.get_tree().physics_frame
+    if not world.grab_body(id):return false
+    await world.get_tree().physics_frame
+    print("GRIP BLOCKED ",world.held_body()," events ",traces)
+    if world.held_body()!=-1 or world.runtime.player_grip()!=-1 or traces!=[id,-id]:return false
+    barrier.queue_free()
+    await world.get_tree().physics_frame
+    var limit:=world.grab_mass_limit
+    world.grab_mass_limit=prop.mass*.5
+    if not world.grab_body(id):return false
+    await world.get_tree().physics_frame
+    if world.held_body()!=-1 or world.runtime.player_grip()!=-1 or traces!=[id,-id]:return false
+    world.grab_mass_limit=limit
+    prop.global_position=eye+dir*4
+    if not world.grab_body(id):return false
+    await world.get_tree().physics_frame
+    if world.held_body()!=-1 or world.runtime.player_grip()!=-1 or traces!=[id,-id]:return false
+    # Release the manually adopted body. A second grab must create its own
+    # Jolt body and return it on drop, preserving external ownership above.
+    prop.global_position=world.eye_position()+world.look_direction()*1.5-prop.global_basis*prop.center_of_mass
+    if not world.release_body(id):return false
+    await world.get_tree().physics_frame
+    if not world.grab_body(id):return false
+    for i in 3:await world.get_tree().physics_frame
+    print("GRIP AUTO ",world.held_body()," events ",traces)
+    if world.held_body()!=id or not world.drop_body() or world.get_body(id)!=null or traces!=[id,-id,id,-id]:return false
+    world.body_grabbed.disconnect(begin)
+    world.body_dropped.disconnect(end)
+    prop=world.adopt_body(id,128,0)
+    print("GRIP RECLAIM ",prop!=null," events ",traces)
+    if not prop:return false
+    prop.global_transform=info.transform
+    prop.linear_velocity=info.linear_velocity
+    prop.angular_velocity=info.angular_velocity
+    return world.release_body(id)

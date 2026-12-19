@@ -63,7 +63,11 @@ To preview a path from a graph, call **sweep_character** during a physics tick o
 
 In Lua, **gre_character_state(id)** reads the active controller snapshot through the xrGame synchronization interface. It returns twelve numbers in groups of three for position, velocity, previous position and support normal. Coordinates and axes are relative to the GRE world node. If no managed character exists the function returns no values.
 
-On transfer to Jolt the engine releases the old character body, restrictors and collision shapes. For a living character, **release_motion** rebuilds the xrGame body using the current stance and velocity. An existing legacy grab or an ongoing physics step prevents transfer. Legacy PHCapture grabs are unavailable while Jolt owns the character.
+On transfer to Jolt the engine releases the old character body, restrictors and collision shapes. For a living character, **release_motion** rebuilds the xrGame body using the current stance and velocity. An existing legacy grab or an ongoing physics step prevents transfer.
+
+While Jolt controls the player, the player can grab movable single-body props. Enable **player_grab_enabled** on **GammaR4World**. Native input retains the xrGame visual allowlist. In a graph, call **grab_body(id)**. A successful call queues a request. Wait for **body_grabbed(id, prop)** after distance, mass and visibility checks. **held_body()** returns the ID or −1. Call **drop_body()** to let go. **body_dropped(id)** refers to a previously confirmed grab.
+
+In the inspector, **grab_reach** sets the reach, **grab_hold_distance** sets the hold distance, **grab_mass_limit** limits the mass and **grab_force_limit** caps the pull force. Defaults are 2.5 m, 1.25 m, 40 kg and 750 N respectively. The player must be managed by Jolt inside the active collision window. A ray to the center of mass checks for obstructions. A damped spring force pulls the prop. Articulated rigs and carrying characters are unsupported.
 
 Lua can call **gre_character_backend(id)**. A result of **jolt** means GRE owns the controller and the old body is gone. **ode** indicates an xrGame body. **conflict** indicates a mismatch between controller state and the physical body. The function returns no values for a missing controller.
 

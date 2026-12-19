@@ -431,6 +431,8 @@ const motionHooks=[
   [/#include "phmovementcontrol.h"/,s=>s+'\n'+[
     'bool GammaMotionOwns(const CPHMovementControl*);',
     'void GammaMotionRetire(CPHMovementControl*);',
+    'IPHCapture* GammaMotionGrip(CPHMovementControl*);',
+    'bool GammaMotionGrab(CPHMovementControl*,CPhysicsShellHolder*);',
     'bool GammaMotionHasFloor(const CPHMovementControl*);',
     'CPHSynchronize* GammaMotionSync(CPHMovementControl*);',
     'bool GammaMotionFloor(CPHMovementControl*,Fvector&);',
@@ -439,6 +441,8 @@ const motionHooks=[
     'bool GammaMotionSweep(CPHMovementControl*,const Fvector&,Fvector&);'
   ].join('\n')],
   [/m_character->update_last_material\s*\(\);/,s=>'if(!GammaMotionHasFloor(this))'+s],
+  [/IPHCapture\*\s*CPHMovementControl::\s*PHCapture\s*\(\s*\)\s*\{/,s=>s+'\n    if(auto* grip=GammaMotionGrip(this))return grip;'],
+  [/void CPHMovementControl::PHReleaseObject\(\)\s*\{/,s=>s+'\n    if(auto* grip=GammaMotionGrip(this)){grip->Release();return;}'],
   // CharacterExist describes a live gameplay controller. ODE-only methods
   // must continue to test b_exist or skip the owned character explicitly.
   [/return \( m_character && m_character->b_exist \);/,()=> 'return m_character && (m_character->b_exist || GammaMotionOwns(this));'],
@@ -451,7 +455,7 @@ const motionHooks=[
   ...['CreateCharacter','DisableCharacter','Freeze','UnFreeze','PHCaptureObject','DestroyCharacter','DeleteCharacterObject'].flatMap(name=>
     (name=='PHCaptureObject'?['CPHCaptureBoneCallback','u16']:['']).map(arg=>[
       new RegExp('void\\s+CPHMovementControl::\\s*'+name+'\\s*\\([^\\{]*'+arg+'[^\\{]*\\{'),
-      s=>s+'\n    '+(['DestroyCharacter','DeleteCharacterObject'].includes(name)?'GammaMotionRetire(this);':'if(GammaMotionOwns(this))return;')
+      s=>s+'\n    '+(['DestroyCharacter','DeleteCharacterObject'].includes(name)?'GammaMotionRetire(this);':name=='PHCaptureObject'?'if(GammaMotionGrab(this,object))return;':'if(GammaMotionOwns(this))return;')
     ])),
   [/CPHSynchronize\*\s*CPHMovementControl::GetSyncItem\(\)\s*\{/,s=>s+'\n    if(auto* state=GammaMotionSync(this))return state;'],
   [/void\s+CPHMovementControl::GroundNormal\(Fvector & norm\)\s*\{/,s=>s+'\n    if(GammaMotionFloor(this,norm))return;'],

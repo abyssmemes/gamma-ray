@@ -31,6 +31,18 @@ signal collision_unavailable
 @export_range(1.0,12.0,0.5,"suffix:m") var scene_body_radius := 8.0
 @export_flags_3d_physics var scene_body_layer := 2
 @export_flags_3d_physics var scene_body_mask := 2
+## Allow the player to pull nearby props in the local Jolt space.
+@export var player_grab_enabled:=true
+@export_range(0.5,4.0,0.05,"suffix:m") var grab_reach:=2.5
+@export_range(0.3,3.0,0.05,"suffix:m") var grab_hold_distance:=1.25
+@export_range(1.0,250.0,1.0,"suffix:kg") var grab_mass_limit:=40.0
+@export_range(10.0,3000.0,10.0,"suffix:N") var grab_force_limit:=750.0
+signal body_grabbed(id:int, prop:RigidBody3D)
+signal body_dropped(id:int)
+var _held:RigidBody3D
+var _held_id:=-1
+var _grip_created:=false
+var _grip_attached:=false
 ## Transfer only while the local collision window covers the actor or skeleton.
 @export_enum("Manual", "Player", "Characters", "Characters and rigs") var motion_policy := 3
 ## Initial step limit for each newly adopted character. Zero disables assisted stepping.
@@ -788,7 +800,11 @@ func set_impact_damage(id:int, scale:float) -> bool:
     return runtime!=null and not _resuming and runtime.set_impact_damage(id,scale)
 
 func release_motion(id: int) -> bool:
-    return runtime!=null and not _resuming and runtime.release_motion(id)
+    if not runtime or _resuming:return false
+    var node:=get_motion(id)
+    var ok:bool=runtime.release_motion(id)
+    _untrack_retired(node,"motion",id)
+    return ok
 
 func inspect_body(id: int) -> Dictionary:
     if not runtime or _resuming:return {}
@@ -798,6 +814,97 @@ func inspect_body(id: int) -> Dictionary:
         info.linear_velocity=global_basis*info.linear_velocity
         info.angular_velocity=global_basis*info.angular_velocity
     return info
+
+## Grab a nearby single-body prop. The actual contact is checked at the next physics tick.
+func grab_body(id:int) -> bool:
+    if not runtime or _resuming or not player_grab_enabled or id<=0 or id>=65535 or runtime.player_grip()!=-1:return false
+    return runtime.set_player_grip(id)
+
+func held_body() -> int:
+    return _held_id if _grip_attached and is_instance_valid(_held) and not _held.is_queued_for_deletion() else -1
+
+func drop_body() -> bool:
+    if not runtime or _resuming or (runtime.player_grip()<0 and _held_id<0):return false
+    runtime.set_player_grip(-1)
+    _end_grip()
+    return true
+
+func _end_grip():
+    var id:=_held_id
+    var notify:=_grip_attached
+    _grip_attached=false
+    var owned:=_grip_created and is_instance_valid(_held) and get_body(id)==_held
+    _held=null
+    _held_id=-1
+    _grip_created=false
+    if owned:release_body(id)
+    if notify:body_dropped.emit(id)
+
+func _start_grip(id:int,eye:Vector3) -> bool:
+    var existing:=get_body(id)
+    var point:Vector3
+    var mass:float
+    if existing:
+        point=existing.global_position
+        mass=existing.mass
+    else:
+        if not scene_body_layer or not static_layer:return false
+        var info:=inspect_body(id)
+        if info.is_empty():return false
+        point=info.transform.origin
+        mass=info.mass
+        if not _covers_body(point,info.size.length()*.5+info.center.length()+.5):return false
+    if mass>grab_mass_limit or eye.distance_to(point)>grab_reach:return false
+    var prop:=existing if existing else adopt_body(id,scene_body_layer,scene_body_mask|static_layer)
+    if not prop:return false
+    if prop.freeze:
+        if not existing:release_body(id)
+        return false
+    _held=prop
+    _held_id=id
+    _grip_created=not existing
+    return true
+
+func _sync_grip(delta:float):
+    var wanted:int=runtime.player_grip()
+    if _held_id>=0 and wanted!=_held_id:
+        _end_grip()
+        if not runtime or _resuming:return
+        wanted=runtime.player_grip()
+    if wanted<0:return
+    var player:=get_motion(0) as CharacterBody3D
+    var eye:=eye_position()
+    var direction:=look_direction()
+    if not is_finite(grab_reach) or not is_finite(grab_force_limit) or not is_finite(grab_hold_distance) or not is_finite(grab_mass_limit) or grab_force_limit<=0 or grab_hold_distance<=0:
+        drop_body()
+        return
+    if not player_grab_enabled or not player or not eye.is_finite() or direction.is_zero_approx() or eye.distance_to(player.global_position)>2.6:
+        drop_body()
+        return
+    var fresh:=_held_id<0
+    if fresh and not _start_grip(wanted,eye):
+        drop_body()
+        return
+    if not is_instance_valid(_held) or _held.is_queued_for_deletion() or get_body(wanted)!=_held or _held.freeze or _held.mass>grab_mass_limit:
+        drop_body()
+        return
+    var center:=_held.to_global(_held.center_of_mass)
+    if center.distance_to(eye)>grab_reach+.5 or not _covers_body(center,.5):
+        drop_body()
+        return
+    var ray:=PhysicsRayQueryParameters3D.create(eye,center,static_layer|scene_body_mask,[player.get_rid(),_held.get_rid()])
+    if not get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+        drop_body()
+        return
+    # Implicit spring, bounded force. Keep collision response and angular motion in Jolt.
+    var offset:=eye+direction*minf(grab_hold_distance,grab_reach)-center
+    var rate:=minf(14.0,.45/maxf(.001,delta))
+    var acceleration:=(offset*rate*rate+(player.velocity-_held.linear_velocity)*(2.0*rate))/pow(1.0+delta*rate,2)
+    _held.sleeping=false
+    _held.apply_central_force((acceleration*_held.mass).limit_length(grab_force_limit))
+    if fresh:
+        _grip_attached=true
+        body_grabbed.emit(wanted,_held)
 
 func get_body(id: int) -> RigidBody3D:
     return runtime.get_body(id) if runtime else null
@@ -814,7 +921,18 @@ func adopt_body(id: int, layer: int=1, mask: int=1) -> RigidBody3D:
     return node
 
 func release_body(id: int) -> bool:
-    return runtime!=null and runtime.release_body(id)
+    if not runtime:return false
+    var node:=get_body(id)
+    var ok:bool=runtime.release_body(id)
+    _untrack_retired(node,"physics",id)
+    return ok
+
+# Native owners queue deletion. Release the registry key now so a new body
+# can claim the same entity in this tick without waiting for tree_exiting.
+func _untrack_retired(node:Node3D,group:String,id:int):
+    if is_instance_valid(node) and node.is_queued_for_deletion() and is_instance_valid(_world_root):
+        var key:=StringName("%s/%s/%d"%[_world_root.get_path_to(self),group,id])
+        _world_root.release_entity(key,node)
 
 func physics_body(id: int, impulse: Vector3 = Vector3.ZERO) -> Dictionary:
     if not runtime or _resuming or not impulse.is_finite():
@@ -882,6 +1000,7 @@ func _physics_process(delta: float):
     var enabled := static_collision==1 or (static_collision==0 and is_instance_valid(_world_root))
     if not enabled or not runtime or current.is_empty() or _resuming:
         if not _resuming:
+            if _held_id>=0 or (runtime and runtime.player_grip()>=0):drop_body()
             release_local_motion()
             release_local_bodies()
         _drop_collision()
@@ -907,6 +1026,7 @@ func _physics_process(delta: float):
         _update_motion(eye)
     if scene_body_limit or not _local_bodies.is_empty():
         _update_local_bodies(eye,delta)
+    if runtime and not _resuming:_sync_grip(delta)
 
 func configure_motion(policy:int, limit:int, radius:float, layer:int, mask:int) -> bool:
     if policy<0 or policy>3 or limit<1 or limit>64 or not is_finite(radius) or radius<1 or radius>12:
@@ -1036,6 +1156,7 @@ func _update_local_bodies(eye: Vector3, delta: float):
             acquired+=1
 
 func shutdown():
+    _end_grip()
     _geometry_revision=0
     if _loading and is_instance_valid(loading_screen):loading_screen.hide()
     _loading=false

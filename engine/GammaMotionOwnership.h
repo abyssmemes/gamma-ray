@@ -524,6 +524,20 @@ public:
         out["clear"]=point.distance_squared_to(destination)<=.002f*.002f;
         return out;
     }
+    int player_grip() const{
+        const auto* l=active.getptr(0);
+        return l&&!l->rig?l->control.grabTarget:-1;
+    }
+    bool set_player_grip(GammaR4::Session* session,int target){
+        if(!Thread::is_main_thread()||target< -1||target==0||target>=65535)return false;
+        auto* l=active.getptr(0);
+        if(!l||l->rig)return false;
+        auto state=l->control;
+        state.grabTarget=target;
+        if(!GammaR4::controller(session,0,GammaPlay::Grip,state))return false;
+        l->control.grabTarget=target;
+        return true;
+    }
     int character_gravity(int id) const{
         const auto* l=active.getptr(id);
         return l&&!l->rig?int(!l->control.ignoreGravity):-1;
