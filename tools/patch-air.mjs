@@ -54,8 +54,23 @@ static struct GammaOpticsBinder : public R_constant_setup {
   patch(r4+'xrRender_R4.vcxproj',[
     [/<ClCompile Include="r4\.cpp" \/>/,s=>s+'\n    <ClCompile Include="GammaLightR4.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>\n    <ClCompile Include="GammaPostR4.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>\n    <ClCompile Include="GammaCloudsR4.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>']
   ]);
+  // Extract the original format selection once. Both eager and deferred
+  // allocation must use the same MSAA, mixed depth and FP16 decisions.
+  let allocateGBuffer;
   patch(r4+'r4_rendertarget.cpp',[
-    [/CRenderTarget::~CRenderTarget\s*\(\s*\)\s*\{/,s=>s+'\n    extern void GammaReleaseVolume();GammaReleaseVolume();\n    extern void GammaReleasePost();GammaReleasePost();']
+    [/rt_Position\.create\(r2_RT_P,[\s\S]*?(?=\/\/ generic\(LDR\) RTs)/,s=>{
+      allocateGBuffer=s.replace(/\brt_(\w+)\.create/g,'target.rt_$1.create');
+      return 'if(!deferTargets)GammaLevelResidency::createGBuffer(*this,vp_params_main_secondary,SampleCount);\n        ';
+    }],
+    [/rt_smap_depth\.create\(r2_RT_smap_depth,[^\n]+;/,s=>'if(!deferTargets)'+s],
+    [/rt_smap_depth_minmax\.create\(r2_RT_smap_depth_minmax,[^\n]+;/,s=>'if(!deferTargets)'+s],
+    [/CRenderTarget::CRenderTarget\s*\(\s*\)\s*\{/,s=>
+      '#include "../../xrEngine/GammaPlay.h"\nnamespace GammaLevelResidency {\n'+
+      'static void createGBuffer(CRenderTarget& target,xr_vector<RtCreationParams>& vp_params_main_secondary,u32 SampleCount){\n'+
+      allocateGBuffer+'\n}\n}\n#include "GammaTargetsR4.inl"\n'+s+
+      '\n    const bool deferTargets=GammaLevelResidency::hasNativeQueue();'],
+    [/(\}\s*)(?=CRenderTarget::~CRenderTarget)/,s=>'    if(deferTargets)GammaLevelResidency::reportTargets(*this,"boot");\n'+s],
+    [/CRenderTarget::~CRenderTarget\s*\(\s*\)\s*\{/,s=>s+'\n    if(GammaPlayActive)GammaLevelResidency::reportTargets(*this,"end");\n    extern void GammaReleaseVolume();GammaReleaseVolume();\n    extern void GammaReleasePost();GammaReleasePost();']
   ]);
   patch(r4+'r4_rendertarget_accum_direct.cpp',[
     [/#include "..\/..\/xrEngine\/environment.h"/,s=>s+'\n#include "GammaVolumeHostR4.inl"'],

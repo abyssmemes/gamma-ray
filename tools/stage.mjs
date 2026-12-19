@@ -761,7 +761,7 @@ put(r4+'GammaVolumeR4.inc',volumeR4Shaders());
 put(r4+'GammaWaterR4.inc',waterR4Shaders());
 put(r4+'GammaSurfaceR4.inc',surfaceR4Shaders());
 put(r4+'GammaCloudsR4.inc',cloudsR4Shaders());
-for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaDevice12.inl','GammaLighting12.h','GammaLevel12.h','GammaDetail12.h','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl','GammaLevelResidency.inl','GammaSkinSource.inl'])
+for(const file of ['GammaCloudsR4.h','GammaCloudsR4.cpp','GammaClouds.inl','GammaBudget.h','GammaPostR4.h','GammaPostR4.cpp','GammaPostHostR4.inl','GammaDevice12.inl','GammaLighting12.h','GammaLevel12.h','GammaDetail12.h','GammaLightR4.h','GammaLightR4.cpp','GammaFrame12.h','GammaFrame12.inl','GammaFrameSource.inl','GammaLevelResidency.inl','GammaTargetsR4.inl','GammaSkinSource.inl'])
   put(r4+file,readFileSync('engine/'+file));
 for(const file of ['GammaAirBindR4.inl','GammaVolumeR4.h','GammaVolumeHostR4.inl','GammaAirApi.h'])
   put(r4+file,readFileSync('engine/'+file));
@@ -854,9 +854,14 @@ patch(r4+'r4_rendertarget_accum_spot.cpp',[
     '\n        }']
 ]);
 patch(r4+'r4_R_render.cpp',[
+  // The inventory preview can be requested before the first world pass.
+  [/void CRender::Render3DStatic\(\)\s*\{/,s=>s+'\n    if(!GammaLevelResidency::ensureTargets(*Target))return;'],
+  [/Debug\.fatal\(DEBUG_INFO, "None or wrong Target specified: %i", target\);\s*break;/,s=>s.replace('break;','return;')],
+  [/HW\.pContext->CopyResource\(Target->rt_secondVP->pSurface, res\);/,s=>s+'\n        res->Release();'],
+  [/HW\.pContext->CopySubresourceRegion\(res2, 0, 0, 0, 0, res, 0, &sourceRegion\);/,s=>s+'\n        res2->Release();'],
   [/HW\.m_pSwapChain->GetBuffer\(0, __uuidof\(ID3D11Texture2D\), \(LPVOID\*\)&pBuffer\);/,()=> 'extern HRESULT GammaBackBuffer(ID3D11Texture2D**);\n    if(FAILED(GammaBackBuffer(&pBuffer)))return;'],
-  [/\/\/ Configure\s*\n\s*RImplementation\.o\.distortion/,s=>'if(GammaFrame12::renderWorld()){g_r=0;return;}\n    if(!GammaLevelResidency::ensure(*this)){g_r=0;return;}\n    '+s],
-  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaFrame12 {bool renderWorld();}\nclass CRender; namespace GammaLevelResidency {bool ensure(CRender&);}'],
+  [/\/\/ Configure\s*\n\s*RImplementation\.o\.distortion/,s=>'if(GammaFrame12::renderWorld()){g_r=0;return;}\n    if(!GammaLevelResidency::ensureTargets(*Target)||!GammaLevelResidency::ensure(*this)){g_r=0;return;}\n    '+s],
+  [/#include "stdafx.h"/,s=>s+'\nnamespace GammaFrame12 {bool renderWorld();}\nclass CRender; class CRenderTarget; namespace GammaLevelResidency {bool ensure(CRender&);bool ensureTargets(CRenderTarget&);}'],
   [/#include "..\/..\/xrEngine\/customhud.h"/,s=>s+'\n#include "GammaPostR4.h"'],
   [/void\s+CRender::Render\s*\(\s*\)[\s\S]+/,s=>{
     let count=0;
