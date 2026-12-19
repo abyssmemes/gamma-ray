@@ -139,6 +139,42 @@ class GammaMotionOwnership {
         body->reset_physics_interpolation();
         return true;
     }
+    // Use the same support as the moving capsule. A step may rest on the
+    // leading rim for a frame before the origin passes over the tread.
+    static int support_material(CharacterBody3D* body,const Vector3& feet,const Vector3& up,const GammaCharacterBody3D::StepSupport& tread){
+        if(!Engine::get_singleton()->is_in_physics_frame())return -1;
+        auto* server=PhysicsServer3D::get_singleton();
+        auto* space=server->space_get_direct_state(server->body_get_space(body->get_rid()));
+        if(!space)return -1;
+        const Vector3 point=tread.active()?tread.point:feet;
+        PS3DT::RayParameters ray;
+        ray.from=point+up*.12f;
+        ray.to=point-up*.20f;
+        ray.collision_mask=body->get_collision_mask();
+        ray.exclude.insert(body->get_rid());
+        List<RID> exceptions;
+        server->body_get_collision_exceptions(body->get_rid(),&exceptions);
+        for(const RID& rid:exceptions)ray.exclude.insert(rid);
+        PS3DT::RayResult hit;
+        if(!space->intersect_ray(ray,hit)||hit.normal.dot(up)<.45f||(tread.active()&&hit.rid!=tread.collider))return -1;
+        Object* floor=ObjectDB::get_instance(hit.collider_id);
+        if(!floor)return -1;
+        if(hit.face_index>=0&&floor->has_method("gamma_face_flags")){
+            const int64_t flags=floor->call("gamma_face_flags",hit.face_index);
+            if(flags>=0)return int(flags&0x3fff);
+        }
+        if(!floor->has_meta("gamma_step_material"))return -1;
+        const Variant material=floor->get_meta("gamma_step_material");
+        if(material.get_type()!=Variant::INT)return -1;
+        const int64_t index=material;
+        return index>=0&&index<0x4000?int(index):-1;
+    }
+    void report_floor(int id,const Link& l,int previous){
+        if(l.rig||previous==l.control.floorMaterial||events.size()>=128)return;
+        Dictionary event;
+        event["id"]=id;event["floor_material"]=l.control.floorMaterial;
+        events.push_back(event);
+    }
     static bool move(GammaR4::Session* session,int id,Link& l,Node3D* root,double dt,bool closing){
         auto *body=lookup<CharacterBody3D>(l.node);
         if(!usable(body,root)||body->get_parent()!=root||!prepare(body,l))return false;
@@ -161,6 +197,8 @@ class GammaMotionOwnership {
             c.impact=GammaCharacterBody3D::resolve_contacts(body,l.contact,incoming,c.mass);
             if(c.impact>0)B::write(c.normal,inverse.basis.xform(l.contact.normal));
             c.grounded=body->is_on_floor()||l.support.active();
+            const Vector3 current_feet=body->get_global_transform().xform(B::read(c.center))-up*(c.size[1]*.5f);
+            c.floorMaterial=c.grounded?support_material(body,current_feet,up,l.support):-1;
             B::write(c.floorNormal,body->is_on_floor()?inverse.basis.xform(body->get_floor_normal()):Vector3(0,1,0));
         }
         if(!body->get_velocity().is_finite())return false;
@@ -486,6 +524,10 @@ public:
         out["clear"]=point.distance_squared_to(destination)<=.002f*.002f;
         return out;
     }
+    int floor_material(int id) const{
+        const auto* l=active.getptr(id);
+        return l&&!l->rig?l->control.floorMaterial:-1;
+    }
     int player_stance() const{
         const auto* l=active.getptr(0);
         return l&&!l->rig?l->applied_stance:-1;
@@ -537,6 +579,7 @@ public:
             if(!l)continue;
             auto* root=lookup<Node3D>(l->root);
             const bool valid=root&&root->is_inside_world()&&B::valid_pose(root->get_global_transform());
+            const int previous_floor=l->control.floorMaterial;
             if(!closing&&!l->rig){
                 GammaPlay::Controller requested{};
                 requested.token=l->control.token;
@@ -555,7 +598,7 @@ public:
                     Dictionary event;
                     event["id"]=id;event["destination"]=target;event["accepted"]=accepted;
                     events.push_back(event);
-                    if(accepted)continue;
+                    if(accepted){report_floor(id,*l,previous_floor);continue;}
                 }else if(requested.overrideVelocity&&valid&&usable(body,root)&&velocity.is_finite()){
                     body->set_velocity(root->get_global_basis().xform(velocity));
                     if(velocity.y>0)l->support={};
@@ -563,6 +606,7 @@ public:
             }
             bool ok=valid&&
                 (l->rig?project(session,id,*l,root,closing):move(session,id,*l,root,delta,closing));
+            if(ok&&!closing)report_floor(id,*l,previous_floor);
             const bool broken=ok&&l->rig&&l->rig->fracture;
             if(ok&&!closing&&events.size()<128&&(broken||(!l->rig&&l->control.impact>=.5f))){
                 Dictionary event;

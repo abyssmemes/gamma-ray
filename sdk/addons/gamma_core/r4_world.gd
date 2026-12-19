@@ -38,6 +38,8 @@ signal collision_unavailable
 ## Override the player's requested stance. Standing requires overhead clearance.
 @export_enum("Input:-1","Stand:0","Crouch:1","Low crouch:2") var player_stance_override:int=-1
 signal player_stance_changed(stance:int)
+## A contact with a mapped floor changed or was lost (-1).
+signal floor_material_changed(id:int, material:int)
 var _last_stance:=-1
 var _sent_stance:=-1
 @export_range(1,64,1) var motion_limit := 12
@@ -732,6 +734,19 @@ func sweep_character(id:int, destination:Vector3) -> Dictionary:
 func apply_character_impulse(id:int, impulse:Vector3) -> bool:
     return runtime!=null and not _resuming and runtime.apply_character_impulse(id,impulse)
 
+## Set a fallback for a GRE physics body without mapped faces. -1 clears the override.
+func set_step_material(index:int, surface:PhysicsBody3D) -> bool:
+    if index< -1 or index>0x3fff or not is_instance_valid(surface) or surface.is_queued_for_deletion():return false
+    if index<0:
+        if surface.has_meta(&"gamma_step_material"):surface.remove_meta(&"gamma_step_material")
+    else:
+        surface.set_meta(&"gamma_step_material",index)
+    return true
+
+## Runtime material index of the current Jolt support, or -1 without a mapped surface.
+func floor_material(id:int) -> int:
+    return runtime.floor_material(id) if runtime and not _resuming and id>=0 and id<65535 else -1
+
 func player_stance() -> int:
     return runtime.player_stance() if runtime and not _resuming else -1
 
@@ -838,7 +853,9 @@ func _physics_process(delta: float):
                 if stance>=0:player_stance_changed.emit(stance)
                 if not runtime or _resuming:return
             for event in runtime.take_motion_events():
-                if event.has("destination"):
+                if event.has("floor_material"):
+                    floor_material_changed.emit(event.id,event.floor_material)
+                elif event.has("destination"):
                     relocation_resolved.emit(event.id,event.destination,event.accepted)
                 elif event.has("joint"):
                     rig_fractured.emit(event.id,event.joint,event.force,event.torque)

@@ -410,11 +410,16 @@ func motion_test() -> bool:
     var pos:Vector3=game.alife_record(0).position
     print("ACTOR WALL ",travelled," XR ",pos.distance_to(body.global_position)," floor ",body.is_on_floor())
     if travelled.x<.15 or travelled.x>1.05 or absf(travelled.y)>.7 or pos.distance_to(body.global_position)>.1:return false
+    var material:=actor.floor_material()
+    var sampled:=game.invoke_lua("return gre_floor_material(0)")
+    print("JOLT CFORM FLOOR ",material," xrGame ",sampled)
+    if material<0 or game.floor_material(0)!=material or sampled.get("text","")!=str(material):return false
     var y:=body.global_position.y
     var high:=y
     for i in 80:
         if not actor.drive_character(Vector3.ZERO,i==0,4.0):return false
         await physics_frame
+        if i==10 and (actor.floor_material()!=-1 or game.invoke_lua("return gre_floor_material(0)==nil and 'air' or 'old'").get("text","")!="air"):return false
         high=maxf(high,body.global_position.y)
     print("JUMP ",high-y," land ",body.global_position.y-y)
     if high-y<.3 or absf(body.global_position.y-y)>.1:return false
@@ -437,6 +442,7 @@ func motion_test() -> bool:
     var end_position:=body.global_position
     var end_velocity:=body.velocity
     if not actor.release_motion() or game.get_motion(0) or game.release_motion(0):return false
+    if game.floor_material(0)!=-1 or actor.floor_material()!=-1:return false
     var returned:=game.inspect_motion(0)
     if returned.is_empty():return false
     print("JOLT HANDOFF ",end_position.distance_to(returned.position)," ",end_velocity.distance_to(returned.velocity))

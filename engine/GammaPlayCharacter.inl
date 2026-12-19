@@ -49,6 +49,7 @@ struct Loan {
     void* space=nullptr;
     GammaPlay::FitCapsule fit=nullptr;
     int stance=-1;
+    int floorMaterial=-1;
     bool returning=false;
 };
 static xr_map<unsigned,Loan> actors;
@@ -113,6 +114,7 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
         return true;
     }
     state->stance=int(m->BoxID());
+    if(start)state->floorMaterial=-1;
     if(mode==GammaPlay::Relocate){
         Fvector p;
         GammaDynamics::unpack(p,state->position);
@@ -128,6 +130,7 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
         o->Position().set(p);
         loan.sync.publish(p,speed,true);
         loan.sync.floor.set(0,1,0);
+        loan.floorMaterial=state->floorMaterial=-1;
         m->GammaPublishPose(p,speed,false,0);
         return true;
     }
@@ -188,6 +191,12 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
             hit.Write_Packet(packet);
             o->u_EventSend(packet);
         }
+        // Use the material pair already bound to the gameplay entity.
+        // Never index the material table with arbitrary scene metadata.
+        if(!state->grounded||state->floorMaterial<0||unsigned(state->floorMaterial)>=GMLib.CountMaterial())
+            state->floorMaterial=-1;
+        loan.floorMaterial=state->floorMaterial;
+        if(loan.floorMaterial>=0)m->PHCharacter()->GammaSetFloorMaterial(u16(loan.floorMaterial));
         loan.sync.publish(p,v,false);
         GammaDynamics::unpack(loan.sync.floor,state->floorNormal);
         if(!state->grounded||!_valid(loan.sync.floor)||loan.sync.floor.square_magnitude()<.5f)
@@ -198,6 +207,10 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     }
     return true;
 }
+}
+bool GammaMotionHasFloor(const CPHMovementControl* m){
+    const auto* loan=GammaMotion::managed(m);
+    return loan&&loan->floorMaterial>=0;
 }
 void GammaMotionRetire(CPHMovementControl* m){
     auto* loan=GammaMotion::managed(m);
@@ -256,6 +269,14 @@ static int GammaCharacterBackend(lua_State* vm){
     else if(active)lua_pushliteral(vm,"jolt");
     else if(body)lua_pushliteral(vm,"ode");
     else return 0;
+    return 1;
+}
+static int GammaFloorMaterial(lua_State* vm){
+    const auto it=GammaMotion::actors.find(unsigned(luaL_checkint(vm,1)));
+    if(it==GammaMotion::actors.end()||it->second.floorMaterial<0)return 0;
+    const auto* ch=it->second.control->PHCharacter();
+    if(!ch||int(ch->LastMaterialIDX())!=it->second.floorMaterial)return 0;
+    lua_pushinteger(vm,ch->LastMaterialIDX());
     return 1;
 }
 static int GammaCharacterState(lua_State* vm){

@@ -392,6 +392,10 @@ const gammaDrive=(movement,jump)=>[
 ].join('\n');
 // Preserve the upstream object layout. Split only through the existing shell
 // splitter so the original spawn/copy and save logic handles the fragments.
+patch('../xrPhysics/PHCharacter.h',[
+  [/void\s+SetPLastMaterialIDX\s*\(u16\* p\)/,s=>
+    'void GammaSetFloorMaterial(u16 material){*p_lastMaterialIDX=material;}\n'+s]
+]);
 patch('../xrPhysics/PHJointDestroyInfo.h',[
   [/IC\s+dJointFeedback\*\s*JointFeedback/,s=>'float GammaForce2() const {return m_sq_break_force;}\nfloat GammaTorque2() const {return m_sq_break_torque;}\n'+s]
 ]);
@@ -426,12 +430,14 @@ const motionHooks=[
   [/#include "phmovementcontrol.h"/,s=>s+'\n'+[
     'bool GammaMotionOwns(const CPHMovementControl*);',
     'void GammaMotionRetire(CPHMovementControl*);',
+    'bool GammaMotionHasFloor(const CPHMovementControl*);',
     'CPHSynchronize* GammaMotionSync(CPHMovementControl*);',
     'bool GammaMotionFloor(CPHMovementControl*,Fvector&);',
     'bool GammaMotionVelocity(CPHMovementControl*,const Fvector&);',
     'bool GammaMotionPosition(CPHMovementControl*,const Fvector&);',
     'bool GammaMotionSweep(CPHMovementControl*,const Fvector&,Fvector&);'
   ].join('\n')],
+  [/m_character->update_last_material\s*\(\);/,s=>'if(!GammaMotionHasFloor(this))'+s],
   // CharacterExist describes a live gameplay controller. ODE-only methods
   // must continue to test b_exist or skip the owned character explicitly.
   [/return \( m_character && m_character->b_exist \);/,()=> 'return m_character && (m_character->b_exist || GammaMotionOwns(this));'],

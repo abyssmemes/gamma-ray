@@ -3,7 +3,7 @@
 // boundary only. Neither side retains pointers into the other's object graph.
 namespace GammaFrame12 { struct Scene; }
 namespace GammaPlay {
-constexpr unsigned version=21, limit=4096;
+constexpr unsigned version=22, limit=4096;
 constexpr unsigned maxFaces=65536;
 struct CollisionFace {float xyz[9];unsigned flags;};
 struct Window {int x,y,z;unsigned epoch;};
@@ -57,6 +57,7 @@ struct Controller {
     bool (*sweep)(void*,unsigned,unsigned,const float*,float*);
     unsigned overrideVelocity;
     float floorNormal[3];
+    int floorMaterial; // Runtime GMLib index, -1 without a mapped contact.
     int stance;
     unsigned token,grounded,jump;
     float mass,minimum,maximum,impact,normal[3],hitPower,damageScale;

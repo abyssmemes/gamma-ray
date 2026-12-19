@@ -67,6 +67,10 @@ On transfer to Jolt the engine releases the old character body, restrictors and 
 
 Lua can call **gre_character_backend(id)**. A result of **jolt** means GRE owns the controller and the old body is gone. **ode** indicates an xrGame body. **conflict** indicates a mismatch between controller state and the physical body. The function returns no values for a missing controller.
 
+In a graph, use **GammaR4World.floor_material(id)** or **GammaR4Object.floor_material()** to read the support material. **floor_material_changed(id, material)** reports changes during movement. A value of −1 means there is no mapped support. In automatic mode use **motion_left** to detect release.
+
+On a live level the CFORM triangle material takes precedence. For other surfaces in GRE, add an integer **gamma_step_material** metadata entry to the physics body or call **set_step_material(index, surface)** in a graph. Pass −1 to clear the entry. Use an index from the loaded xrGame material table. Indices are specific to that table and are validated on contact. For a mapped support, the engine updates the material used by xrGame to select the footstep sound pair. Lua **gre_floor_material(id)** returns that index or no values if there is no match.
+
 Use **apply_character_impulse** on **GammaR4World** with an ID and a world-space impulse in newton-seconds. On **GammaR4Object** supply just the vector. For example, an upward impulse of 160 N·s gives an 80 kg actor an extra 2 m/s before gravity. Calls accumulate until the next physics tick. An accepted relocation clears pending impulses. The velocity change is limited to 90 m/s per tick.
 
 In Lua, **gre_character_impulse(id, x, y, z)** uses GRE axes relative to the level root. For a managed capsule it routes through the same xrGame function as external gameplay impacts. The graph and Lua entry points reject zero, invalid vectors and inputs above 10,000 N·s. They require a character under GRE control.

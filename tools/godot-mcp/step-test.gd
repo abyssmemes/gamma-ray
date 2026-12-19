@@ -11,8 +11,9 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
     var platform:=StaticBody3D.new()
     platform.collision_layer=32
     platform.collision_mask=0
-    platform.position=origin+Vector3.UP*bottom
-    world.get_tree().root.add_child(platform)
+    platform.name="Footing"
+    world.add_child(platform)
+    platform.global_position=origin+Vector3.UP*bottom
     var ceiling:CollisionShape3D
     for entry in [[Vector3(7,.2,3),Vector3(0,-.1,0)],
                   [Vector3(3,.30,3),Vector3(2.5,.15,0)],
@@ -29,7 +30,17 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
     body.velocity=Vector3.ZERO
     if not await check_stance(world,body,capsule,ceiling,actor):return false
     if not check_sweep(world,body,actor):return false
+    var changes:Array[int]=[]
+    var on_floor_changed:=func(id:int,material:int):
+        if id==0:changes.append(material)
+    world.floor_material_changed.connect(on_floor_changed)
     for phase in 3:
+        if phase==2 and not actor:
+            var floor_graph:=Node.new()
+            floor_graph.set_script(load("res://floor-test.torch"))
+            world.add_child(floor_graph)
+            if platform.get_meta(&"gamma_step_material")!=12:return false
+        elif not world.set_step_material([10,16383,12][phase],platform):return false
         if phase==1:
             if actor:
                 if not actor.set_step_height(.32):return false
@@ -41,10 +52,19 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
         for i in 36:
             if not world.drive_character(0,Vector3.RIGHT*3.0):return false
             await world.get_tree().physics_frame
+        var expected:int=[10,-1,12][phase]
+        var material:=world.floor_material(0)
+        var query:=world.invoke_lua("return gre_floor_material(0) or -1")
+        print("JOLT STEP MATERIAL ",material," xrGame ",query," changes ",changes)
+        if material!=expected or query.get("text","")!=str(expected) or changes.is_empty() or changes.back()!=expected:return false
+        if actor and actor.floor_material()!=expected:return false
         var delta:=body.global_position-origin
         print("JOLT STEP ",phase," ",delta," floor ",body.is_on_floor())
         if phase<2 and (delta.x>.90 or delta.y>.10):return false
         if phase==2 and (delta.x<1.25 or absf(delta.y-.30)>.03 or not body.is_on_floor()):return false
+    world.floor_material_changed.disconnect(on_floor_changed)
+    if world.set_step_material(16384,platform) or world.set_step_material(-2,platform):return false
+    if not world.set_step_material(-1,platform) or platform.has_meta(&"gamma_step_material"):return false
     if not await check_relocation(world,body,origin,actor):return false
     if not await check_impulse(world,body,actor):return false
     body.collision_mask=old_mask
