@@ -461,7 +461,20 @@ func motion_test() -> bool:
                         if not game.drive_character(id,Vector3.RIGHT):return false
                         await physics_frame
                     print("NPC ",id," ",entity.section()," delta ",walker.global_position-origin)
-                    if walker.global_position.x-origin.x<.01 or not game.release_motion(id):return false
+                    if walker.global_position.x-origin.x<.01:return false
+                    var destination:=walker.global_position+Vector3.UP*.3
+                    var placed:=[]
+                    var receive:=func(key:int,_point:Vector3,accepted:bool):
+                        if key==id:placed.append([accepted,walker.global_position])
+                    game.relocation_resolved.connect(receive)
+                    if not game.request_relocation(id,destination):return false
+                    for j in 5:
+                        await physics_frame
+                        if not placed.is_empty():break
+                    game.relocation_resolved.disconnect(receive)
+                    print("NPC RELOCATION ",id," ",placed)
+                    if placed.size()!=1 or not placed[0][0] or destination.distance_to(placed[0][1])>.01:return false
+                    if game.get_motion(id)!=walker or not game.release_motion(id):return false
                     npc=true
         var rig:=game.inspect_motion(id,true)
         if rig.is_empty():continue

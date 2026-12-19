@@ -41,6 +41,7 @@ signal collision_unavailable
 @export_flags_3d_physics var motion_mask := 6
 signal motion_entered(id:int, body:Node3D)
 signal motion_left(id:int)
+signal relocation_resolved(id:int, destination:Vector3, accepted:bool)
 signal character_impact(id:int, speed:float, power:float, point:Vector3, normal:Vector3)
 signal rig_fractured(id:int, joint_index:int, force:float, torque:float)
 var _managed_motion: Dictionary={}
@@ -711,6 +712,17 @@ func drive_character(id: int, velocity: Vector3, jump: bool=false, jump_speed: f
     velocity.y=0
     return runtime.drive_character(id,velocity,jump,jump_speed)
 
+## Queue a change in world coordinates for a GRE-controlled capsule.
+## Await relocation_resolved for the overlap test and the actual result.
+func request_relocation(id:int, destination:Vector3) -> bool:
+    if not runtime or _resuming or not destination.is_finite():return false
+    if _managed_motion.has(id) and (not is_instance_valid(_collision) or not _covers_body(destination,3.0)):return false
+    return runtime.request_relocation(id,destination)
+
+func request_relocation_to(id:int, marker:Node3D) -> bool:
+    if not is_instance_valid(marker) or not marker.is_inside_tree() or marker.is_queued_for_deletion():return false
+    return marker.get_world_3d()==get_world_3d() and request_relocation(id,marker.global_position)
+
 func set_step_height(id:int, meters:float) -> bool:
     return runtime!=null and not _resuming and runtime.set_step_height(id,meters)
 
@@ -785,7 +797,9 @@ func _physics_process(delta: float):
             if not runtime:return
         if not last_step.is_empty() and last_step.ready and not _resuming:
             for event in runtime.take_motion_events():
-                if event.has("joint"):
+                if event.has("destination"):
+                    relocation_resolved.emit(event.id,event.destination,event.accepted)
+                elif event.has("joint"):
                     rig_fractured.emit(event.id,event.joint,event.force,event.torque)
                 else:
                     character_impact.emit(event.id,event.speed,event.power,event.point,event.normal)

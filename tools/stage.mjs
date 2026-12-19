@@ -378,6 +378,10 @@ patch('xr_object_list.cpp',[
     '\n            '+partScope('Release')],
   [/ZoneScopedN\("net_Destroy\/Destroy"\);/,s=>s+'\n            '+partScope('Dispose')]
 ]);
+patch('../xrGame/CharacterPhysicsSupport.cpp',[
+  [/void CCharacterPhysicsSupport::ForceTransform\s*\([^}]+?VERIFY\(_valid\(m\)\);/,s=>s+
+    '\n    extern bool GammaMotionReposition(CPHMovementControl*,const Fmatrix&);\n    if(GammaMotionReposition(get_movement(),m))return;']
+]);
 const gammaDrive=(movement,jump)=>[
   '    extern bool GammaMotionRequest(CPHMovementControl*,const Fvector&,float,float,float,bool);',
   '    if(GammaMotionRequest(this,'+movement+','+jump+',fMinCrashSpeed,fMaxCrashSpeed,block_damage_step_end!=u64(-1)&&physics_world()->StepsNum()<block_damage_step_end)){',

@@ -1,6 +1,7 @@
 #include "CharacterPhysicsSupport.h"
 #include "PHMovementControl.h"
 #include "Hit.h"
+#include "detail_path_manager.h"
 #include "../xrPhysics/PHJointDestroyInfo.h"
 #include "../xrPhysics/PHShellSplitter.h"
 #include "../xrPhysics/console_vars.h"
@@ -17,6 +18,8 @@ struct Loan {
     unsigned last;
     float minimum,maximum;
     bool blocked;
+    Fvector target;
+    bool relocating=false;
 };
 static xr_map<unsigned,Loan> actors;
 static void restore(Loan& loan){
@@ -34,6 +37,13 @@ static void forget(CPhysicsShellHolder* object){
 }
 static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller* state){
     if(!g_pGameLevel||!state||id>=65535)return false;
+    if(mode==GammaPlay::ReadRelocation){
+        auto it=actors.find(id);
+        if(it==actors.end()||it->second.token!=state->token||!it->second.relocating)return false;
+        GammaDynamics::pack(state->position,it->second.target);
+        it->second.relocating=false;
+        return true;
+    }
     auto* o=smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(u16(id)));
     auto* support=o?o->character_physics_support():nullptr;
     auto* m=support?support->get_movement():nullptr;
@@ -47,6 +57,23 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     auto* living=smart_cast<CEntityAlive*>(o);
     if(!living||!living->g_Alive()||!m||!m->CharacterExist()||o->H_Parent()||o->getDestroy())return false;
     if(start&&it!=actors.end())return false;
+    if(mode==GammaPlay::Relocate){
+        Fvector p;
+        GammaDynamics::unpack(p,state->position);
+        if(!_valid(p)||!Level().ObjectSpace.GetBoundingVolume().contains(p))return false;
+        auto& loan=it->second;
+        if(auto* monster=smart_cast<CCustomMonster*>(o)){
+            monster->get_movement().detail().make_inactual();
+            if(monster->animation_movement_controlled())monster->destroy_anim_mov_ctrl();
+        }
+        loan.relocating=false;
+        loan.desired.set(0,0,0);loan.jump=false;loan.last=Device.dwFrame;
+        o->Position().set(p);
+        m->SetPosition(p);m->SetVelocity(0,0,0);
+        m->SetEnvironment(2,int(m->Environment()));
+        m->DisableCharacter();m->CollisionEnable(FALSE);
+        return true;
+    }
     Fvector center,size;
     m->Box().getcenter(center);
     m->Box().getsize(size);
@@ -107,6 +134,21 @@ static bool transfer(unsigned id,GammaPlay::Ownership mode,GammaPlay::Controller
     m->CollisionEnable(FALSE);
     return true;
 }
+}
+// Scripted ForceTransform must not wake the ODE proxy while GRE owns the
+// character. Keep the requested orientation, test translation on the next
+// Jolt tick, and leave the existing position intact if that test fails.
+bool GammaMotionReposition(CPHMovementControl* m,const Fmatrix& transform){
+    for(auto& entry:GammaMotion::actors){
+        auto& loan=entry.second;
+        if(loan.control!=m)continue;
+        if(!_valid(transform)||!Level().ObjectSpace.GetBoundingVolume().contains(transform.c))return true;
+        auto& pose=loan.object->XFORM();
+        pose.i=transform.i;pose.j=transform.j;pose.k=transform.k;
+        loan.target=transform.c;loan.relocating=true;
+        return true;
+    }
+    return false;
 }
 bool GammaMotionRequest(CPHMovementControl* m,const Fvector& desired,float jump,float minimum,float maximum,bool blocked){
     for(auto& entry:GammaMotion::actors){

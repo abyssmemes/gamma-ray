@@ -48,6 +48,15 @@ Use Windows x64 with the classic game installed. From the source checkout, run t
 #. Use Take Input and Capture Mouse for gameplay. Focus loss releases held controls. Only a subset of X-Ray keys and mouse buttons is forwarded.
 #. Add **GammaR4Object** under the world. Object ID 0 tracks the player. Online positions come from the client and offline data from the server. The server_updated signal returns the section, parent, graph and level node, status and position. An empty result means no record. Session IDs can be reused.
 
+Relocating a character controlled by Jolt
+-----------------------------------------
+
+#. Wait for **get_motion** to return a capsule body. Use ID 0 for the player. Place a **Marker3D** within the loaded collision window. The marker sets the body origin. Leave a small clearance above the floor.
+#. In a graph call **request_relocation_to** on **GammaR4World** with the ID and marker. For world coordinates call **request_relocation** on the world or **GammaR4Object**. A false return means the request was rejected, for example because the capsule is inactive or another request is pending for the same tick.
+#. Connect **relocation_resolved** to the next action. On processing a live character the signal returns the ID, world position requested and outcome. Jolt checks the capsule with its current collision mask at the destination. Overlap cancels relocation. Success resets velocity, contact history and interpolation.
+
+Only the destination is tested. Load the surface ahead of time. When managing collision manually, make sure the floor is present. For a character controlled by GRE, Lua calls to ``set_actor_position`` and ``set_npc_position`` queue translation for the next physics tick. A simultaneous graph request takes precedence.
+
 Placing A-Life items
 --------------------
 

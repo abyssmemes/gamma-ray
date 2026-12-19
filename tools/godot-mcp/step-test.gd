@@ -42,9 +42,51 @@ static func check(world:GammaR4World,body:CharacterBody3D,actor:GammaR4Object=nu
         print("JOLT STEP ",phase," ",delta," floor ",body.is_on_floor())
         if phase<2 and (delta.x>.90 or delta.y>.10):return false
         if phase==2 and (delta.x<1.25 or absf(delta.y-.30)>.03 or not body.is_on_floor()):return false
+    if not await check_relocation(world,body,origin,actor):return false
     body.collision_mask=old_mask
     body.global_position=origin
     body.velocity=Vector3.ZERO
     platform.queue_free()
     await world.get_tree().physics_frame
     return true
+
+static func check_relocation(world:GammaR4World,body:CharacterBody3D,origin:Vector3,actor:GammaR4Object) -> bool:
+    var answers:=[]
+    var callback:=func(id:int,destination:Vector3,accepted:bool):
+        if id==0:answers.append([accepted,destination,body.global_position,body.velocity])
+    world.relocation_resolved.connect(callback)
+    if world.request_relocation(-1,origin) or world.request_relocation(0,Vector3.INF):return false
+    var before:=body.global_position
+    var blocked:=origin+Vector3.DOWN*.5
+    if not world.request_relocation(0,blocked) or world.request_relocation(0,origin):return false
+    for i in 4:
+        await world.get_tree().physics_frame
+        if not answers.is_empty():break
+    print("JOLT RELOCATION blocked ",answers," from ",before)
+    if answers.size()!=1 or answers[0][0] or before.distance_to(answers[0][2])>.12:return false
+    var free:=origin+Vector3(-1,.22,0)
+    if actor:
+        if not actor.request_relocation(free):return false
+    else:
+        var marker:=Marker3D.new()
+        marker.name="Arrival"
+        world.add_child(marker)
+        marker.global_position=free
+        var graph:=Node.new()
+        graph.set_script(load("res://relocate-test.torch"))
+        world.add_child(graph)
+        graph.queue_free()
+        marker.queue_free()
+    for i in 4:
+        await world.get_tree().physics_frame
+        if answers.size()>=2:break
+    if answers.size()!=2 or not answers[1][0] or free.distance_to(answers[1][2])>.01 or answers[1][3]!=Vector3.ZERO:return false
+    var target:=origin+Vector3(.1,.25,0)
+    var local:=world.to_local(target)
+    if not world.execute_lua("db.actor:set_actor_position(vector():set(%f,%f,%f)) return true"%[local.x,local.y,-local.z]):return false
+    for i in 30:
+        await world.get_tree().physics_frame
+        if answers.size()>=3:break
+    world.relocation_resolved.disconnect(callback)
+    print("JOLT RELOCATION script ",answers)
+    return answers.size()==3 and answers[2][0] and target.distance_to(answers[2][2])<.01 and world.get_motion(0)==body

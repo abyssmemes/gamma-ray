@@ -18,7 +18,8 @@ class GammaMotionOwnership {
         ObjectID root,node,shape;
         GammaPlay::Controller control{};
         Vector3 input;
-        bool commanded=false;
+        bool commanded=false,relocating=false,placed=false;
+        Vector3 destination;
         GammaCharacterBody3D::ContactState contact;
         Vector2 load;
         GammaCharacterBody3D::StepSupport support;
@@ -49,6 +50,24 @@ class GammaMotionOwnership {
         collider->set_position(B::read(l.control.center));
         return true;
     }
+    static bool relocate(GammaR4::Session* session,int id,Link& l,Node3D* root,
+            CharacterBody3D* body,const Vector3& destination){
+        auto target=body->get_global_transform();
+        target.origin=destination;
+        auto next=l.control;
+        B::write(next.position,root->to_local(destination));
+        if(!destination.is_finite()||body->test_move(target,Vector3(),{},.001f,true))return false;
+        if(!GammaR4::controller(session,id,GammaPlay::Relocate,next))return false;
+        B::write(next.velocity,Vector3());
+        B::write(next.desired,Vector3());
+        next.grounded=next.jump=0;next.hitPower=next.impact=0;
+        l.control=next;
+        l.commanded=false;l.support={};l.contact={};l.placed=true;
+        body->set_velocity(Vector3());
+        body->set_global_transform(target);
+        body->reset_physics_interpolation();
+        return true;
+    }
     static bool move(GammaR4::Session* session,int id,Link& l,Node3D* root,double dt,bool closing){
         auto *body=lookup<CharacterBody3D>(l.node);
         if(!usable(body,root)||body->get_parent()!=root||!prepare(body,l))return false;
@@ -58,7 +77,8 @@ class GammaMotionOwnership {
             const Basis basis=root->get_global_basis();
             const Vector3 up=basis.get_column(1);
             const Vector3 target=l.commanded?l.input:basis.xform(B::read(c.desired));
-            const bool grounded=body->is_on_floor()||c.grounded;
+            const bool grounded=!l.placed&&(body->is_on_floor()||c.grounded);
+            l.placed=false;
             const bool jump=l.commanded?l.input.y>0:c.jump!=0;
             l.commanded=false;
             const Vector3 feet=body->get_global_transform().xform(B::read(c.center))-up*(c.size[1]*.5f);
@@ -376,6 +396,13 @@ public:
         active.insert(id,l);
         return node;
     }
+    bool request_relocation(int id,const Vector3& destination){
+        if(!Thread::is_main_thread()||!destination.is_finite())return false;
+        auto* l=active.getptr(id);
+        if(!l||l->rig||l->relocating)return false;
+        l->destination=destination;l->relocating=true;
+        return true;
+    }
     bool command(int id,Vector3 velocity,bool jump,float speed){
         auto* l=active.getptr(id);
         if(!l||l->rig||!velocity.is_finite()||velocity.length_squared()>10000||!(speed>0&&speed<=25))return false;
@@ -399,7 +426,26 @@ public:
             auto* l=active.getptr(id);
             if(!l)continue;
             auto* root=lookup<Node3D>(l->root);
-            bool ok=root&&root->is_inside_world()&&B::valid_pose(root->get_global_transform())&&
+            const bool valid=root&&root->is_inside_world()&&B::valid_pose(root->get_global_transform());
+            if(!closing&&!l->rig){
+                GammaPlay::Controller requested{};
+                requested.token=l->control.token;
+                const bool scripted=GammaR4::controller(session,id,GammaPlay::ReadRelocation,requested);
+                if(scripted||l->relocating){
+                    // A graph request queued after the previous game tick takes precedence.
+                    const Vector3 target=l->relocating?l->destination:
+                        (valid?root->to_global(B::read(requested.position)):Vector3());
+                    l->relocating=false;
+                    auto* body=lookup<CharacterBody3D>(l->node);
+                    const bool accepted=valid&&usable(body,root)&&body->get_parent()==root&&prepare(body,*l)&&
+                        relocate(session,id,*l,root,body,target);
+                    Dictionary event;
+                    event["id"]=id;event["destination"]=target;event["accepted"]=accepted;
+                    events.push_back(event);
+                    if(accepted)continue;
+                }
+            }
+            bool ok=valid&&
                 (l->rig?project(session,id,*l,root,closing):move(session,id,*l,root,delta,closing));
             const bool broken=ok&&l->rig&&l->rig->fracture;
             if(ok&&!closing&&events.size()<128&&(broken||(!l->rig&&l->control.impact>=.5f))){
